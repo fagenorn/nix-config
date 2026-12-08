@@ -25,7 +25,7 @@ its bring-back (#893; `event_log.MANAGER_WOKEN`, `MANAGER_STALLED`, not kept eit
                       "takeover"?: true, "moved"?: true, "permission"?: {"mode", "reason"},
                       "short_id"?: <8 hex>}
     manager.failed   {"sprint_id", "reason": <str>, "takeover"?: true}
-    manager.waiting  {"sprint_id", "until": <str> | null, "takeover"?: true}
+    manager.waiting  {"sprint_id", "until": <str> | null, "takeover"?: true, "reason"?: "no_account"}
     manager.woken    {"sprint_id", "session_id": <str>, "ok": <bool>, "reason"?: <str>,
                       "back"?: <bool>, "listing_failed"?: <str>, "permission"?: {"mode", "reason"}}
     manager.stalled  {"sprint_id", "reason": <str>}
@@ -142,7 +142,7 @@ The fold also keeps each open sprint's `Manager(state, at, profile, session_name
 sprint that is not folded changes nothing) and the latest valid row wins, whatever the earlier one
 was; `Manager.at` is that row's `at`. `manager.started` is valid only with a string `profile` and a
 string `session_name` (state `started`); `manager.failed` only with a string `reason` (`failed`);
-`manager.waiting` only with an `until` key whose value is a string or null (`waiting`). A row that
+`manager.waiting` only with an `until` key whose value is a string or null (`waiting`), and then `Manager.reason` is its `reason` when that is the string `no_account` (no account is signed in and included to run the manager, not out of allowance), else None. A row that
 is not valid changes nothing.
 
 The bring-back rows (#893) add to the same state. `Manager.takeover` is true when a valid started,
@@ -180,8 +180,7 @@ true: the manager answered or a delivery moved since the card's window start) fo
 not the owner's Continue: a separate kind, so the digest and the thread, which read `sprint.continued` as the
 owner's, never name the owner for it. It is never invalidated, the log being append-only. A `sprint.reported` row that is accepted also sets `idle_nudges` to 0 and
 `no_progress_at` to `None` and keeps `idle_nudged_at`: the spacing is about nudges. The new
-constants are `QUOTA` (a view state), `QUOTA_TEXT` (the manager's waiting text, `waiting on quota
-until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
+constants are `QUOTA` (a view state; its text is `manager.account_out_text`, `its account has no allowance left until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
 (the service's refusal of a continue with no item open). `parse_continue(body)` reads the owner's
 continue write, exactly `parse_withdraw`'s shape and refusals, and returns `(project_id,
 sprint_id)`. `idle` (which this module does not import) reads these fields. `stated_hold(state, now_ms)` (#1380) is
@@ -341,9 +340,10 @@ manager that row replaces, unless the row's int `seen_after` (the `manager_seen_
 when the launch began) is below the seq of the latest seen row: that row was written while the
 launcher was still returning, so it names the new manager and is kept.
 
-`message_state(message, now_ms)` is the first that holds of: `REPLIED` when `reply` is set,
+`message_state(message, now_ms, reset_wait)` is the first that holds of: `REPLIED` when `reply` is set,
 `NOT_ANSWERED` (`NOT_ANSWERED_TEXT`, #2398: a lost turn gave the message back and it has no reply) when `lost_at` is set,
-`PICKED_UP` when `read_at` is set, `NOT_PICKED_UP` when `now_ms` is not None and at least
+`PICKED_UP` when `read_at` is set, `MESSAGE_WAITING` (`MESSAGE_WAITING_TEXT`, issue 2400) when `reset_wait` (the
+sprint's manager waits on its account's reset) and the message is not held, `NOT_PICKED_UP` when `now_ms` is not None and at least
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
 changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
 `woken_at` feed its escalation likewise. `unread(state)` is the messages without `read_at` and not
@@ -809,7 +809,7 @@ from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_
                                            SPRINT_REPORTED, SPRINT_RETRIED, SPRINT_STOP_REQUESTED,
                                            SPRINT_TURN_LOST, Event)
 from agent_tools.console.manager import FAILED_TEXT, MISSING_TEXT, UNAVAILABLE_TEXT, plain_reason
-from agent_tools.console.manager import WAITING_TEXT as MANAGER_WAITING_TEXT, is_manager_session, launched_short_id
+from agent_tools.console.manager import NO_ACCOUNT_REASON, account_out_text, is_manager_session, launched_short_id
 from agent_tools.console.permission import Permission, from_payload
 from agent_tools.console.pictures import PICTURE_ID
 from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
@@ -839,7 +839,6 @@ TAKEOVER = "takeover"
 STALLED = "stalled"
 STALLED_TEXT = "managers keep failing"
 QUOTA = "quota"
-QUOTA_TEXT = MANAGER_WAITING_TEXT
 NO_PROGRESS_TEXT = "the manager has stopped making progress on {title}"
 UNWAKEABLE_TEXT = "The manager of {title} cannot be woken"
 UNWAKEABLE_WHAT = "The manager's turn ended early on an error after it read your message, and waking it again did not help."
@@ -937,7 +936,6 @@ NOW_STALLED_TEXT = "waiting for you: its managers keep failing"
 NOW_FAILED_START_TEXT = "waiting for you: the manager failed to start"
 NOW_NO_PROGRESS_TEXT = "waiting for you: the manager has stopped making progress"
 NOW_UNWAKEABLE_TEXT = "waiting for you: the manager cannot be woken"
-NOW_QUOTA_TEXT = "waiting for its account's usage to reset"
 NOW_WAIT_TEXT = "waiting until"
 NOW_PAUSED_TEXT = "paused: {reason}"
 NOW_UNREAD_TEXT = "waiting for the manager to read your message"
@@ -1140,6 +1138,7 @@ SENT = "sent"
 PICKED_UP = "picked_up"
 REPLIED = "replied"
 NOT_PICKED_UP = "not_picked_up"
+MESSAGE_WAITING = "waiting"
 NOT_ANSWERED = "not_answered"
 NOT_PICKED_UP_AFTER_MS = 300_000
 PICKUP_MINUTE_TEXT = "the manager picks it up within a minute"
@@ -1150,6 +1149,7 @@ PICKED_UP_TEXT = "picked up"
 SENT_ENDED_TEXT = "sent"
 REPLIED_TEXT = "replied"
 NOT_PICKED_UP_TEXT = "not picked up after 5 min"
+MESSAGE_WAITING_TEXT = "waiting for the manager's return"
 NOT_ANSWERED_TEXT = "not answered: the manager's turn ended early"
 RETRY_ACTION_TEXT = "Press Retry to start a new manager."
 NUDGE_ACTION_TEXT = "Tell the manager again, or drop the sprint."
@@ -2226,13 +2226,15 @@ def checked_message(text: str) -> str:
     return text
 
 
-def message_state(message: Message, now_ms: int | None) -> str:
+def message_state(message: Message, now_ms: int | None, reset_wait: bool = False) -> str:
     if message.reply is not None:
         return REPLIED
     if message.lost_at is not None:
         return NOT_ANSWERED
     if message.read_at is not None:
         return PICKED_UP
+    if reset_wait and not message.held:
+        return MESSAGE_WAITING
     if now_ms is not None and now_ms - _ms(message.at) >= NOT_PICKED_UP_AFTER_MS:
         return NOT_PICKED_UP
     return SENT
@@ -3296,7 +3298,10 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     elif event.kind == MANAGER_WAITING and "until" in payload:
         until = payload["until"]
         if until is None or isinstance(until, str):
-            return replace(state, manager=Manager(WAITING, event.at, until=until, takeover=takeover))
+            reason = payload.get("reason")
+            return replace(state, manager=Manager(
+                WAITING, event.at, until=until, takeover=takeover,
+                reason=reason if reason == NO_ACCOUNT_REASON else None))
     elif event.kind == MANAGER_WOKEN:
         ok, back = payload.get("ok"), payload.get("back", False)
         if isinstance(payload.get("session_id"), str) and isinstance(ok, bool) \
@@ -3683,7 +3688,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     - No manager row: `none`, with `NO_MANAGER_TEXT` and retry when overdue, else no text, no retry.
     - `started`: `missing`, `MISSING_TEXT` and retry when overdue, else `started`, no text, no retry.
     - `failed`: `failed` and `"<FAILED_TEXT>: <plain_reason(reason)>"`.
-    - `waiting`: `waiting` and `manager.WAITING_TEXT`.
+    - `waiting`: `waiting` and `manager.account_out_text(manager.until, manager.reason)`.
 
     A `failed` or `waiting` manager of a first launch offers retry only while the sprint has no
     listed session and no brief: a launch can fail after its detached session was already handed
@@ -3712,7 +3717,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     free = not listed and (state.brief is None or manager.takeover) and not stopping
     if manager.state == FAILED:
         return FAILED, f"{FAILED_TEXT}: {plain_reason(manager.reason)}", free
-    return WAITING, MANAGER_WAITING_TEXT, free
+    return WAITING, account_out_text(manager.until, manager.reason), free
 
 
 def failed_start(state: SprintState, listed: bool, managers: bool) -> bool:

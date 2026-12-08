@@ -52,7 +52,7 @@ def _roles(kinds: frozenset, *names: str) -> dict:
 DESK_CONTROLS: dict = {
     **_roles(PRIMARY_OR_QUIET, "approve", "send", "try-again", "signin-start", ANS_ROLE),
     **_roles(PRIMARY_ONLY, "continue", "answer", "start-retry", "look-retry", "adoption-merge",
-             "release-approve", "permission-allow"),
+             "release-approve", "permission-allow", "account-out-step"),
     **_roles(DANGER_ONLY, "withdraw", "stall-withdraw", "unwakeable-withdraw", "start-withdraw", "progress-withdraw",
              "acct-remove", "acct-remove-send", "share-off", "share-remove", "reading-delete-send",
              "alerts-off"),
@@ -148,6 +148,11 @@ def page_script() -> str:
     return re.search(r"(?s)<script>(.*?)</script>", PAGE.read_text(encoding="utf-8")).group(1)
 
 
+ACCOUNT_OUT_ITEM = {
+    "type": "inbox_item", "reason": "account_out", "key": "account-out/" + "a" * 16, "project_id": "owner/p00",
+    "sprint_id": "a" * 16, "title": "make the importer resumable", "headline": "make the importer resumable waits",
+    "action": "continue", "profile": "work", "until": "2026-11-13T09:30:00+00:00", "card_parts": [],
+    "steps_missing": False, "answered": False, "waiting_since": "2026-11-10T08:00:00+00:00"}
 ALERTS_SAVED = {"token_set": True, "chat_id": "-1001234", "enabled": True, "problem": None}
 
 
@@ -216,6 +221,8 @@ def desk_scenarios() -> list:
         # a stall and a progress card
         [START, {"frame": frame([STALL, PROGRESS, UNWAKEABLE])}, snapshot],
         [START, {"frame": frame([FAILED_START])}, snapshot],
+        # an account-out card with its one step (#2400)
+        [START, {"frame": frame([ACCOUNT_OUT_ITEM])}, snapshot],
         # the raised decision card with its Detail fold, and a brief
         [START, {"frame": frame([DECISION_ITEM])}, snapshot],
         [START, brief_open, {"input": {"cls": "reply-text", "value": "redo"}}, snapshot],
