@@ -94,8 +94,8 @@ any branch, what merging the integration branch into the branch would conflict i
 `conflict` while HEAD holds a merge of the integration branch no review of the run accepted, the first parent of the oldest such
 merge: the commit `landing merge-of` reads merges from, so the review covers every held merge and every merge on top of them),
 `tip`, `files`, `intent`, `unrecorded` (`main_merge.unrecorded`: the commits the run did not record that no review accepted and
-main does not hold, oldest first, when the standing's reason is `unrecorded`, else `[]`; the `main-merge` review reads each one
-as a change to accept), `named` and `detail`. Only with `--holder <h>` is the branch's standing read (`main_merge.judge` against the
+main does not hold, oldest first, whatever the standing's reason (an older unreviewed merge of main does not hide a later
+commit), `[]` with no holder or no standing; the `main-merge` review reads each one as a change to accept), `named` and `detail`. Only with `--holder <h>` is the branch's standing read (`main_merge.judge` against the
 local `origin/<integration>`, no fetch, over the record of the run `<h>` names); with no holder nothing is read and `since`
 is `head`. A refused merge, or one that came in only through a branch the run merged (`imported`), is the verdict `unreviewed`
 (`named` one entry for it), whatever the tip; a reading that cannot be made is `error`. Else: `current` (the tip is
@@ -693,7 +693,7 @@ def _main_conflict(args: argparse.Namespace) -> dict:
     if found and found.reason not in main_merge.REVIEWABLE:  # a refused or imported merge: no builder or review settles it
         return {**out, "verdict": "unreviewed", "named": main_merge.standing_named(found, integration),
                 "detail": f"HEAD holds merge {found.merge} of origin/{integration} that no review of the run can accept"}
-    if found and found.reason == "unrecorded":  # the commits the review reads as changes to accept, not as a merge
+    if found:  # the commits the review reads as changes to accept, not as a merge, whichever flagged commit is oldest
         out["unrecorded"] = main_merge.unrecorded(path, args.holder, head, integration, fetch=False)
     held = _since(path, found) if found else None  # a merge no review of the run accepted
     held_named = main_merge.standing_named(found, integration) if found else []

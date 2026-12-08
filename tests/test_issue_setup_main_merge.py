@@ -434,6 +434,26 @@ class MainMergeTest(unittest.TestCase):
         code, answer = self.held("--holder", accepted)
         self.assertEqual((code, answer["verdict"], answer["named"]), (0, "none", []), answer)
 
+    def test_main_conflict_names_the_unrecorded_commits_when_an_older_unreviewed_merge_of_main_sets_the_reason(self):
+        """An unreviewed merge of main older than a person's commit makes the standing's reason `unreviewed`, yet the
+        commit on top is still one no review read: the list is passed whatever the reason, so the review is told of it."""
+        w = self.w
+        w.advance_main("main.txt", "main change\n")
+        w.worktree_git("fetch", "origin")
+        w.worktree_git("merge", "--no-ff", "--no-edit", "origin/main")
+        merge = w.head()
+        person = w.commit("person.txt", "by hand\n", "a person's commit")
+        holder = w.delivery()
+        w.based(holder, w.base)
+        w.built(holder, w.own)
+
+        code, answer = self.conflict("--holder", holder)
+
+        self.assertEqual((code, answer["verdict"], answer["since"]), (0, "current", w.own), answer)
+        self.assertEqual(answer["named"], main_merge.standing_named(main_merge.Standing("unreviewed", merge, "unreviewed"),
+                                                                    "main"), answer)
+        self.assertEqual(answer["unrecorded"], [person], answer)
+
     def test_merge_sides_names_origins_whole_version(self):
         self.conflicting()
         merge = self.resolve_with("theirs")
