@@ -115,7 +115,8 @@ queue at, the place it took back for a resumed request, or null when it never jo
 tree of the working directory's repository when the command started (null outside one),
 each read with every git call bounded by `GIT_TIMEOUT_SECONDS` while the slot is held, so a stalled
 git filter leaves both null instead of holding the slot. Its `command_digest` is the SHA-256 of the
-whole argv and the working directory relative to the repository root, and `started_micros` the start in whole microseconds since the epoch.
+whole argv, the working directory relative to the repository root and the non-empty
+`VERIFIED_TREE_BASE` and `VERIFIED_TREE_MEMBERS` of the run, and `started_micros` the start in whole microseconds since the epoch.
 Its `tree_peak_bytes` and `tree_peak_at`
 are the largest footprint of the command's whole process tree and the time it was read, measured
 while the command ran by `agent_tools.delivery.verify_tree` (both null when nothing was read, as
@@ -912,7 +913,10 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             entry = verify_history.entry(group, argv, started, waited, held_seconds, code, joined,
                                          owner=os.environ.get(OWNER_ENV) or None, lane=lane,
                                          tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1],
-                                         head=head, tree=tree, directory=subdirectory)
+                                         head=head, tree=tree, directory=subdirectory,
+                                         selection={name: os.environ[name] for name in
+                                                    (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV)
+                                                    if os.environ.get(name)})
             _record(directory, entry)
             if report is not None:
                 _report(Path(report), entry if run.bound_ended is None

@@ -65,6 +65,17 @@ class HistoryTreeTest(base.SlotHarness, unittest.TestCase):
         self.assertNotEqual(digests[0], digests[1])
         self.assertEqual(digests[0], digests[2])
 
+    def test_a_run_with_a_selection_override_has_another_digest_than_the_plain_run(self):
+        repo = self.repository("alpha")
+        self.git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+        plain = self.run_in(repo)["command_digest"]
+        digests = []
+        for override in ({"VERIFIED_TREE_BASE": "a" * 40}, {"VERIFIED_TREE_MEMBERS": '["tests/a.py"]'}):
+            with mock.patch.dict(os.environ, override):
+                digests.append(self.run_in(repo)["command_digest"])
+        self.assertEqual(len({plain, *digests}), 3)
+        self.assertEqual(self.run_in(repo)["command_digest"], plain)
+
     def test_a_run_outside_a_repository_records_neither(self):
         entry = self.run_in(self.home)
         self.assertIn("head", entry)
@@ -167,14 +178,18 @@ class SameTreeReportTest(base.SlotHarness, unittest.TestCase):
         self.assertIn(" same_tree=0", self.report()[0][0])
 
     def test_commands_that_share_their_first_words_but_differ_in_argv_are_not_repeats(self):
-        words = "python -m unittest"
-        self.write_history(
-            self.rec(3, command=words, command_digest="a" * 64),
-            self.rec(2, command=words, command_digest="b" * 64))
+        started = datetime.now(timezone.utc) - timedelta(hours=3)
+
+        def row(hours, last):  # four words, so only the whole argv tells the two commands apart
+            return verify_history.entry("example/alpha", ["python", "-m", "unittest", last],
+                                        started + timedelta(hours=hours), 0.0, 60, 0, 1,
+                                        head=HEAD_A, tree=TREE_A)
+
+        one, other = row(0, "tests.test_a"), row(1, "tests.test_b")
+        self.assertEqual(one["command"], other["command"])
+        self.write_history(one, other)
         self.assertIn(" same_tree=0", self.report()[0][0])
-        self.write_history(
-            self.rec(3, command=words, command_digest="a" * 64),
-            self.rec(2, command=words, command_digest="a" * 64))
+        self.write_history(one, row(1, "tests.test_a"))
         self.assertIn(" same_tree=1", self.report()[0][0])
 
     def test_two_runs_within_one_wall_clock_second_are_a_repeat_when_the_first_had_ended(self):

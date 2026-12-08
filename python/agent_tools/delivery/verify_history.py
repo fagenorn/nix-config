@@ -16,7 +16,9 @@ run took its slot (when it never did, as the line is written), both null outside
 when either cannot be read. A line is readable with them both absent as in older lines, both null or both
 full lowercase hex object names (one key present and the other absent is unreadable). `command_digest` is the SHA-256 of the canonical JSON of
 {"argv": <the whole argv with each `NAME=value` word redacted as in `command`>, "directory": <the
-working directory relative to the repository root, "" at the root or outside a repository>}, so two
+working directory relative to the repository root, "" at the root or outside a repository>, and
+"selection": <the non-empty `VERIFIED_TREE_BASE` and `VERIFIED_TREE_MEMBERS` of the run, a member present
+only when it is set>}, so a narrowed run is not a repeat of a full one, and so two
 commands that share their first words differ and so does one argv run in two directories; `started_micros` is `started` to the microsecond, as a count since the epoch, and `ended_micros` the
 run's end on that scale, `started_micros` plus the unrounded wait and hold (the rounded seconds below
 can end a short hold before a run that began during it). Each is
@@ -122,15 +124,19 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
           held: float | None, exit_code: int, place: int | None, owner: str | None = None,
           lane: str = "long", tree_peak_bytes: int | None = None,
           tree_peak_at: str | None = None, head: str | None = None,
-          tree: str | None = None, directory: str | None = None) -> dict:
-    """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole."""
+          tree: str | None = None, directory: str | None = None,
+          selection: Mapping[str, str] | None = None) -> dict:
+    """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole.
+
+    `selection` is the environment that changes which tests the same argv runs; a non-empty one is part of
+    the digest, so a narrowed run and a full run of one argv are not the same work."""
     redacted = [_redacted(word) for word in argv]
+    identity = {"argv": redacted, "directory": directory or "", **({"selection": dict(selection)} if selection else {})}
     started_micros = (started - EPOCH) // timedelta(microseconds=1)
     return {
         "command": " ".join(" ".join(redacted).split()[:COMMAND_WORDS]),
         "command_digest": hashlib.sha256(
-            json.dumps({"argv": redacted, "directory": directory or ""},
-                       separators=(",", ":")).encode("ascii")).hexdigest(),
+            json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest(),
         "ended_micros": started_micros + round((waited + (held or 0.0)) * 1_000_000),
         "exit": exit_code,
         "head": head,
