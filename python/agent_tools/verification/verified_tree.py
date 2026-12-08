@@ -239,14 +239,21 @@ that ran and passed to `<git rev-parse --absolute-git-dir>/verified-tree-passes.
 more, so no id of the run just made is dropped), a carried or narrowed result never stored and a pass
 stored at the tree the commands ran at, not the one a timings commit then makes. `contract`
 is the SHA-256 of the canonical JSON of the snapshot's `bindings.commands` (each `cwd` relative to
-the root) and `bindings.workflow`. `changed` is the SHA-256 of the canonical JSON of the paths the
-tree changes against its merge base with the integration branch (JSON null when that cannot be
-read), because a command may select its work from that diff: the same tree with another merge base
-is not the same input. Before running a planned id when no narrowing binds (a narrowed run that binds
+the root) and `bindings.workflow`. `changed` is the SHA-256 of the canonical JSON of {"base": <the tree of the merge
+base with the integration branch>, "paths": <the paths the tree changes against it>} (each JSON null
+when that cannot be read), because a command may select its work from that diff: the same tree with
+another merge base is not the same input, even when the changed names are the same (a modified file
+that the new base lacks is an added one). Before running a planned id when no narrowing binds (a narrowed run that binds
 decides its ids as above), `run` looks for a stored pass with the same `id`, `tree`, `command`, `contract` and `changed`; found, the id is
 `skipped` with the summary and reason `passed at <head> at this same tree <tree>; same command and
 contract, not rerun`, one stderr line `verified-tree: <id> skipped: <reason>` and no `verify-slot`.
-A failed id is never stored, so it runs again. The record `verified-tree.json` then lists every id
+A failed id is never stored, so it runs again, and an id that ran and failed (a narrowed run's too; not a
+carried failure, not a `no_slot` one) removes the stored passes of the same `id`, `tree`, `command`,
+`contract` and `changed`, so a later plain run runs it. The id `bindings.workflow.tests.run` names always
+runs when the contract declares `tests.record` and `results.file`, since a skipped one would leave the
+report deleted above unwritten and its timings uncollected. A write of the ledger holds an exclusive
+`flock` on `verified-tree-passes.lock` beside it from the read to the replace, so concurrent runs
+keep each other's passes. The record `verified-tree.json` then lists every id
 that passed or was skipped this way. A ledger that cannot be read or parsed counts as empty and is
 replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
 passes: <error>` on stderr and changes no verdict.
@@ -330,6 +337,7 @@ WS_INSENSITIVE = re.compile(
 SYNC_SKIP_REASON = "passed at {head}; the sync since changed none of the pull request's files"
 PASSES_SCHEMA = "verified-tree-passes/v1"
 PASSES_NAME = "verified-tree-passes.json"
+PASSES_LOCK_NAME = "verified-tree-passes.lock"
 MAX_PASSES = 64
 SAME_TREE_REASON = "passed at {head} at this same tree {tree}; same command and contract, not rerun"
 TREE_PATTERN = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
@@ -553,6 +561,12 @@ def changed_paths(root: Path, integration_branch: str, tree: str) -> list[str]:
     """Every path `tree` changes against its merge base with `origin/<integration_branch>`."""
     base = _git(["merge-base", "HEAD", f"refs/remotes/origin/{integration_branch}"], root)
     return _tree_diff(root, base, tree)
+
+
+def merge_base_tree(root: Path, integration_branch: str) -> str:
+    """The tree of the merge base of HEAD and `origin/<integration_branch>`."""
+    base = _git(["merge-base", "HEAD", f"refs/remotes/origin/{integration_branch}"], root)
+    return _git(["rev-parse", f"{base}^{{tree}}"], root)
 
 
 def _stripped(root: Path, revision: str, path: str) -> list[str] | None:
@@ -955,12 +969,13 @@ def _contract_digest(root: Path, snapshot: Mapping) -> str:
     return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
 
 
-def _changed_digest(changed: Sequence[str] | None) -> str:
-    """SHA-256 of the canonical JSON of the paths the tree changes against its merge base (null when unknown).
+def _changed_digest(changed: Sequence[str] | None, base: str | None = None) -> str:
+    """SHA-256 of the canonical JSON of the merge base's tree and the paths the tree changes against it.
 
-    A command that selects its work from that diff gives a different answer when the diff differs."""
-    return hashlib.sha256(json.dumps(None if changed is None else list(changed),
-                                     separators=(",", ":")).encode("utf-8")).hexdigest()
+    Each is null when unknown. A command that selects its work from that diff gives a different answer when
+    the diff differs, and when the base moves a modified path can become an added one with the same names."""
+    document = {"base": base, "paths": None if changed is None else list(changed)}
+    return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
 
 
 def _is_pass(entry: object) -> bool:
@@ -1003,24 +1018,44 @@ def _same_tree_pass(passes: Sequence[Mapping], verification_id: str, tree: str,
     return None
 
 
+@contextmanager
+def _passes_lock(path: Path) -> Iterator[None]:
+    """Hold an exclusive lock beside the ledger `path` while the body reads, merges and replaces it."""
+    descriptor = os.open(path.with_name(PASSES_LOCK_NAME), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)  # closing the descriptor releases the lock
+
+
 def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str,
-                   commands: Mapping, results: Sequence[Mapping]) -> None:
-    """Store each command that ran and passed at `tree`; a failure is reported on stderr, never raised."""
+                   commands: Mapping, results: Sequence[Mapping], store: bool = True) -> None:
+    """Store each command that ran and passed at `tree` when `store`, and drop each pass of an id that ran and
+    failed for the same input; a failure is reported on stderr, never raised."""
+    def key(entry: Mapping, command: Mapping) -> tuple:
+        return (entry["id"], tree, command, contract, changed)
+
+    ran = [entry for entry in results if "carried_from" not in entry]
     fresh = [{"changed": changed, "command": _command_key(root, commands[entry["id"]]),
               "contract": contract, "head": head, "id": entry["id"], "tree": tree}
-             for entry in results
-             if entry["status"] == "pass" and "carried_from" not in entry and "narrowed" not in entry]
-    if not fresh:
+             for entry in ran if store and entry["status"] == "pass" and "narrowed" not in entry]
+    failed = [key(entry, _command_key(root, commands[entry["id"]]))
+              for entry in ran if entry["status"] == "fail" and not entry.get("no_slot")]
+    if not fresh and not failed:
         return
     path = record_path(root).with_name(PASSES_NAME)
-    kept = [entry for entry in _read_passes(path)
-            if not any(entry["id"] == new["id"] and entry["tree"] == tree
-                       and entry["command"] == new["command"] and entry["contract"] == contract
-                       and entry["changed"] == changed for new in fresh)]
     try:
-        _write_atomically(path, {"passes": (kept + fresh)[-max(MAX_PASSES, len(fresh)):],
-                                 "schema": PASSES_SCHEMA})
-    except VerifiedTreeError as error:
+        with _passes_lock(path):
+            kept = [entry for entry in _read_passes(path)
+                    if (entry["id"], entry["tree"], entry["command"], entry["contract"], entry["changed"])
+                    not in failed
+                    and not any(entry["id"] == new["id"] and entry["tree"] == tree
+                                and entry["command"] == new["command"] and entry["contract"] == contract
+                                and entry["changed"] == changed for new in fresh)]
+            _write_atomically(path, {"passes": (kept + fresh)[-max(MAX_PASSES, len(fresh)):],
+                                     "schema": PASSES_SCHEMA})
+    except (VerifiedTreeError, OSError) as error:
         print(f"verified-tree: cannot record the passes: {error}", file=sys.stderr)
 
 
@@ -1200,6 +1235,10 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             changed: list[str] | None = changed_paths(root, policy["integration_branch"], tree)
         except VerifiedTreeError:
             changed = None
+        try:
+            base_tree: str | None = merge_base_tree(root, policy["integration_branch"])
+        except VerifiedTreeError:
+            base_tree = None
         stored = (None if narrowing is None
                   else _bound(root, narrowing.head, narrowing.commit, narrowing.digest))
         conditions = policy["conditions"]
@@ -1211,9 +1250,12 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             else _unaffected_by(root, narrowing.head, conditions))
         passes = _read_passes(record_path(root).with_name(PASSES_NAME))
         contract = _contract_digest(root, snapshot)
-        changed_digest = _changed_digest(changed)
+        changed_digest = _changed_digest(changed, base_tree)
         results = []
         repeated: set[str] = set()
+        # the id that writes the results file always runs: a skipped one leaves the deleted file unwritten
+        writes_report = ({tests["run"]} if not_collected is None and tests is not None
+                         and "record" in tests and "file" in tests["results"] else set())
         for verification_id in ids:
             if verification_id in reasons:
                 reason = reasons[verification_id]
@@ -1222,9 +1264,10 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             elif phase is not None:
                 results.append(phase[verification_id])
             else:
-                earlier = _same_tree_pass(passes, verification_id, tree,
-                                          _command_key(root, commands[verification_id]), contract,
-                                          changed_digest)
+                earlier = (None if verification_id in writes_report else
+                           _same_tree_pass(passes, verification_id, tree,
+                                           _command_key(root, commands[verification_id]), contract,
+                                           changed_digest))
                 if earlier is None:
                     results.append(_run_command(verification_id, commands[verification_id],
                                                 changed, root))
@@ -1256,8 +1299,8 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         if verdict == "passed" and passed:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
-        if not moved and clean:
-            _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results)
+        _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
+                       store=not moved and clean)
         if not moved:
             try:
                 _write_atomically(last_path(root), {"head": head, "results": results,

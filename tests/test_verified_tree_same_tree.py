@@ -2,13 +2,14 @@
 
 Each test drives `python -m agent_tools.verification.verified_tree run` in a throwaway git
 repository, in a project with no `verification_before_pull_request` binding, through the
-fixture `tests.test_verified_tree.RunTest` builds.
+fixture `tests.test_verified_tree.RunCase` builds.
 Run: just agent-workflow-tests
 """
 import copy
 import json
 import os
 from pathlib import Path
+import threading
 import unittest
 from unittest import mock
 
@@ -17,7 +18,7 @@ from tests import test_verified_tree as base
 TIER = "integration"
 
 
-class SameTreeSkipTest(base.RunTest):
+class SameTreeSkipTest(base.RunCase):
     def ledger_path(self):
         git_dir = self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)
         return Path(git_dir) / "verified-tree-passes.json"
@@ -193,6 +194,68 @@ class SameTreeSkipTest(base.RunTest):
         self.assertEqual(answer["verdict"], "passed")
         self.assertNotIn("synced_since", answer)
         self.assertEqual(len(self.logged()), 4)
+
+    def test_a_modified_file_that_becomes_an_added_one_with_the_same_changed_paths_is_not_reused(self):
+        self.declare({"lint": "", "test": ""})
+        declared = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        for text in ("one\n", "two\n"):
+            (self.worktree / "tested.txt").write_text(text)
+            self.git("add", "-A", cwd=self.worktree)
+            self.git("commit", "-q", "-m", f"tested {text.strip()}", cwd=self.worktree)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD~1", cwd=self.worktree)
+        first = self.answer(self.run_verified())
+        self.assertEqual([r["status"] for r in first["results"]], ["pass", "pass"])
+        self.git("update-ref", "refs/remotes/origin/main", declared, cwd=self.worktree)
+        second = self.answer(self.run_verified())
+        self.assertEqual(second["tree"], first["tree"])
+        self.assertEqual([r["status"] for r in second["results"]], ["pass", "pass"])
+
+    def stored(self, tool, **changes):
+        """Store a pass of `lint` at the tree `tool` reads; the arguments of `_record_passes` after the root."""
+        root = self.worktree
+        arguments = {"head": "a" * 40, "tree": "1" * 40, "contract": "c" * 64, "changed": "d" * 64,
+                     "commands": {"lint": {"argv": ["lint"], "cwd": str(root)}},
+                     "results": [{"id": "lint", "status": "pass"}], **changes}
+        tool._record_passes(root, arguments["head"], arguments["tree"], arguments["contract"],
+                            arguments["changed"], arguments["commands"], arguments["results"],
+                            **({"store": arguments["store"]} if "store" in arguments else {}))
+
+    def test_a_check_that_ran_and_failed_drops_the_pass_stored_for_the_same_input(self):
+        tool = base.verified_tree
+        self.declare({"lint": "", "test": ""})
+        ledger = self.ledger_path()
+        self.stored(tool)
+        self.stored(tool, tree="2" * 40)
+        self.stored(tool, commands={"test": {"argv": ["test"], "cwd": str(self.worktree)}},
+                    results=[{"id": "test", "status": "pass"}])
+        self.assertEqual(len(tool._read_passes(ledger)), 3)
+        self.stored(tool, results=[{"id": "lint", "status": "fail", "narrowed": True}], store=False)
+        self.assertEqual(sorted((entry["id"], entry["tree"]) for entry in tool._read_passes(ledger)),
+                         [("lint", "2" * 40), ("test", "1" * 40)])
+
+    def test_a_carried_failure_drops_nothing(self):
+        tool = base.verified_tree
+        self.declare({"lint": "", "test": ""})
+        self.stored(tool)
+        self.stored(tool, results=[{"id": "lint", "status": "fail", "carried_from": "b" * 40}], store=False)
+        self.assertEqual(len(tool._read_passes(self.ledger_path())), 1)
+
+    def test_a_writer_waits_for_the_lock_so_a_concurrent_writers_pass_is_not_discarded(self):
+        tool = base.verified_tree
+        self.declare({"lint": "", "test": ""})
+        ledger = self.ledger_path()
+        writer = threading.Thread(target=self.stored, args=(tool,),
+                                  kwargs={"commands": {"test": {"argv": ["test"], "cwd": str(self.worktree)}},
+                                          "results": [{"id": "test", "status": "pass"}]})
+        with tool._passes_lock(ledger):
+            writer.start()
+            writer.join(0.5)
+            self.assertTrue(writer.is_alive(), "the writer did not wait for the lock")
+            tool._write_atomically(ledger, {"passes": [{
+                "changed": "d" * 64, "command": {"argv": ["lint"], "cwd": "."}, "contract": "c" * 64,
+                "head": "a" * 40, "id": "lint", "tree": "1" * 40}], "schema": tool.PASSES_SCHEMA})
+        writer.join(10)
+        self.assertEqual(sorted(entry["id"] for entry in tool._read_passes(ledger)), ["lint", "test"])
 
     def test_only_the_command_that_passed_is_skipped_when_another_failed(self):
         self.declare({"lint": "sys.exit(3)", "test": ""})
