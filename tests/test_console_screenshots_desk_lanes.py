@@ -5,7 +5,16 @@ distinct tones of one working family, apart from every other family's colour (#2
 `lane-work`), with whether it is visible, and the colour stops of the pause hatch. `lane_tone_misses` judges it: each working tone
 (building, in review, checking) has a visible, opaque stretch and a visible, opaque swatch, sits in the green-to-teal hue band, and is at
 least `TONE_GAP` apart in CIELAB (ΔE76) from the other working tones and from the merge, lead, idle and owner fills and the pause stops.
-Orange is right on the owner-wait stretch and its swatch and nowhere else in a lane (the lead's ruling under #1795)."""
+Orange is right on the owner-wait stretch and its swatch and nowhere else in a lane (the lead's ruling under #1795).
+
+A pause's words are drawn whole or not at all (#1795's rule, held under #2430): `LANE_LABEL_READING` is every lane's track, stretches and
+`.lane-label` / `.lane-end` boxes, each with the box of its text (a DOM range), on the seeded desk-lane-pauses console, closed and with each
+pause sprint's row opened, at 1440 and 390 px. `lane_label_misses` judges it: a label's box and its text's box lie whole inside the overlap of
+its stretch's box and its track's box, and its text inside the label's own box, or are wholly outside it (never partly visible, so a label that
+clips its own text is a miss); the wide pauses draw their words whole (`WIDE_DRAWN`: the first sprint's closed lane its "until HH:MM" and its
+opened lane its "paused ..., since HH:MM" at both widths, the second sprint's closed lane its four-hour pause's "until HH:MM" at 1440 px); a
+pause under `NARROW_PX` wide draws no label; and every pause stretch with no drawn label keeps a `title` naming its words and times and
+`tabindex="0"`, which is where the words stay reachable."""
 import math
 import re
 import unittest
@@ -13,7 +22,7 @@ import unittest
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshot_clock as shot_clock
 from . import console_screenshots as shots
-from .console_screenshot_desk_rows import DESK_LANES_STATE
+from .console_screenshot_desk_rows import DESK_LANE_PAUSES_STATE, DESK_LANES_STATE
 from .test_console_screenshot_clock import LAUNCH_ARGS, chromium_or_skip, own_tempdir
 
 TIER = "integration"  # it serves the seeded console and drives Chromium
@@ -187,6 +196,211 @@ class DeskLanesColourTest(unittest.TestCase):
         for row in PEACH_ROWS:
             for named in ("span.lane-stretch background-", "span.lane-label color is"):
                 self.assertTrue(any(miss.startswith(f"{row}: {named}") for miss in mutated), (row, named, mutated))
+
+
+FIRST_SPRINT = "Fix the settings page"  # the desk-lane-pauses sprint whose one pause fills its lane and carries "until HH:MM"
+SECOND_SPRINT = "Keep the importer fast"  # the one with two narrow pauses and a wide one
+NARROW_PX = 40  # a pause stretch under this wide has no room for any label
+WIDE_DRAWN = (  # (sprint, lane opened, label kind, its text's start, the least viewport width the label is required at)
+    (FIRST_SPRINT, False, "lane-end", "until ", 0),
+    (FIRST_SPRINT, True, "lane-label", "paused ", 0),
+    (SECOND_SPRINT, False, "lane-end", "until ", 1440),  # the four-hour pause is ~71 px wide at 1440, ~54 at 390, its label ~57 px
+)
+EDGE_PX = 0.5  # the layout's rounding slack when a box is compared with the box that clips it
+TITLE_WORDS = re.compile(r"\S.*\d\d:\d\d to \d\d:\d\d")  # a stretch's title: its words, then its local start and end
+
+LANE_LABEL_READING = """() => {
+  const rect = (b) => ({ left: b.left, top: b.top, right: b.right, bottom: b.bottom });
+  const box = (n) => rect(n.getBoundingClientRect());
+  const textBox = (n) => { const range = document.createRange(); range.selectNodeContents(n); return rect(range.getBoundingClientRect()); };
+  return [...document.querySelectorAll('#projects li.sprint')].map((item) => {
+    const lane = item.querySelector('.sp-lane'), track = lane && lane.querySelector('.lane-track');
+    if (!track) return null;
+    return { sprint: item.querySelector('.title-line').textContent, opened: lane.classList.contains('lane-big'), track: box(track),
+      stretches: [...track.querySelectorAll('span.lane-stretch')].map((stretch) => ({
+        pause: stretch.classList.contains('lane-pause'), title: stretch.getAttribute('title'), tabindex: stretch.getAttribute('tabindex'),
+        box: box(stretch),
+        labels: [...stretch.querySelectorAll('.lane-label, .lane-end')].map((n) => {
+          const style = getComputedStyle(n);
+          return { kind: n.classList.contains('lane-label') ? 'lane-label' : 'lane-end', text: n.textContent, box: box(n), text_box: textBox(n),
+                   shown: style.display !== 'none' && style.visibility !== 'hidden' };
+        }) })) };
+  }).filter((lane) => lane !== null);
+}"""
+
+
+def _inside(box: dict, area: dict) -> bool | None:
+    """True when `box` lies whole in `area`, False when it is empty or wholly outside it, None when it is partly inside."""
+    if box["right"] <= box["left"] or box["bottom"] <= box["top"]:
+        return False
+    if box["left"] >= area["right"] - EDGE_PX or box["right"] <= area["left"] + EDGE_PX or box["top"] >= area["bottom"] - EDGE_PX or box["bottom"] <= area["top"] + EDGE_PX:
+        return False
+    whole = box["left"] >= area["left"] - EDGE_PX and box["right"] <= area["right"] + EDGE_PX and box["top"] >= area["top"] - EDGE_PX and box["bottom"] <= area["bottom"] + EDGE_PX
+    return True if whole else None
+
+
+def _drawn(label: dict, stretch: dict, track: dict) -> bool | None:
+    """True when the label's box and its text's box lie whole in the overlap of its stretch's and its track's boxes and the text lies whole in
+    the label's own box, False when it is hidden or wholly outside that overlap (clipped away), None when it is partly inside (a cut word)."""
+    area = {"left": max(stretch["box"]["left"], track["left"]), "top": max(stretch["box"]["top"], track["top"]),
+            "right": min(stretch["box"]["right"], track["right"]), "bottom": min(stretch["box"]["bottom"], track["bottom"])}
+    if not label["shown"]:
+        return False
+    # The text's range is a font-height taller than the line it sits in, so only its extent along the line is judged.
+    text = {**label["text_box"], "top": label["box"]["top"], "bottom": label["box"]["bottom"]}
+    states = [_inside(label["box"], area), _inside(text, area), _inside(text, label["box"])]
+    if states[0] is False or states[1] is False:
+        return False
+    return True if all(states) else None
+
+
+def lane_label_misses(reading: list[dict], width: int = 0) -> list[str]:
+    """What a `LANE_LABEL_READING` taken at viewport `width` gets wrong (see the module docstring), one line each naming the sprint, the lane
+    (closed or opened) and the stretch."""
+    misses = []
+    for lane in reading:
+        where = f"{lane['sprint']!r} {'opened' if lane['opened'] else 'closed'} lane"
+        for i, stretch in enumerate(lane["stretches"]):
+            wide = stretch["box"]["right"] - stretch["box"]["left"]
+            shown = [(label, _drawn(label, stretch, lane["track"])) for label in stretch["labels"]]
+            for label, state in shown:
+                if state is None:
+                    misses.append(f"{where}, stretch {i}: {label['kind']} {label['text']!r} is partly visible")
+            drawn = [label for label, state in shown if state]
+            if stretch["pause"] and wide < NARROW_PX and drawn:
+                misses.append(f"{where}, stretch {i}: a pause {wide:.0f} px wide draws {drawn[0]['text']!r}")
+            if stretch["pause"] and not drawn and not (isinstance(stretch["title"], str) and TITLE_WORDS.match(stretch["title"]) and stretch["tabindex"] == "0"):
+                misses.append(f"{where}, stretch {i}: a pause with no drawn label lacks a title of its words and times or tabindex 0 "
+                              f"(title {stretch['title']!r}, tabindex {stretch['tabindex']!r})")
+        for sprint, opened, kind, start, least in WIDE_DRAWN:
+            if lane["sprint"] == sprint and lane["opened"] == opened and width >= least and not any(
+                    state and label["kind"] == kind and label["text"].startswith(start) and stretch["box"]["right"] - stretch["box"]["left"] >= NARROW_PX
+                    for stretch in lane["stretches"] for label, state in ((l, _drawn(l, stretch, lane["track"])) for l in stretch["labels"])):
+                misses.append(f"{where}: the wide pause does not draw its {start.strip()!r} words whole ({kind})")
+    return misses
+
+
+def _box(left: float, right: float, top: float = 0, bottom: float = 16) -> dict:
+    return {"left": left, "right": right, "top": top, "bottom": bottom}
+
+
+def pause_reading(*, label: dict | None = None, title: str | None = "Usage limit, 09:00 to 10:00", tabindex: str | None = "0",
+                  sprint: str = SECOND_SPRINT, opened: bool = False, stretch: dict | None = None) -> list[dict]:
+    """One lane of one pause stretch (100 to 400 px of a 0 to 500 px track, 16 px high) carrying `label` (a `LANE_LABEL_READING` entry)."""
+    one = {"pause": True, "title": title, "tabindex": tabindex, "box": stretch or _box(100, 400), "labels": [label] if label else []}
+    return [{"sprint": sprint, "opened": opened, "track": _box(0, 500), "stretches": [one]}]
+
+
+def end_label(**changes) -> dict:
+    label = {"kind": "lane-end", "text": "until 11:00", "box": _box(104, 170, 3, 13), "shown": True, **changes}
+    return {"text_box": label["box"], **label}
+
+
+class LaneLabelJudgeTest(unittest.TestCase):
+    def test_a_whole_label_and_a_pause_whose_title_and_tabindex_hold_its_words_have_no_miss(self) -> None:
+        self.assertEqual(lane_label_misses(pause_reading(label=end_label())), [])
+
+    def test_a_label_cut_at_the_left_is_a_miss(self) -> None:
+        # The stretch's left edge is the track's, and the label starts 20 px before it.
+        reading = pause_reading(label=end_label(box=_box(-20, 46, 3, 13)), stretch=_box(0, 300))
+        self.assertEqual(lane_label_misses(reading), ["'Keep the importer fast' closed lane, stretch 0: lane-end 'until 11:00' is partly visible"])
+
+    def test_a_label_cut_at_the_top_is_a_miss(self) -> None:
+        reading = pause_reading(label=end_label(box=_box(104, 170, -6, 4)))
+        self.assertTrue(any("partly visible" in miss for miss in lane_label_misses(reading)), lane_label_misses(reading))
+
+    def test_a_label_wrapped_wholly_below_the_stretch_is_not_drawn_and_needs_the_title(self) -> None:
+        below = end_label(box=_box(104, 170, 17, 27))
+        self.assertEqual(lane_label_misses(pause_reading(label=below)), [])
+        self.assertTrue(any("lacks a title" in miss for miss in lane_label_misses(pause_reading(label=below, tabindex=None))))
+
+    def test_a_hidden_label_is_not_drawn_and_a_pause_with_none_drawn_needs_its_title_and_tabindex(self) -> None:
+        hidden = end_label(shown=False)
+        self.assertEqual(lane_label_misses(pause_reading(label=hidden)), [])
+        for changes in ({"title": None}, {"title": "Usage limit"}, {"tabindex": None}, {"tabindex": "-1"}):
+            misses = lane_label_misses(pause_reading(label=hidden, **changes))
+            self.assertEqual(len(misses), 1, changes)
+            self.assertIn("lacks a title of its words and times or tabindex 0", misses[0])
+
+    def test_a_narrow_pause_that_draws_a_label_is_a_miss(self) -> None:
+        narrow = pause_reading(label=end_label(box=_box(102, 130, 3, 13)), stretch=_box(100, 134))
+        self.assertTrue(any("34 px wide draws 'until 11:00'" in miss for miss in lane_label_misses(narrow)), lane_label_misses(narrow))
+
+    def test_a_label_whose_box_fits_but_whose_text_runs_past_it_is_a_miss(self) -> None:
+        # A `.lane-end` clipped by its own max-width: the box lies inside the stretch while the deadline's last digits are cut off.
+        clipped = end_label(box=_box(104, 149, 3, 13), text_box=_box(104, 170, 3, 13))
+        self.assertEqual(lane_label_misses(pause_reading(label=clipped)),
+                         ["'Keep the importer fast' closed lane, stretch 0: lane-end 'until 11:00' is partly visible"])
+
+    def test_a_label_whose_text_runs_past_the_stretch_is_a_miss(self) -> None:
+        reading = pause_reading(label=end_label(box=_box(104, 450, 3, 13), text_box=_box(104, 450, 3, 13)))
+        self.assertEqual(lane_label_misses(reading), ["'Keep the importer fast' closed lane, stretch 0: lane-end 'until 11:00' is partly visible"])
+
+    def test_the_first_sprints_closed_lane_must_draw_its_until_whole(self) -> None:
+        self.assertEqual(lane_label_misses(pause_reading(label=end_label(), sprint=FIRST_SPRINT)), [])
+        gone = lane_label_misses(pause_reading(label=end_label(shown=False), sprint=FIRST_SPRINT))
+        self.assertEqual(gone, ["'Fix the settings page' closed lane: the wide pause does not draw its 'until' words whole (lane-end)"])
+
+    def test_the_first_sprints_opened_lane_must_draw_its_paused_words_whole_at_any_width(self) -> None:
+        words = {"kind": "lane-label", "text": "paused 24 h 00, since 09:30"}
+        self.assertEqual(lane_label_misses(pause_reading(label=end_label(**words), sprint=FIRST_SPRINT, opened=True)), [])
+        for narrow_screen in (0, 390, 1440):
+            gone = lane_label_misses(pause_reading(label=end_label(shown=False, **words), sprint=FIRST_SPRINT, opened=True), narrow_screen)
+            self.assertEqual(gone, ["'Fix the settings page' opened lane: the wide pause does not draw its 'paused' words whole (lane-label)"], narrow_screen)
+        # An 'until' where the opened lane must have its words is not the words.
+        self.assertEqual(len(lane_label_misses(pause_reading(label=end_label(), sprint=FIRST_SPRINT, opened=True))), 1)
+
+    def test_the_second_sprints_closed_lane_must_draw_its_wide_pauses_until_at_1440_and_not_at_390(self) -> None:
+        reading = pause_reading(label=end_label(shown=False))
+        self.assertEqual(lane_label_misses(reading, 390), [])
+        self.assertEqual(lane_label_misses(reading, 1440),
+                         ["'Keep the importer fast' closed lane: the wide pause does not draw its 'until' words whole (lane-end)"])
+        self.assertEqual(lane_label_misses(pause_reading(label=end_label()), 1440), [])
+        # A narrow pause's drawn 'until' is not the wide pause's.
+        narrow = pause_reading(label=end_label(shown=False), stretch=_box(100, 134))
+        self.assertEqual(len(lane_label_misses(narrow, 1440)), 1)
+
+
+class PauseLabelFitTest(unittest.TestCase):
+    def on_pauses_page(self, width: int) -> list[dict]:
+        """`LANE_LABEL_READING` of every lane on the seeded desk-lane-pauses console at `width`: the closed lanes, then each pause sprint's
+        enlarged lane with its row opened (and closed again before the next)."""
+        from playwright.sync_api import sync_playwright
+
+        fixture = shots.build_fixture(own_tempdir(self) / f"fixture-{width}", DESK_LANE_PAUSES_STATE, shot_clock.READING)
+        service = shots.start_service(fixture, shot_clock.READING)
+        try:
+            host, port = service.address
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(args=LAUNCH_ARGS)
+                try:
+                    page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
+                    page.goto(f"http://{host}:{port}/")
+                    page.wait_for_selector("#projects li.sprint span.lane-stretch")
+                    reading = page.evaluate(LANE_LABEL_READING)
+                    for title in (FIRST_SPRINT, SECOND_SPRINT):
+                        row = page.locator("#projects li.sprint", has=page.locator(".title-line", has_text=title))
+                        row.locator("details.sprint-detail > summary").click()
+                        row.locator(".lane-big span.lane-stretch").first.wait_for()
+                        reading += [lane for lane in page.evaluate(LANE_LABEL_READING) if lane["opened"] and lane["sprint"] == title]
+                        row.locator("details.sprint-detail > summary").click()
+                        row.locator(".sp-lane:not(.lane-big)").wait_for()
+                    return reading
+                finally:
+                    browser.close()
+        finally:
+            service.close()
+
+    def test_a_pause_label_is_drawn_whole_or_not_at_all_in_closed_and_opened_lanes_at_1440_and_390(self) -> None:
+        chromium_or_skip(self)
+        for width in (1440, 390):
+            reading = self.on_pauses_page(width)
+            self.assertEqual(sorted((lane["sprint"], lane["opened"]) for lane in reading),
+                             sorted([(FIRST_SPRINT, False), (SECOND_SPRINT, False), (FIRST_SPRINT, True), (SECOND_SPRINT, True)]), f"at {width} px")
+            self.assertEqual(lane_label_misses(reading, width), [], f"at {width} px: {reading}")
+            narrow = [s for lane in reading if lane["sprint"] == SECOND_SPRINT for s in lane["stretches"]
+                      if s["pause"] and s["box"]["right"] - s["box"]["left"] < NARROW_PX]
+            self.assertEqual(len(narrow), 4, f"the second sprint's two narrow pauses, closed and opened, at {width} px: {reading}")
 
 
 if __name__ == "__main__":
