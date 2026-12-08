@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -18,11 +19,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import fail_proof
+from agent_tools.delivery import build_slot, fail_proof
 from agent_tools.delivery import stacked_branch
 from agent_tools.verification import suite_record
 
 TIER = "integration"  # every case builds a git repository and runs a shell adapter as a child
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUILD_HOLDER = REPO_ROOT / "tests/fixtures/build-slot/holder.py"
+COMMITTED_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declaration.json"
 
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
            "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
@@ -90,6 +95,13 @@ class ProveTest(unittest.TestCase):
         self.root.mkdir()
         self.run_dir = Path(tmp.name).resolve() / "run"
         self.log = Path(tmp.name).resolve() / "calls.log"
+        self.home = Path(tmp.name).resolve() / "home"  # no host declaration, so no build bound, unless a case writes one
+        self.home.mkdir()
+        scoped = mock.patch.dict(os.environ, {"HOME": str(self.home),
+                                              build_slot.DIR_ENV: str(Path(tmp.name).resolve() / "build-slots")})
+        scoped.start()
+        self.addCleanup(scoped.stop)
+        os.environ.pop(build_slot.ENV, None)
         git(self.root, "init", "-q", "-b", "main")
         self.write("adapter.sh", ADAPTER)
         self.write("src/lib.txt", "old\n")
@@ -148,6 +160,37 @@ class ProveTest(unittest.TestCase):
         git(self.root, "add", "-A")
         git(self.root, "commit", "-q", "-m", "x")
         return git(self.root, "rev-parse", "HEAD")
+
+    def test_a_fail_proof_outside_an_engine_run_is_refused_while_the_host_build_slots_are_full(self):
+        target = self.home / ".agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({**json.loads(COMMITTED_DECLARATION.read_text()), "build_slots": 1}),
+                          encoding="utf-8")
+        ready = self.home / "holder-ready"
+        holder = subprocess.Popen([sys.executable, str(BUILD_HOLDER), "1", str(ready)],
+                                  env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")})
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        token = ready.read_text(encoding="utf-8")
+
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            refused = self.prove(self.declared(), expect=75)
+        self.assertEqual((refused["verdict"], refused["measured"]), ("error", False))
+        self.assertIn("no build slot", refused["reason"])
+        self.assertIn(refused["reason"], errors.getvalue())
+        self.assertFalse(self.log.exists())  # the adapter never ran
+        self.assertEqual(list(self.run_dir.rglob("checkout-*")), [])
+        self.assertEqual(git(self.root, "worktree", "list", "--porcelain").count("worktree "), 1)
+
+        with mock.patch.dict(os.environ, {build_slot.ENV: token}):
+            measured = self.prove(self.declared())
+        self.assertEqual((measured["verdict"], measured["measured"], measured["passing"]),
+                         ("passing", True, ["tests/indep.sh"]))
+        self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
 
     def test_a_test_file_only_renamed_is_not_proved_and_one_renamed_with_edits_is(self):
         self.move_main("tests/same.sh", "same\n")

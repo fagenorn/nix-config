@@ -13,7 +13,8 @@ a row may also carry `"text"`, a non-empty string (anything else is an `error`):
 text, written only when it can tell. A result row keeps the `text` of the run with the change
 
 Every call prints one JSON object on one stdout line with a `verdict`. Exit 0 for `proved`,
-`passing` and `unmeasured`, 1 for `error`, 2 for usage. An `error` result always carries `reason`, `tests`,
+`passing` and `unmeasured`, 1 for `error`, 2 for usage, 75 for an `error` whose cause is that every build slot of
+the host is held (item 3). An `error` result always carries `reason`, `tests`,
 `passing` and `named` (`named` empty unless a sync conflict names its files, and then `files` and `tip`, the commit tried).
 
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
@@ -53,6 +54,11 @@ step reported is model text, which never rides this command's line.
    registration that names a path there, with `git worktree remove --force --force` and the deletion of only that
    registration's administrative directory, never `git worktree prune`, which would take every registration whose
    directory is missing.
+   The checkout runs are heavy, so a call that reaches them holds one of the host's build slots
+   (`build_slot`, issue 2447, ADR-delivery-042) or uses the one its environment inherits, as the engine's run does for its
+   steps. A host that declares no `build_slots` has no bound. When every slot is held the call is not waited for: it
+   prints the `fail-proof: no build slot of this host's N came free; nothing ran` line on stderr, the `error` result
+   on stdout, makes no checkout and exits 75.
 4. Run one is the declared command with its argv, then the base sha, then the changed test paths,
    its `cwd` moved from the project root onto the checkout, stdin closed, only the environment
    variable names its entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through. It gives
@@ -104,7 +110,7 @@ import unicodedata
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from agent_tools.delivery import issue_branch, never_rise, stacked_branch, stdin_args
+from agent_tools.delivery import build_slot, issue_branch, never_rise, stacked_branch, stdin_args
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
@@ -119,6 +125,8 @@ HEAD = re.compile(r"[0-9a-f]{40}")
 NO_DECLARATION = "no tests declaration"
 NO_CHANGED_TEST = "no changed test"
 NO_TEST_RAN = "no test ran in"
+NO_BUILD_SLOT_EXIT = 75
+NO_BUILD_SLOT = "fail-proof: no build slot of this host's {count} came free; nothing ran"
 
 
 class ProofError(Exception):
@@ -512,42 +520,46 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
     checkout = fail_proof_dir / f"checkout-{head}"
-    fail_proof_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        add_checkout(root, checkout, head)
-        clear_results_file(checkout, declared, "the run with the change")
-        _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                 "the run with the change", seconds=limit)
+    count = build_slot.declared()
+    # The checkout runs are heavy: they take one of the host's build slots, or use the inherited one, and are
+    # refused with `NoBuildSlot`, not waited for, when every slot is held (ADR-delivery-042).
+    with build_slot.hold(count, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+        fail_proof_dir.mkdir(parents=True, exist_ok=True)
         try:
-            with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
-        except NoTestsSelected:
-            return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
-        failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
-        if failing:
-            idle = sorted(name for name, row in with_change.items() if not row["ran"])
-            reason = f"{', '.join(failing)} does not pass with the change"
-            error = ProofError(f"{reason}; {NO_TEST_RAN} {', '.join(idle)}" if idle else reason)
-            error.unmeasured = idle
-            raise error
-        # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
-        remove_checkout(root, checkout)
-        add_checkout(root, checkout, head)
-        remove_change(checkout, base, non_test)
-        clear_results_file(checkout, declared, "the run without the change")
-        _out, code = run_command(checkout, root, entry, [base, *test_paths],
-                                 "the run without the change", seconds=limit)
-        without = results_of(checkout, root, snapshot, declared, "the run without the change", code, test_paths)
-        unreported = sorted(set(with_change) - set(without))
-        if unreported:
-            raise ProofError(f"the run without the change did not report {', '.join(unreported)}")
-        ran_nothing = sorted(name for name, row in with_change.items()
-                             if not row["ran"] or not without[name]["ran"])
-    finally:
-        remove_checkout(root, checkout)
-        try:
-            fail_proof_dir.rmdir()
-        except OSError:
-            pass
+            add_checkout(root, checkout, head)
+            clear_results_file(checkout, declared, "the run with the change")
+            _out, code = run_command(checkout, root, entry, [base, *test_paths],
+                                     "the run with the change", seconds=limit)
+            try:
+                with_change = results_of(checkout, root, snapshot, declared, "the run with the change", code, test_paths)
+            except NoTestsSelected:
+                return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
+            failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
+            if failing:
+                idle = sorted(name for name, row in with_change.items() if not row["ran"])
+                reason = f"{', '.join(failing)} does not pass with the change"
+                error = ProofError(f"{reason}; {NO_TEST_RAN} {', '.join(idle)}" if idle else reason)
+                error.unmeasured = idle
+                raise error
+            # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
+            remove_checkout(root, checkout)
+            add_checkout(root, checkout, head)
+            remove_change(checkout, base, non_test)
+            clear_results_file(checkout, declared, "the run without the change")
+            _out, code = run_command(checkout, root, entry, [base, *test_paths],
+                                     "the run without the change", seconds=limit)
+            without = results_of(checkout, root, snapshot, declared, "the run without the change", code, test_paths)
+            unreported = sorted(set(with_change) - set(without))
+            if unreported:
+                raise ProofError(f"the run without the change did not report {', '.join(unreported)}")
+            ran_nothing = sorted(name for name, row in with_change.items()
+                                 if not row["ran"] or not without[name]["ran"])
+        finally:
+            remove_checkout(root, checkout)
+            try:
+                fail_proof_dir.rmdir()
+            except OSError:
+                pass
     tests = [{"name": name, "passes_with_change": True,
               "fails_without_change": not without[name]["passed"],
               "seconds": row["seconds"],
@@ -621,6 +633,12 @@ def main(argv: list[str] | None = None) -> int:
                                    "named": [{"finding": name, "restates": f"a file that conflicts with {error.ref}"}
                                              for name in error.files]})
         return 1
+    except build_slot.NoBuildSlot as error:
+        line = NO_BUILD_SLOT.format(count=build_slot.declared())
+        print(line, file=sys.stderr)
+        resolve_project.emit_json({"verdict": "error", "measured": False, "reason": line,
+                                   "tests": [], "passing": [], "named": []})
+        return NO_BUILD_SLOT_EXIT
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
                                    "tests": [], "passing": [], "named": [],
