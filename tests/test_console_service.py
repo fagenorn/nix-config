@@ -1479,6 +1479,28 @@ class SigninServiceTest(Case):
         once = [("signin", "spare"), ("probe", "spare"), ("signin", "work"), ("probe", "work")]
         self.assertEqual(calls, once + once)
 
+    def test_a_probe_worker_is_listed_only_once_started_and_none_starts_after_the_stop(self):
+        listed_unstarted = []
+        start = threading.Thread.start
+
+        def checked(thread):
+            if thread.name == service.PROBE_THREAD:
+                listed_unstarted.append(thread in svc._probe_workers)
+            return start(thread)
+
+        svc = self.begin(None, dispatch=None)
+        done = threading.Event()
+        with mock.patch.object(threading.Thread, "start", checked):
+            svc._on_probe_thread(done.set)
+        self.assertTrue(done.wait(5))
+        self.assertEqual(listed_unstarted, [False])
+        self.assertEqual(len(svc._probe_workers), 1)
+        svc._probe_workers[0].join()
+        svc._stop.set()
+        ran = []
+        svc._on_probe_thread(lambda: ran.append(1))
+        self.assertEqual((ran, len(svc._probe_workers)), ([1], 1))
+
     def test_a_reader_without_a_prober_still_has_rounds(self):
         self.answers = {"spare": signin.Status("signed_out", None),
                         "work": signin.Status("signed_out", None)}
@@ -1486,10 +1508,11 @@ class SigninServiceTest(Case):
         self.now[0] = NOW + 30
         self.assertEqual([p.profile for p in svc.probe_round()], ["spare", "work"])
 
-    def signin_world(self, dispatch=None):
-        """A service whose sign-in runner is a stub: `ends[0](profile, outcome, code)` ends `profile`'s run."""
+    def signin_world(self, dispatch=None, prober=True):
+        """A service whose sign-in runner is a stub: `end_run(profile, end, code)` ends `profile`'s run."""
         runs = []
         calls = []
+        self.reads = reads = []
 
         def factory(on_end):
             def start(profile):
@@ -1498,15 +1521,21 @@ class SigninServiceTest(Case):
             self.end_run = lambda profile, end="exited", code=0: on_end(
                 profile, len(runs), end, code)
             return types.SimpleNamespace(running=lambda: frozenset(), start=start,
-                                         wait_link=lambda profile: None, close=lambda: None)
+                                         wait_link=lambda profile: None, close=lambda: None,
+                                         expire=lambda: [])
+
+        def reader(one):
+            reads.append(one.profile)
+            return self.read(one)
 
         self.answers = {"spare": signin.Status("signed_out", None),
                         "work": signin.Status("signed_out", None)}
-        svc = self.begin(self.read, prober=lambda one: calls.append(one.profile),
+        svc = self.begin(reader, prober=(lambda one: calls.append(one.profile)) if prober else None,
                          dispatch=dispatch, signin_runs=factory)
         self.now[0] = NOW + 30
         svc.probe_round()
         calls.clear()
+        reads.clear()
         return svc, calls
 
     def test_a_sign_in_that_ends_signed_in_takes_the_allowance_at_once_and_restarts_its_round(self):
@@ -1520,6 +1549,36 @@ class SigninServiceTest(Case):
         self.assertEqual([p.profile for p in svc.probe_round()], ["spare"])
         self.now[0] = NOW + 100 + 600
         self.assertEqual([p.profile for p in svc.probe_round()], ["work"])
+
+    def test_the_allowance_probe_after_a_sign_in_does_not_read_the_status_again(self):
+        svc, calls = self.signin_world()
+        self.now[0] = NOW + 100
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(calls, ["work"])
+        self.assertEqual(self.reads, ["work"])
+
+    def test_a_sign_in_that_ends_signed_in_without_a_prober_starts_no_probe(self):
+        queue = support.Queued()
+        svc, _ = self.signin_world(dispatch=queue, prober=False)
+        while queue.jobs:
+            queue.run_next()
+        svc.start_signin("work")
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(queue.jobs, [])
+
+    def test_the_probe_after_a_sign_in_is_reserved_with_the_end_row(self):
+        svc, _ = self.signin_world(dispatch=support.Queued())
+        reserved = []
+        publish = svc._publish
+        svc._publish = lambda: (reserved.append("work" in svc._probing), publish())[1]
+        svc.start_signin("work")
+        reserved.clear()
+        self.answers["work"] = signin.Status("signed_in", None)
+        self.end_run("work")
+        self.assertEqual(reserved[-1:], [True])
 
     def test_a_sign_in_that_does_not_end_signed_in_takes_no_allowance(self):
         """Guard, not a fix: a sign-in that ends failed, timed out or cancelled must trigger no extra allowance probe (issue 2465, second acceptance criterion)."""
