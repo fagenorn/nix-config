@@ -6,6 +6,7 @@ Run: just agent-workflow-tests
 """
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -38,10 +39,22 @@ class HistoryTreeTest(base.SlotHarness, unittest.TestCase):
 
     def test_a_run_in_a_repository_records_its_head_and_tree(self):
         repo = self.repository("alpha")
-        self.git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+        (repo / "a.txt").write_text("one\n")
+        self.git(repo, "add", "a.txt")
+        self.git(repo, "commit", "-q", "-m", "base")
+        (repo / "a.txt").write_text("one and an edit\n")
         entry = self.run_in(repo)
         self.assertEqual(entry["head"], self.git(repo, "rev-parse", "HEAD"))
-        self.assertEqual(entry["tree"], self.git(repo, "rev-parse", "HEAD^{tree}"))
+        self.assertNotEqual(entry["tree"], self.git(repo, "rev-parse", "HEAD^{tree}"))
+        scratch = repo / ".git" / "scratch-index"  # the working tree's tree, built apart from the code under test
+        subprocess.run(["git", "-C", str(repo), "read-tree", "HEAD"], check=True, env={
+            **os.environ, **HERMETIC_GIT, "GIT_INDEX_FILE": str(scratch)})
+        subprocess.run(["git", "-C", str(repo), "add", "-u"], check=True, env={
+            **os.environ, **HERMETIC_GIT, "GIT_INDEX_FILE": str(scratch)})
+        edited = subprocess.run(["git", "-C", str(repo), "write-tree"], check=True, capture_output=True,
+                                text=True, env={**os.environ, **HERMETIC_GIT,
+                                                "GIT_INDEX_FILE": str(scratch)}).stdout.strip()
+        self.assertEqual(entry["tree"], edited)
 
     def test_the_same_argv_in_two_directories_of_a_repository_has_two_digests(self):
         repo = self.repository("alpha")
@@ -57,6 +70,22 @@ class HistoryTreeTest(base.SlotHarness, unittest.TestCase):
         self.assertIn("head", entry)
         self.assertIn("tree", entry)
         self.assertEqual((entry["head"], entry["tree"]), (None, None))
+
+
+class RepositoryPathTest(unittest.TestCase):
+    def test_a_repository_path_that_is_not_utf8_still_gives_its_revision(self):
+        raw = {("--verify", "HEAD"): b"a" * 40 + b"\n",
+               ("--show-toplevel", "--show-prefix"): b"/srv/repo\xff\nsub\xfe/\n"}
+
+        def git(argv, **options):  # as subprocess.run: text mode decodes strictly, bytes mode does not
+            output = raw[tuple(argv[4:])]
+            return subprocess.CompletedProcess(argv, 0, output.decode() if options.get("text") else output, b"")
+
+        with mock.patch.object(verify_slot.subprocess, "run", git), \
+                mock.patch.object(verify_slot.verified_tree, "current_tree", return_value="1" * 40) as tree:
+            revision = verify_slot.repository_revision(Path("/srv"))
+        self.assertEqual(revision, ("a" * 40, "1" * 40, os.fsdecode(b"sub\xfe")))
+        self.assertEqual(tree.call_args.args[0], Path(os.fsdecode(b"/srv/repo\xff")))
 
 
 class StalledFilterTest(base.SlotHarness, unittest.TestCase):

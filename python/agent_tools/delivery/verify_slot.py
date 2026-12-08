@@ -323,17 +323,17 @@ def repository_revision(cwd: Path) -> tuple[str | None, str | None, str | None]:
     """The (HEAD commit, tree, `cwd` relative to the repository root) of `cwd`'s repository.
 
     (None, None, None) outside a repository or when unreadable; the directory is "" at the root."""
-    try:
+    try:  # bytes, not text: a repository path need not be UTF-8, and a decoding error must not stop the command
         head = subprocess.run(
             ["git", "-C", str(cwd), "rev-parse", "--verify", "HEAD"], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+            capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
         root = subprocess.run(
             ["git", "-C", str(cwd), "rev-parse", "--show-toplevel", "--show-prefix"],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
         if head.returncode != 0 or root.returncode != 0:
             return None, None, None
-        top, _, prefix = root.stdout.rstrip("\n").partition("\n")
-        return head.stdout.strip(), verified_tree.current_tree(
+        top, _, prefix = os.fsdecode(root.stdout).rstrip("\n").partition("\n")
+        return os.fsdecode(head.stdout).strip(), verified_tree.current_tree(
             Path(top), timeout=GIT_TIMEOUT_SECONDS), prefix.rstrip("/")
     except (OSError, subprocess.TimeoutExpired, verified_tree.VerifiedTreeError):
         return None, None, None
