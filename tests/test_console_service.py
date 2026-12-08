@@ -1103,6 +1103,32 @@ class ProbeServiceTest(Case):
         self.assertEqual(stops, [{"profile": "spare", "window": "7d", "reset": RESET}])
         self.assertIn("console: probe_failed spare exited", err.getvalue().splitlines())
 
+    def test_a_failed_probe_is_the_published_read_outcome_of_a_profile_with_no_reading(self):
+        probes = []
+
+        def prober(p):
+            probes.append(p)
+            raise probe.ProbeFailed("timed_out")
+
+        held = []
+        svc = self.begin(prober, dispatch=held.append, profile_dirs=[self.spare])
+        self.assertEqual(self.entry(svc, "spare")["read"],
+                         {"state": "not_run", "kind": None, "next_at": iso(NOW + 30)})
+        self.now[0] = NOW + 30
+        (started,) = svc.probe_round()
+        self.assertEqual(self.entry(svc, "spare")["read"],
+                         {"state": "running", "kind": None, "next_at": None})
+        self.now[0] = NOW + 45
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            held[0]()
+        self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed spare timed_out"])
+        self.assertEqual(self.entry(svc, "spare")["read"],
+                         {"state": "failed", "kind": "timed_out", "next_at": iso(NOW + 30 + 600)})
+        svc.ingest_reading(reading_body(ALLOWED, "acc-5", started.session_id))
+        self.assertEqual(self.entry(svc, "spare")["state"], "ok")
+        self.assertIsNone(self.entry(svc, "spare")["read"])
+
     def test_a_probe_is_never_a_session_on_the_page(self):
         ids = []
 
