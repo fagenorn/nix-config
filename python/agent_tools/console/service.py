@@ -4863,7 +4863,7 @@ class ConsoleService(ActionPermit):
         self._poll_seconds = poll_seconds
         self._session_dirs = session_dirs
         self._profile_dirs = profile_dirs
-        self._listed: frozenset[str] = frozenset()
+        self._listed_profiles: frozenset[str] = frozenset()
         self._capacity = capacity.CapacityState({}, {})
         self._numbers_path = Path(store).with_name(guest.NUMBERS_FILE)
         self._account_numbers = guest.read_numbers(self._numbers_path)
@@ -5361,12 +5361,12 @@ class ConsoleService(ActionPermit):
 
     @property
     def _profiles(self) -> frozenset[str]:
-        return self._listed
+        return self._listed_profiles
 
     @_profiles.setter
     def _profiles(self, listed: frozenset[str]) -> None:
         """A profile that leaves the list takes its failed read with it, so a name recreated later starts unread."""
-        self._listed = listed
+        self._listed_profiles = listed
         for gone in self._probe_failed.keys() - listed:
             del self._probe_failed[gone]
         self._probe_returned &= listed

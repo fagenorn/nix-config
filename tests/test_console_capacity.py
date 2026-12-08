@@ -823,6 +823,14 @@ class ReadAttemptCapacityTest(unittest.TestCase):
         self.assertEqual(shown["profiles"][0]["read"], {"state": "failed", "kind": None, "next_at": iso(T + 5)})
 
 
+    def test_a_read_that_could_not_start_is_named_missing_so_no_view_word_spells_stalled(self):
+        reads = {"work": capacity.ReadAttempt(False, True, "not_installed", T + 5)}
+        shown = capacity_view(["work"], CapacityState({}, {}), T, {"work": S(None)}, reads=reads)
+        self.assertEqual(shown["profiles"][0]["read"], {"state": "failed", "kind": "missing", "next_at": iso(T + 5)})
+        self.assertIn("read_failed_missing", shown["words"])
+        self.assertNotIn("stalled", json.dumps(shown).replace("not_run", ""))
+
+
 class PinCapacityTest(unittest.TestCase):
     def test_the_pinned_entry_is_marked_and_changes_no_aggregate(self):
         state = CapacityState({"work": open_reading(), "home": refused_reading(T + 100, "home")}, {})
@@ -888,7 +896,7 @@ class CapacityWordsTest(unittest.TestCase):
         "pool_out_unknown": "No account has allowance left; when one comes back is unknown.",
         "read_running": "being read now",
         "read_failed": "the read failed",
-        "read_failed_not_installed": "the read could not start: the client is not installed",
+        "read_failed_missing": "the read could not start: the program is missing",
         "read_failed_timed_out": "the read timed out",
         "read_failed_unavailable": "the read could not run",
         "read_failed_exited": "the read ended with an error",

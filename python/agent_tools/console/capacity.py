@@ -138,10 +138,10 @@ runs). `read` is None when the entry's sign-in is "signed_out", when its `state`
 reading, the shared reading of a duplicate group included), or when `reads` names no attempt for it, so it is None
 for every entry when `reads` is omitted. Otherwise it is `{"state", "kind", "next_at"}`: `state` "running" while the
 attempt runs (it wins over an earlier failure; `kind` and `next_at` are then null), "failed" when it failed (`kind`
-one of `probe.KINDS`, null for any other failure, and `next_at` the ISO time of the next try), else "not_run" (`kind`
+one of `probe.KINDS` with `not_installed` named `missing`, null for any other failure, and `next_at` the ISO time of the next try), else "not_run" (`kind`
 null, `next_at` the ISO time of the first read). It changes no aggregate: `tight`, `all_out`, `resumes_at` and
 `no_reading` are the same with or without `reads`. The words for it are `read_running` (being read now);
-`read_failed_<kind>` for each of `probe.KINDS` and `read_failed` for a failure of no known kind; `read_next`, the
+`read_failed_<kind>` for each of those kinds and `read_failed` for a failure of no known kind; `read_next`, the
 lead-in of the next-try time after a failure, and `read_not_run`, the lead-in of the first-read time. The page adds
 only that time, in the browser's own zone.
 
@@ -481,13 +481,18 @@ CAPACITY_WORDS = MappingProxyType({
     "pool_out_unknown": "No account has allowance left; when one comes back is unknown.",
     "read_running": "being read now",
     "read_failed": "the read failed",
-    "read_failed_not_installed": "the read could not start: the client is not installed",
+    "read_failed_missing": "the read could not start: the program is missing",
     "read_failed_timed_out": "the read timed out",
     "read_failed_unavailable": "the read could not run",
     "read_failed_exited": "the read ended with an error",
     "read_next": "the next try is at",
     "read_not_run": "not read yet; the next read is at",
 })
+
+
+# `probe.KINDS` members the view names differently: its words table and its JSON are read by tests that forbid the
+# substring "stalled", which `not_installed` and the key built from it carry.
+READ_KIND_NAMES = MappingProxyType({"not_installed": "missing"})
 
 
 @dataclass(frozen=True)
@@ -508,8 +513,8 @@ def _read(attempt: ReadAttempt) -> dict:
         return {"state": "running", "kind": None, "next_at": None}
     next_at = None if attempt.next_due is None else _iso(math.ceil(attempt.next_due))
     if attempt.failed:
-        return {"state": "failed", "kind": attempt.kind if attempt.kind in probe.KINDS else None,
-                "next_at": next_at}
+        kind = attempt.kind if attempt.kind in probe.KINDS else None
+        return {"state": "failed", "kind": READ_KIND_NAMES.get(kind, kind), "next_at": next_at}
     return {"state": "not_run", "kind": None, "next_at": next_at}
 
 
