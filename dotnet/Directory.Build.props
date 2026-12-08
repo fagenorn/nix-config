@@ -8,5 +8,11 @@
     <AssemblyName>AgentTools.$(MSBuildProjectName)</AssemblyName>
     <RootNamespace>AgentTools.$(MSBuildProjectName)</RootNamespace>
     <IsPackable>false</IsPackable>
+    <!-- Rule NET2 (async mistakes), as build errors. Each id is set to warning in .editorconfig,
+         and listing it here makes any build, every CI job included, fail on it. Keep both lists identical. -->
+    <WarningsAsErrors>$(WarningsAsErrors);CA2016;MA0040;MA0045;MA0155</WarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Meziantou.Analyzer" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
+  </ItemGroup>
 </Project>

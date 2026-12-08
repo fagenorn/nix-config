@@ -1,0 +1,23 @@
+root = true
+
+[*.cs]
+# Rule NET2: forward the cancellation token, no blocking waits on tasks, no async void.
+# Directory.Build.props lists the same ids in WarningsAsErrors; keep both lists identical.
+dotnet_diagnostic.CA2016.severity = warning      # Forward the CancellationToken
+dotnet_diagnostic.MA0040.severity = warning      # Forward the CancellationToken when one is in scope
+dotnet_diagnostic.MA0045.severity = warning      # Do not use a blocking call in an async-capable context
+dotnet_diagnostic.MA0155.severity = warning      # Do not use async void methods
+
+# Meziantou.Analyzer rules the solution does not take up (this slice turns on the four above only).
+dotnet_diagnostic.MA0004.severity = none         # ConfigureAwait(false) - an executable has no SynchronizationContext
+dotnet_diagnostic.MA0006.severity = none         # string.Equals over == - == on strings is already ordinal
+dotnet_diagnostic.MA0009.severity = none         # Regex without a match timeout
+dotnet_diagnostic.MA0051.severity = none         # Method is too long - length is a review call
+dotnet_diagnostic.MA0002.severity = none         # Missing IEqualityComparer<string>/IComparer<string> overload
+dotnet_diagnostic.MA0011.severity = none         # Missing IFormatProvider overload
+dotnet_diagnostic.MA0048.severity = none         # File name must match type name
+dotnet_diagnostic.MA0084.severity = none         # Local variable hides another symbol
+dotnet_diagnostic.MA0015.severity = none         # ArgumentException without the parameter name
+dotnet_diagnostic.MA0016.severity = none         # Prefer collection abstraction over implementation
+dotnet_diagnostic.MA0023.severity = none         # RegexOptions.ExplicitCapture
+dotnet_diagnostic.MA0158.severity = none         # Use System.Threading.Lock

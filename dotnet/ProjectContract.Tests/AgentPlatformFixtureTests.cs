@@ -1,3 +1,4 @@
+using AgentTools.System;
 using global::System.Runtime.InteropServices;
 using global::System.Text;
 using global::System.Text.Json;
@@ -54,7 +55,7 @@ public sealed class AgentPlatformFixtureTests
         }
 
         var path = Path.GetFullPath(Path.Combine(root, "..", "tests", "fixtures", "fleet-registry-cases.json"));
-        return JsonDocument.Parse(global::System.IO.File.ReadAllText(path)).RootElement.Clone();
+        return JsonDocument.Parse(FileBytes.Read(path)).RootElement.Clone();
     }
 
     private static void CheckStateRoot(JsonElement found)
@@ -121,12 +122,12 @@ public sealed class AgentPlatformFixtureTests
         var target = Directory.CreateDirectory(Path.Combine(temp, "deep", "target"));
         Directory.CreateSymbolicLink(Path.Combine(temp, "link"), target.FullName);
         var decoy = Directory.CreateDirectory(Path.Combine(home, ".agents", "state", "fleet"));
-        global::System.IO.File.WriteAllBytes(Path.Combine(decoy.FullName, "registry.json"), Encoding.UTF8.GetBytes(setup.GetProperty("decoy").GetString()!));
+        FileBytes.Write(Path.Combine(decoy.FullName, "registry.json"), Encoding.UTF8.GetBytes(setup.GetProperty("decoy").GetString()!));
         var fleet = Path.Combine(temp, "deep", "home", ".agents", "state", "fleet");
         if (setup.GetProperty("kind").GetString() == "linked_text")
         {
             Directory.CreateDirectory(fleet);
-            global::System.IO.File.WriteAllBytes(Path.Combine(fleet, "registry.json"), Encoding.UTF8.GetBytes(setup.GetProperty("text").GetString()!));
+            FileBytes.Write(Path.Combine(fleet, "registry.json"), Encoding.UTF8.GetBytes(setup.GetProperty("text").GetString()!));
         }
         else
         {
@@ -162,10 +163,10 @@ public sealed class AgentPlatformFixtureTests
         switch (kind)
         {
             case "text":
-                global::System.IO.File.WriteAllBytes(registry, Encoding.UTF8.GetBytes(setup.GetProperty("text").GetString()!));
+                FileBytes.Write(registry, Encoding.UTF8.GetBytes(setup.GetProperty("text").GetString()!));
                 break;
             case "base64":
-                global::System.IO.File.WriteAllBytes(registry, Convert.FromBase64String(setup.GetProperty("data").GetString()!));
+                FileBytes.Write(registry, Convert.FromBase64String(setup.GetProperty("data").GetString()!));
                 break;
             case "directory":
                 Directory.CreateDirectory(registry);

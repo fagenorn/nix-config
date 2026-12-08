@@ -31,7 +31,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
     {
         if (environment(SpawnedEnv) is { Length: > 0 } spawned)
         {
-            return Replay(spawned, argv, fromStep);
+            return await ReplayAsync(spawned, argv, fromStep, cancellationToken);
         }
 
         try
@@ -47,7 +47,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
     /// <summary>The beater of a lease (<c>land hold</c>), owned by the session that runs the caller. A start that fails is thrown:
     /// the Python's uncaught spawn error rises out of <c>_detach</c>.</summary>
     public async Task<int> StartBeaterAsync(IReadOnlyList<string> argv, CancellationToken cancellationToken) =>
-        environment(SpawnedEnv) is { Length: > 0 } spawned ? Replay(spawned, argv, false) : await StartAsync(argv, 0, cancellationToken);
+        environment(SpawnedEnv) is { Length: > 0 } spawned ? await ReplayAsync(spawned, argv, false, cancellationToken) : await StartAsync(argv, 0, cancellationToken);
 
     private async Task<int> StartAsync(IReadOnlyList<string> argv, int above, CancellationToken cancellationToken)
     {
@@ -64,7 +64,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
         return started(arguments);
     }
 
-    private int Replay(string spawned, IReadOnlyList<string> argv, bool fromStep)
+    private async Task<int> ReplayAsync(string spawned, IReadOnlyList<string> argv, bool fromStep, CancellationToken cancellationToken)
     {
         List<string> started = [.. argv];
         if (environment(fromStep ? OwnerAboveEnv : OwnerEnv)?.Split(' ', 2) is [var pid, var start] && pid.Length > 0)
@@ -72,7 +72,7 @@ public sealed class LandProcesses(Func<string, string?> environment, PsRunner? p
             started.AddRange(["--owner", pid, "--owner-start", start]);
         }
 
-        File.AppendAllText(spawned, JsonSerializer.Serialize(started) + "\n");
+        await File.AppendAllTextAsync(spawned, JsonSerializer.Serialize(started) + "\n", cancellationToken);
         return ReplayPid;
     }
 }

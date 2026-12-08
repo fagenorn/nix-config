@@ -63,7 +63,7 @@ public static class GitHubRemote
         }
     }
 
-    private static string ReadText(string file) => StrictUtf8.GetString(File.ReadAllBytes(file));
+    private static string ReadText(string file) => StrictUtf8.GetString(FileBytes.Read(file));
 
     /// <summary>The git dir of the checkout containing <paramref name="start"/>: the first <c>.git</c> found walking upward (a directory, or a <c>gitdir:</c> file).</summary>
     private static string? GitDir(string start)

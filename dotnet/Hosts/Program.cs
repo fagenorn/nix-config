@@ -19,7 +19,7 @@ using var source = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
     e.Cancel = true;
-    source.Cancel();
+    _ = source.CancelAsync();
 };
 using var termination = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context => Termination.Handle(context, source));
 

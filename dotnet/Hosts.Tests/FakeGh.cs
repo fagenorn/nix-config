@@ -1,3 +1,4 @@
+using AgentTools.System;
 using global::System.Text;
 
 namespace AgentTools.Hosts.Tests;
@@ -43,13 +44,13 @@ public sealed class FakeGh : IDisposable
     {
         Directory.CreateDirectory(Path.Combine(Folder, "calls"));
         Directory.CreateDirectory(Path.Combine(Folder, "pids"));
-        File.WriteAllText(Path.Combine(Folder, "sleep"), "0");
+        FileBytes.Write(Path.Combine(Folder, "sleep"), "0");
         var program = Path.Combine(Folder, "gh");
-        File.WriteAllText(program, Script + "\n");
+        FileBytes.Write(program, Script + "\n");
         File.SetUnixFileMode(program, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Directory.CreateDirectory(Path.Combine(Folder, "git-calls"));
         var git = Path.Combine(Folder, "git");
-        File.WriteAllText(git, GitScript + "\n");
+        FileBytes.Write(git, GitScript + "\n");
         File.SetUnixFileMode(git, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
@@ -65,14 +66,14 @@ public sealed class FakeGh : IDisposable
     private IReadOnlyList<IReadOnlyList<string>> Recorded(string folder) =>
     [
         .. Directory.GetFiles(Path.Combine(Folder, folder))
-            .Select(file => (IReadOnlyList<string>)[.. Encoding.UTF8.GetString(File.ReadAllBytes(file)).Split('\0', StringSplitOptions.RemoveEmptyEntries)]),
+            .Select(file => (IReadOnlyList<string>)[.. Encoding.UTF8.GetString(FileBytes.Read(file)).Split('\0', StringSplitOptions.RemoveEmptyEntries)]),
     ];
 
     /// <summary>The pid and the parent pid, as the script saw them, of every call so far.</summary>
     public IReadOnlyList<(int Pid, int Parent)> Pids =>
     [
         .. Directory.GetFiles(Path.Combine(Folder, "pids"))
-            .Select(file => File.ReadAllText(file).Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            .Select(file => Encoding.UTF8.GetString(FileBytes.Read(file)).Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             .Where(parts => parts.Length == 2)
             .Select(parts => (int.Parse(parts[0], global::System.Globalization.CultureInfo.InvariantCulture), int.Parse(parts[1], global::System.Globalization.CultureInfo.InvariantCulture))),
     ];
@@ -81,7 +82,7 @@ public sealed class FakeGh : IDisposable
     public void Answers(int items, int seconds)
     {
         Answer(items);
-        File.WriteAllText(Path.Combine(Folder, "sleep"), seconds.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
+        FileBytes.Write(Path.Combine(Folder, "sleep"), seconds.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
     }
 
     /// <summary>Holds every call, once it has recorded itself, until <see cref="Release"/>; it then answers with <paramref name="items"/> items.
@@ -89,23 +90,23 @@ public sealed class FakeGh : IDisposable
     public void Holds(int items)
     {
         Answer(items);
-        File.WriteAllText(Path.Combine(Folder, "hold"), "");
+        FileBytes.Write(Path.Combine(Folder, "hold"), "");
     }
 
     /// <summary>Lets every held call, now or later, answer.</summary>
-    public void Release() => File.WriteAllText(Path.Combine(Folder, "release"), "");
+    public void Release() => FileBytes.Write(Path.Combine(Folder, "release"), "");
 
     private void Answer(int items)
     {
         var node = "{\"labels\": {\"totalCount\": 1, \"nodes\": [{\"name\": \"owner-action\"}]}, \"timelineItems\": {\"totalCount\": 0, \"nodes\": []}}";
-        File.WriteAllText(
+        FileBytes.Write(
             Path.Combine(Folder, "answer.json"),
             "{\"data\": {\"repository\": {\"label\": {\"name\": \"owner-action\"}}, \"search\": {\"issueCount\": " + items
                 + ", \"pageInfo\": {\"hasNextPage\": false, \"endCursor\": null}, \"nodes\": [" + string.Join(", ", Enumerable.Repeat(node, items)) + "]}}}");
     }
 
     /// <summary>Fails every call with <c>gh: Bad Gateway (HTTP 502)</c> and exit 1.</summary>
-    public void Fails() => File.WriteAllText(Path.Combine(Folder, "fail"), "");
+    public void Fails() => FileBytes.Write(Path.Combine(Folder, "fail"), "");
 
     public void Dispose() => directory.Delete(recursive: true);
 }
