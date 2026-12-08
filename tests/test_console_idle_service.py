@@ -11,7 +11,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
-from agent_tools.console import capacity, manager, movement, nudge, permission, service, sessions, signin, sprints
+from agent_tools.console import capacity, idle, manager, movement, nudge, permission, service, sessions, signin, sprints
 
 from . import console_test_support as support
 from .test_console_messages import PARTS
@@ -380,6 +380,26 @@ class IdleServiceTest(IdleCase):
         self.poll(svc, 2100)
         self.assertEqual(len(self.continues()), 4)
         self.assertEqual(self.rows("manager.no_progress"), [])
+
+    def test_a_marked_sprint_whose_manager_sits_idle_is_nudged_as_an_unmarked_one_is(self):
+        svc, sid = self.idle_service()
+        self.append(svc, [("manager.no_progress", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "status": REPORT["status"]})])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+        self.assertLess(svc._sprints[sid].idle_nudges, idle.LIMIT)
+        self.poll(svc, 300)
+        self.assertEqual(self.continues(), [
+            nudge.Nudge(sid, "continue", self.name(sid), "s-1", "work", "/srv/p01")])
+        self.assertEqual(self.rows("manager.nudged"), [
+            {"sprint_id": sid, "goal": GOAL, "session_id": "s-1", "ok": True}])
+        for seconds in (900, 1500):
+            self.poll(svc, seconds)
+        self.assertEqual(svc._sprints[sid].idle_nudges, idle.LIMIT)
+        self.assertEqual(len(self.continues()), idle.LIMIT)
+        for seconds in (2100, 2700):
+            self.poll(svc, seconds)
+        self.assertEqual(len(self.continues()), idle.LIMIT)
+        self.assertEqual(len(self.rows("manager.no_progress")), 1, "no second give-up row is written")
 
     def test_a_manager_answering_after_the_card_clears_it_and_is_nudged_again(self):
         svc, sid = self.idle_service()

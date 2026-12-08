@@ -25,8 +25,9 @@ release step or the land lock, ADR-console-050, seen within the quiet window)
 runs it (`view.sprint_progress`, ended runs included), or None (#2399); it counts only in rule 9.
 The first rule that matches wins:
 
-1. The sprint has no manager, the manager's state is not `STARTED`, the sprint is stalled or
-   `no_progress_at` is set (an item is open for the owner): `None`.
+1. The sprint has no manager, the manager's state is not `STARTED`, or the sprint is stalled: `None`.
+   The no-progress mark (`no_progress_at`, the owner's card) does not hold the step (#2418): a marked sprint is nudged as
+   an unmarked one is, and rule 9 bounds it.
 2. `has_work(state, waiting)` is false: `None`.
 3. `session` is None or its state is not in `IDLE_STATES` (`idle`, `limit`): `None`.
 4. `out`: `None`, forced or not.
@@ -40,10 +41,10 @@ The first rule that matches wins:
    run long with no journal row, and a delivery waiting on CI, a commit, a release step or the land
    lock waits however long that takes, so neither a nudge nor the give-up of rule 9 follows.
 8. Unless `forced`: `idle_nudged_at` is set and `NUDGE_EVERY_MS` have not passed since it: `None`.
-9. `idle_nudges >= LIMIT`: `GIVE_UP`, unless `idle_nudged_at` is set and `answered_ms` or `run_ms` comes after it
+9. `idle_nudges >= LIMIT`: `GIVE_UP` (`None` when the sprint is already marked: no second `manager.no_progress` row, #2418), unless `idle_nudged_at` is set and `answered_ms` or `run_ms` comes after it
    (the manager answered the last nudge, a delivery of its session moved since, or `moved_ms`, work of the sprint's issues
    by another session or an engine run, did): then `NUDGE`, so a manager that answers every nudge, or a sprint whose work
-   moves, never raises the no-progress card (#2399).
+   moves, never raises the no-progress card (#2399); a marked sprint keeps that `NUDGE` too.
 10. `NUDGE`.
 
 `last_moved(events, moved=None)` folds `delivery.seen` rows into a dict of session id to the largest
@@ -78,8 +79,7 @@ def next_step(state: SprintState, waiting: int, session: SessionState | None,
               run_ms: int | None = None, run_wait: bool = False,
               answered_ms: int | None = None, moved_ms: int | None = None) -> str | None:
     manager = state.manager
-    if (manager is None or manager.state != sprints.STARTED or state.stalled is not None
-            or state.no_progress_at is not None):
+    if manager is None or manager.state != sprints.STARTED or state.stalled is not None:
         return None
     if not has_work(state, waiting):
         return None
@@ -102,7 +102,7 @@ def next_step(state: SprintState, waiting: int, session: SessionState | None,
         # a manager that answered the last nudge, or work that moved since it, is going on: nudge it again
         if nudged is not None and any(ms is not None and ms > nudged for ms in (answered_ms, run_ms, moved_ms)):
             return NUDGE
-        return GIVE_UP
+        return None if state.no_progress_at is not None else GIVE_UP
     return NUDGE
 
 
