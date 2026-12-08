@@ -126,9 +126,11 @@ def guard_breaches(documents: Mapping[str, dict]) -> list[str]:
     `attempt`, with the edge of that outcome and every edge of its own failures. A start is every step and every stop's
     `reenter` and `again` step. Rules: (1) an entry's Done only through its landing's done; (2) `land`'s Done only through
     the attempt's done; (3) `land-attempt`'s Done only through `prepare` and `merge-pr` only through `expect`, for
-    every start before the guard and every unconditional start of a stop reached from `renew`; (4) both guards hold
-    `live` and `merge-pr` holds `expect.head`; (5) every re-entry names a step and every called procedure is
-    present; (6) an entry's `landing` only through `land-held` `none`; (7) `land-held` `held` runs the real sync."""
+    every start before the guard and every unconditional start of a stop reached from its first step (the step the engine
+    enters); (4) both guards hold `live` and `merge-pr` holds `expect.head`; (5) every re-entry names a step and every
+    called procedure is present; (6) an entry's `landing` only through `land-held` `none`; (7) `land-held` `held` runs
+    the real sync; (8) a re-entry at an entry's `landing` skips `land-held`, so `landing` calls `land`, whose `attempt`
+    calls `land-attempt`, whose `prepare` is `landing prepare` and `expect` is `landing head`."""
     found: list[str] = []
     graphs = {name: _graph(name, document) for name, document in documents.items()}
     for name, document in documents.items():
@@ -167,26 +169,39 @@ def guard_breaches(documents: Mapping[str, dict]) -> list[str]:
             found.append(f"{name}: land-held held does not go to continue-sync")
         if by_id.get("continue-sync", {}).get("on", {}).get("held") != "main-merge":
             found.append(f"{name}: continue-sync held does not go to main-merge")
+        landing_step = by_id.get("landing", {})
+        if landing_step.get("kind") != "call" or landing_step.get("procedure") != "land":
+            found.append(f"{name}: a re-entry at landing does not run land, so no landing prepare or landing head "
+                         "guards it")
     if "land" in documents:
+        by_id = {each["id"]: each for each in documents["land"]["steps"]}
         graph, none = graphs["land"], lambda source, label: (source, label) == ("attempt", "done")
-        reached = _reach(graph, "attempt", none)
+        reached = _reach(graph, documents["land"]["steps"][0]["id"], none)
         found += [f"land: a re-entry at {start} reaches done without the attempt's done"
                   for start in _starts("land", documents["land"], graph)
                   if start in reached and "done" in _reach(graph, start, none)]
+        attempt = by_id.get("attempt", {})
+        if attempt.get("kind") != "call" or attempt.get("procedure") != "land-attempt":
+            found.append("land: a re-entry at landing runs no land-attempt at attempt")
     if "land-attempt" in documents:
         document, graph = documents["land-attempt"], graphs["land-attempt"]
         starts, by_id = _starts("land-attempt", document, graph), {each["id"]: each for each in document["steps"]}
-        reached = _reach(graph, "renew")
+        first = document["steps"][0]["id"]
+        reached = _reach(graph, first)
+        for guard, subcommand in (("prepare", "prepare"), ("expect", "head")):
+            each = by_id.get(guard, {})
+            if (each.get("command"), each.get("subcommand")) != ("landing", subcommand):
+                found.append(f"land-attempt: a re-entry at landing meets no landing {subcommand} at {guard}")
         unconditional = {step for stop in document["stops"] if stop in reached for step in
                          (*document["stops"][stop].get("again", ()),
                           *((document["stops"][stop]["reenter"],) if document["stops"][stop].get("pinned") else ()))}
         for guard, goal, passes in (("prepare", "done", ("ready", "synced")), ("expect", "merge-pr", ("clean",))):
             # only the guard's passing outcomes are cut: a refusal edge of the guard that routes on to the goal is a breach
             passed = lambda source, label, guard=guard, passes=passes: source == guard and label in passes
-            before = _reach(graph, "renew", passed)
+            before = _reach(graph, first, passed)
             found += [f"land-attempt: a re-entry at {start} reaches {goal} without {guard}" for start in starts
                       if (start in before or start in unconditional) and goal in _reach(graph, start, passed)]
-            if by_id[guard].get("holds") != "live":
+            if by_id.get(guard, {}).get("holds") != "live":
                 found.append(f"land-attempt: {guard} does not hold live, so a re-entry after it does not run it again")
         if "expect.head" not in by_id["merge-pr"]["in"]:
             found.append("land-attempt: merge-pr does not hold expect.head")
@@ -721,7 +736,29 @@ class ChildCases:
         def unknown(document: dict) -> None:
             document["stops"]["w"] = {"need": "retry", "reenter": "nowhere"}
 
+        def retargeted(name: str, step: str, member: str, value: str) -> dict[str, dict]:
+            return mutated(name, lambda document: step_of(document, step).update({member: value}))
+
+        def entered_at(name: str, step: str) -> dict[str, dict]:
+            """The engine enters a procedure at its first step: move `step` to the front, every name and edge unchanged."""
+            def change(document: dict) -> None:
+                first = step_of(document, step)
+                document["steps"] = [first, *(each for each in document["steps"] if each is not first)]
+            return mutated(name, change)
+
         cases = {
+            "landing runs another procedure": (retargeted("deliver", "landing", "procedure", "verify"), "deliver",
+                                               "landing"),
+            "the attempt runs another procedure": (retargeted("land", "attempt", "procedure", "verify"), "land",
+                                                   "attempt"),
+            "expect is not landing head": (retargeted("land-attempt", "expect", "subcommand", "pr-head"),
+                                           "land-attempt", "landing head"),
+            "prepare is not landing prepare": (retargeted("land-attempt", "prepare", "subcommand", "probe"),
+                                               "land-attempt", "landing prepare"),
+            "the attempt enters at settled": (entered_at("land-attempt", "settled"), "land-attempt",
+                                              "at settled reaches done without prepare"),
+            "land enters at waited": (entered_at("land", "waited"), "land",
+                                      "at waited reaches done without the attempt's done"),
             "closing before landing": (route("deliver", "land-gate", "waiting", "x",
                                              {"need": "retry", "reenter": "closing"}), "deliver", "closing"),
             "release done": (route("land", "release", "land", "done"), "land", "release@land"),
