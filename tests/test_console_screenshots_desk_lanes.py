@@ -235,19 +235,21 @@ LANE_LABEL_READING = """() => {
     return base;
   };
   const opacity = (node) => { let value = 1; for (let n = node; n; n = n.parentElement) value *= Number(getComputedStyle(n).opacity); return value; };
+  // Whether a node's background paints: it is drawn (not hidden or removed) and its image has a size (`background-size: 0 0` paints nothing).
+  const paints = (n) => { const s = getComputedStyle(n); return s.visibility === 'visible' && s.display !== 'none' && !/(^|\\s)0(px|%)?(\\s|$)/.test(s.backgroundSize); };
   const swatch = document.querySelector('i.lane-swatch.lane-pause');
   return [...document.querySelectorAll('#projects li.sprint')].map((item) => {
     const lane = item.querySelector('.sp-lane'), track = lane && lane.querySelector('.lane-track');
     if (!track) return null;
     return { sprint: item.querySelector('.title-line').textContent, opened: lane.classList.contains('lane-big'), track: box(track),
-      swatch: swatch ? getComputedStyle(swatch).backgroundImage : null,
+      swatch: swatch ? getComputedStyle(swatch).backgroundImage : null, swatch_paints: swatch ? paints(swatch) : false,
       stretches: [...track.querySelectorAll('span.lane-stretch')].map((stretch) => ({
         pause: stretch.classList.contains('lane-pause'), title: stretch.getAttribute('title'), tabindex: stretch.getAttribute('tabindex'),
-        box: box(stretch), image: getComputedStyle(stretch).backgroundImage,
+        box: box(stretch), image: getComputedStyle(stretch).backgroundImage, paints: paints(stretch),
         labels: [...stretch.querySelectorAll('.lane-label, .lane-end')].map((n) => {
           const style = getComputedStyle(n);
           return { kind: n.classList.contains('lane-label') ? 'lane-label' : 'lane-end', text: n.textContent, box: box(n), text_box: textBox(n),
-                   shown: style.display !== 'none' && style.visibility !== 'hidden', colour: style.color, opacity: opacity(n), behind: behind(n),
+                   shown: style.display !== 'none' && style.visibility !== 'hidden', colour: style.webkitTextFillColor, opacity: opacity(n), behind: behind(n),
                    fill: style.backgroundColor, fill_image: style.backgroundImage };
         }) })) };
   }).filter((lane) => lane !== null);
@@ -387,8 +389,14 @@ class LaneLabelJudgeTest(unittest.TestCase):
 
 
 def on_pauses_page(test: unittest.TestCase, width: int, script: str, mutation: str = "") -> list[dict]:
-    """`script` (a `LANE_LABEL_READING`-shaped reading of every lane) on the seeded desk-lane-pauses console at `width`: the closed lanes, then
-    each pause sprint's enlarged lane with its row opened (and closed again before the next); `mutation` is css added to the page first."""
+    """`on_pauses_pages` with the one `mutation` ("" for none)."""
+    return on_pauses_pages(test, width, script, (mutation,))[0]
+
+
+def on_pauses_pages(test: unittest.TestCase, width: int, script: str, mutations: tuple[str, ...]) -> list[list[dict]]:
+    """`script` (a `LANE_LABEL_READING`-shaped reading of every lane) on the seeded desk-lane-pauses console at `width`, once for each of
+    `mutations` (css added to the page for that reading alone, "" for none): the closed lanes, then each pause sprint's enlarged lane with
+    its row opened (and closed again before the next). One fixture and one browser serve every reading."""
     from playwright.sync_api import sync_playwright
 
     fixture = shots.build_fixture(own_tempdir(test) / f"fixture-{width}", DESK_LANE_PAUSES_STATE, shot_clock.READING)
@@ -401,17 +409,21 @@ def on_pauses_page(test: unittest.TestCase, width: int, script: str, mutation: s
                 page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
                 page.goto(f"http://{host}:{port}/")
                 page.wait_for_selector("#projects li.sprint span.lane-stretch")
-                if mutation:
-                    page.add_style_tag(content=mutation)
-                reading = page.evaluate(script)
-                for title in (FIRST_SPRINT, SECOND_SPRINT):
-                    row = page.locator("#projects li.sprint", has=page.locator(".title-line", has_text=title))
-                    row.locator("details.sprint-detail > summary").click()
-                    row.locator(".lane-big span.lane-stretch").first.wait_for()
-                    reading += [lane for lane in page.evaluate(script) if lane["opened"] and lane["sprint"] == title]
-                    row.locator("details.sprint-detail > summary").click()
-                    row.locator(".sp-lane:not(.lane-big)").wait_for()
-                return reading
+                readings = []
+                for mutation in mutations:
+                    style = page.add_style_tag(content=mutation) if mutation else None
+                    reading = page.evaluate(script)
+                    for title in (FIRST_SPRINT, SECOND_SPRINT):
+                        row = page.locator("#projects li.sprint", has=page.locator(".title-line", has_text=title))
+                        row.locator("details.sprint-detail > summary").click()
+                        row.locator(".lane-big span.lane-stretch").first.wait_for()
+                        reading += [lane for lane in page.evaluate(script) if lane["opened"] and lane["sprint"] == title]
+                        row.locator("details.sprint-detail > summary").click()
+                        row.locator(".sp-lane:not(.lane-big)").wait_for()
+                    if style:
+                        style.evaluate("node => node.remove()")
+                    readings.append(reading)
+                return readings
             finally:
                 browser.close()
     finally:
@@ -466,10 +478,14 @@ def pause_label_contrast_misses(reading: list[dict]) -> list[str]:
         where = f"{lane['sprint']!r} {'opened' if lane['opened'] else 'closed'} lane"
         if not _is_hatch(lane["swatch"]):
             misses.append(f"{where}: the paused swatch lacks the two-stop hatch ({lane['swatch']!r})")
+        elif not lane.get("swatch_paints", True):
+            misses.append(f"{where}: the paused swatch does not paint its hatch (hidden or a zero background size)")
         for i, stretch in enumerate(lane["stretches"]):
             wide = stretch["box"]["right"] - stretch["box"]["left"]
             if stretch["pause"] and not _is_hatch(stretch["image"]):
                 misses.append(f"{where}, stretch {i}: the pause lacks the two-stop hatch ({stretch['image']!r})")
+            elif stretch["pause"] and not stretch.get("paints", True):
+                misses.append(f"{where}, stretch {i}: the pause does not paint its hatch (hidden or a zero background size)")
             for label in stretch["labels"]:
                 if not stretch["pause"]:
                     if label["fill_image"] != "none" or _parse(label["fill"])[1] != 0:
@@ -588,21 +604,26 @@ class PauseLabelContrastTest(unittest.TestCase):
             self.assertGreaterEqual(len(drawn), 2, f"the pause labels the judge read at {width} px: {reading}")
             self.assertTrue(any(not s["pause"] and s["labels"] for s in stretches), f"a label on a stretch that is no pause at {width} px: {reading}")
 
-    def test_the_browser_reading_catches_invisible_text_a_thinned_backing_and_a_stripe_that_lost_its_width_at_1440_and_390(self) -> None:
+    def test_the_browser_reading_catches_invisible_text_a_thinned_backing_and_a_stripe_that_lost_its_paint_at_1440_and_390(self) -> None:
         chromium_or_skip(self)
         label = ".lane-stretch.lane-pause > .lane-label, .lane-stretch.lane-pause > .lane-end"
+        hatch = "repeating-linear-gradient(135deg, var(--ov2) 0 0px, var(--s0) 0px 6px)"
+        cases = (
+            ("invisible text", f"{label} {{ opacity: 0 !important }}", "opacity (0)"),
+            ("transparent text fill", f"{label} {{ -webkit-text-fill-color: transparent !important }}", "translucent text or backing"),
+            ("a thin backing", f"{label} {{ background: rgba(54, 58, 79, 0.3) !important }}", "against rgb(119, 125, 152), under 4.5:1"),
+            ("stripes without width", f".lane-stretch.lane-pause {{ background: {hatch} !important }}", "the pause lacks the two-stop hatch"),
+            ("stripes sized to nothing", ".lane-stretch.lane-pause { background-size: 0 0 !important }", "the pause does not paint its hatch"),
+            ("a swatch without width", f".lane-swatch.lane-pause {{ background: {hatch} !important }}", "the paused swatch lacks the two-stop hatch"),
+            ("a hidden swatch", ".lane-swatch.lane-pause { visibility: hidden !important }", "the paused swatch does not paint its hatch"))
+        thick = f"{label} {{ background: rgba(0, 0, 0, 0.9) !important }}"
         for width in (1440, 390):
-            for name, mutation, expected in (
-                    ("invisible text", f"{label} {{ opacity: 0 !important }}", "opacity (0)"),
-                    ("a thin backing", f"{label} {{ background: rgba(54, 58, 79, 0.3) !important }}", "against rgb(119, 125, 152), under 4.5:1"),
-                    ("stripes without width", ".lane-stretch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 0px, var(--s0) 0px 6px) !important }",
-                     "the pause lacks the two-stop hatch"),
-                    ("a swatch without width", ".lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 0px, var(--s0) 0px 6px) !important }",
-                     "the paused swatch lacks the two-stop hatch")):
-                misses = pause_label_contrast_misses(on_pauses_page(self, width, LANE_LABEL_READING, mutation))
+            readings = on_pauses_pages(self, width, LANE_LABEL_READING, ("", *(mutation for _, mutation, _ in cases), thick))
+            self.assertEqual(pause_label_contrast_misses(readings[0]), [], f"the unmutated page at {width} px")
+            for (name, _, expected), reading in zip(cases, readings[1:-1]):
+                misses = pause_label_contrast_misses(reading)
                 self.assertTrue(any(expected in miss for miss in misses), f"{name} at {width} px: {misses}")
-            thick = on_pauses_page(self, width, LANE_LABEL_READING, f"{label} {{ background: rgba(0, 0, 0, 0.9) !important }}")
-            self.assertEqual(pause_label_contrast_misses(thick), [], f"a thick translucent backing reads at {width} px")
+            self.assertEqual(pause_label_contrast_misses(readings[-1]), [], f"a thick translucent backing reads at {width} px")
 
 
 if __name__ == "__main__":
