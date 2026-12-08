@@ -27,6 +27,7 @@ Failures are `ProbeFailed(kind)` with `kind` one of `KINDS`, and `str(error) == 
 Schedule. `due_profiles(profiles, in_flight, last_started, started_at, now)` returns, sorted, each
 profile not in `in_flight` that is either in `last_started` with `now - last_started[p] >=
 PROBE_SECONDS` (600), or not in `last_started` with `now - started_at >= PROBE_FIRST_SECONDS` (30).
+`due_at(profile, last_started, started_at)` is the time `due_profiles` compares `now` with, and
 `next_due(profile, last_started, started_at, now)` is when the profile's next scheduled probe is due: its last start
 plus `PROBE_SECONDS`, or `started_at` plus `PROBE_FIRST_SECONDS` when it was never probed, and never earlier than
 `now` (a round that failed or a tick that came late leaves the due time in the past).
@@ -111,24 +112,20 @@ def prober_for(platform: str) -> Callable[[Probe], None] | None:
     return run_probe if manager.supported(platform) else None
 
 
+def due_at(profile: str, last_started: Mapping[str, float], started_at: float) -> float:
+    """When `profile`'s next scheduled probe is due: its last start plus `PROBE_SECONDS`, else `started_at` plus
+    `PROBE_FIRST_SECONDS`."""
+    if profile in last_started:
+        return last_started[profile] + PROBE_SECONDS
+    return started_at + PROBE_FIRST_SECONDS
+
+
 def due_profiles(profiles: Iterable[str], in_flight: Collection[str],
                  last_started: Mapping[str, float], started_at: float, now: float) -> list[str]:
-    due = []
-    for profile in profiles:
-        if profile in in_flight:
-            continue
-        if profile in last_started:
-            if now - last_started[profile] >= PROBE_SECONDS:
-                due.append(profile)
-        elif now - started_at >= PROBE_FIRST_SECONDS:
-            due.append(profile)
-    return sorted(due)
+    return sorted(profile for profile in profiles
+                  if profile not in in_flight and now >= due_at(profile, last_started, started_at))
 
 
 def next_due(profile: str, last_started: Mapping[str, float], started_at: float, now: float) -> float:
     """When `profile`'s next scheduled probe is due, never earlier than `now`."""
-    if profile in last_started:
-        due = last_started[profile] + PROBE_SECONDS
-    else:
-        due = started_at + PROBE_FIRST_SECONDS
-    return max(due, now)
+    return max(due_at(profile, last_started, started_at), now)

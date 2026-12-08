@@ -801,7 +801,7 @@ message), without `<profile> ` for a colleague's profile; nothing is appended, s
 the prober has returned or raised. A round that escapes is one stderr line `console: probe_round_failed
 <Type>: <message>`. `close()` sets the stop event every `probe.Probe` carries and joins the probe loop and
 the default dispatch's workers, so a probe still running is killed and reaped (`probe.py`'s Stop) before
-it returns, and a probe not yet started runs nothing. The service keeps in memory, per profile, the latest outcome of its probe (issue 2466): the `probe.KINDS` kind of a `probe.ProbeFailed`, or no kind for any other exception (its type name stays on stderr), set when the job ends unless the stop is set, replaced when the next probe is marked in flight, cleared when the prober returns and dropped with a removed profile; a restart forgets it. With a prober the published view's `capacity_view` gets `reads` from it: a profile in flight is running, else failed with its kind or not run, with `probe.next_due` as the next read time. A round that marks a probe, the sign-in end that reserves one and the end of each probe job publish, so running and the outcome show at once. The service starts no client itself and opens no
+it returns, and a probe not yet started runs nothing. The service keeps in memory, per profile, the latest outcome of its probe (issue 2466): the `probe.KINDS` kind of a `probe.ProbeFailed`, or no kind for any other exception (its type name stays on stderr), set when the job ends unless the stop is set, replaced when the next probe is marked in flight and dropped with a profile that leaves the list (a name listed again starts unread); a restart forgets it. A probe that returned without failing is remembered as returned until the next is marked. With a prober the published view's `capacity_view` gets `reads` from it: a profile in flight is running, else failed with its kind, else (no probe has returned for it) not run, with `probe.next_due` as the next read time; a profile whose probe returned has no read. `_dispatch_probes` publishes the marked probes as running and, when it fails, publishes again once it frees their marks; the end of each probe job publishes, so running and the outcome show at once. The service starts no client itself and opens no
 credential file: the prober,
 the sign-in reader, the sign-in runs and the account adder are the only seams that run a subprocess.
 
@@ -4809,6 +4809,7 @@ class ConsoleService(ActionPermit):
         self._probing: set[str] = set()
         self._probe_started: dict[str, float] = {}
         self._probe_failed: dict[str, str | None] = {}
+        self._probe_returned: set[str] = set()
         self._probe_sessions: OrderedDict[str, str] = OrderedDict()
         self._probe_live: dict[str, str] = {}
         self._probe_workers: list[threading.Thread] = []
@@ -4862,7 +4863,7 @@ class ConsoleService(ActionPermit):
         self._poll_seconds = poll_seconds
         self._session_dirs = session_dirs
         self._profile_dirs = profile_dirs
-        self._profiles: frozenset[str] = frozenset()
+        self._listed: frozenset[str] = frozenset()
         self._capacity = capacity.CapacityState({}, {})
         self._numbers_path = Path(store).with_name(guest.NUMBERS_FILE)
         self._account_numbers = guest.read_numbers(self._numbers_path)
@@ -5358,13 +5359,29 @@ class ConsoleService(ActionPermit):
             owner_view=True)
         return inputs
 
+    @property
+    def _profiles(self) -> frozenset[str]:
+        return self._listed
+
+    @_profiles.setter
+    def _profiles(self, listed: frozenset[str]) -> None:
+        """A profile that leaves the list takes its failed read with it, so a name recreated later starts unread."""
+        self._listed = listed
+        for gone in self._probe_failed.keys() - listed:
+            del self._probe_failed[gone]
+        self._probe_returned &= listed
+
     def _read_attempts(self, now: float) -> dict[str, capacity.ReadAttempt] | None:
-        """The latest allowance read of each listed profile for the view; None without a prober; `_ingest` held."""
+        """The latest allowance read of each listed profile for the view; None without a prober; `_ingest` held.
+
+        A profile whose probe returned without failing has no attempt: it is neither running, failed nor yet to run."""
         if self._prober is None:
             return None
         attempts = {}
         for profile in self._profiles:
             running = profile in self._probing
+            if not running and profile in self._probe_returned:
+                continue
             attempts[profile] = capacity.ReadAttempt(
                 running, profile in self._probe_failed, self._probe_failed.get(profile),
                 None if running else probe.next_due(profile, self._probe_started, self._probe_since, now))
@@ -6258,8 +6275,6 @@ class ConsoleService(ActionPermit):
             for profile in probe.due_profiles(
                     self._profiles - self._removing, self._probing, self._probe_started, self._probe_since, now):
                 probes.append(self._mark_probe(profile, now))
-            if probes:
-                self._publish()
         self._dispatch_probes(probes)
         return probes
 
@@ -6269,20 +6284,27 @@ class ConsoleService(ActionPermit):
         self._probing.add(profile)
         self._probe_started[profile] = now
         self._probe_failed.pop(profile, None)
+        self._probe_returned.discard(profile)
         self._probe_live[one.session_id] = profile
         return one
 
     def _dispatch_probes(self, probes: list[probe.Probe], read: bool = True) -> None:
-        for at, one in enumerate(probes):
-            try:
-                self._probe_dispatch(lambda one=one: self._run_probe(one, read))
-            except BaseException:
+        """Publish the probes as running, then dispatch each; a failure frees the marks of those not run and publishes."""
+        at = 0
+        try:
+            if probes:
                 with self._ingest:
-                    for unrun in probes[at:]:
-                        self._probing.discard(unrun.profile)
-                        self._retire_probe(unrun)
-                    self._idle.notify_all()
-                raise
+                    self._publish()
+            for at, one in enumerate(probes):
+                self._probe_dispatch(lambda one=one: self._run_probe(one, read))
+        except BaseException:
+            with self._ingest:
+                for unrun in probes[at:]:
+                    self._probing.discard(unrun.profile)
+                    self._retire_probe(unrun)
+                self._idle.notify_all()
+                self._publish()
+            raise
 
     def _reserve_probe_after_signin(self, profile: str) -> probe.Probe | None:
         """Under the ingest lock: the probe a sign-in that ended signed in takes at once (#2465).
@@ -6429,8 +6451,6 @@ class ConsoleService(ActionPermit):
                 del self._signin_live[profile]
             self._publish()
             after = self._reserve_probe_after_signin(profile) if outcome == "signed_in" else None
-            if after is not None:
-                self._publish()
             # Asked while reserving: a failed dispatch frees the mark, and a removal waiting on it may clear the owner before the line below.
             label = "" if profile in self._account_owners else f"{profile} "
         if after is not None:
@@ -7821,7 +7841,6 @@ class ConsoleService(ActionPermit):
                 rows.append(account_remove.removed(profile, outcome, kind, by=by_login))
                 self._fold(self.log.append(rows))
                 self._removing.discard(profile)
-                self._probe_failed.pop(profile, None)
                 self._publish()
                 self._note_choice(self._session_choice(scanned))
         self._change_profiles(profiles, check, True, act)
@@ -8040,10 +8059,11 @@ class ConsoleService(ActionPermit):
             with self._ingest:
                 self._probing.discard(one.profile)
                 self._retire_probe(one)
-                if failed is None:
-                    self._probe_failed.pop(one.profile, None)
-                else:
-                    self._probe_failed[one.profile] = failed[0]
+                if one.profile in self._profiles and not self._stop.is_set():
+                    if failed is None:
+                        self._probe_returned.add(one.profile)
+                    else:
+                        self._probe_failed[one.profile] = failed[0]
                 self._idle.notify_all()
                 if not self._stop.is_set():
                     self._publish()

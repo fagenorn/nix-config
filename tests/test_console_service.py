@@ -1129,6 +1129,64 @@ class ProbeServiceTest(Case):
         self.assertEqual(self.entry(svc, "spare")["state"], "ok")
         self.assertIsNone(self.entry(svc, "spare")["read"])
 
+    def test_a_probe_that_returned_without_a_reading_is_not_a_read_yet_to_run(self):
+        """Catches a completed probe published as "not_run", the state of an account whose first probe has yet to start (#2466)."""
+        svc = self.begin(lambda p: None, profile_dirs=[self.spare])
+        self.assertEqual(self.entry(svc, "spare")["read"]["state"], "not_run")
+        self.now[0] = NOW + 30
+        svc.probe_round()
+        self.assertEqual(self.entry(svc, "spare")["state"], "unknown")
+        self.assertIsNone(self.entry(svc, "spare")["read"])
+
+    def test_a_dispatch_that_fails_leaves_no_probe_running_on_the_page(self):
+        """Catches a failed dispatch that frees the marks without publishing: the page keeps saying "being read now" (#2466)."""
+        def refuse(job):
+            raise RuntimeError("can't start new thread")
+
+        svc = self.begin(lambda p: None, dispatch=refuse, profile_dirs=[self.spare])
+        self.now[0] = NOW + 30
+        with self.assertRaises(RuntimeError):
+            svc.probe_round()
+        self.assertEqual(self.entry(svc, "spare")["read"]["state"], "not_run")
+
+    def test_a_publish_that_fails_as_probes_start_leaves_no_profile_marked_in_flight(self):
+        """Catches the running publish raising before dispatch and cleanup: the profile stays in flight and is never probed again (#2466)."""
+        seen, prober = self.recorder()
+        svc = self.begin(prober, profile_dirs=[self.spare])
+        publish = svc._publish
+        failing = [True]
+
+        def flaky(**kwargs):
+            if failing.pop(0) if failing else False:
+                raise RuntimeError("publish failed")
+            publish(**kwargs)
+
+        svc._publish = flaky
+        self.now[0] = NOW + 30
+        with self.assertRaises(RuntimeError):
+            svc.probe_round()
+        self.now[0] = NOW + 630
+        self.assertEqual([p.profile for p in svc.probe_round()], ["spare"])
+        self.assertEqual(seen, ["spare"])
+
+    def test_a_profile_recreated_under_a_removed_name_does_not_inherit_its_failed_read(self):
+        """Catches a failure outliving its profile when the CLI removes it and recreates the name: the new account shows the old one's timeout (#2466)."""
+        def prober(p):
+            raise probe.ProbeFailed("timed_out")
+
+        svc = self.begin(prober, profile_dirs=[self.spare])
+        self.now[0] = NOW + 30
+        with contextlib.redirect_stderr(io.StringIO()):
+            svc.probe_round()
+        self.assertEqual(self.entry(svc, "spare")["read"]["state"], "failed")
+        shutil.rmtree(self.spare)
+        svc.poll_sessions()
+        self.spare.mkdir()
+        for name in CREDENTIAL_NAMES:
+            (self.spare / name).write_text("cred-secret")
+        svc.poll_sessions()
+        self.assertEqual(self.entry(svc, "spare")["read"]["state"], "not_run")
+
     def test_a_probe_is_never_a_session_on_the_page(self):
         ids = []
 
