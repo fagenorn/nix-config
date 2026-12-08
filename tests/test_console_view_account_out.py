@@ -3,9 +3,11 @@ import dataclasses
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from agent_tools.console import guest
 from agent_tools.console.capacity import MoveNote
+from agent_tools.console.view import derive_view
 from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, Message
-from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, started, with_manager
+from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, started, state, with_manager
 
 TIER = "fast"
 
@@ -61,6 +63,22 @@ class AccountOutOwnerTest(unittest.TestCase):
         self.assertEqual((row["ball"], row["turn"]), ("owner", "owner"))
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
+
+    def test_a_guest_sees_the_same_wait_and_no_no_progress_card_for_the_sprint(self):
+        inputs = {"states": [state("p00", 1)], "sprints": {A: self.marked}, "capacity": out(),
+                  "now_ms": T0_MS + 5 * MIN}
+        shown = derive_view(**guest.scoped(inputs, frozenset({"p00"})))
+        row = entry(shown)
+        self.assertNotEqual(row["ball"], "owner")
+        self.assertEqual((row["now_text"], row["now_until"]), (KNOWN, U))
+        self.assertEqual([i for i in shown["inbox"]["open"] if i["reason"] == "progress"], [])
+        self.assertEqual(shown["statement"]["inbox_items"], 0)
+
+    def test_a_guest_view_of_a_sprint_on_an_account_with_room_keeps_its_no_progress_card(self):
+        inputs = {"states": [state("p00", 1)], "sprints": {A: self.marked}, "capacity": None,
+                  "now_ms": T0_MS + 5 * MIN}
+        shown = derive_view(**guest.scoped(inputs, frozenset({"p00"})))
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
 
 
 class AccountOutMessageTest(unittest.TestCase):
