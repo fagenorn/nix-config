@@ -3,7 +3,7 @@ fixtures are those of `test_console_idle_service`.
 
 Run: just agent-workflow-tests
 """
-from agent_tools.console import signin
+from agent_tools.console import signin, sprints
 from .test_console_idle_service import RESET, IdleCase
 from .test_console_revive_service import GOAL, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -115,6 +115,17 @@ class AccountOutServiceTest(IdleCase):
         self.poll(svc, 4000)
         self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
         self.assertIsNone(svc._sprints[sid].no_progress_at)
+
+    def test_an_ended_sprint_is_not_recorded_continued_at_the_reset(self):
+        svc, sid, _ = self.arrived()
+        self.mark(svc, sid, 100)
+        self.report(svc, 100, self.exhausted(RESET))
+        self.append(svc, [("sprint.stop_requested", "owner/p01", {"sprint_id": sid}),
+                          ("manager.stopped", "owner/p01", {"sprint_id": sid})])
+        self.assertIsNotNone(sprints.ended_at(svc._sprints[sid]))
+        self.report(svc, 0, self.weekly(0.1))
+        self.poll(svc, 4200)
+        self.assertEqual(self.continued(), [])
 
     def test_a_manager_whose_profile_is_gone_is_not_recorded_continued_without_a_reading_of_room(self):
         svc, sid, dirs = self.arrived()
