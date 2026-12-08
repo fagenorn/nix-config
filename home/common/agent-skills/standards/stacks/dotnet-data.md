@@ -19,4 +19,3 @@ Verify `SqlQuery<T>` against a real Postgres; EF InMemory hides these:
 
 - A `JsonElement` borrowed from a `JsonDocument` is invalid once that document is disposed. `.Clone()` before the element escapes the `using`.
 - Give `JsonStringEnumConverter` an explicit naming policy, and keep a payload field enum-typed rather than `.ToString()` it.
-- The MCP C# SDK (ModelContextProtocol 2.2.0) default serializer options carry a bare `JsonStringEnumConverter`, which outranks a type-level `[JsonConverter]`: structured tool results emit CLR enum names. Put the converter on the property or pass your own `SerializerOptions`.
