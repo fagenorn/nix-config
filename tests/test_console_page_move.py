@@ -39,7 +39,7 @@ class PageMoveTest(unittest.TestCase):
 
     def account_out(self, action: str, **extra: object) -> dict:
         """An account-out card as the view builds it (issue 2400), its parts given by the step it names."""
-        steps = {"move": "Press Move to another account", "continue": "Press Continue", "signout": "Sign out work"}
+        steps = {"move": "Press Move to another account", "signout": "Sign out work"}
         return {"type": "inbox_item", "reason": "account_out", "key": "account-out/" + "a" * 16,
                 "project_id": "owner/p00", "sprint_id": "a" * 16, "title": "make the importer resumable",
                 "headline": "make the importer resumable waits for its account to reset", "action": action,
@@ -52,7 +52,7 @@ class PageMoveTest(unittest.TestCase):
 
     def test_the_account_out_card_shows_its_step_and_the_resume_and_its_button_posts_it(self) -> None:
         (snap,) = render([
-            START, {"frame": frame([self.account_out("continue")])},
+            START, {"frame": frame([self.account_out("signout")])},
             {"respond": {"status": 409, "text": "this sprint's manager is not waiting for you\n"}},
             {"click": "account-out-step"}, {"snapshot": True},
         ])
@@ -60,14 +60,14 @@ class PageMoveTest(unittest.TestCase):
         self.assertEqual((card["tag"], has_class(card, "card")), ("article", True))
         shown = full(card)
         for expected in ("waits for its account to reset", "its manager waits for its account", "Optional: you can leave it",
-                         "Press Continue", "the sprint resumes by itself at the reset", "Fri 09:30"):
+                         "Sign out work", "the sprint resumes by itself at the reset", "Fri 09:30"):
             self.assertIn(expected, shown)
-        self.assertEqual([full(n) for n in nodes(card) if n["tag"] == "button"], ["Continue"])
+        self.assertEqual([full(n) for n in nodes(card) if n["tag"] == "button"], ["Sign out"])
         (post,) = snap["posts"]
-        self.assertEqual((post["url"], post["method"], post["headers"]), ("/api/continue", "POST", GOAL_HEADERS))
-        self.assertEqual(json.loads(post["body"]), {"project_id": "owner/p00", "sprint_id": "a" * 16})
+        self.assertEqual((post["url"], post["method"], post["headers"]), ("/api/account-signout", "POST", GOAL_HEADERS))
+        self.assertEqual(json.loads(post["body"]), {"profile": "work", "sprint_id": "a" * 16})
         self.assertEqual([full(n) for n in nodes(card) if has_class(n, "fail")],
-                         ["Could not continue: this sprint's manager is not waiting for you"])
+                         ["Could not sign out: this sprint's manager is not waiting for you"])
 
     def test_the_account_out_card_posts_the_move_and_the_sign_out_to_their_endpoints(self) -> None:
         for action, label, url, body in (

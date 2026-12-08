@@ -7484,11 +7484,10 @@ class ConsoleService(ActionPermit):
     def _card_current(self, sprint_id: str, profile: str) -> None:
         """Under the ingest lock: refuse unless the card still names Sign out: the sprint is open and not stopping, its
         manager is on `profile`, it waits on its account's reset, another account has room for it, and neither a move
-        is offered nor the sprint marked (the card would then name Move or Continue)."""
+        is offered (the card would then name Move). The no-progress mark does not change it (#2418)."""
         sprint = self._sprints.get(sprint_id)
         if (sprint is None or sprint.manager is None or sprint.manager.profile != profile
-                or not self._awaits_reset(sprint) or self._move_target(sprint) is None
-                or sprint.no_progress_at is not None):
+                or not self._awaits_reset(sprint) or self._move_target(sprint) is None):
             raise sprints.Refused(account_remove.CARD_STALE)
         note = self._move_note(sprint, int(self._clock() * 1000))
         if note is not None and note.offer:

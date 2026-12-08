@@ -3,7 +3,7 @@ for its account's reset, with and without another account having room, at 1440 a
 
 The sprint is approved and its manager is started on `work`, whose week allowance is used up until `U`; the no-progress mark was set
 before that. With room, `home` has allowance left (`room=[A]` as the service would send it): the desk shows the one card that names
-the step (Continue) and the sprint's row says when it resumes. Without, `home` is out too: the desk shows no card and the row alone
+no step to press (the console moves the manager itself, #2418: the mark gates nothing) and the sprint's row says when it resumes. Without, `home` is out too: the desk shows no card and the row alone
 says when it resumes. `shoot_account_out` serves the `page.html` of the `agent_tools.console` package it imports over a loopback
 server whose update stream sends each view as its one frame (`console_screenshot_desk_moments`) and writes
 `account-out-<case>-<width>.png` under the output directory; the pictures are rewritten on each run and never committed.
@@ -56,13 +56,13 @@ def derived(room: bool) -> dict:
 
 
 def case_misses(label: str, reading: dict, room: bool, width: int, branch: bool) -> list[str]:
-    """What a drawn desk gets wrong: a card or its button missing or drawn without room, a row that does not say when it resumes, a sideways scroll."""
+    """What a drawn desk gets wrong: a card missing, drawn without room or drawn with a button, a row that does not say when it resumes, a sideways scroll."""
     misses = []
     if branch:
         if room != (len(reading["cards"]) == 1):
             misses.append(f"{label}: {len(reading['cards'])} account-out cards are drawn, room is {room}")
-        if room and reading["buttons"] != ["Continue"]:
-            misses.append(f"{label}: the card's buttons read {reading['buttons']}, not ['Continue']")
+        if room and reading["buttons"] != []:
+            misses.append(f"{label}: the card's buttons read {reading['buttons']}, not none: the auto card has no button")
         if not any(row.startswith(KNOWN) for row in reading["rows"]):
             misses.append(f"{label}: no row reads {KNOWN!r}; the page draws {reading['rows']}")
     if reading["scroll_width"] > width:

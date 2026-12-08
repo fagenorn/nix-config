@@ -276,15 +276,16 @@ owner's ball), is one entry of `inbox.open`, after the stalls and the failed sta
 
 An account-out card (issue 2400) is one entry of `inbox.open`, right after the progress entries, for a sprint whose manager
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
-view), when a step holds: the first of `move` (the sprint's `moves` note offers the move), `continue` (`no_progress_at` is set)
-and `signout` (the capacity entry of the manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the
-manager itself, and the card has no button); a `moves` note that offers no move gives none. The card is optional: it counts
+view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
+manager's profile has a colleague's `owner`), else `auto` (no `moves` note: the console moves the manager itself, and the card has
+no button); a `moves` note that offers no move gives none. The no-progress mark does not change the card (#2418): a marked sprint
+gets the card an unmarked one gets, and no card names Continue. The card is optional: it counts
 in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it is all that is open the headline is
 `OPTIONAL_HEADLINE` ("Nothing needs you; 1 optional step", "<n> optional steps"; after the all-out, stale and deaf headlines, so a
 sprint whose manager cannot hear the console still reads its own headline and sentence beside it) and the sentence `ACCOUNT_OUT_SENTENCE`. Its entry is
 
     {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
-     "headline": "<title> waits for its account to reset", "action": "move" | "continue" | "signout" | "auto",
+     "headline": "<title> waits for its account to reset", "action": "move" | "signout" | "auto",
      "profile": "<the manager's profile>" | null, "until": "<ISO time>" | null, "card_parts": [...],
      "steps_missing": false, "answered": false, "waiting_since": "<time the manager's wait began>"}
 
@@ -3012,8 +3013,8 @@ def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: M
                 continue
             owner = owners.get(sprint.manager.profile)
             note = moves.get(sprint.sprint_id)
-            action = ("move" if note is not None and note.offer else "continue" if sprint.no_progress_at is not None
-                      else "signout" if owner is not None else "auto" if note is None else None)
+            action = ("move" if note is not None and note.offer else "signout" if owner is not None
+                      else "auto" if note is None else None)
             if action is not None:
                 cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
                                                 owner))

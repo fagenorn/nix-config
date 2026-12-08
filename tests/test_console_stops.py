@@ -907,19 +907,24 @@ class ColleagueAccountMoveTest(StopServiceTest):
             self.assertEqual(self.order[0], ("signout", "colleague-1"))
             self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
 
-    def test_a_sign_out_card_a_move_or_a_continue_has_replaced_or_a_stopping_sprint_signs_no_one_out(self):
+    def test_the_sign_out_card_of_a_marked_sprint_is_current(self):
+        svc = self.begin_pool()
+        sid = self.sids[0]
+        svc._apply(svc.log.append([(capacity.READING, None, {
+            "profile": "colleague-1", **manager_service.ManagerServiceCase.exhausted(int(T0) + 3600)})]))
+        svc._apply(svc.log.append([("manager.no_progress", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL_TEXT, "status": None})]))
+        svc.sign_out_account("colleague-1", sid)
+        self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
+
+    def test_a_sign_out_card_a_move_has_replaced_or_a_stopping_sprint_signs_no_one_out(self):
         def cancelled(svc, sid):
             svc._move_cancelled.add(sid)
-
-        def marked(svc, sid):
-            svc._apply(svc.log.append([("manager.no_progress", "owner/p01", {
-                "sprint_id": sid, "goal": GOAL_TEXT, "status": None})]))
 
         def stopping(svc, sid):
             svc._apply(svc.log.append([("sprint.stop_requested", "owner/p01", {"sprint_id": sid})]))
 
-        for label, change in (("a move is offered", cancelled), ("the sprint is marked", marked),
-                              ("the sprint is stopping", stopping)):
+        for label, change in (("a move is offered", cancelled), ("the sprint is stopping", stopping)):
             with self.subTest(label):
                 self.setUp()
                 svc = self.begin_pool()

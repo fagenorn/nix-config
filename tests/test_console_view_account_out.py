@@ -17,8 +17,7 @@ TIER = "fast"
 KNOWN = "its account has no allowance left until"
 UNKNOWN = "its account has no allowance left, reset time unknown"
 NO_ACCOUNT_TEXT = "no account is signed in and included to run it"
-STEP = {"move": "Press Move to another account", "continue": "Press Continue", "signout": "Sign out work",
-        "auto": "Nothing to press"}
+STEP = {"move": "Press Move to another account", "signout": "Sign out work", "auto": "Nothing to press"}
 
 
 def out_until(until):
@@ -203,8 +202,6 @@ class AccountOutCardTest(unittest.TestCase):
     def test_one_card_names_the_step_that_moves_the_manager_and_what_happens_otherwise(self):
         cases = (
             ("move", self.marked, True, "colleague"),
-            ("continue", self.marked, False, "colleague"),
-            ("continue", self.marked, None, None),
             ("signout", self.sprint, None, "colleague"),
             ("signout", self.sprint, False, "colleague"),
             ("auto", self.sprint, None, None),
@@ -229,6 +226,18 @@ class AccountOutCardTest(unittest.TestCase):
                 self.assertEqual(entry(view)["manager_text"], KNOWN)
         card = self.cards(self.shown(self.sprint, owner="colleague"))[0]
         self.assertIn("colleague", " ".join(p["text"] for p in card["card_parts"]))
+
+    def test_a_marked_sprint_gets_the_card_an_unmarked_one_gets_and_none_names_continue(self):
+        cases = (("auto", None, None), ("signout", False, "colleague"), (None, False, None))
+        for action, offer, owner in cases:
+            with self.subTest(action=action):
+                view = self.shown(self.marked, offer=offer, owner=owner)
+                cards = self.cards(view)
+                self.assertEqual([c["action"] for c in cards], [] if action is None else [action])
+                unmarked = self.cards(self.shown(self.sprint, offer=offer, owner=owner))
+                self.assertEqual([c["action"] for c in cards], [c["action"] for c in unmarked])
+                for card in cards:
+                    self.assertNotIn("Continue", " ".join(p["text"] for p in card["card_parts"]))
 
     def test_there_is_no_card_without_room_or_without_a_step_that_holds_and_the_row_still_speaks(self):
         for label, view in (("no room", self.shown(self.marked, room=False, offer=True, owner="colleague")),
