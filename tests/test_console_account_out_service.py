@@ -132,6 +132,22 @@ class AccountOutServiceTest(IdleCase):
         self.assertEqual(self.continued(), [{"sprint_id": sid, "goal": GOAL}])
         self.assertIsNone(svc._sprints[sid].no_progress_at)
 
+    def test_a_mark_set_after_an_alias_read_room_is_not_cleared_by_that_alias_reading_room_again(self):
+        svc, sid, _ = self.arrived()
+        self.append(svc, [signin.entry(name, signin.Status("signed_in", None, "acct-1"))
+                          for name in ("work", "home")])
+        self.now[0] += 50
+        self.append(svc, [("capacity.reading", None, {"profile": "work", **self.exhausted(None)})])
+        self.now[0] += 50
+        self.append(svc, [("capacity.reading", None, {"profile": "home", **self.weekly(0.1)})])
+        self.mark(svc, sid, 50)
+        self.now[0] += 50
+        self.append(svc, [("capacity.reading", None, {"profile": "home", **self.weekly(0.1)})])
+        for seconds in (400, 900):
+            self.poll(svc, seconds)
+        self.assertEqual(self.continued(), [])
+        self.assertIsNotNone(svc._sprints[sid].no_progress_at)
+
     def test_an_ended_sprint_is_not_recorded_continued_at_the_reset(self):
         svc, sid, _ = self.arrived()
         self.mark(svc, sid, 100)

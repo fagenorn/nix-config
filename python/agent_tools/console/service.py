@@ -1801,8 +1801,8 @@ stopped, no folded session of that name is left unstopped, and the move still ho
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
 On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
 `no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
-console lacks never counts) and whose `capacity.account_out_through` (the `out_through` of the newest reading among the
-profiles on the manager's account) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-116): the
+console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
+and of those that left it, each cut at the first room reading of another of them) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-116): the
 reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
 out reading after it, stays.
 `revive()` also keeps in `_room` the ids of the open sprints whose manager's account is out and for which `_move_target` finds another
@@ -9340,7 +9340,7 @@ class ConsoleService(ActionPermit):
             room = next((e for e in view["profiles"] if e["profile"] == sprint.manager.profile), None)
             if room is None or room["state"] not in ("ok", "reset") or room["signin"]["state"] == "signed_out":
                 continue
-            through = capacity.account_out_through(view, self._capacity, sprint.manager.profile)
+            through = capacity.account_out_through(view, self._capacity, self._signins, sprint.manager.profile)
             if through is not None and through >= datetime.fromisoformat(sprint.no_progress_at).timestamp():
                 self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
                     "sprint_id": sprint_id, "goal": sprint.goal})]))

@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import math
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -82,6 +83,10 @@ def open_reading():
 
 def event(seq, kind, payload, project=None):
     return Event(seq, iso(T + seq), kind, project, payload)
+
+
+def throughs(state):
+    return {name: stretch.through for name, stretch in state.out_through.items()}
 
 
 class ProfileCapacityTest(unittest.TestCase):
@@ -290,12 +295,12 @@ class CapacityStateTest(unittest.TestCase):
         ]
         whole = capacity_state(events)
         self.assertEqual(sorted(whole.readings), ["bare", "hit", "play", "work"])
-        self.assertEqual(whole.out_through, {"hit": T + 3600})
+        self.assertEqual(throughs(whole), {"hit": T + 3600})
         self.assertEqual(whole.readings["work"].reset, T + 2)
         self.assertEqual((whole.readings["work"].seq, whole.readings["work"].at), (2, iso(T + 2)))
         self.assertEqual(whole.accounts, {"acct-1": "work", "acct-2": "play"})
         step = capacity_state(events[:2])
-        self.assertEqual(step.out_through, {})
+        self.assertEqual(throughs(step), {})
         self.assertEqual(capacity_state(events[2:], step), whole)
         self.assertEqual(step.readings["work"].reset, T + 2)
 
@@ -315,7 +320,38 @@ class CapacityStateTest(unittest.TestCase):
         ]
         for name, events, through in table:
             with self.subTest(name):
-                self.assertEqual(capacity_state(events).out_through, {"work": through})
+                self.assertEqual(throughs(capacity_state(events)), {"work": through})
+
+
+class AccountOutThroughTest(unittest.TestCase):
+    """`account_out_through` (issue 2400, ADR-console-116): the latest moment the readings show an account out."""
+    OUT = report(http_status=429, status="rejected", binding="7d", windows={"7d": window("rejected", 1.0, None)})
+    ROOM = report(windows={"7d": window("allowed", 0.1, T + 9999)})
+
+    def through(self, readings, signins, profile="b"):
+        events = [event(seq, READING, {**document, "profile": name}) for seq, name, document in readings]
+        state = capacity_state(events)
+        view = capacity_view(sorted(signins), state, T + 1000, signins)
+        return capacity.account_out_through(view, state, signins, profile)
+
+    def test_a_room_reading_closes_an_alias_out_stretch_at_its_first_time_not_its_latest(self):
+        signins = {"a": S("acct"), "b": S("acct")}
+        readings = [(50, "a", self.OUT), (100, "b", self.ROOM), (200, "b", self.ROOM)]
+        self.assertEqual(self.through(readings, signins), T + 100)
+        self.assertEqual(self.through(readings[:2], signins), T + 100)
+        self.assertEqual(self.through(readings[:1], signins), math.inf)
+
+    def test_an_out_reading_of_the_account_a_profile_left_still_counts_for_that_account(self):
+        left = SignIn("signed_in", None, "t", True, "acct-new", 50, "acct", None)
+        signins = {"a": left, "b": S("acct")}
+        with self.subTest("no reading of the account since"):
+            self.assertEqual(self.through([(50, "a", self.OUT)], signins), math.inf)
+        with self.subTest("a reading with room closes it"):
+            self.assertEqual(self.through([(50, "a", self.OUT), (100, "b", self.ROOM)], signins), T + 100)
+        with self.subTest("an out reading before the profile joined its account is not that account's"):
+            joined = SignIn("signed_in", None, "t", True, "acct", 60, "acct-old", None)
+            self.assertIsNone(self.through([(50, "a", self.OUT), (100, "b", self.ROOM)],
+                                           {"a": joined, "b": S("acct")}))
 
 
 class CapacityViewTest(unittest.TestCase):
@@ -661,7 +697,7 @@ class AccountIdentityCapacityTest(unittest.TestCase):
         self.assertEqual(by["p3"]["out_until"], iso(T + 100))
         self.assertEqual(by["p1"]["state"], "ok")
         self.assertEqual(by["p1"]["read_at"], iso(T + 5))
-        self.assertEqual(capacity_state(events).out_through, {"p2": T + 5})
+        self.assertEqual(throughs(capacity_state(events)), {"p2": T + 5})
 
     def test_the_left_reading_is_the_oldest_one_taken_after_the_boundary(self):
         a_reading = owned(open_reading_of("p"), self.X, 10)

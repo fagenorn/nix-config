@@ -30,15 +30,15 @@ profile each id was last seen with (`accounts[account] = profile`, last wins); o
 malformed payloads are ignored. `CapacityState(readings, accounts)` leaves `kept` empty, and a
 profile then holds only its last reading.
 
-`out_through[profile]` (issue 2400, ADR-console-116) is folded the same way: the latest moment, in epoch seconds, the
-profile's readings show it out, absent for a profile never read out. A reading is out when `profile_capacity`, at the
-reading's own time (its event's `at`), reads it out; it then counts through its `out_until`, and with none known it
-counts through the next reading of that profile that is not out, and stays open (`math.inf`) while none has come. A
-reading that is not out ends an entry still open, or with a reset ahead of that reading, at its own time: the profile
-then has room, so a mark set after it is not one the reset clears. A later out reading replaces the reset of an entry
-(it may revise it earlier); an entry already ended is never moved earlier. `account_out_through` folds the profiles of
-one account: each other profile's entry is closed by the account's newest reading as above, and the latest counts. The service reads it to clear a no-progress mark at the
-reset (`account_out_through`).
+`out_through[profile]` (issue 2400, ADR-console-116) is folded the same way: the profile's latest out stretch as an
+`OutStretch`, absent for a profile never read out. A reading is out when `profile_capacity`, at the reading's own time
+(its event's `at`), reads it out; a later out reading replaces the stretch (`through`: its `out_until`, or `math.inf` while
+none is known; `seq`: that reading's) and clears its `closers`. A reading of the profile that is not out ends a stretch
+still open, or with a reset ahead, at its own time (`through`). A room reading of any other profile that finds a stretch
+still open or with a reset ahead is kept beside it, its first only, as a closer `profile: (seq, at)`: the profile may
+share the account, and the first such reading is the moment the account had room, whatever it reads later.
+`account_out_through` folds the stretches that belong to one account (below). The service reads it to clear a no-progress
+mark at the reset.
 
 `profile_capacity` returns `{"profile", "state", "week_left", "five_hour_left", "week_reset",
 "five_hour_reset", "next_reset", "out_until", "read_at"}`, every time an ISO 8601 UTC string.
@@ -137,7 +137,7 @@ The quota move's choice of target (`room_for_move`, `move_account`, `move_note`)
 import math
 import re
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
 
@@ -171,11 +171,22 @@ class Reading:
 
 
 @dataclass(frozen=True)
+class OutStretch:
+    """A profile's latest out stretch (`CapacityState.out_through`): it counts through `through` (epoch seconds, `math.inf`
+    while open); `seq` is the seq of its latest out reading; `closers` the first room reading of each other profile found
+    after it, `profile: (seq, at seconds)`."""
+
+    through: float
+    seq: int
+    closers: Mapping[str, tuple[int, float]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class CapacityState:
     readings: dict[str, Reading]
     accounts: dict[str, str]
     kept: dict[str, dict[str | None, Reading]] = field(default_factory=dict)
-    out_through: dict[str, float] = field(default_factory=dict)
+    out_through: dict[str, OutStretch] = field(default_factory=dict)
 
 
 def _token(value: object, name: str) -> str | None:
@@ -272,18 +283,23 @@ def report_entries(report: dict, profile: str) -> list[tuple[str, None, dict]]:
     return entries
 
 
-def _out_through(held: float | None, reading: Reading) -> float | None:
-    """The profile's `out_through` after `reading`: an out reading counts through its own known reset (a later reading
-    that revises the reset earlier wins), else stays open (`math.inf`); a reading that is not out ends a stretch still open
-    or with a reset ahead at its own time and changes nothing else."""
+def _fold_out(held: dict[str, OutStretch], reading: Reading) -> None:
+    """Fold `reading` into `held` (`CapacityState.out_through`): an out reading starts or replaces its profile's stretch;
+    one that is not out shortens its own profile's stretch to its time when that is open or has a reset ahead, and is
+    kept as the first closer of every other profile's such stretch."""
     at = datetime.fromisoformat(reading.at).timestamp()
     entry = profile_capacity(reading.profile, reading, at)
-    if entry["state"] != "out":
-        return held if held is None else min(held, at)
-    if entry["out_until"] is None:
-        return math.inf
-    reset = datetime.fromisoformat(entry["out_until"]).timestamp()
-    return reset
+    if entry["state"] == "out":
+        through = math.inf if entry["out_until"] is None else datetime.fromisoformat(entry["out_until"]).timestamp()
+        held[reading.profile] = OutStretch(through, reading.seq)
+        return
+    for name, stretch in list(held.items()):
+        if at >= stretch.through:
+            continue
+        if name == reading.profile:
+            held[name] = replace(stretch, through=at)
+        elif reading.profile not in stretch.closers:
+            held[name] = replace(stretch, closers={**stretch.closers, reading.profile: (reading.seq, at)})
 
 
 def capacity_state(events: Iterable[Event], state: CapacityState | None = None) -> CapacityState:
@@ -308,9 +324,7 @@ def capacity_state(events: Iterable[Event], state: CapacityState | None = None) 
         kept.setdefault(profile, {})[report["account"]] = readings[profile]
         if report["account"] is not None:
             accounts[report["account"]] = profile
-        through = _out_through(out_through.get(profile), readings[profile])
-        if through is not None:
-            out_through[profile] = through
+        _fold_out(out_through, readings[profile])
     return CapacityState(readings, accounts, kept, out_through)
 
 
@@ -507,22 +521,32 @@ def capacity_view(profiles: Iterable[str], state: CapacityState, now: float,
 EMPTY = capacity_view((), CapacityState({}, {}), 0.0)
 
 
-def account_out_through(view: Mapping, state: CapacityState, profile: str) -> float | None:
-    """The `out_through` of `profile`'s account (issue 2400, ADR-console-116): the latest of the `out_through` of it and of the
-    profiles on the same account, each first closed by the account's newest reading (the one the view shows for all of
-    them) as a reading of the profile itself would close it, so a profile whose last reading was out is not left open when
-    another profile of the account has read room since; None when none holds a reading or none was ever out."""
-    for entry in view["profiles"]:
-        if entry["profile"] == profile:
-            held = [state.readings[name] for name in (profile, *entry["same_account_as"]) if name in state.readings]
-            newest = max(held, key=lambda reading: reading.seq, default=None)
-            if newest is None:
-                return None
-            through = [state.out_through.get(newest.profile)]
-            through += [_out_through(state.out_through.get(reading.profile), newest)
-                        for reading in held if reading is not newest]
-            return max((t for t in through if t is not None), default=None)
-    return None
+def account_out_through(view: Mapping, state: CapacityState, signins: Mapping[str, signin_state.SignIn],
+                        profile: str) -> float | None:
+    """The latest moment `profile`'s account is shown out (issue 2400, ADR-console-116): the largest `through` of the
+    out stretches that belong to it, each cut at its first closer that belongs to it too; None when there is none.
+
+    The account is the profile and its `same_account_as`, and the profiles that left it (the view credits their readings
+    under it): a reading of a current member counts when it is above the member's `account_seq`, one of a member that
+    left, at or below it."""
+    entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
+    if entry is None:
+        return None
+    current = {profile, *entry["same_account_as"]}
+    left = {name for name, one in signins.items() if name not in current and entry["account"] is not None
+            and (gone := _left(one)) is not None and gone[0] == entry["account"]}
+
+    def belongs(name: str, seq: int) -> bool:
+        boundary = signins[name].account_seq or 0 if name in signins else 0
+        return seq > boundary if name in current else name in left and seq <= boundary
+
+    through = []
+    for name in current | left:
+        stretch = state.out_through.get(name)
+        if stretch is not None and belongs(name, stretch.seq):
+            through.append(min([stretch.through, *(at for closer, (seq, at) in stretch.closers.items()
+                                                    if belongs(closer, seq))]))
+    return max(through, default=None)
 
 
 # Which profile a quota move may take a manager to: pure functions of the capacity view and the
