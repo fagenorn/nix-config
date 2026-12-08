@@ -58,6 +58,11 @@ class NoAccountRowTest(unittest.TestCase):
         shown = line(marked, T0_MS + 5 * MIN)
         self.assertEqual(entry(shown)["ball"], "owner")
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
+        # the neighbouring case the change does alter: the same mark on a started manager whose account is used up
+        waiting = line(AccountOutOwnerTest.marked, T0_MS + 5 * MIN, capacity=out())
+        self.assertNotEqual(entry(waiting)["ball"], "owner")
+        self.assertEqual(entry(waiting)["now_text"], KNOWN)
+        self.assertEqual([i for i in waiting["inbox"]["open"] if i["reason"] == "progress"], [])
 
 
 class AccountOutOwnerTest(unittest.TestCase):
@@ -98,6 +103,12 @@ class AccountOutOwnerTest(unittest.TestCase):
                   "now_ms": T0_MS + 5 * MIN}
         shown = derive_view(**guest.scoped(inputs, frozenset({"p00"})))
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
+        # the neighbouring case the change does alter: the same sprint with its manager's account used up
+        out_inputs = {**inputs, "capacity": out()}
+        waiting = derive_view(**guest.scoped(out_inputs, frozenset({"p00"})))
+        self.assertNotEqual(entry(waiting)["ball"], "owner")
+        self.assertEqual(entry(waiting)["now_text"], KNOWN)
+        self.assertEqual([i for i in waiting["inbox"]["open"] if i["reason"] == "progress"], [])
 
 
 class AccountOutMessageTest(unittest.TestCase):
