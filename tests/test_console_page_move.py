@@ -13,7 +13,7 @@ TIER = "fast"
 
 class PageMoveTest(unittest.TestCase):
     def test_a_sprint_line_offering_a_move_posts_it_and_says_a_failure(self) -> None:
-        sprint = {**SPRINT, "state": "quota", "state_text": "waiting on quota until",
+        sprint = {**SPRINT, "state": "quota", "state_text": "its account has no allowance left until",
                   "now_text": capacity.CALLED_OFF_TEXT, "manager_state": "started",
                   "manager_text": None, "retry": False, "move": True}
         (snap,) = render([

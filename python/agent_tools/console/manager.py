@@ -317,7 +317,9 @@ REFUSAL = ("Nobody watches this session, so the permission prompt was refused: d
 
 UNAVAILABLE_TEXT = "managers are not available on this host yet"
 FAILED_TEXT = "could not start a manager"
-WAITING_TEXT = "waiting on quota until"
+ACCOUNT_OUT_PREFIX = "its account has no allowance left"
+ACCOUNT_OUT_TEXT = ACCOUNT_OUT_PREFIX + " until"
+ACCOUNT_OUT_UNKNOWN_TEXT = ACCOUNT_OUT_PREFIX + ", reset time unknown"
 MISSING_TEXT = "the manager is not running"
 
 # The plain words a failed launch is shown with (ADR-console-042: never "stalled", which
@@ -641,6 +643,13 @@ def read_choice(path: Path) -> str | None:
     except (OSError, UnicodeDecodeError):
         return None
     return (lines[0].strip() or None) if lines else None
+
+
+def account_out_text(until: str | None) -> str:
+    """The row's words for a manager waiting on its account's reset (issue 2400): `ACCOUNT_OUT_TEXT`, which ends at
+    "until" and so is shown only with its time beside it, when the reset time `until` is known, else
+    `ACCOUNT_OUT_UNKNOWN_TEXT`."""
+    return ACCOUNT_OUT_TEXT if until is not None else ACCOUNT_OUT_UNKNOWN_TEXT
 
 
 def quota_wait(capacity: Mapping, profile: str | None) -> Wait | None:

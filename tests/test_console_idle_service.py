@@ -737,7 +737,7 @@ class IdleQuotaTest(IdleCase):
                 self.assertNotIn(sid, svc._launching)
                 shown = self.entry(svc, sid)
                 self.assertEqual((shown["state"], shown["state_text"]),
-                                 ("quota", "waiting on quota until"))
+                                 ("quota", "its account has no allowance left until"))
                 self.assertEqual(self.nudges, [])
                 give_room(svc)
                 self.poll(svc, 900)
@@ -932,7 +932,7 @@ class IdleQuotaTest(IdleCase):
         live = self.live(svc)
         shown = self.entry(svc, sid)
         (work,) = [p for p in live["capacity"]["profiles"] if p["profile"] == "work"]
-        self.assertEqual((shown["state"], shown["state_text"]), ("quota", "waiting on quota until"))
+        self.assertEqual((shown["state"], shown["state_text"]), ("quota", "its account has no allowance left until"))
         self.assertEqual(shown["state_until"], work["out_until"])
         self.assertEqual(shown["state_until"],
                          datetime.fromtimestamp(RESET, timezone.utc).isoformat())

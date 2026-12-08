@@ -176,8 +176,7 @@ to `idle_nudges` and sets `idle_nudged_at` to the row's `at`; any other such row
 first). A `sprint.continued` with `no_progress_at` set clears it and sets `idle_nudges` to 0, and
 changes nothing otherwise. A `sprint.reported` row that is accepted also sets `idle_nudges` to 0 and
 `no_progress_at` to `None` and keeps `idle_nudged_at`: the spacing is about nudges. The new
-constants are `QUOTA` (a view state), `QUOTA_TEXT` (the manager's waiting text, `waiting on quota
-until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
+constants are `QUOTA` (a view state; its text is `manager.account_out_text`, `its account has no allowance left until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
 (the service's refusal of a continue with no item open). `parse_continue(body)` reads the owner's
 continue write, exactly `parse_withdraw`'s shape and refusals, and returns `(project_id,
 sprint_id)`. `idle` (which this module does not import) reads these fields. `stated_hold(state, now_ms)` (#1380) is
@@ -769,7 +768,7 @@ from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_
                                            SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_READ,
                                            SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event)
 from agent_tools.console.manager import FAILED_TEXT, MISSING_TEXT, UNAVAILABLE_TEXT, plain_reason
-from agent_tools.console.manager import WAITING_TEXT as MANAGER_WAITING_TEXT, is_manager_session, launched_short_id
+from agent_tools.console.manager import account_out_text, is_manager_session, launched_short_id
 from agent_tools.console.permission import Permission, from_payload
 from agent_tools.console.pictures import PICTURE_ID
 from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
@@ -799,7 +798,6 @@ TAKEOVER = "takeover"
 STALLED = "stalled"
 STALLED_TEXT = "managers keep failing"
 QUOTA = "quota"
-QUOTA_TEXT = MANAGER_WAITING_TEXT
 NO_PROGRESS_TEXT = "the manager has stopped making progress on {title}"
 NOT_STUCK = "this sprint's manager is not waiting for you"
 REPORT_MEMBERS = ("status", "phase", "milestone", "tracker_url", "issues", "inbox", "next")
@@ -891,7 +889,6 @@ NOW_LOOK_RECORDING_TEXT = "recording your approval"
 NOW_STALLED_TEXT = "waiting for you: its managers keep failing"
 NOW_FAILED_START_TEXT = "waiting for you: the manager failed to start"
 NOW_NO_PROGRESS_TEXT = "waiting for you: the manager has stopped making progress"
-NOW_QUOTA_TEXT = "waiting for its account's usage to reset"
 NOW_WAIT_TEXT = "waiting until"
 NOW_PAUSED_TEXT = "paused: {reason}"
 NOW_UNREAD_TEXT = "waiting for the manager to read your message"
@@ -3512,7 +3509,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     - No manager row: `none`, with `NO_MANAGER_TEXT` and retry when overdue, else no text, no retry.
     - `started`: `missing`, `MISSING_TEXT` and retry when overdue, else `started`, no text, no retry.
     - `failed`: `failed` and `"<FAILED_TEXT>: <plain_reason(reason)>"`.
-    - `waiting`: `waiting` and `manager.WAITING_TEXT`.
+    - `waiting`: `waiting` and `manager.account_out_text(manager.until)`.
 
     A `failed` or `waiting` manager of a first launch offers retry only while the sprint has no
     listed session and no brief: a launch can fail after its detached session was already handed
@@ -3541,7 +3538,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     free = not listed and (state.brief is None or manager.takeover) and not stopping
     if manager.state == FAILED:
         return FAILED, f"{FAILED_TEXT}: {plain_reason(manager.reason)}", free
-    return WAITING, MANAGER_WAITING_TEXT, free
+    return WAITING, account_out_text(manager.until), free
 
 
 def failed_start(state: SprintState, listed: bool, managers: bool) -> bool:

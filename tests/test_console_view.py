@@ -1249,7 +1249,7 @@ class ManagerViewTest(unittest.TestCase):
         entry = self.shown(Manager("waiting", T0, until=until))
         self.assertEqual((entry["manager_state"], entry["manager_text"],
                           entry["manager_until"], entry["retry"]),
-                         ("waiting", "waiting on quota until", until, True))
+                         ("waiting", "its account has no allowance left until", until, True))
 
     def test_no_manager_after_two_minutes_offers_retry(self):
         late = self.shown(None, T0_MS + 120_001)
@@ -1369,7 +1369,7 @@ class SprintQuotaViewTest(unittest.TestCase):
             with self.subTest(now=now):
                 shown = entry(line(it, now, capacity=out()))
                 self.assertEqual((shown["state"], shown["state_text"], shown["state_until"]),
-                                 ("quota", "waiting on quota until", U))
+                                 ("quota", "its account has no allowance left until", U))
 
     def test_quota_never_replaces_waiting_closing_done_or_drafting(self):
         records = {("p00", "k1"): open_item("p00", "k1", 12)}

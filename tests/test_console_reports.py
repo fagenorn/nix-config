@@ -12,7 +12,7 @@ from agent_tools.console import service, sprints, view
 from agent_tools.console.deliveries import QUIET_AFTER_MS, IssueStage
 from agent_tools.console.sprints import (
     BALL_MOVING_TEXT, BALL_TEXT, CHANGES, NOW_BRIEF_TEXT, NOW_DECISION_TEXT, NOW_DRAFTING_TEXT,
-    NOW_NO_PROGRESS_TEXT, NOW_PAUSED_TEXT, NOW_PERMISSION_TEXT, NOW_QUOTA_TEXT, NOW_REFUSED_TEXT,
+    NOW_NO_PROGRESS_TEXT, NOW_PAUSED_TEXT, NOW_PERMISSION_TEXT, NOW_REFUSED_TEXT,
     NOW_STALLED_TEXT, NOW_STARTING_TEXT, NOW_STOPPING_TEXT, NOW_WAIT_TEXT, Question, refused_reason)
 
 from . import console_test_support as support
@@ -20,7 +20,7 @@ from .test_console_answer import view_of
 from .test_console_briefs import GOAL_TEXT, JSON, PARTS
 from .test_console_view import (
     A, MIN, NAME, T0_MS, briefed, closed, entry, iso, line, observed, open_item, out, reported,
-    session, sprint, started, with_manager)
+    session, sprint, started, with_manager, U)
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -585,7 +585,7 @@ class SprintBallViewTest(unittest.TestCase):
         got = self.shown(asked, now, records={("p00", "k9"): open_item("p00", "k9", 9)})
         self.assertEqual((got["now_text"], got["now_until"]), (NOW_DECISION_TEXT, None))
         got = self.shown(waiting, now, capacity=out())
-        self.assertEqual((got["now_text"], got["now_until"]), (NOW_QUOTA_TEXT, None))
+        self.assertEqual((got["now_text"], got["now_until"]), ("its account has no allowance left until", U))
         got = self.shown(refused, now)
         self.assertEqual((got["now_text"], got["now_until"]), ("merge refused: required checks are not green", None),
                          "a shown refusal outranks the stated wait and clears its deadline (ADR-console-110)")
@@ -599,7 +599,7 @@ class SprintBallViewTest(unittest.TestCase):
             (briefed(sprint(A), decision=CHANGES), [], {}, NOW_DRAFTING_TEXT),
             (briefed(sprint(A)), [], {}, NOW_BRIEF_TEXT),
             (started(A), [], {}, NOW_STARTING_TEXT),
-            (with_manager(started(A)), [], {"capacity": out()}, NOW_QUOTA_TEXT),
+            (with_manager(started(A)), [], {"capacity": out()}, "its account has no allowance left until"),
             (stopping, [], {}, NOW_STOPPING_TEXT),
             (stopping, [waiting], {}, NOW_STOPPING_TEXT),
             (reported(started(A), T0_MS), [], {}, "Working on 2 issues."),

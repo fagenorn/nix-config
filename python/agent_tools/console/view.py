@@ -377,7 +377,7 @@ The top-level `profile_sessions` member (#1030) maps each profile of the capacit
 sessions under it that have not ended (`{}` for an empty capacity; a session with no profile counts for
 none): the page states it before a removal, since a running session keeps running. The top-level `host` member is the `host` argument, the short name of the machine the console is served from, and null without it; a guest's view is derived without it.
 
-A sprint's `state` is `quota` ("waiting on quota until") when its manager is `started` and the
+A sprint's `state` is `quota` ("its account has no allowance left until", or "..., reset time unknown" with no known reset) when its manager is `started` and the
 capacity view holds an `out` entry for the manager's profile (`manager.quota_wait`), unless the
 sprint is waiting on you, closing (fresh), done, drafting, stopping or stopped; `state_until` is
 then that entry's `out_until` (null when unknown), else null. Digest and bring-back read the
@@ -769,11 +769,11 @@ reads "manager working" only when a listed session of the sprint's managers is w
 (`sprint_wait`), else `BALL_MOVING_TEXT`. `now_text` (`sprint_now`) is the first that holds: a stop requested,
 `NOW_STOPPING_TEXT`; a manager that cannot hear the console (#1229: the sprint's manager session has `SessionMovement.held`, its
 transcript's last peer message being one the client held and did not deliver), `NOW_DEAF_TEXT`; an open permission card of the
-sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `NOW_QUOTA_TEXT` (the turn is paused until the wait's `until`); no brief or
+sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `manager.account_out_text` of the wait (`its account has no allowance left until`, or `, reset time unknown`; `now_until` is its `until`, and the turn is paused until it); no brief or
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
-`NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
+`NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `manager.account_out_text` (`now_until` its reset); with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
 \u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
 one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
@@ -840,8 +840,8 @@ ordered by `(failed_at, sprint_id)`, with `text` `UNSTOPPED_TEXT` over that reas
 reads them from its `pending` argument (default none).
 `manager_state`, `manager_text` and `retry` are all `sprints.manager_status` (its docstring holds
 the rules, so the view and the service's retry agree) over the sprint, whether it has a listed
-session of its own (below) and `now_ms`; `manager_until` is the `until` of a `waiting` manager, else
-null. A `moves` note (`capacity.MoveNote`) for the sprint replaces `now_text` with its text and makes
+session of its own (below) and `now_ms`; `manager_until` is the `until` of a `waiting` manager or the reset of a `started` manager whose profile is out (whose
+`manager_text` is then that wait's words, `manager.account_out_text`), else null. A `moves` note (`capacity.MoveNote`) for the sprint replaces `now_text` with its text and makes
 `move` (always present) true when it offers a move: the sprint's manager is out of quota and not moving.
 `permission_text` (always present) is the mode the manager's settings file was last written
 with and its reason (`SprintState.permission`, ADR-console-060), null when the sprint has none
@@ -969,7 +969,8 @@ from agent_tools.console.event_log import (
     Event, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, PROJECT_QUESTION_ANSWERED,
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
-from agent_tools.console.manager import Wait, is_manager_session, plain_reason, quota_wait, session_name
+from agent_tools.console.manager import (
+    ACCOUNT_OUT_TEXT, Wait, account_out_text, is_manager_session, plain_reason, quota_wait, session_name)
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
@@ -1048,7 +1049,6 @@ from agent_tools.console.sprints import (
     NOW_QUESTION_TEXT,
     NOW_IDLE_TEXT,
     NOW_QUIET_TEXT,
-    NOW_QUOTA_TEXT,
     NOW_REFUSED_TEXT,
     NOW_RELEASE_TEXT,
     NOW_STALLED_TEXT,
@@ -1066,7 +1066,6 @@ from agent_tools.console.sprints import (
     QUIET,
     QUIET_TEXT,
     QUOTA,
-    QUOTA_TEXT,
     REPLIED,
     REPLIED_TEXT,
     RETRY_ACTION_TEXT,
@@ -1884,7 +1883,7 @@ def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
     if waiting:
         return WAITING, WAITING_TEXT.format(n=waiting)
     if quota is not None and (report is None or report.phase != CLOSING):
-        return QUOTA, QUOTA_TEXT
+        return QUOTA, account_out_text(quota.until)
     quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
     if quiet_for is not None:
         return QUIET, QUIET_TEXT.format(minutes=quiet_for // 60_000)
@@ -1972,7 +1971,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     if failed_start:
         return RULE_OWNER, NOW_FAILED_START_TEXT
     if brief is None and state.manager is not None and state.manager.state == WAITING:
-        return RULE_QUOTA, NOW_QUOTA_TEXT
+        return RULE_QUOTA, account_out_text(state.manager.until)
     if brief is None or brief.decision not in (APPROVED, NONE):
         return RULE_OTHER, NOW_DRAFTING_TEXT
     if brief.decision == NONE:
@@ -1992,7 +1991,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     if state.no_progress_at is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_NO_PROGRESS_TEXT)
     if quota is not None:
-        return RULE_QUOTA, moving or NOW_QUOTA_TEXT
+        return RULE_QUOTA, moving or account_out_text(quota.until)
     reason = merge_refused(state)
     if moving is not None:
         return (RULE_OTHER if reason is None else RULE_REFUSED), moving
@@ -2308,6 +2307,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     manager_state, manager_text, retry = manager_status(state, bool(sessions), now_ms, managers)
     quota = (quota_wait(capacity, state.manager.profile)
              if state.manager is not None and state.manager.state == STARTED else None)
+    account_out = quota is not None and manager_state == STARTED
     listed = [s.state for s in sessions]
     manager_ids = {s.session_id for s in sessions}
     if state.manager_session is not None:
@@ -2369,7 +2369,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "ball_text": None if ball is None else ball_words(ball, manager_working, wait),
         "held_since": None if held is None else _utc(held),
         "now_text": now_text,
-        "now_until": hold[1] if stated else (engine.later_until if now_text == engine.later else None),
+        "now_until": (hold[1] if stated else until if now_text == ACCOUNT_OUT_TEXT
+                      else engine.later_until if now_text == engine.later else None),
         "now_reason": report.wait_reason if stated else None,
         "stated_until": stated_until,
         "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until,
@@ -2378,10 +2379,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "stated_at": state.stated_at,
         "started_by": state.started_by,
         "age_text": age_text(elapsed),
-        "manager_text": manager_text,
+        "manager_text": account_out_text(quota.until) if account_out else manager_text,
         "manager_state": manager_state,
         "permission_text": None if state.permission is None else state.permission.text,
-        "manager_until": (state.manager.until
+        "manager_until": (quota.until if account_out else state.manager.until
                           if manager_state == WAITING and state.manager is not None else None),
         "retry": retry, "move": move is not None and move.offer,
         "progress": counts if progressing else None,

@@ -481,10 +481,10 @@ EMPTY = capacity_view((), CapacityState({}, {}), 0.0)
 # readings the caller passes. They live here, not in `service` or `view`, which are over the size limit.
 UNMATCHED_REASON = ("the session registry lists the manager under the sprint's name, "
                     "but no session the console holds carries that name")
-NO_ROOM_TEXT = f"{sprints.NOW_QUOTA_TEXT}: no other account has room"
-UNMATCHED_TEXT = (f"{sprints.NOW_QUOTA_TEXT}: its move did not start because the console "
+NO_ROOM_TEXT = f"{manager.ACCOUNT_OUT_PREFIX}: no other account has room"
+UNMATCHED_TEXT = (f"{manager.ACCOUNT_OUT_PREFIX}: its move did not start because the console "
                   "could not match its session")
-CALLED_OFF_TEXT = f"{sprints.NOW_QUOTA_TEXT}: its move to an account with room was called off"
+CALLED_OFF_TEXT = f"{manager.ACCOUNT_OUT_PREFIX}: its move to an account with room was called off"
 NO_ROOM_REFUSAL = "no other account has room"
 
 
