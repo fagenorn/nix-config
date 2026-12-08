@@ -311,7 +311,7 @@ class LiveTreeTest(unittest.TestCase):
             "mcp-exact": project_text("ModelContextProtocol")}
         project = routing.read_project(
             {f"{name}/App.csproj": text.encode() for name, text in projects.items()})
-        mcp_trap = "ModelContextProtocol"
+        mcp_trap = "SerializerOptions"  # in the rule body only, not the shard header or title
 
         def carried(path: str) -> str:
             return "".join(platform.files[f"stacks/{shard}"].decode()
