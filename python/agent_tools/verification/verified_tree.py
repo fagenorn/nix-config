@@ -263,7 +263,13 @@ that passed or was skipped this way. A run stores no pass while a variable of `S
 it may have run only part of the tests: it reads no stored pass and no sync record, so every command runs and is
 graded as usual; it writes no ledger entry, no `verified-tree.json` and no run record, the answer carries
 `"pass_not_stored"` with the reason and stderr prints `verified-tree: <reason>`; it still drops the passes its own
-failures refute. A ledger that cannot be read or
+failures refute. A run stores no pass either when `git status --porcelain --untracked-files=all
+--ignore-submodules=none` prints anything (an untracked file or a dirty submodule the repository's configuration
+hides from the clean check), when an ignored file matches a `bindings.workflow.tests.paths` glob, or when git
+cannot read that: the commands read their tests from the files on disk, which the tree does not hold; stderr
+prints `verified-tree: no same-tree pass stored: <reason>` and the verdict is unchanged. An id that failed at
+any point of a run, then passed on its rerun, stores no pass from that run either, and drops the pass stored for
+its input, so the flaky command runs again at that tree until a run passes it with no failure. A ledger that cannot be read or
 parsed counts as empty and is
 replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
 passes: <error>` on stderr and changes no verdict.
@@ -724,6 +730,30 @@ def _clean(root: Path) -> bool:
     return not _git(["status", "--porcelain"], root)
 
 
+def _hidden_from_status(root: Path, tests: Mapping | None) -> str | None:
+    """Why a clean worktree may still hold files a test run reads that the tree lacks, or None when it holds none.
+
+    `git status` is read with the untracked files and the submodules the repository's configuration may hide
+    switched on, so a `status.showUntrackedFiles=no` or an ignored submodule shows; an ignored file counts only
+    under the paths the contract's `tests.paths` names. A git failure is a reason too."""
+    try:
+        shown = _git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], root)
+        if shown:
+            return "the worktree holds an untracked file or a dirty submodule that its configuration hides"
+        globs = [] if tests is None else tests["paths"]
+        if not globs:
+            return None
+        directories = {re.split(r"[*?\[]", glob)[0].rpartition("/")[0] or "." for glob in globs}
+        listed = _git_bytes(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+                             *sorted(directories)], root)
+    except (VerifiedTreeError, KeyError, TypeError) as error:
+        return f"the worktree could not be read: {error}"
+    names = [os.fsdecode(name) for name in listed.split(b"\0") if name]
+    if any(resolve_project.any_path_matches([name], globs) for name in names):
+        return "the worktree holds an ignored file under a path the tests are read from"
+    return None
+
+
 def _output_summary(output: str) -> str:
     """The last `SUMMARY_LINES` non-blank lines of `output`."""
     lines = [line for line in output.splitlines() if line.strip()]
@@ -1015,9 +1045,11 @@ def _record_passes(root: Path, head: str, tree: str, contract: str, changed: str
         return (entry["id"], tree, command, contract, changed)
 
     ran = [entry for entry in results if "carried_from" not in entry]
+    refuted = {entry["id"] for entry in [*ran, *observed] if entry["status"] == "fail" and not entry.get("no_slot")}
     fresh = [{"changed": changed, "command": _command_key(root, commands[entry["id"]]),
               "contract": contract, "head": head, "id": entry["id"], "tree": tree}
-             for entry in ran if store and entry["status"] == "pass" and "narrowed" not in entry]
+             for entry in ran if store and entry["status"] == "pass" and "narrowed" not in entry
+             and entry["id"] not in refuted]  # an id that failed earlier in the run and then passed is flaky
     failed = [key(entry, _command_key(root, commands[entry["id"]]))
               for entry in [*ran, *observed] if entry["status"] == "fail" and not entry.get("no_slot")]
     if not fresh and not failed:
@@ -1294,8 +1326,11 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                                                   "verification": passed})
         if selecting:
             print(f"verified-tree: {PASS_NOT_STORED_REASON.format(names=', '.join(selecting))}", file=sys.stderr)
+        hidden = _hidden_from_status(root, tests) if not selecting and not moved and clean else None
+        if hidden is not None:
+            print(f"verified-tree: no same-tree pass stored: {hidden}", file=sys.stderr)
         _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
-                       observed=observed, store=not selecting and not moved and clean
+                       observed=observed, store=not selecting and not moved and clean and hidden is None
                        and _base_unmoved(root, policy, base_tree))
         if not moved:
             try:
