@@ -917,6 +917,9 @@ class CapacityWordsTest(unittest.TestCase):
         from agent_tools.console import guest
         self.assertEqual(guest.pool_view(capacity.EMPTY, {})["words"], self.WORDS)
 
+    # Guard, not a test of new behaviour: a capacity view already owned its own
+    # copy of the table before issue 2466. This pins that the per-account read
+    # outcome the view now carries keeps that property.
     def test_a_view_owns_its_copy_of_the_table(self):
         capacity_view([], CapacityState({}, {}), T)["words"]["account"] = "changed"
         self.assertEqual(capacity.EMPTY["words"]["account"], "account")
