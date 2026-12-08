@@ -627,8 +627,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                                              "<ISO time>" | null}}}
     <message entry> = {"id": <int>, "kind": "approved" | "changes" | "text" | "stop" | "answer",
                        "version": <int> | null, "text": <str> | null, "at": "<time>",
-                       "state": "sent" | "picked_up" | "replied" | "not_picked_up",
-                       "state_text": "<text>", "action_text": "<text>" | null,
+                       "state": "sent" | "picked_up" | "replied" | "not_picked_up" | "waiting",
+                       "state_text": "<text>", "state_until": "<ISO time>" | null, "action_text": "<text>" | null,
                        "read_at": "<time>" | null, "reply": <str> | null,
                        "reply_at": "<time>" | null, "words": <str> | null, "new": <bool>,
                        "by": "<login>" | null, "question": <str> | null}
@@ -861,7 +861,10 @@ exactly when `derive_view(..., nudges=True)` (default; the service passes whethe
 and the sprint's manager is a `started` row, else the turn form (`PICKUP_TURN_TEXT`). `state_text` is
 `"sent, "` and the pick-up for `sent`, else `PICKED_UP_TEXT`, `REPLIED_TEXT` or
 `NOT_PICKED_UP_TEXT`; on an ended sprint a `sent` message reads `SENT_ENDED_TEXT` alone, with no
-pick-up promise. `action_text` is null unless the message is `not_picked_up` on a sprint that has
+pick-up promise. An unread, unheld message of a sprint whose manager waits on its account's reset (`waits_on_reset`,
+issue 2400; not on an ended sprint) is `waiting` instead of `sent` or `not_picked_up`, whatever its age: `state_text`
+`MESSAGE_WAITING_TEXT` ("waiting for the manager's return"), `state_until` the reset (null when unknown, else null for
+every state), and no `action_text`. `action_text` is null unless the message is `not_picked_up` on a sprint that has
 not ended (an ended one has no Tell box and no stop or drop control to point at); then
 `RETRY_ACTION_TEXT` when the sprint's `retry` is true, else `NUDGE_ACTION_TEXT` with the minute
 pick-up, else `TURN_ACTION_TEXT`. `tell_text` is null for an ended sprint, else `TELL_MINUTE_TEXT` or
@@ -1031,6 +1034,8 @@ from agent_tools.console.sprints import (
     NO_PROGRESS_TEXT,
     NUDGE_ACTION_TEXT,
     NONE,
+    MESSAGE_WAITING,
+    MESSAGE_WAITING_TEXT,
     NOT_PICKED_UP,
     NOT_PICKED_UP_TEXT,
     NOW_BRIEF_TEXT,
@@ -2068,28 +2073,33 @@ def _shown_messages(messages: Sequence[Message], looked: str | None) -> list[Mes
 
 
 def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bool,
-                   looked: str | None = None, ended: bool = False) -> dict:
-    shown = message_state(message, now_ms)
+                   looked: str | None = None, ended: bool = False, reset_wait: bool = False,
+                   reset: str | None = None) -> dict:
+    """A message entry. `reset_wait` (`waits_on_reset`, issue 2400) and the reset time `reset` (None when unknown) make an
+    unread, unheld message `waiting`, with `state_until` the reset; `state_until` is null for every other state."""
+    shown = message_state(message, now_ms, reset_wait and not ended)
     pickup = PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT
     text = {PICKED_UP: PICKED_UP_TEXT, REPLIED: REPLIED_TEXT, NOT_PICKED_UP: NOT_PICKED_UP_TEXT,
-            SENT: SENT_ENDED_TEXT if ended else "sent, " + pickup}[shown]
+            MESSAGE_WAITING: MESSAGE_WAITING_TEXT, SENT: SENT_ENDED_TEXT if ended else "sent, " + pickup}[shown]
     action = None
     if shown == NOT_PICKED_UP and not ended:
         action = (RETRY_ACTION_TEXT if retry else NUDGE_ACTION_TEXT if minute
                   else TURN_ACTION_TEXT)
     return {"id": message.message_id, "kind": message.kind, "version": message.version,
             "text": message.text, "at": message.at, "state": shown, "state_text": text,
+            "state_until": reset if shown == MESSAGE_WAITING else None,
             "action_text": action, "read_at": message.read_at, "reply": message.reply,
             "reply_at": message.reply_at, "words": message.words,
             "new": _is_new(message, looked), "by": message.by, "question": message.question}
 
 
 def _approval_entry(state: SprintState, now_ms: int | None, minute: bool, retry: bool,
-                    looked: str | None, ended: bool) -> dict | None:
+                    looked: str | None, ended: bool, reset_wait: bool = False,
+                    reset: str | None = None) -> dict | None:
     """The sprint's earliest approval as a message entry, whether or not `messages` shows it (a
     read approval with no reply is left out of `messages`), else None."""
     first = next((m for m in state.messages if m.kind == MESSAGE_APPROVED), None)
-    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended)
+    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended, reset_wait, reset)
 
 
 def _missed_needs(state: SprintState) -> list[dict]:
@@ -2365,7 +2375,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle,
         account_out=reset_wait))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
-    until = (quota.until if quota is not None else state.manager.until if reset_wait else None) if rule == RULE_QUOTA else (
+    reset = (quota.until if quota is not None else state.manager.until) if reset_wait else None
+    until = reset if rule == RULE_QUOTA else (
         hold[1] if rule == RULE_WAIT_UNTIL and hold is not None else engine.later_until if limit else None)
     turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until)
     parts = (None, None, None) if report is None else work_words.work_parts(
@@ -2435,9 +2446,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                         for f in open_faults(state)],
         "sessions": [_session_entry(s, deliveries, now_ms, STATE_TEXT, waits_of)
                      for s in _ordered(sessions)],
-        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None)
+        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None, reset_wait, reset)
                      for m in _shown_messages(state.messages, looked)],
-        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None),
+        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None, reset_wait, reset),
         "tell_text": (None if ended is not None
                       else TELL_MINUTE_TEXT if minute else TELL_TURN_TEXT),
         "reach_text": UNREACHABLE_TEXT if unreachable(state) else None,

@@ -3,7 +3,8 @@ import dataclasses
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_view import A, T0_MS, MIN, U, entry, iso, line, out, started, with_manager
+from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, Message
+from .test_console_view import A, T0, T0_MS, MIN, U, entry, iso, line, out, started, with_manager
 
 TIER = "fast"
 
@@ -59,3 +60,39 @@ class AccountOutOwnerTest(unittest.TestCase):
         self.assertEqual((row["ball"], row["turn"]), ("owner", "owner"))
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
         self.assertEqual(shown["statement"]["inbox_items"], 1)
+
+
+class AccountOutMessageTest(unittest.TestCase):
+    WAITING = "waiting for the manager's return"
+
+    def row(self, now_ms, capacity, kind="text", **fields):
+        sprint = dataclasses.replace(with_manager(started(A)), messages=(Message(9, kind, T0, None, "hi", **fields),))
+        return entry(line(sprint, now_ms, capacity=capacity))
+
+    def message(self, now_ms, capacity, **fields):
+        return self.row(now_ms, capacity, **fields)["messages"][0]
+
+    def test_a_message_to_a_manager_out_until_the_reset_reads_waiting_with_the_time(self):
+        for now in (T0_MS + MIN, T0_MS + NOT_PICKED_UP_AFTER_MS + MIN):
+            with self.subTest(now=now):
+                shown = self.message(now, out())
+                self.assertEqual((shown["state"], shown["state_text"], shown["state_until"], shown["action_text"]),
+                                 ("waiting", self.WAITING, U, None))
+        self.assertIsNone(self.message(T0_MS + MIN, out_until(None))["state_until"])
+        self.assertEqual(self.message(T0_MS + MIN, out_until(None))["state"], "waiting")
+
+    def test_the_same_message_with_the_account_having_room_reads_sent_then_not_picked_up(self):
+        self.assertEqual(self.message(T0_MS + MIN, None)["state"], "sent")
+        late = self.message(T0_MS + NOT_PICKED_UP_AFTER_MS + MIN, None)
+        self.assertEqual((late["state"], late["state_until"]), ("not_picked_up", None))
+
+    def test_a_message_read_replied_to_or_held_is_not_waiting(self):
+        for fields, state in (({"read_at": T0}, "picked_up"), ({"reply": "ok"}, "replied")):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.message(T0_MS + MIN, out(), **fields)["state"], state)
+
+    def test_the_approval_entry_waits_too_but_a_held_one_does_not(self):
+        waiting = self.row(T0_MS + MIN, out(), "approved")["approval"]
+        self.assertEqual((waiting["state"], waiting["state_until"]), ("waiting", U))
+        held = self.row(T0_MS + MIN, out(), "approved", held=True)["approval"]
+        self.assertEqual((held["state"], held["state_until"]), ("sent", None))
