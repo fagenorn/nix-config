@@ -24,7 +24,7 @@ last non-empty stdout line is exactly `SENT`.
 
 `RETRY_TEXT` is `Your earlier turn ended early before you answered. Run "sprint inbox" now: it gives the
 message back.` The retry goes to a listed idle manager whose turn ended early on an API error after it read
-a message and sent nothing back (#2398, ADR-console-115); it follows the relay's rules in every respect.
+a message and sent nothing back (#2398, ADR-console-116); it follows the relay's rules in every respect.
 
 `Nudge.sender_bypass` puts the relay's sender in `bypassPermissions`. The client delivers a peer
 message only when sender and receiver are in the same permission class, so the caller sets it

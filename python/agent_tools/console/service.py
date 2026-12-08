@@ -1854,7 +1854,7 @@ reserves it and dispatches one forced idle nudge (the idle-time and spacing rule
 other rule holds). The nudger, the listing and the full listing are never called with the ingest
 lock held, and no row or stderr line carries the owner's text or the sprint's secret.
 
-A manager turn that ended early (#2398, ADR-console-115): `ingest_hook`, for a `StopFailure` hook whose `error` is not `rate_limit`
+A manager turn that ended early (#2398, ADR-console-116): `ingest_hook`, for a `StopFailure` hook whose `error` is not `rate_limit`
 from the session an open sprint holds as `manager_session`, calls `sprints.lost_reads` with the session's previous `turn_ms`
 (read before the hook is folded), the hook's own time and the sprint's latest send (`_last_send_ms`: a message reply, the report, a
 question round, a notice or the closing; a send anywhere in the turn ends the claim, and a project question is the owner's, so no
@@ -5481,7 +5481,7 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: the `sprint.turn_lost` rows of the open sprints whose manager's turn ended early at `end_ms`.
 
         The turn began at `since_ms`, the session's previous turn end. No row is given when the session
-        is no open sprint's manager session or the turn gave back no read message (ADR-console-115). The
+        is no open sprint's manager session or the turn gave back no read message (ADR-console-116). The
         rows are appended in the same call as the hook's own, so a crash never keeps one without the other.
         """
         rows = []
@@ -5495,7 +5495,7 @@ class ConsoleService(ActionPermit):
         return rows
 
     def _last_send_ms(self, sprint: sprints.SprintState) -> int | None:
-        """The time, in epoch milliseconds, of the sprint manager's latest send to the owner (#2398, ADR-console-115).
+        """The time, in epoch milliseconds, of the sprint manager's latest send to the owner (#2398, ADR-console-116).
 
         A send is a message reply, the report, a question round's ask, a notice posted or the closing. A project
         question is the owner's, never the manager's, so it is no send. Under the ingest lock.

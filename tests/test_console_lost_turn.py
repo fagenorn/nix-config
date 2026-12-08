@@ -1,4 +1,4 @@
-"""A manager turn that ended early on an API error gives its message back (#2398, ADR-console-115).
+"""A manager turn that ended early on an API error gives its message back (#2398, ADR-console-116).
 
 Run: just agent-workflow-tests
 """

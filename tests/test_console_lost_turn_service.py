@@ -1,4 +1,4 @@
-"""The service gives a manager its message back after a turn that ended early (#2398, ADR-console-115).
+"""The service gives a manager its message back after a turn that ended early (#2398, ADR-console-116).
 
 Run: just agent-workflow-tests
 """

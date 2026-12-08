@@ -1,4 +1,4 @@
-"""A manager that cannot be woken is one derived card; the fixtures are those of `test_console_view` (#2398, ADR-console-115).
+"""A manager that cannot be woken is one derived card; the fixtures are those of `test_console_view` (#2398, ADR-console-116).
 
 Run: just agent-workflow-tests
 """

@@ -272,7 +272,7 @@ one entry of `inbox.open`, after the stalls and the failed starts and before the
 `PROGRESS_SENTENCE` says what the page offers. The sentence precedence is all out, stale, briefs,
 stalls, progress, sign-in, questions, then the existing ones.
 
-A shown sprint for which `sprints.unwakeable_since` gives a time (#2398, ADR-console-115, a manager that cannot be woken)
+A shown sprint for which `sprints.unwakeable_since` gives a time (#2398, ADR-console-116, a manager that cannot be woken)
 is one entry of `inbox.open`, right after the no-progress ones, ordered by `(that time, sprint_id)`, and counts in
 `inbox_items` and the headline. Its entry is
 

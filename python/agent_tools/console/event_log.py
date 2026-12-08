@@ -25,7 +25,7 @@ Three kinds record what the owner says to a sprint and what comes of it (#889): 
 not, and retention removes it like any other row.
 
 Two kinds record a manager turn that ended early on an API error and the console's tries to wake the
-manager again (#2398, ADR-console-115): `SPRINT_TURN_LOST` (`sprint.turn_lost`, `{sprint_id, covers, error}`)
+manager again (#2398, ADR-console-116): `SPRINT_TURN_LOST` (`sprint.turn_lost`, `{sprint_id, covers, error}`)
 and `SPRINT_RETRIED` (`sprint.retried`, `{sprint_id, covers, route, ok[, reason]}`), both in `KEPT_KINDS`, so
 a restart or a retention pass never resets the count of tries. The delete trigger of a store created before
 them does not name them (the schema stays 13); retention still keeps them, as it reads `KEPT_KINDS`.

@@ -1905,7 +1905,7 @@ function progressCard(item) {
 function isUnwakeable(item) {
   return item.reason === "unwakeable";
 }
-// A manager whose turns ended early and could not be woken again (#2398, ADR-console-115): the sprint, since when, the step, and a Drop.
+// A manager whose turns ended early and could not be woken again (#2398, ADR-console-116): the sprint, since when, the step, and a Drop.
 function unwakeableCard(item) {
   const card = el("article", "card unwakeable");
   card.appendChild(el("p", "q", item.headline));

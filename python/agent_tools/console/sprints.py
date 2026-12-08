@@ -302,7 +302,7 @@ changes none of the three. `sprint.answered` with an int `message` naming one of
 sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
 sprint keeps nothing.
 
-A lost turn (#2398, ADR-console-115) gives a message back with two more kept rows, both with the project in
+A lost turn (#2398, ADR-console-116) gives a message back with two more kept rows, both with the project in
 their project column:
 
     sprint.turn_lost {"sprint_id", "covers": [<int message id>], "error": <str>}

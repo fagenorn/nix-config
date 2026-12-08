@@ -63,7 +63,7 @@ def moment_5(**extra) -> dict:
 
     A base run (the integration branch's package first on the path, `console_screenshot_desk_moments`) has no lost-turn members on
     `Message`, so they are given only where the package has them; the base's message is then the one the manager read and never
-    answered, which is what the before picture shows. The tries are the literal 3 of ADR-console-115, not read off the package.
+    answered, which is what the before picture shows. The tries are the literal 3 of ADR-console-116, not read off the package.
     """
     lost = {"lost_at": iso(R + 30 * MIN), "first_lost_at": iso(UNWAKEABLE_FIRST), "lost_turns": 4, "retries": 3,
             "retried_at": iso(R + 25 * MIN), "retry_ok": True}
