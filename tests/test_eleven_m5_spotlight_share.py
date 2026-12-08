@@ -55,7 +55,11 @@ class SpotlightShareTest(unittest.TestCase):
         self.assertRegex(readme_section(), r"(?m)^### Spotlight$")
 
     def test_no_part_of_the_readme_states_a_share_for_spotlight(self):
-        # The CPU use and Python start-ups sections are no place for a measured mds figure either.
+        # A guard, not a regression test: it passes without this change because main's README never carried
+        # issue 1790's "Spotlight is off" section. It would fail at 17124f98c, 1790's unmerged branch, where that
+        # section stated "mds 0.0-0.2" as measured. It stays to stop any later edit from stating a Spotlight share
+        # as measured before the root-process check has passed. The CPU use and Python start-ups sections are no
+        # place for a measured mds figure either.
         self.assertEqual(MEASURED_SHARE.findall((HOST / "README.md").read_text()), [])
 
 
