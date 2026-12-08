@@ -38,19 +38,21 @@ class DeskMomentsTest(unittest.TestCase):
         self.assertEqual(row(moment_3()), ("waits on you", "nothing is running", None))
         self.assertEqual(row(moment_3(answered=True)), ("may be stuck", "nothing is running", None))
 
-    def test_an_open_card_beside_a_newer_stated_wait_reads_the_wait_and_its_reason_under_the_owners_label(self):
+    def test_an_open_card_beside_a_newer_stated_wait_reads_the_wait_and_its_reason_under_a_quiet_card_count(self):
         def read(view):
             got = entry(view)
             return got["turn_text"], got["now_text"], got["now_until"], got["now_reason"]
 
         # The fold keeps a stated time as the checked report writes it: whole seconds, `+00:00`.
-        waits = ("waits on you", "waiting until", "2026-11-12T12:01:00+00:00", WAIT_REASON)
+        # The sentence is the manager's wait, not the reader's: the tag counts the open card, quietly (#2401).
+        waits = ("1 card open", "waiting until", "2026-11-12T12:01:00+00:00", WAIT_REASON)
         self.assertEqual(read(moment_5()), waits)
+        self.assertEqual((entry(moment_5())["turn"], entry(moment_5())["turn_until"]), ("paused", None))
         (card,) = moment_5()["inbox"]["open"]
         self.assertEqual((card["headline"], card["waiting_since"]), (CARD_QUESTION, iso(R - 10 * MIN)),
                          "the old card stays open beside the wait")
         idle = moment_5(now=R + 120 * MIN, until=iso(R + 240 * MIN))
-        self.assertEqual(read(idle), ("waits on you", "waiting until", "2026-11-12T14:01:00+00:00", WAIT_REASON),
+        self.assertEqual(read(idle), ("1 card open", "waiting until", "2026-11-12T14:01:00+00:00", WAIT_REASON),
                          "a quiet sprint with work queued reads the wait, not that nothing is running")
         for name, view in (("no stated wait", moment_5(until=None, reason=None)),
                            ("a wait that has passed", moment_5(until=iso(R + 3 * MIN))),

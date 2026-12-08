@@ -6,9 +6,12 @@ sentence. `sprint_turn` maps that rule to a turn, so the label and the sentence 
 - `owner`: an owner rule wrote the sentence (a stop is not one): a manager that cannot hear the console, an open
   permission card, a manager that failed to start, a brief waiting on the owner, an open question, a waiting item, a
   stall or no progress. When a run moves (#2303) the moving sentence ("Building 3 issues: ...") stands in the sentence
-  and the label stays. A stated wait still ahead with
-  its reason (#2401) stands in the sentence of an open question or a waiting item the same way, after the moving
-  sentence, and the label stays "waits on you"; a wait stated without a reason leaves the card's sentence.
+  and the label stays. Work finished since the sprint's oldest open card opened (#2401) stands in the sentence of an
+  open question or a waiting item the same way, after the moving sentence, and the label stays.
+- `card_wait` (#2401): a stated wait still ahead with its reason stands in the sentence of an open question or a waiting
+  item, after the moving sentence. The wait is the manager's, not the reader's, so the turn is `paused` with no time and
+  its label counts the open cards ("1 card open", "2 cards open") in the quiet paused look, never "waits on you"; a wait
+  stated without a reason leaves the card's sentence and the owner's turn.
 - `paused`: the manager's quota (its sentence, its move note or the moving sentence in their place; until the quota's
   end), and, with no run moving and no refusal shown, a stated pause (no time), a stated wait still ahead (until its
   time) or the delivery's usage-limit sentence (until its end, when it shows one).
@@ -47,6 +50,7 @@ PAUSED_UNTIL_TEXT = "paused until"
 # The rules of the now-sentence (`view.sprint_now`'s order), by the turn each gives.
 RULE_STOPPING = "stopping"
 RULE_OWNER = "owner"
+RULE_CARD_WAIT = "card_wait"
 RULE_QUOTA = "quota"
 RULE_PAUSED = "paused"
 RULE_WAIT_UNTIL = "wait_until"
@@ -75,11 +79,14 @@ def _clock_time(until: str | None) -> str | None:
         return None
 
 
-def sprint_turn(rule: str | None, ball: str | None, until: str | None = None) -> Turn:
+def sprint_turn(rule: str | None, ball: str | None, until: str | None = None, cards: int = 0) -> Turn:
     """The turn of the sprint whose now-sentence `rule` wrote (None: the sprint ended), `ball` its ball and `until` the
-    end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none."""
+    end of the pause the rule states (the quota's, the stated wait's or the usage limit's), None when it shows none;
+    `cards` the sprint's open cards, which `RULE_CARD_WAIT` counts in place of the label."""
     if rule is None:
         return NO_TURN
+    if rule == RULE_CARD_WAIT:
+        return Turn(PAUSED, f"{cards} card{'' if cards == 1 else 's'} open", None)
     until = _clock_time(until)
     if rule == RULE_OWNER:
         return Turn(OWNER, OWNER_TEXT, None)

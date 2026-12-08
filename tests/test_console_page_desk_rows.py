@@ -267,16 +267,19 @@ class PageDeskRowsTest(unittest.TestCase):
                 (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
                 self.assertEqual((shown_label, sentence), (label, building))
 
-    def test_a_closed_row_with_an_open_card_beside_a_stated_wait_shows_the_wait_and_its_reason_beside_its_label(self) -> None:
+    def test_a_closed_row_with_an_open_card_beside_a_stated_wait_shows_the_wait_and_its_reason_under_a_quiet_card_count(self) -> None:
         waiting = f"waiting until Thu 12:01: {WAIT_REASON}"
-        for name, derived, sentence in (("a stated wait", moment_5(), waiting),
-                                        ("no stated wait", moment_5(until=None, reason=None), NOW_DECISION_TEXT)):
+        for name, derived, label, sentence in (("a stated wait", moment_5(), "1 card open", waiting),
+                                               ("no stated wait", moment_5(until=None, reason=None), "waits on you",
+                                                NOW_DECISION_TEXT)):
             with self.subTest(name):
                 (snap,) = render([START, {"frame": derived}, {"snapshot": True}])
                 (line,) = sprint_lines(snap)
-                (shown_label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
+                (ball,) = [n for n in outside(line) if has_class(n, "sprint-ball")]
+                shown_label = full(ball)
+                self.assertEqual(has_class(ball, "st-dim"), label == "1 card open", "a card count is quiet, the owner's turn is not")
                 (now,) = [n for n in outside(line) if has_class(n, "sp-now")]
-                self.assertEqual((shown_label, full(now)), ("waits on you", sentence))
+                self.assertEqual((shown_label, full(now)), (label, sentence))
                 self.assertEqual(now["title"], sentence)
                 self.assertIn(CARD_QUESTION, full(snap["inbox"]), "the owner's card is drawn beside the row")
 

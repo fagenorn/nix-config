@@ -46,7 +46,7 @@ MOMENTS = (
     (2, moment_2, NOW, "2 cards need you", [("waits on you", BUILDING)]),
     (3, moment_3, R + 120 * MIN, "1 card needs you", [("waits on you", "nothing is running")]),
     (4, moment_4, NOW, "5 cards need you", []),
-    (5, moment_5, R + 5 * MIN, "1 card needs you", [("waits on you", f"waiting until Thu 12:01: {WAIT_REASON}")]),
+    (5, moment_5, R + 5 * MIN, "1 card needs you", [("1 card open", f"waiting until Thu 12:01: {WAIT_REASON}")]),
     (6, moment_6, R + 5 * MIN, "1 card needs you", [("waits on you", "Just finished: “Resume the import”")]),
 )
 
