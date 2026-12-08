@@ -314,7 +314,7 @@ class ManagerServiceTest(ManagerServiceCase):
         sprint = self.sprint(svc, sid)
         self.assertEqual((sprint["manager_state"], sprint["manager_text"],
                           sprint["manager_until"], sprint["retry"]),
-                         ("waiting", "waiting on quota until", until, True))
+                         ("waiting", "its account has no allowance left until", until, True))
 
     def test_a_binding_to_another_profile_does_not_change_the_launch(self):
         dirs = self.profiles(work=0, home=0)

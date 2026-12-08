@@ -6,7 +6,9 @@ cap of its own (a profile name is bounded only by the service's request-body lim
 launcher's `valid_name` and `sessions.account_name` bound none); `typed` is any string, the empty
 one included, because the service judges whether it matches. It raises `ValueError` otherwise.
 `parse_signout_request(body)` takes a UTF-8 JSON object whose members are exactly `profile`, a
-non-empty string, and returns it, else `ValueError` (#1345). `parse_guest_request(body)` takes one
+non-empty string, and returns it, else `ValueError` (#1345); a member `sprint_id`, a non-empty string, is also accepted (the
+account-out card's sign-out, issue 2400) and read by `parse_card_signout`, which returns `(profile, sprint_id or None)`.
+`parse_guest_request(body)` takes one
 whose members are exactly `account`, an `int` that is not a `bool` and is at least 1, and `ident`, a
 non-empty string, and returns `(account, ident)`, else `ValueError`: a colleague names his account by
 its pool number and the token his pool row carried (`guest.account_token`), never by a profile; the
@@ -81,6 +83,7 @@ MISMATCH = "the typed name does not match"
 UNKNOWN = "no such profile"
 SIGNOUT_UNAVAILABLE = "signing an account out is not available on this host"
 NOT_COLLEAGUE = "only an account a colleague added is signed out here"
+CARD_STALE = "the card is out of date: the sprint's manager no longer waits on this account with another account having room"
 NOT_MOVED = "the account was signed out but a manager on it was not moved"
 OUTCOMES = ("removed", "removed_signed_out_already", "signout_failed", "remove_failed")
 SIGNOUT_KINDS = ("not_installed", "timed_out", "unavailable", "exited")
@@ -110,11 +113,21 @@ def _object(body: bytes, members: set[str]) -> dict:
     return value
 
 
-def parse_signout_request(body: bytes) -> str:
-    profile = _object(body, {"profile"})["profile"]
-    if not isinstance(profile, str) or not profile:
+def parse_card_signout(body: bytes) -> tuple[str, str | None]:
+    """The profile and the sprint of the account-out card the sign-out is for (None: the accounts list's)."""
+    try:
+        value = _object(body, {"profile"})
+    except ValueError:
+        value = _object(body, {"profile", "sprint_id"})
+    profile, sprint_id = value["profile"], value.get("sprint_id")
+    if not isinstance(profile, str) or not profile or ("sprint_id" in value and (
+            not isinstance(sprint_id, str) or not sprint_id)):
         raise ValueError("wrong members")
-    return profile
+    return profile, sprint_id
+
+
+def parse_signout_request(body: bytes) -> str:
+    return parse_card_signout(body)[0]
 
 
 def parse_guest_request(body: bytes) -> tuple[int, str]:

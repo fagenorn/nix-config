@@ -25,7 +25,7 @@ its bring-back (#893; `event_log.MANAGER_WOKEN`, `MANAGER_STALLED`, not kept eit
                       "takeover"?: true, "moved"?: true, "permission"?: {"mode", "reason"},
                       "short_id"?: <8 hex>}
     manager.failed   {"sprint_id", "reason": <str>, "takeover"?: true}
-    manager.waiting  {"sprint_id", "until": <str> | null, "takeover"?: true}
+    manager.waiting  {"sprint_id", "until": <str> | null, "takeover"?: true, "reason"?: "no_account"}
     manager.woken    {"sprint_id", "session_id": <str>, "ok": <bool>, "reason"?: <str>,
                       "back"?: <bool>, "listing_failed"?: <str>, "permission"?: {"mode", "reason"}}
     manager.stalled  {"sprint_id", "reason": <str>}
@@ -142,7 +142,7 @@ The fold also keeps each open sprint's `Manager(state, at, profile, session_name
 sprint that is not folded changes nothing) and the latest valid row wins, whatever the earlier one
 was; `Manager.at` is that row's `at`. `manager.started` is valid only with a string `profile` and a
 string `session_name` (state `started`); `manager.failed` only with a string `reason` (`failed`);
-`manager.waiting` only with an `until` key whose value is a string or null (`waiting`). A row that
+`manager.waiting` only with an `until` key whose value is a string or null (`waiting`), and then `Manager.reason` is its `reason` when that is the string `no_account` (no account is signed in and included to run the manager, not out of allowance), else None. A row that
 is not valid changes nothing.
 
 The bring-back rows (#893) add to the same state. `Manager.takeover` is true when a valid started,
@@ -161,23 +161,26 @@ which no other row changes (`manager.is_manager_session` reads it). A `manager.s
 reads these fields to decide the next step.
 
 The idle rows (#929) record the nudges of a manager that sat idle with work left
-(`event_log.MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`, `SPRINT_CONTINUED`, none kept, each with the
+(`event_log.MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`, `SPRINT_CONTINUED`, `MANAGER_PROGRESSED`, none kept, each with the
 project in its project column):
 
     manager.nudged      {"sprint_id", "goal": <str>, "session_id": <str>, "ok": <bool>,
                          "reason"?: <str>, "resumed"?: true}
     manager.no_progress {"sprint_id", "goal": <str>, "status": <str> | null}
     sprint.continued    {"sprint_id", "goal": <str>}
+    manager.progressed  {"sprint_id"}
 
 `SprintState` keeps `idle_nudges` (0), `idle_nudged_at` and `no_progress_at` (both `None`). Each row
 changes only an open sprint. A `manager.nudged` with a bool `ok` and a string `session_id` adds one
 to `idle_nudges` and sets `idle_nudged_at` to the row's `at`; any other such row changes nothing. A
 `manager.no_progress` sets `no_progress_at` to the row's `at` when it is `None` (a repeat keeps the
 first). A `sprint.continued` with `no_progress_at` set clears it and sets `idle_nudges` to 0, and
-changes nothing otherwise. A `sprint.reported` row that is accepted also sets `idle_nudges` to 0 and
+changes nothing otherwise. A `manager.progressed` (#2399, the console's own row for a card that is no longer
+true: the manager answered or a delivery moved since the card's window start) folds the same way, but it is
+not the owner's Continue: a separate kind, so the digest and the thread, which read `sprint.continued` as the
+owner's, never name the owner for it. It is never invalidated, the log being append-only. A `sprint.reported` row that is accepted also sets `idle_nudges` to 0 and
 `no_progress_at` to `None` and keeps `idle_nudged_at`: the spacing is about nudges. The new
-constants are `QUOTA` (a view state), `QUOTA_TEXT` (the manager's waiting text, `waiting on quota
-until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
+constants are `QUOTA` (a view state; its text is `manager.account_out_text`, `its account has no allowance left until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
 (the service's refusal of a continue with no item open). `parse_continue(body)` reads the owner's
 continue write, exactly `parse_withdraw`'s shape and refusals, and returns `(project_id,
 sprint_id)`. `idle` (which this module does not import) reads these fields. `stated_hold(state, now_ms)` (#1380) is
@@ -232,10 +235,10 @@ one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared
 After those checks, in this order: a report stating both `wait_until` and `paused` is `WAIT_AND_PAUSE`; a `wait_reason` with no `wait_until` is `WAIT_REASON_ALONE`, clock or not; a `wait_until` with no `wait_reason` is `WAIT_NO_REASON` only when `now_ms` is given, so the fold keeps a stored wait without one. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
 microsecond, so `Z` reads `+00:00`), `"paused"` and `"wait_reason"` (stripped) only when given, so a report without any is exactly the dict above.
 
-The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason)`.
+The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason, finished_at)`.
 `sprint.reported` changes an open sprint only when its brief is approved (`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
 is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple, `next_step` the `next` member, `pictures` the read-back below, `wait_until`, `paused` and `wait_reason` the checked
-members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it) and the sprint's observations are
+members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it; `finished_at` (#2401) is the `at` of the report that added newly finished issues, carried over with the previous `finished` issues, else None, folded from the event log on every load and never stored) and the sprint's observations are
 cleared; its movement (`moved_ms`) is kept (#1109). Every other report row changes nothing.
 
 An accepted report also keeps the sprint's hold history in `holds` (#1795), a tuple of `sprint_time.Hold(kind, at, until)`: a stated `paused` (`PAUSED`, `until` None while it shows), a stated `wait_until` (`PAUSED`, `until` its time) and a shown merge refusal
@@ -302,6 +305,30 @@ changes none of the three. `sprint.answered` with an int `message` naming one of
 sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
 sprint keeps nothing.
 
+A lost turn (#2398, ADR-console-116) gives a message back with two more kept rows, both with the project in
+their project column:
+
+    sprint.turn_lost {"sprint_id", "covers": [<int message id>], "error": <str>}
+    sprint.retried   {"sprint_id", "covers": [<int message id>], "route": <str>, "ok": <bool>, "reason"?: <str>}
+
+`sprint.turn_lost` clears `read_at` on the listed messages that have no reply, so `unread` returns them again, sets
+`lost_at` (the row's `at`, the latest loss wins), sets `first_lost_at` once (the first loss) and adds one to `lost_turns`.
+`sprint.retried` adds one to `retries` and sets `retried_at` and `retry_ok` (its `ok`) on the listed messages that have a
+`lost_at`, whether `ok` is true or false, and its `permission` member, when it has one, is the sprint's newest logged
+mode as a `sprint.nudged` row's is. A later `sprint.messaged` row resets `lost_at`, `first_lost_at`, `lost_turns`, `retries`,
+`retried_at` and `retry_ok` of every message still without a reply: it ends the give-up and the sprint's tries start again.
+`lost_reads(state, since_ms, end_ms, last_send_ms)` is pure and names (message ids, in order) the messages read after
+`since_ms` (the manager session's previous turn end, `sessions.SessionState.turn_ms`) up to `end_ms` and still without a
+reply, and nothing when the manager sent something anywhere in that turn (`last_send_ms` after `since_ms` and not after
+`end_ms`, whether before or after it read the message): a send ends the claim. With `since_ms` None the turn's start is
+unknown and is taken to be `last_send_ms`: a message read at or before it is not given back. `retry_step(state,
+now_ms)` gives `RETRY` when a message that is unread again after a lost turn has `retries` under `RETRY_LIMIT` (3)
+and its `lost_at` and `retried_at` are at least `RETRY_AFTER_MS` (120000) old, else None. `unwakeable_since(state)`
+is the earliest `first_lost_at` among such messages whose `retries` reached `RETRY_LIMIT` and whose last try failed to
+send (`retry_ok` false) or whose `lost_turns` is above their `retries` (the turn lost again after the last try); None when
+there is none. `unread_step`
+skips a message with `lost_at` set, so the unread re-nudge never doubles a retry.
+
 A `session.seen` row carries no sprint id: when its string `name` fully matches
 `<project> sprint <16 lowercase hex>` (`manager.session_name`), the sprint is open, the name's
 project and the row's project column both equal the sprint's, the row's string `session_id` becomes
@@ -313,8 +340,10 @@ manager that row replaces, unless the row's int `seen_after` (the `manager_seen_
 when the launch began) is below the seq of the latest seen row: that row was written while the
 launcher was still returning, so it names the new manager and is kept.
 
-`message_state(message, now_ms)` is the first that holds of: `REPLIED` when `reply` is set,
-`PICKED_UP` when `read_at` is set, `NOT_PICKED_UP` when `now_ms` is not None and at least
+`message_state(message, now_ms, reset_wait)` is the first that holds of: `REPLIED` when `reply` is set,
+`NOT_ANSWERED` (`NOT_ANSWERED_TEXT`, #2398: a lost turn gave the message back and it has no reply) when `lost_at` is set,
+`PICKED_UP` when `read_at` is set, `MESSAGE_WAITING` (`MESSAGE_WAITING_TEXT`, issue 2400) when `reset_wait` (the
+sprint's manager waits on its account's reset) and the message is not held, `NOT_PICKED_UP` when `now_ms` is not None and at least
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
 changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
 `woken_at` feed its escalation likewise. `unread(state)` is the messages without `read_at` and not
@@ -336,6 +365,8 @@ message_id, reply)`. All three are as strict as `parse_reply` (`ValueError` othe
 characters>}` and returns the frozen `PermitRequest` of those six members, `ValueError` for any other body (#1377).
 `inbox_entry(message)` is the wire entry `{"id", "kind", "version", "text", "at"}`, and for a
 `MESSAGE_ANSWER` message also `"question"`, `"round"`, `"chosen"` and `"words"` (see below).
+A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too. `retry_due(state,
+now_ms)` is the ids of the messages `retry_step` finds due.
 
 Rounds of questions (#891) are what an approved sprint's manager asks the owner. Three rows carry
 them, all kept (`event_log.QUESTIONS_ASKED`, `QUESTION_ANSWERED`, `QUESTION_WITHDRAWN`; each with
@@ -354,9 +385,10 @@ console did about a look card's approval:
                                       "look"?: {"issue": <int>, "pr": <int>, "head": <40 hex>,
                                                 "approve": <str>},
                                       "replaces"?: {"round": <int>, "index": <int>},
-                                      "need"?: {"issue": <int>, "credential"?: true, "start"?: true}}]}
+                                      "need"?: {"issue": <int>, "credential"?: true, "start"?: true},
+                                      "activate"?: {"merge": <40 hex>}}]}
     question.withdrawn {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
-                        "question": <str>}
+                        "question": <str>, "activated"?: {"merge": <40 hex>, "revision": <40 hex>}}
     question.answered {"sprint_id", "goal": <str>, "round": <int>, "index": <int>,
                        "question": <str>, "answer": <str>, "chosen": <str> | null,
                        "recommended": <str>, "differs": <bool>, "words"?: <str>,
@@ -379,7 +411,8 @@ The round the manager sends (inside the ask request) and the owner's answer (the
                     "pictures": [{"picture": "<id>", "line": "<one line>",
                                   "pair": "before" | "after"}, ...],
                     "replaces": {"round": <int >= 1>, "index": <int >= 0>},
-                    "need": {"issue": <int >= 1>, "credential"?: true, "start"?: true}}, ...],
+                    "need": {"issue": <int >= 1>, "credential"?: true, "start"?: true},
+                    "activate": {"merge": "<40 lowercase hex>"}}, ...],
      "blocker": true | false}                   (blocker optional, default false)
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "choice": <int >= 0>}
     {"project_id", "sprint_id", "round": <int >= 1>, "question": <int >= 0>, "text": "<words>"}
@@ -394,7 +427,7 @@ line of at most `MAX_AFTER_CHARS`; each option is at most `MAX_OPTION_CHARS`. `c
 `Refused` the first failure, in this order: `NO_QUESTIONS` (`questions` not a list, or empty), `TOO_MANY_QUESTIONS`,
 `BAD_BLOCKER` (`blocker` present and not a bool); then, per question (`n` counts from 1): `QUESTION_SHAPE` (not an
 object, or a key outside `question, context, what, why_you, steps, after, blocks, options, recommended, needs_words,
-owner_only, consequential, pictures, look, replaces, action, need`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
+owner_only, consequential, pictures, look, replaces, action, need, activate`), `QUESTION_MEMBER` for `question` (not a string non-empty after stripping),
 `ASK_TOO_LONG`, `QUESTION_MEMBER` for `context` (present and not a string non-empty after stripping),
 `CONTEXT_TOO_LONG`, `QUESTION_MEMBER` for `blocks` (one line), then (#1798) for each of `what`, `why_you`, `steps` and
 `after` in that order `QUESTION_MEMBER` (present and not a string non-empty after stripping, or, for all but `steps`,
@@ -407,7 +440,9 @@ with a line break or over `MAX_LINE_CHARS`), `OPTION_TWICE` (two options equal a
 `NO_RECOMMENDATION` (`recommended` not a string whose strip equals one stripped option), then (#1260) `LOOK_SHAPE`
 (`look` present and not an object of exactly `issue` and `pr`, each an int that is not a bool and at least 1,
 `head`, 40 lowercase hex, and `approve`, a string) and `LOOK_APPROVE` (`approve` whose strip equals no stripped
-option), then `NEEDS_WORDS_SHAPE` (`needs_words` present and not a non-empty list of strings whose strips are each
+option), then (#2403) `ACTIVATE_SHAPE` (`activate` present and not an object of exactly `merge`, 40 lowercase hex) and
+`ACTIVATE_BESIDE` (an `activate` beside a `look` or an `action`: a card asks the owner to switch a merged change
+on, nothing else), then `NEEDS_WORDS_SHAPE` (`needs_words` present and not a non-empty list of strings whose strips are each
 one stripped option, each named once) and (#1260) `LOOK_APPROVE_WORDS` (the look's `approve` is also in
 `needs_words`: choosing it records the approval and takes no words, so the owner could never approve), then
 `OWNER_ONLY_SHAPE` (`owner_only` present and not `true`), then `CONSEQUENTIAL_SHAPE` (`consequential` present and
@@ -446,7 +481,7 @@ gave one, `"needs_words"` (the stripped option texts, in the given order) only w
 (`true`) only when it gave it, `"consequential"` (`true`) only when it gave it, `"action"` (`action_card`) only when
 it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped) only when it gave one, and
 `"pictures"` (`{"picture", "line"}` plus `"pair"` when given) only when it gave a non-empty list, and `"replaces"`
-(`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
+(`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one, and `"activate"` (`{"merge"}`) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
 (exactly those keys, plus an optional `"dry_run"` that must be `true` and, only beside it, an optional
@@ -467,7 +502,7 @@ round gave none) and `owner_only` (`Question.owner_only`, false unless the round
 console's owner or the colleague who started the sprint answers, #1263) and `consequential`
 (`Question.consequential`, false unless the round marked it: the
 page opens its card with nothing picked, #1265) and `action` (`Question.action`, None when the round gave none) and
-`action_used_at` (`action_card.folded_use`) and `need` (`Question.need`, the checked mark, None when the round gave none, #2175). Each checked question's pictures become `Question.pictures`,
+`action_used_at` (`action_card.folded_use`) and `need` (`Question.need`, the checked mark, None when the round gave none, #2175) and `activate` (`Question.activate`, the merge sha, None when the round gave none, #2403: the card asks the owner to switch that merge on; it ends with its question). Each checked question's pictures become `Question.pictures`,
 `QuestionPicture`s in order. A `picture.stored` row adds its `picture` to `SprintState.pictures` when its
 `sprint_id` is folded and `picture` fully matches `PICTURE_ID`; any other such row changes nothing. A
 `questions.asked`, `brief.sent` or `sprint.reported` row of a folded sprint adds the members of its top-level
@@ -523,7 +558,9 @@ question of `state` but one of a sprint in `others`, else `UNKNOWN_QUESTION`; `A
 `parse_withdraw_question_request(body)` reads the manager's `{"sprint_id", "secret", "round": <int >= 1>, "index":
 <int >= 0>}` and returns `(sprint_id, secret, round_id, index)`, as strict as `parse_ask_request`.
 `open_questions(state)` is the unanswered, unwithdrawn questions in `(round_id, index)` order, none once the sprint
-has `stopped_at` or a `closing`, and `round_open(state)` is true while there is one. `takes_questions(state)` is
+has `stopped_at` or a `closing`, and `round_open(state)` is true while there is one. `activation_cards(state)` (#2403) is
+those of them with an `activate` merge, in the same order; the service withdraws one, with an `activated` member
+naming the merge and the revision this host runs, when it runs the merge (ADR-console-115). `takes_questions(state)` is
 false once the sprint has `stopped_at`, a `closing` or has ended (`ended_at`); then a `questions.asked` or
 `question.answered` row changes nothing (the service refuses `ENDED`). An answer's inbox entry is `{"id", "kind":
 "answer", "version": null, "text": <the answer>, "at", "question": <question text>, "round": <int>, "chosen":
@@ -760,7 +797,7 @@ from agent_tools.console.deliveries import DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED,
                                            FAULT_WITHDRAWN, GOAL_STATED,
                                            GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_NO_PROGRESS,
-                                           MANAGER_NUDGED, MANAGER_STALLED, MANAGER_STARTED,
+                                           MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED,
                                            MANAGER_STOP_FAILED, MANAGER_STOPPED, MANAGER_WAITING,
                                            MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED,
                                            normal_login,
@@ -769,9 +806,10 @@ from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_
                                            QUESTION_WITHDRAWN, QUESTIONS_ASKED,
                                            SPRINT_ANSWERED, SPRINT_CLOSED, SPRINT_CONTINUED,
                                            SPRINT_MESSAGED, SPRINT_NUDGED, SPRINT_READ,
-                                           SPRINT_REPORTED, SPRINT_STOP_REQUESTED, Event)
+                                           SPRINT_REPORTED, SPRINT_RETRIED, SPRINT_STOP_REQUESTED,
+                                           SPRINT_TURN_LOST, Event)
 from agent_tools.console.manager import FAILED_TEXT, MISSING_TEXT, UNAVAILABLE_TEXT, plain_reason
-from agent_tools.console.manager import WAITING_TEXT as MANAGER_WAITING_TEXT, is_manager_session, launched_short_id
+from agent_tools.console.manager import NO_ACCOUNT_REASON, account_out_text, is_manager_session, launched_short_id
 from agent_tools.console.permission import Permission, from_payload
 from agent_tools.console.pictures import PICTURE_ID
 from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
@@ -801,8 +839,13 @@ TAKEOVER = "takeover"
 STALLED = "stalled"
 STALLED_TEXT = "managers keep failing"
 QUOTA = "quota"
-QUOTA_TEXT = MANAGER_WAITING_TEXT
 NO_PROGRESS_TEXT = "the manager has stopped making progress on {title}"
+UNWAKEABLE_TEXT = "The manager of {title} cannot be woken"
+UNWAKEABLE_WHAT = "The manager's turn ended early on an error after it read your message, and waking it again did not help."
+UNWAKEABLE_WHAT_THEIRS = "The manager's turn ended early on an error after it read the message, and waking it again did not help."
+UNWAKEABLE_WHY_YOU = "Only you can try once more or drop the sprint: the console has used all of its tries."
+UNWAKEABLE_STEPS = "Send the message again to try once more, or drop the sprint."
+UNWAKEABLE_AFTER = "A new message gives the manager its tries again; dropping the sprint ends it."
 NOT_STUCK = "this sprint's manager is not waiting for you"
 REPORT_MEMBERS = ("status", "phase", "milestone", "tracker_url", "issues", "inbox", "next")
 REPORT_OPTIONAL = ("wait_until", "wait_reason", "paused")
@@ -893,7 +936,7 @@ NOW_LOOK_RECORDING_TEXT = "recording your approval"
 NOW_STALLED_TEXT = "waiting for you: its managers keep failing"
 NOW_FAILED_START_TEXT = "waiting for you: the manager failed to start"
 NOW_NO_PROGRESS_TEXT = "waiting for you: the manager has stopped making progress"
-NOW_QUOTA_TEXT = "waiting for its account's usage to reset"
+NOW_UNWAKEABLE_TEXT = "waiting for you: the manager cannot be woken"
 NOW_WAIT_TEXT = "waiting until"
 NOW_PAUSED_TEXT = "paused: {reason}"
 NOW_UNREAD_TEXT = "waiting for the manager to read your message"
@@ -961,6 +1004,9 @@ LOOK_SHAPE = "question {n}'s look is not an object of issue, pr, head and approv
 LOOK_APPROVE = "question {n}'s look approve is not one of its options"
 LOOK_APPROVE_WORDS = ("question {n}'s look approve is also in its needs_words: choosing it records the "
                       "approval and takes no words, so no answer could approve")
+ACTIVATE_SHAPE = ('question {n}\'s activate is not an object of exactly merge, a 40-character lowercase '
+                  'hex commit id')
+ACTIVATE_BESIDE = "question {n} has an activate beside a look or an action: a card names one thing it asks"
 LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "before" and one '
              'marked "pair": "after": attach the pictures with pictures')
 REPLACES_SHAPE = "question {n}'s replaces is not an object of round and index"
@@ -1069,6 +1115,9 @@ UNREACHABLE_AFTER = 2
 RENUDGE_AFTER_MS = 60_000
 UNREAD_AGAIN_MS = 300_000
 RELAY_AGAIN, WAKE_UNREAD = "relay_again", "wake_unread"
+RETRY = "retry"
+RETRY_LIMIT = 3
+RETRY_AFTER_MS = 120_000
 STILL_RUNNING_TEXT = "the manager's session did not stop for the wake"
 MESSAGE_APPROVED = "approved"
 MESSAGE_CHANGES = "changes"
@@ -1090,6 +1139,8 @@ SENT = "sent"
 PICKED_UP = "picked_up"
 REPLIED = "replied"
 NOT_PICKED_UP = "not_picked_up"
+MESSAGE_WAITING = "waiting"
+NOT_ANSWERED = "not_answered"
 NOT_PICKED_UP_AFTER_MS = 300_000
 PICKUP_MINUTE_TEXT = "the manager picks it up within a minute"
 PICKUP_TURN_TEXT = "the manager picks it up at its next turn"
@@ -1099,6 +1150,8 @@ PICKED_UP_TEXT = "picked up"
 SENT_ENDED_TEXT = "sent"
 REPLIED_TEXT = "replied"
 NOT_PICKED_UP_TEXT = "not picked up after 5 min"
+MESSAGE_WAITING_TEXT = "waiting for the manager's return"
+NOT_ANSWERED_TEXT = "not answered: the manager's turn ended early"
 RETRY_ACTION_TEXT = "Press Retry to start a new manager."
 NUDGE_ACTION_TEXT = "Tell the manager again, or drop the sprint."
 TURN_ACTION_TEXT = ("It waits for the manager's next turn; "
@@ -1144,6 +1197,7 @@ class Report:
     paused: str | None = None
     finished: tuple[int, ...] = ()
     wait_reason: str | None = None
+    finished_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1215,6 +1269,12 @@ class Message:
     relayed_at: str | None = None
     woken_at: str | None = None
     check: str | None = None
+    lost_at: str | None = None
+    lost_turns: int = 0
+    retries: int = 0
+    retried_at: str | None = None
+    first_lost_at: str | None = None
+    retry_ok: bool | None = None
     engine_stop: str | None = None
 
 
@@ -1268,6 +1328,7 @@ class Question:
     action: QuestionAction | None = None
     action_used_at: str | None = None
     need: dict | None = None
+    activate: str | None = None
     first_asked: str | None = None
     what: str | None = None
     why_you: str | None = None
@@ -1844,7 +1905,7 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
                                                                 "needs_words", "owner_only",
                                                                 "consequential", "pictures",
                                                                 "look", "replaces", "action",
-                                                                "need", *CARD_PARTS}:
+                                                                "need", "activate", *CARD_PARTS}:
         raise Refused(QUESTION_SHAPE.format(n=n))
     text, blocks = question.get("question"), question.get("blocks")
     if not _text(text):
@@ -1901,6 +1962,12 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
             raise Refused(LOOK_SHAPE.format(n=n))
         if look["approve"].strip() not in stripped:
             raise Refused(LOOK_APPROVE.format(n=n))
+    activate = question.get("activate")
+    if "activate" in question:
+        if not _activate_mark(activate):
+            raise Refused(ACTIVATE_SHAPE.format(n=n))
+        if "look" in question or "action" in question:
+            raise Refused(ACTIVATE_BESIDE.format(n=n))
     needs_words = question.get("needs_words")
     if "needs_words" in question:
         kept = ([word.strip() for word in needs_words if isinstance(word, str)]
@@ -1952,6 +2019,8 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
         checked["replaces"] = {"round": replaces["round"], "index": replaces["index"]}
     if "need" in question:
         checked["need"] = dict(need)
+    if "activate" in question:
+        checked["activate"] = {"merge": activate["merge"]}
     return checked
 
 
@@ -1969,6 +2038,11 @@ def _look_mark(look: object) -> bool:
             and _id(look["issue"]) and look["issue"] >= 1 and _id(look["pr"]) and look["pr"] >= 1
             and isinstance(look["head"], str) and HEAD.fullmatch(look["head"]) is not None
             and isinstance(look["approve"], str))
+
+
+def _activate_mark(mark: object) -> bool:
+    return (isinstance(mark, dict) and set(mark) == {"merge"}
+            and isinstance(mark["merge"], str) and HEAD.fullmatch(mark["merge"]) is not None)
 
 
 def _replaces_mark(mark: object) -> bool:
@@ -2070,7 +2144,7 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
 
     `blocker` is the checked round's flag, which the card shows as "stops all work". It compares only
     the members a manager can change on a card: the round's `blocker`, the ask, context, blocks, options,
-    recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`,
+    recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`, the `activate` merge,
     the four card parts `what`, `why_you`, `steps` and `after`,
     `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
     pair: the card shows the same either way), the `action`, the look's issue, pr, head and approve, and the
@@ -2082,6 +2156,7 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
             and asked["recommended"] == old.recommended
             and set(asked.get("needs_words", ())) == set(old.needs_words)
             and asked.get("need") == old.need
+            and asked.get("activate", {}).get("merge") == old.activate
             and all(asked.get(part) == getattr(old, part) for part in CARD_PARTS)
             and asked.get("owner_only", False) == old.owner_only
             and (asked.get("consequential", False) or look is not None or asked.get("action") is not None
@@ -2152,11 +2227,15 @@ def checked_message(text: str) -> str:
     return text
 
 
-def message_state(message: Message, now_ms: int | None) -> str:
+def message_state(message: Message, now_ms: int | None, reset_wait: bool = False) -> str:
     if message.reply is not None:
         return REPLIED
+    if message.lost_at is not None:
+        return NOT_ANSWERED
     if message.read_at is not None:
         return PICKED_UP
+    if reset_wait and not message.held:
+        return MESSAGE_WAITING
     if now_ms is not None and now_ms - _ms(message.at) >= NOT_PICKED_UP_AFTER_MS:
         return NOT_PICKED_UP
     return SENT
@@ -2188,7 +2267,7 @@ def unread_step(state: SprintState, now_ms: int) -> str | None:
             and now_ms - _ms(state.last_nudge_at) < UNREAD_AGAIN_MS):
         return None
     due = [message for message in unread(state)
-           if message.woken_at is None and message.relayed_at is not None
+           if message.lost_at is None and message.woken_at is None and message.relayed_at is not None
            and now_ms - _ms(message.relayed_at) >= UNREAD_AGAIN_MS]
     if state.manager_session is not None and any(message.relays >= 2 for message in due):
         return WAKE_UNREAD
@@ -2197,12 +2276,71 @@ def unread_step(state: SprintState, now_ms: int) -> str | None:
     return None
 
 
+def lost_reads(state: SprintState, since_ms: int | None, end_ms: int,
+               last_send_ms: int | None) -> tuple[int, ...]:
+    """The ids of the messages read in the turn that ended early at `end_ms` and still unanswered.
+
+    The turn began at `since_ms`, the end of the session's previous turn. A send of the manager
+    (`last_send_ms`) anywhere in the turn, before or after it read the message, ends the claim of
+    every message of the turn. With `since_ms` None the turn's start is unknown: it is taken to begin at
+    the manager's last send, so a message read before that send is not given back.
+    """
+    if since_ms is not None:
+        sent = last_send_ms is not None and since_ms < last_send_ms <= end_ms
+        begin = since_ms
+    else:
+        sent, begin = False, last_send_ms
+    return tuple(message.message_id for message in state.messages
+                 if message.read_at is not None and message.reply is None and not message.held and not sent
+                 and (begin is None or _ms(message.read_at) > begin)
+                 and _ms(message.read_at) <= end_ms)
+
+
+def _lost_unread(state: SprintState) -> tuple[Message, ...]:
+    return tuple(message for message in unread(state)
+                 if message.lost_at is not None and message.reply is None)
+
+
+def retry_step(state: SprintState, now_ms: int) -> str | None:
+    """Return `RETRY` when a given-back message is due another try, else None.
+
+    Due: the message is unread again after a lost turn, its tries are under `RETRY_LIMIT` and
+    `RETRY_AFTER_MS` have passed since its latest loss or try.
+    """
+    return RETRY if retry_due(state, now_ms) else None
+
+
+def retry_due(state: SprintState, now_ms: int) -> tuple[int, ...]:
+    """The ids of the given-back messages `retry_step` finds due another try, in order."""
+    return tuple(
+        message.message_id for message in _lost_unread(state)
+        if message.retries < RETRY_LIMIT and now_ms - max(
+            _ms(message.lost_at), _ms(message.retried_at) if message.retried_at else 0)
+        >= RETRY_AFTER_MS)
+
+
+def unwakeable_since(state: SprintState) -> str | None:
+    """The earliest first loss of the given-back messages the console can no longer wake the manager for.
+
+    Such a message is unread again, its tries are used up (`RETRY_LIMIT`) and either its last try failed to
+    send or its turn was lost again after the last try (`lost_turns` above `retries`).
+    """
+    used = [message.first_lost_at or message.lost_at for message in _lost_unread(state)
+            if message.retries >= RETRY_LIMIT and (message.retry_ok is False or message.lost_turns > message.retries)]
+    return min(used, key=_ms) if used else None
+
+
 def open_questions(state: SprintState) -> tuple[Question, ...]:
     if state.stopped_at is not None or state.closing is not None:
         return ()
     return tuple(sorted((question for question in state.questions
                          if question.answer is None and question.withdrawn_at is None),
                         key=lambda question: (question.round_id, question.index)))
+
+
+def activation_cards(state: SprintState) -> tuple[Question, ...]:
+    """The open questions of `state` that name a merge to switch on (#2403), in `open_questions` order."""
+    return tuple(question for question in open_questions(state) if question.activate is not None)
 
 
 def withdrawable(state: SprintState, round_id: int, index: int,
@@ -2701,6 +2839,8 @@ def inbox_entry(message: Message) -> dict:
     entry = {"id": message.message_id, "kind": message.kind, "version": message.version,
              "text": message.text, "at": message.at}
     entry.update({k: v for k, v in (("by", message.by), ("check", message.check)) if v is not None})
+    if message.lost_at is not None:
+        entry["earlier_turn_ended"] = True
     if message.kind == MESSAGE_ANSWER:
         words = (message.words if message.words is not None
                  else message.text if message.chosen is None else None)
@@ -2892,6 +3032,12 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         if isinstance(text, str):
             steps = isinstance(check, str)
             stopped = not steps and isinstance(engine_stop, str)
+            if not stopped:  # the console's run-stopped word is not the owner's: it gives no tries back
+                state = replace(state, messages=tuple(
+                    replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
+                            first_lost_at=None, retry_ok=None)
+                    if message.lost_at is not None and message.reply is None else message
+                    for message in state.messages))
             kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
@@ -2920,6 +3066,21 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
                     for message in messages)
             return replace(state, messages=messages, last_nudge_at=event.at, last_nudge_ok=ok,
                            failed_nudges=0 if ok else state.failed_nudges + 1)
+    elif event.kind == SPRINT_TURN_LOST:
+        covers = payload.get("covers")
+        if isinstance(covers, list) and all(_id(item) for item in covers):
+            return replace(state, messages=tuple(
+                replace(message, read_at=None, lost_at=event.at, lost_turns=message.lost_turns + 1,
+                        first_lost_at=message.first_lost_at or event.at)
+                if message.message_id in covers and message.reply is None else message
+                for message in state.messages))
+    elif event.kind == SPRINT_RETRIED:
+        covers, ok = payload.get("covers"), payload.get("ok")
+        if isinstance(covers, list) and all(_id(item) for item in covers) and isinstance(ok, bool):
+            return replace(state, messages=tuple(
+                replace(message, retries=message.retries + 1, retried_at=event.at, retry_ok=ok)
+                if message.message_id in covers and message.lost_at is not None else message
+                for message in state.messages))
     elif event.kind == SPRINT_ANSWERED:
         target, reply = payload.get("message"), payload.get("reply")
         if _id(target) and isinstance(reply, str):
@@ -2965,6 +3126,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                consequential=row.get("consequential", False) is True,
                                action=QuestionAction(**row["action"]) if "action" in row else None,
                                need=row.get("need"),
+                               activate=row["activate"]["merge"] if "activate" in row else None,
                                what=row.get("what"), why_you=row.get("why_you"),
                                steps=row.get("steps"), after=row.get("after"),
                                first_asked=_first_asked(gone, row.get("replaces")),
@@ -3137,7 +3299,10 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     elif event.kind == MANAGER_WAITING and "until" in payload:
         until = payload["until"]
         if until is None or isinstance(until, str):
-            return replace(state, manager=Manager(WAITING, event.at, until=until, takeover=takeover))
+            reason = payload.get("reason")
+            return replace(state, manager=Manager(
+                WAITING, event.at, until=until, takeover=takeover,
+                reason=reason if reason == NO_ACCOUNT_REASON else None))
     elif event.kind == MANAGER_WOKEN:
         ok, back = payload.get("ok"), payload.get("back", False)
         if isinstance(payload.get("session_id"), str) and isinstance(ok, bool) \
@@ -3207,14 +3372,16 @@ def _folded_report(state: SprintState, event: Event) -> SprintState:
     landed = {issue for issue, stage in rows if stage == LANDED}
     before = {} if state.report is None else dict(state.report.issues)
     finished = tuple(sorted(issue for issue in landed if issue in before and before[issue] != LANDED))
+    finished_at = event.at if finished else None
     if not finished and state.report is not None:
         finished = tuple(issue for issue in state.report.finished if issue in landed)
+        finished_at = state.report.finished_at if finished else None
     folded = Report(event.at, checked["status"], checked["phase"],
                     checked["milestone"], checked["tracker_url"], rows,
                     tuple(checked["inbox"]), checked["next"],
                     _read_back_pictures("report", report),
                     checked.get("wait_until"), checked.get("paused"), finished,
-                    checked.get("wait_reason"))
+                    checked.get("wait_reason"), finished_at)
     return replace(state, observed=(), idle_nudges=0, no_progress_at=None, report=folded,
                    holds=_stated_holds(state, folded, event.at))
 
@@ -3330,16 +3497,17 @@ def sprint_states(events: Iterable[Event],
             folded[sprint_id] = _folded_manager(folded[sprint_id], event)
             if event.kind == MANAGER_WOKEN:
                 folded[sprint_id] = _folded_permission(folded[sprint_id], event)
-        elif event.kind in (MANAGER_NUDGED, MANAGER_NO_PROGRESS, SPRINT_CONTINUED) \
+        elif event.kind in (MANAGER_NUDGED, MANAGER_NO_PROGRESS, SPRINT_CONTINUED, MANAGER_PROGRESSED) \
                 and sprint_id in folded:
             folded[sprint_id] = _folded_idle(folded[sprint_id], event)
         elif event.kind == SPRINT_REPORTED and sprint_id in folded:
             folded[sprint_id] = _folded_report(folded[sprint_id], event)
             folded[sprint_id] = _folded_row_pictures(folded[sprint_id], event)
-        elif event.kind in (SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED, SPRINT_NUDGED) \
+        elif event.kind in (SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED, SPRINT_NUDGED,
+                            SPRINT_TURN_LOST, SPRINT_RETRIED) \
                 and sprint_id in folded:
             folded[sprint_id] = _folded_message(folded[sprint_id], event)
-            if event.kind == SPRINT_NUDGED:
+            if event.kind in (SPRINT_NUDGED, SPRINT_RETRIED):
                 folded[sprint_id] = _folded_permission(folded[sprint_id], event)
         elif event.kind == NOTICE_NUDGED and sprint_id in folded:
             folded[sprint_id] = _folded_permission(folded[sprint_id], event)
@@ -3521,7 +3689,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     - No manager row: `none`, with `NO_MANAGER_TEXT` and retry when overdue, else no text, no retry.
     - `started`: `missing`, `MISSING_TEXT` and retry when overdue, else `started`, no text, no retry.
     - `failed`: `failed` and `"<FAILED_TEXT>: <plain_reason(reason)>"`.
-    - `waiting`: `waiting` and `manager.WAITING_TEXT`.
+    - `waiting`: `waiting` and `manager.account_out_text(manager.until, manager.reason)`.
 
     A `failed` or `waiting` manager of a first launch offers retry only while the sprint has no
     listed session and no brief: a launch can fail after its detached session was already handed
@@ -3550,7 +3718,7 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     free = not listed and (state.brief is None or manager.takeover) and not stopping
     if manager.state == FAILED:
         return FAILED, f"{FAILED_TEXT}: {plain_reason(manager.reason)}", free
-    return WAITING, MANAGER_WAITING_TEXT, free
+    return WAITING, account_out_text(manager.until, manager.reason), free
 
 
 def failed_start(state: SprintState, listed: bool, managers: bool) -> bool:

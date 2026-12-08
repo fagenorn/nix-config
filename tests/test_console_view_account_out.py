@@ -1,0 +1,241 @@
+"""The row of a sprint whose manager waits on its account's reset (issue 2400); the fixtures are those of `test_console_view`."""
+import dataclasses
+import unittest
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from agent_tools.console import guest
+from agent_tools.console.capacity import MoveNote
+from agent_tools.console import view
+from agent_tools.console.manager import session_name
+from agent_tools.console.view import _headline, derive_view
+from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, WAITING, Manager, Message
+from .test_console_view import (A, NAME, R, T0, T0_MS, MIN, U, SessionMovement, entry, iso, line, moving, out, reported, session,
+                                sprint, started, state, with_manager)
+
+TIER = "fast"
+
+KNOWN = "its account has no allowance left until"
+UNKNOWN = "its account has no allowance left, reset time unknown"
+NO_ACCOUNT_TEXT = "no account is signed in and included to run it"
+STEP = {"move": "Press Move to another account", "continue": "Press Continue", "signout": "Sign out work",
+        "auto": "Nothing to press"}
+
+
+def out_until(until):
+    """The `out` capacity with the profile's reset set to `until` (None: no reset known)."""
+    capacity = out()
+    capacity["profiles"][0]["out_until"] = until
+    return capacity
+
+
+class AccountOutRowTest(unittest.TestCase):
+    sprint = with_manager(started(A))
+
+    def row(self, capacity):
+        return entry(line(self.sprint, T0_MS + 5 * MIN, capacity=capacity))
+
+    def test_the_row_says_its_account_has_no_allowance_left_until_the_reset(self):
+        shown = self.row(out_until(U))
+        self.assertEqual((shown["now_text"], shown["state_text"], shown["manager_text"]), (KNOWN,) * 3)
+        self.assertEqual((shown["now_until"], shown["state_until"], shown["manager_until"]), (U,) * 3)
+
+    def test_with_no_known_reset_each_line_says_the_reset_time_is_unknown_and_none_ends_at_until(self):
+        shown = self.row(out_until(None))
+        self.assertEqual((shown["now_text"], shown["state_text"], shown["manager_text"]), (UNKNOWN,) * 3)
+        self.assertEqual((shown["now_until"], shown["state_until"], shown["manager_until"]), (None,) * 3)
+        for words in ("now_text", "state_text", "manager_text"):
+            self.assertFalse(shown[words].endswith("until"), words)
+
+
+class NoAccountRowTest(unittest.TestCase):
+    """A manager waiting because no account is signed in and included is not out of allowance."""
+    unready = dataclasses.replace(started(A), manager=Manager(WAITING, T0, reason="no_account"))
+
+    def test_the_row_says_no_account_can_run_it_not_that_its_allowance_is_gone(self):
+        first = dataclasses.replace(sprint(A), manager=self.unready.manager)
+        shown = entry(line(first, T0_MS + 5 * MIN))
+        self.assertEqual((shown["now_text"], shown["manager_text"]), (NO_ACCOUNT_TEXT,) * 2)
+        self.assertNotIn("allowance", shown["manager_text"])
+
+    def test_a_mark_on_it_is_not_a_wait_on_a_reset(self):
+        marked = dataclasses.replace(self.unready, no_progress_at=iso(T0_MS + MIN))
+        shown = line(marked, T0_MS + 5 * MIN)
+        self.assertEqual(entry(shown)["ball"], "owner")
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
+        # the neighbouring case the change does alter: the same mark on a started manager whose account is used up
+        waiting = line(AccountOutOwnerTest.marked, T0_MS + 5 * MIN, capacity=out())
+        self.assertNotEqual(entry(waiting)["ball"], "owner")
+        self.assertEqual(entry(waiting)["now_text"], KNOWN)
+        self.assertEqual([i for i in waiting["inbox"]["open"] if i["reason"] == "progress"], [])
+
+
+class AccountOutOwnerTest(unittest.TestCase):
+    marked = dataclasses.replace(with_manager(started(A)), no_progress_at=iso(T0_MS + MIN))
+
+    def shown(self, capacity):
+        return line(self.marked, T0_MS + 5 * MIN, capacity=capacity)
+
+    def test_a_marked_sprint_waiting_on_its_reset_is_not_the_owners_and_has_no_no_progress_card(self):
+        shown = self.shown(out())
+        row = entry(shown)
+        self.assertNotEqual(row["ball"], "owner")
+        self.assertEqual((row["now_text"], row["now_until"]), (KNOWN, U))
+        self.assertEqual((row["turn"], row["turn_until"]), ("paused", U))
+        self.assertEqual([i for i in shown["inbox"]["open"] if i["reason"] == "progress"], [])
+        self.assertEqual(shown["statement"]["inbox_items"], 0)
+        self.assertEqual(shown["statement"]["headline"], "You're done for now")
+
+    def test_the_same_marked_sprint_whose_account_has_room_is_the_owners_with_its_card(self):
+        shown = self.shown(None)
+        row = entry(shown)
+        self.assertEqual((row["ball"], row["turn"]), ("owner", "owner"))
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
+        self.assertEqual(shown["statement"]["inbox_items"], 1)
+
+    def test_a_guest_sees_the_same_wait_and_no_no_progress_card_for_the_sprint(self):
+        inputs = {"states": [state("p00", 1)], "sprints": {A: self.marked}, "capacity": out(),
+                  "now_ms": T0_MS + 5 * MIN}
+        shown = derive_view(**guest.scoped(inputs, frozenset({"p00"})))
+        row = entry(shown)
+        self.assertNotEqual(row["ball"], "owner")
+        self.assertEqual((row["now_text"], row["now_until"]), (KNOWN, U))
+        self.assertEqual([i for i in shown["inbox"]["open"] if i["reason"] == "progress"], [])
+        self.assertEqual(shown["statement"]["inbox_items"], 0)
+
+    def test_a_guest_view_of_a_sprint_on_an_account_with_room_keeps_its_no_progress_card(self):
+        inputs = {"states": [state("p00", 1)], "sprints": {A: self.marked}, "capacity": None,
+                  "now_ms": T0_MS + 5 * MIN}
+        shown = derive_view(**guest.scoped(inputs, frozenset({"p00"})))
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["progress"])
+        # the neighbouring case the change does alter: the same sprint with its manager's account used up
+        out_inputs = {**inputs, "capacity": out()}
+        waiting = derive_view(**guest.scoped(out_inputs, frozenset({"p00"})))
+        self.assertNotEqual(entry(waiting)["ball"], "owner")
+        self.assertEqual(entry(waiting)["now_text"], KNOWN)
+        self.assertEqual([i for i in waiting["inbox"]["open"] if i["reason"] == "progress"], [])
+
+
+class AccountOutMessageTest(unittest.TestCase):
+    WAITING = "waiting for the manager's return"
+
+    def row(self, now_ms, capacity, kind="text", **fields):
+        sprint = dataclasses.replace(with_manager(started(A)), messages=(Message(9, kind, T0, None, "hi", **fields),))
+        return entry(line(sprint, now_ms, capacity=capacity))
+
+    def message(self, now_ms, capacity, **fields):
+        return self.row(now_ms, capacity, **fields)["messages"][0]
+
+    def test_a_message_to_a_manager_out_until_the_reset_reads_waiting_with_the_time(self):
+        for now in (T0_MS + MIN, T0_MS + NOT_PICKED_UP_AFTER_MS + MIN):
+            with self.subTest(now=now):
+                shown = self.message(now, out())
+                self.assertEqual((shown["state"], shown["state_text"], shown["state_until"], shown["action_text"]),
+                                 ("waiting", self.WAITING, U, None))
+        self.assertIsNone(self.message(T0_MS + MIN, out_until(None))["state_until"])
+        self.assertEqual(self.message(T0_MS + MIN, out_until(None))["state"], "waiting")
+
+    def test_a_persisted_waiting_row_whose_reset_has_passed_no_longer_makes_a_message_wait(self):
+        reset = T0_MS + 10 * MIN
+        waiting = dataclasses.replace(
+            sprint(A), manager=Manager(WAITING, T0, until=iso(reset)), messages=(Message(9, "text", T0, None, "hi"),))
+        for now, state in ((reset - MIN, "waiting"), (reset + MIN, "not_picked_up")):
+            with self.subTest(now=now):
+                shown = entry(line(waiting, now))["messages"][0]
+                self.assertEqual((shown["state"], shown["state_until"]), (state, iso(reset) if state == "waiting" else None))
+
+    def test_the_same_message_with_the_account_having_room_reads_sent_then_not_picked_up(self):
+        self.assertEqual(self.message(T0_MS + MIN, None)["state"], "sent")
+        late = self.message(T0_MS + NOT_PICKED_UP_AFTER_MS + MIN, None)
+        self.assertEqual((late["state"], late["state_until"]), ("not_picked_up", None))
+
+    def test_a_message_read_replied_to_or_held_is_not_waiting(self):
+        for fields, state in (({"read_at": T0}, "picked_up"), ({"reply": "ok"}, "replied")):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.message(T0_MS + MIN, out(), **fields)["state"], state)
+
+    def test_the_approval_entry_waits_too_but_a_held_one_does_not(self):
+        waiting = self.row(T0_MS + MIN, out(), "approved")["approval"]
+        self.assertEqual((waiting["state"], waiting["state_until"]), ("waiting", U))
+        held = self.row(T0_MS + MIN, out(), "approved", held=True)["approval"]
+        self.assertEqual((held["state"], held["state_until"]), ("sent", None))
+
+
+class OptionalHeadlineTest(unittest.TestCase):
+    def test_optional_steps_are_counted_apart_and_never_raise_the_needs_you_headline(self):
+        for args, expected in (((0, False, False, 1, 0, 2), "Nothing needs you; 2 optional steps"),
+                               ((1, False, False, 1, 0, 1), "1 card needs you"),
+                               ((2, False, False, 1, 0, 3), "2 cards need you"),
+                               ((0, True, False, 1, 0, 1), "The tracker cannot be read"),
+                               ((0, False, False, 1, 1, 1), "A sprint's manager cannot hear the console"),
+                               ((0, False, False, 1, 2, 3), "2 sprints' managers cannot hear the console")):
+            with self.subTest(args=args):
+                self.assertEqual(_headline(*args), expected)
+
+    def test_a_deaf_manager_beside_an_account_out_card_still_reads_the_deaf_headline_and_sentence(self):
+        B = "b" * 16
+        deaf = reported(with_manager(started(A)), R)
+        out_sprint = dataclasses.replace(with_manager(started(B)), manager=Manager("started", T0, "work", session_name("p00", B)))
+        shown = derive_view(
+            [state("p00", 1)], None, sprints={A: deaf, B: out_sprint},
+            sessions=[session("s1", "idle", name=NAME)], now_ms=R + 2 * MIN, managers=True,
+            capacity=out(), room=[B],
+            movement=moving(sessions=(SessionMovement("s1", A, None, None, None, R + MIN, True),)))
+        self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["account_out"])
+        self.assertEqual((shown["statement"]["inbox_items"], shown["statement"]["headline"], shown["statement"]["sentence"]),
+                         (0, view.DEAF_HEADLINE, "Bring Ship the importer's manager back, or drop it."))
+
+
+class AccountOutCardTest(unittest.TestCase):
+    sprint = with_manager(started(A))
+    marked = dataclasses.replace(sprint, no_progress_at=iso(T0_MS + MIN))
+    NOW = T0_MS + 5 * MIN
+
+    def shown(self, sprint, capacity=None, room=True, offer=None, owner=None):
+        capacity = out() if capacity is None else capacity
+        if owner is not None:
+            capacity["profiles"][0]["owner"] = owner
+        moves = {} if offer is None else {A: MoveNote("a note", offer)}
+        return line(sprint, self.NOW, capacity=capacity, room=[A] if room else [], moves=moves)
+
+    def cards(self, view):
+        return [i for i in view["inbox"]["open"] if i["reason"] == "account_out"]
+
+    def test_one_card_names_the_step_that_moves_the_manager_and_what_happens_otherwise(self):
+        cases = (
+            ("move", self.marked, True, "colleague"),
+            ("continue", self.marked, False, "colleague"),
+            ("continue", self.marked, None, None),
+            ("signout", self.sprint, None, "colleague"),
+            ("signout", self.sprint, False, "colleague"),
+            ("auto", self.sprint, None, None),
+        )
+        for action, sprint, offer, owner in cases:
+            with self.subTest(action=action, offer=offer):
+                view = self.shown(sprint, offer=offer, owner=owner)
+                (card,) = self.cards(view)
+                self.assertEqual((card["key"], card["action"], card["profile"], card["until"], card["sprint_id"]),
+                                 (f"account-out/{A}", action, "work", U, A))
+                parts = {p["part"]: p["text"] for p in card["card_parts"]}
+                self.assertEqual(list(parts), ["what", "why", "steps", "after"])
+                self.assertIn("resumes by itself", parts["after"])
+                self.assertIn(STEP[action], parts["steps"])
+                self.assertEqual([a for a, text in STEP.items() if text in parts["steps"]], [action])
+                self.assertTrue(view["statement"]["sentence"].startswith("Optional"))
+                self.assertNotIn("GitHub", view["statement"]["sentence"])
+                # the card is optional: it raises no "needs you" and counts for no one (owner's fix on #2416)
+                self.assertEqual((view["statement"]["inbox_items"], view["statement"]["headline"]),
+                                 (0, "Nothing needs you; 1 optional step"))
+                self.assertNotEqual(entry(view)["ball"], "owner")
+                self.assertEqual(entry(view)["manager_text"], KNOWN)
+        card = self.cards(self.shown(self.sprint, owner="colleague"))[0]
+        self.assertIn("colleague", " ".join(p["text"] for p in card["card_parts"]))
+
+    def test_there_is_no_card_without_room_or_without_a_step_that_holds_and_the_row_still_speaks(self):
+        for label, view in (("no room", self.shown(self.marked, room=False, offer=True, owner="colleague")),
+                            ("a note that offers no move", self.shown(self.sprint, offer=False)),
+                            ("account has room", self.shown(self.marked, capacity={**out(), "profiles": []}, offer=True))):
+            with self.subTest(label):
+                self.assertEqual(self.cards(view), [])
+                if label != "account has room":
+                    self.assertEqual(entry(view)["manager_text"], KNOWN)
+        self.assertEqual(self.shown(self.sprint, offer=False)["statement"]["inbox_items"], 0)

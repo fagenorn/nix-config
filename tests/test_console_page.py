@@ -217,7 +217,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_takes_its_view_only_from_the_stream(self) -> None:
         # A separate snapshot request can answer after a newer streamed frame
         # and render over it; the stream's first frame is already the snapshot.
-        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 62)
+        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 63)
         self.assertIsNotNone(
             re.search(r'fetch\("/api/looked",\s*\{\s*method:\s*"POST"', self.text)
         )
@@ -5722,13 +5722,13 @@ class PageManagerTest(unittest.TestCase):
         (snap,) = render([
             START,
             {"frame": with_sprints([{
-                **SPRINT, "state": "quota", "state_text": "waiting on quota until",
+                **SPRINT, "state": "quota", "state_text": "its account has no allowance left until",
                 "state_until": "2026-11-13T09:30:00+00:00",
             }])},
             {"snapshot": True},
         ])
         (line,) = sprint_lines(snap)
-        self.assertNotIn("waiting on quota until", full(line))
+        self.assertNotIn("its account has no allowance left until", full(line))
         self.assertIn("Fri 09:30", full(line))
 
     def test_a_refused_retry_message_goes_once_the_manager_has_started(self) -> None:
@@ -5790,13 +5790,13 @@ class PageManagerTest(unittest.TestCase):
         (snap,) = render([
             START,
             {"frame": with_sprints([{
-                **SPRINT, "manager_state": "waiting", "manager_text": "waiting on quota until",
+                **SPRINT, "manager_state": "waiting", "manager_text": "its account has no allowance left until",
                 "manager_until": "2026-11-13T00:00:00+00:00", "retry": True,
             }])},
             {"snapshot": True},
         ])
         (line,) = sprint_lines(snap)
-        self.assertIn("waiting on quota until", full(line))
+        self.assertIn("its account has no allowance left until", full(line))
         (until,) = [n for n in nodes(line) if has_class(n, "until")]
         self.assertNotEqual(full(until), "")
         self.assertNotIn("Invalid Date", full(until))
@@ -7610,7 +7610,7 @@ def real_capacity(now: float, rows: list, excluded=(), pinned=None) -> dict:
             status = "rejected" if refused else "allowed"
             week_reset = row.get("week_reset")
             seq = len(events) + 1
-            events.append(Event(seq, f"t{seq}", console_capacity.READING, None, {
+            events.append(Event(seq, datetime.fromtimestamp(now, timezone.utc).isoformat(), console_capacity.READING, None, {
                 "profile": name, "http_status": 429 if refused else 200, "status": status,
                 "reset": week_reset if refused else None, "binding": "7d" if refused else None,
                 "claim": None, "account": None, "session_id": None,

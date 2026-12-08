@@ -13,6 +13,7 @@ from . import console_test_support as support
 from .test_console_answer import view_of
 from .test_console_messages import GOAL_TEXT, PARTS
 from .test_console_reports import REPORT
+from .test_console_sprints import asked as asked_row, question_state
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -428,6 +429,54 @@ def sprint_entry(view, sid):
                 for member in (entry["projects"] if entry["type"] == "quiet_group" else [entry])]
     return next(entry for project in projects for entry in project["sprints"]
                 if entry["sprint_id"] == sid)
+
+
+MERGE = "0123456789abcdef0123456789abcdef01234567"
+
+
+class QuestionsTest(QuestionRoutes):
+    def refused(self, **changes):
+        with self.assertRaises(sprints.Refused) as raised:
+            sprints.checked_round({"questions": [{**Q0, **changes}]})
+        return str(raised.exception)
+
+    def test_a_question_may_name_the_merge_it_asks_to_switch_on(self):
+        card = {**Q0, "activate": {"merge": MERGE}}
+        self.assertEqual(sprints.checked_round({"questions": [card]})["questions"][0]["activate"],
+                         {"merge": MERGE})
+        self.assertNotIn("activate", sprints.checked_round({"questions": [Q0]})["questions"][0])
+        (question,) = question_state([asked_row(41, "0123456789abcdef", [card])]).questions
+        self.assertEqual(question.activate, MERGE)
+        for name, changes in (
+                ("a short sha", {"activate": {"merge": MERGE[:12]}}),
+                ("an upper-case sha", {"activate": {"merge": MERGE.upper()}}),
+                ("a sha that is not a string", {"activate": {"merge": 7}}),
+                ("no merge", {"activate": {}}),
+                ("an extra member", {"activate": {"merge": MERGE, "revision": MERGE}}),
+                ("a bare sha", {"activate": MERGE}),
+                ("null", {"activate": None})):
+            with self.subTest(refused=name):
+                self.assertEqual(self.refused(**changes), sprints.ACTIVATE_SHAPE.format(n=1))
+        look = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "sqlite"}
+        self.assertEqual(self.refused(activate={"merge": MERGE}, look=look),
+                         sprints.ACTIVATE_BESIDE.format(n=1))
+        self.assertEqual(self.refused(
+            activate={"merge": MERGE}, owner_only=True,
+            action={"command": "echo hi", "approve": "sqlite"}), sprints.ACTIVATE_BESIDE.format(n=1))
+
+        svc = self.open()
+        sid, r = self.asked(svc, {"questions": [card, Q1]})
+        (row,) = self.rows("questions.asked")
+        self.assertEqual(row["questions"][0]["activate"], {"merge": MERGE})
+        opened = view_of(svc)["inbox"]["open"]
+        self.assertEqual(opened[0]["activate"], MERGE)
+        self.assertNotIn("activate", opened[1])
+        other = "f" * 40
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [
+            {**card, "activate": {"merge": other}, "replaces": {"round": r, "index": 0}}]})
+        self.assertEqual(status, 200, body)
+        replaced = [i for i in view_of(svc)["inbox"]["open"] if i["round"] == json.loads(body)["round"]]
+        self.assertEqual([i["activate"] for i in replaced], [other])
 
 
 class QuestionWithdrawTest(QuestionRouteTest):

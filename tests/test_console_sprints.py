@@ -516,6 +516,11 @@ class ManagerFoldTest(unittest.TestCase):
         self.assertEqual(folded(started, failed, waiting, open_ended),
                          sprints.Manager("waiting", at(5), until=None))
         self.assertIsNone(sprints.sprint_states([goal])[SID].manager)
+        unready = managed(6, SID, MANAGER_WAITING, until=None, reason="no_account")
+        self.assertEqual(folded(started, unready), sprints.Manager("waiting", at(6), reason="no_account"))
+        self.assertEqual(folded(started, unready, open_ended), sprints.Manager("waiting", at(5), until=None))
+        self.assertEqual(folded(started, managed(7, SID, MANAGER_WAITING, until=None, reason=3)),
+                         sprints.Manager("waiting", at(7), until=None))
 
     def test_malformed_manager_rows_change_nothing(self):
         name = "p00 sprint " + SID
@@ -581,15 +586,15 @@ class ManagerStatusTest(unittest.TestCase):
             ("failed", failed, None, False, t_ms, True,
              ("failed", "could not start a manager: this account does not trust the project's folder", True)),
             ("waiting", waiting, None, False, t_ms, True,
-             ("waiting", "waiting on quota until", True)),
+             ("waiting", "its account has no allowance left until", True)),
             ("failed, listed", failed, None, True, t_ms, True,
              ("failed", "could not start a manager: this account does not trust the project's folder", False)),
             ("failed, briefed", failed, brief, False, t_ms, True,
              ("failed", "could not start a manager: this account does not trust the project's folder", False)),
             ("waiting, listed", waiting, None, True, t_ms, True,
-             ("waiting", "waiting on quota until", False)),
+             ("waiting", "its account has no allowance left until", False)),
             ("waiting, briefed", waiting, brief, False, t_ms, True,
-             ("waiting", "waiting on quota until", False)),
+             ("waiting", "its account has no allowance left until", False)),
             ("none past the limit", None, None, False, t_ms + 120_001, True, no_manager),
             ("none at the limit", None, None, False, t_ms + 120_000, True, ("none", None, False)),
             ("none, listed", None, None, True, t_ms + 600_000, True, ("none", None, False)),
