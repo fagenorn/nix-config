@@ -112,8 +112,7 @@ class DirectProcedureTest(unittest.TestCase):
         self.assertEqual(direct, {"answer-apply": named, "implement": named, "prove-answer": named, "lite-fix": named,
                                   "escalated-fix": named, "full-fix": named})
         outline = {"outline-build.json": {name: named for name in ("answer-apply", "prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
-                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}},
-                   "main-merge.json": {"resolve": named}}
+                   "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
         for path in sorted(PROCEDURES.glob("*.json")):
             if path.name in ("direct.json", "command_verdicts.json"):
                 continue
@@ -661,7 +660,7 @@ def review_prompts() -> list[str]:
 
 class ReviewPromptTest(unittest.TestCase):
     def test_the_review_prompts_are_the_ones_the_engine_review_steps_run(self):
-        self.assertEqual(len(review_prompts()), 16)
+        self.assertEqual(len(review_prompts()), 15)
         self.assertIn("design-review.md", review_prompts())
 
     def test_every_review_prompt_leaves_the_suites_to_verify(self):

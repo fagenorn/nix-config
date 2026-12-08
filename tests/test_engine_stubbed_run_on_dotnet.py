@@ -82,8 +82,8 @@ class StubbedRunTest(Landing):
         self.assertEqual([(e["step"], e["verdict"]) for e in renewals], [("worktree", "renewed")])
         self.assertEqual(run.transitions(root), [("start", "done"), ("issue", "read"), ("lane", "direct"),
                                                  ("direct-lane", "done"), ("stack-sync-verify", "free"), ("verification", "done"),
-                                                 ("look-gate", "unmarked"), ("land-gate", "free"), ("land-held", "none"),
-                                                 ("landing", "done"), ("closing", "done")])
+                                                 ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
+                                                 ("closing", "done")])
         direct =self.child(run, "direct")
         transitions = run.transitions(direct)
         for edge in (("implement", "done"), ("implemented", "lite"), ("lite-group", "pass"),

@@ -132,7 +132,7 @@ class AnswerStopsTest(Scenario):
 
                     self.assertIn("takes no answer", str(refused.exception))
                     refused_at += 1
-        self.assertEqual(refused_at, 110)
+        self.assertEqual(refused_at, 107)
 
     def test_an_answer_at_a_retry_or_nothing_stop_is_still_refused(self):
         run = self.run_of("direct")

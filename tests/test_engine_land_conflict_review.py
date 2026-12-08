@@ -20,9 +20,9 @@ from unittest import mock
 
 from agent_tools.delivery import landing
 from agent_tools.delivery.engine_core import RunCommand, Stop
-from tests.engine_land_replay import (BASE, CONFLICTED, FIXING, H1, H2, PASS, RESOLVED, LandReplay, document, fix_reply,
-                                      merged, published, pushed, read, republished)
-from tests.engine_look_support import edges_of, step_argv
+from tests.engine_land_replay import (CONFLICTED, FIXING, H1, H2, PASS, RESOLVED, LandReplay, fix_reply, merged,
+                                      published, pushed, read, republished)
+from tests.engine_look_support import edges_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.test_landing import CHECKS_VIEW, PULL_LIST
@@ -61,14 +61,7 @@ class ConflictReviewTest(Replayed):
         fixing = [*published(), *CONFLICTED, *RESOLVED, *FIXING, ("merge-fix", "done", declined)]
         values = {f"merge-fix.{name}": value for name, value in declined.items()}
 
-        values = {**values, "merge-of.head": H2}
-        argv = step_argv(document("land-attempt"), "merge-fixed", {**BASE, "run.holder": "host-a/unused", **values})
-        self.assertIn("--worktree-path", argv)  # the shipped step gives the check the worktree
-        # the fast tier has no repository: the one-commit rule is pinned by `tests/test_landing.py`
-        # (`FixedOneCommitTest`) and the route test `LandAttemptRouteTest` in `tests/test_engine_main_merge.py`
-        with (mock.patch.object(landing, "_one_commit", return_value=True),
-              mock.patch.object(landing, "_tip_is", return_value=True)):
-            answer = self.command("land-attempt", "merge-fixed", self.ledger(fixing), **values)
+        answer = self.command("land-attempt", "merge-fixed", self.ledger(fixing), **{**values, "merge-of.head": H2})
         steps = [*fixing, ("merge-fixed", answer["verdict"], answer), ("merge-rereview", "pass", PASS),
                  *republished(H2), *read(H2), *merged()]
 
