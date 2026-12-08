@@ -21,7 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import comment_lint, never_rise, verify_history, verify_queue, verify_slot
+from agent_tools.delivery import build_slot, comment_lint, never_rise, verify_history, verify_queue, verify_slot
 from agent_tools.delivery.verify_slot import (
     NO_SLOT_EXIT, NO_SLOT_LINE, PLACE_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE,
     SLOT_DIR_ENV, WAITING_LINE)
@@ -29,6 +29,7 @@ from .process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMITTED_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declaration.json"
+BUILD_HOLDER = REPO_ROOT / "tests/fixtures/build-slot/holder.py"
 WAITED_PATTERN = re.compile(r"^verify-slot: waited \d+\.\ds for a verify slot$", re.MULTILINE)
 
 CHILD = """
@@ -151,8 +152,10 @@ class SlotHarness:
         env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_SESSION_ID"}
         if owner is not None:
             env["CLAUDE_CODE_SESSION_ID"] = owner
+        env.pop(build_slot.ENV, None)
         return {**env, "HOME": home or self.home, "PYTHONPATH": str(REPO_ROOT / "python"),
-                SLOT_DIR_ENV: str(self.slots), "VERIFY_SLOT_FOOTPRINT": str(Path(self.home) / "no-footprint")}
+                SLOT_DIR_ENV: str(self.slots), "VERIFY_SLOT_FOOTPRINT": str(Path(self.home) / "no-footprint"),
+                build_slot.DIR_ENV: str(Path(self.home) / "build-slots")}
 
     def start(self, name, *opts, code=None, argv=None, home=None, cwd=None, owner=None):
         tail = [str(code)] if code is not None else []
@@ -593,6 +596,37 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         self.assertFalse(self.mark("b", "start").exists())
         self.release("a")
         self.assertEqual(self.finish(first)[0], 0)
+
+    def test_a_build_run_of_another_account_waits_for_the_host_build_slots_and_runs_nothing_when_none_comes_free(self):
+        self.declare(build_slots=1)
+        other = Path(self.home) / "other-account"
+        other.mkdir()
+        ready = Path(self.home) / "holder-ready"
+        holder = subprocess.Popen([sys.executable, str(BUILD_HOLDER), "1", str(ready)],
+                                  env=self.env(home=str(other)))
+        self.procs.append(holder)
+        self.assertTrue(wait_for(ready))
+        token = ready.read_text(encoding="utf-8")
+
+        code, err = self.finish(self.start("a", "--build", "--wait-limit", "1"))
+        self.assertEqual(code, NO_SLOT_EXIT)
+        self.assertIn(NO_SLOT_LINE.format(limit=1), err.splitlines())
+        self.assertFalse(self.mark("a", "start").exists())
+
+        # Carrying the holder's token, the run uses that slot and runs.
+        self.release("b")
+        carried = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--build", "--wait-limit", "1",
+             "--", sys.executable, "-c", CHILD, str(self.marks), "b"],
+            env={**self.env(), build_slot.ENV: token}, cwd=self.home, stderr=subprocess.PIPE, text=True)
+        self.procs.append(carried)
+        self.assertEqual(self.finish(carried)[0], 0)
+        self.assertTrue(self.mark("b", "start").exists())
+
+        # Without --build the run takes no build slot, so it runs while every slot is held.
+        self.release("c")
+        self.assertEqual(self.finish(self.start("c", "--wait-limit", "1"))[0], 0)
+        self.assertTrue(self.mark("c", "start").exists())
 
     def test_the_default_slot_directory_does_not_depend_on_home(self):
         homes = [Path(self.home) / "one", Path(self.home) / "two"]
