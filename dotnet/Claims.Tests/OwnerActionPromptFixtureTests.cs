@@ -37,7 +37,9 @@ public sealed class OwnerActionPromptFixtureTests
                 {
                     check(found);
                 }
+#pragma warning disable CA1031 // Every failure of a fixture case, whatever its type, is recorded under its id so one run names all failing cases.
                 catch (Exception error)
+#pragma warning restore CA1031
                 {
                     failures.Add($"{id}: {error.Message}");
                 }
