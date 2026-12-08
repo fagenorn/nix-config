@@ -3,12 +3,16 @@ root = true
 [*.cs]
 # Rule NET2: forward the cancellation token, no blocking waits on tasks, no async void.
 # Rule NET3.a: do not catch a general exception type.
+# Rule NET4.b: no System.Diagnostics.Debug or Trace output (BannedSymbols.txt).
+# Rule NET4.c: a log message template is a constant, with the values as arguments.
 # Directory.Build.props lists the same ids in WarningsAsErrors; keep both lists identical.
 dotnet_diagnostic.CA1031.severity = warning      # Do not catch general exception types
 dotnet_diagnostic.CA2016.severity = warning      # Forward the CancellationToken
+dotnet_diagnostic.CA2254.severity = warning      # NET4.c: the logging message template must be a constant
 dotnet_diagnostic.MA0040.severity = warning      # Forward the CancellationToken when one is in scope
 dotnet_diagnostic.MA0045.severity = warning      # Do not use a blocking call in an async-capable context
 dotnet_diagnostic.MA0155.severity = warning      # Do not use async void methods
+dotnet_diagnostic.RS0030.severity = warning      # NET4.b: do not use a symbol BannedSymbols.txt lists
 
 # Meziantou.Analyzer rules the solution does not take up (this slice turns on the five above only).
 dotnet_diagnostic.MA0004.severity = none         # ConfigureAwait(false) - an executable has no SynchronizationContext
