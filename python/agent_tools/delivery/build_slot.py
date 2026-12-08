@@ -13,7 +13,7 @@ to its descendants while it holds. A descendant counts as already holding the sl
 is still locked and still contains that token, so a nested start never takes a second slot or waits on its parent,
 and the token of a dead holder grants nothing. With every slot taken `hold` calls `on_wait` once, polls every
 `POLL_SECONDS`, and calls `on_waited` once when it gets one; when `wait_limit` seconds pass first it raises
-`NoBuildSlot`. There is no FIFO among waiters (ADR-delivery-042)."""
+`NoBuildSlot`, and a `stop` that comes true raises `WaitStopped`. There is no FIFO among waiters (ADR-delivery-042)."""
 
 from __future__ import annotations
 
@@ -39,6 +39,10 @@ _OPEN_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
 
 class NoBuildSlot(Exception):
     """Every build slot stayed taken for the whole `wait_limit`."""
+
+
+class WaitStopped(Exception):
+    """The caller's `stop` came true while every build slot was taken; `on_waited` has been called."""
 
 
 def slot_dir() -> Path:
@@ -117,11 +121,12 @@ def _take(directory: Path, count: int) -> tuple[Path, int] | None:
 
 @contextlib.contextmanager
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
-         wait_limit: float | None = None) -> Iterator[None]:
+         wait_limit: float | None = None, stop: Callable[[], bool] | None = None) -> Iterator[None]:
     """Hold one of the host's `count` build slots for the block, waiting for a free one.
 
     Yields at once when `count` is None or the environment carries a live holder's token. Raises `NoBuildSlot` when
-    `wait_limit` seconds pass with every slot taken."""
+    `wait_limit` seconds pass with every slot taken, and `WaitStopped` (after `on_waited`) when `stop()` is true on a poll
+    while every slot is taken."""
     if count is None or inherited(os.environ):
         yield
         return
@@ -135,6 +140,9 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         if not waited:
             waited = True
             on_wait()
+        if stop is not None and stop():
+            on_waited()
+            raise WaitStopped("a stop was requested while every build slot was taken")
         pause = POLL_SECONDS
         if deadline is not None:
             remaining = deadline - time.monotonic()

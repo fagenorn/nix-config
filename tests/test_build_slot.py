@@ -184,6 +184,17 @@ class BuildSlotTest(unittest.TestCase):
         self.addCleanup(os.close, descriptor)
         self.assertEqual(path.read_text(encoding="utf-8"), "")
 
+    def test_a_stop_ends_the_wait_for_a_slot_after_reporting_it(self) -> None:
+        holder, _ = self.start_holder("a", 1)
+        events: list[str] = []
+        stop = iter([False, True])
+        with self.assertRaises(build_slot.WaitStopped):
+            with build_slot.hold(1, on_wait=lambda: events.append("wait"), on_waited=lambda: events.append("waited"),
+                                 stop=lambda: next(stop)):
+                self.fail("a build took a slot while the only one was held")
+        self.assertEqual(events, ["wait", "waited"])
+        self.assertNotIn(build_slot.ENV, os.environ)
+
 
 if __name__ == "__main__":
     unittest.main()

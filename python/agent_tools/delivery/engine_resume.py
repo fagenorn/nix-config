@@ -287,3 +287,28 @@ def ended(child_dir: Path) -> str | None:
     if state.stop is not None and state.stop["name"] not in ENGINE_STOPS:
         return state.stop["name"]
     return None
+
+
+def reload_origin(run_dir: Path) -> dict | None:
+    """The `from` fingerprint of the `engine_reloading` behind the run's last stop when that stop is `engine-updated`.
+
+    None when the last of its `stop_reached`, `run_continued` and `run_reloaded` is not that stop, or no
+    `engine_reloading` is found: the one in the run's own ledger, else the latest in a child run a `call` names
+    (a call's stop is the child's)."""
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    last = next((e for e in reversed(ledger) if e["event"] in ("stop_reached", "run_continued", "run_reloaded")), None)
+    if last is None or last["event"] != "stop_reached" or last["stop"] != procedure_terms.ENGINE_UPDATED:
+        return None
+    return _reloading_from(run_dir, set())
+
+
+def _reloading_from(run_dir: Path, seen: set[str]) -> dict | None:
+    seen.add(run_dir.name)
+    for event in reversed(engine_ledger.replay(run_dir / "events.jsonl")):
+        if event["event"] == "engine_reloading":
+            return dict(event["from"])
+        if event["event"] == "call" and event["child"] not in seen:
+            found = _reloading_from(engine_ledger.runs_root() / event["child"], seen)
+            if found is not None:
+                return found
+    return None

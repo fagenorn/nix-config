@@ -191,7 +191,7 @@ def stop_key(state: RunState, events: Sequence[Mapping] = ()) -> str:
     `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key. The position
     tells two stops of one name that fall in one second apart.
     """
-    position = next((i for i in range(len(events) - 1, -1, -1) if events[i]["event"] not in engine_ledger.NOT_DECISIVE),
+    position = next((i for i in range(len(events) - 1, -1, -1) if engine_ledger.decisive(events[i])),
                     None)
     at = events[position]["at"] if position is not None else state.last_event
     return f"{state.run} {state.stop['name']} {at} {position}"  # type: ignore[index]

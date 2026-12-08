@@ -247,6 +247,13 @@ class LastDecisiveTest(unittest.TestCase):
         self.assertIsNone(engine_ledger.last_decisive([{"event": "process_stopped"}]))
         self.assertIsNone(engine_ledger.last_decisive([]))
 
+    def test_last_decisive_skips_a_host_build_wait_but_not_another_wait(self):
+        stop = {"event": "stop_reached"}
+        self.assertIs(engine_ledger.last_decisive(
+            [stop, {"event": "wait_started", "wait": "host-build"}, {"event": "wait_ended", "wait": "host-build"}]), stop)
+        other = {"event": "wait_ended", "wait": "host-slot"}
+        self.assertIs(engine_ledger.last_decisive([stop, other]), other)
+
 
 class RouteReadsTest(unittest.TestCase):
     @staticmethod
