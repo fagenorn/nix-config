@@ -89,3 +89,28 @@ def passes_lock(path: Path) -> Iterator[None]:
         yield
     finally:
         os.close(descriptor)  # closing the descriptor releases the lock
+
+
+def relative(root: Path, cwd: str) -> str:
+    """`cwd` relative to `root` when it lies under it, else as given."""
+    try:
+        return Path(cwd).resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        return str(cwd)
+
+
+def command_key(root: Path, command: Mapping) -> dict:
+    """The command's argv and its cwd relative to the root: what makes one run the same as another."""
+    return {"argv": list(command["argv"]), "cwd": relative(root, command["cwd"])}
+
+
+def contract_digest(root: Path, snapshot: Mapping) -> str:
+    """SHA-256 of the snapshot's commands, cwds relative to the root, workflow, and the current value (null
+    when unset) of every environment variable a command declares: a command receives them as they are now."""
+    bindings = snapshot["bindings"]
+    commands = {name: {**command, "cwd": relative(root, command["cwd"])}
+                for name, command in bindings["commands"].items()}
+    declared = sorted({name for command in commands.values() for name in command.get("env", [])})
+    document = {"commands": commands, "environment": {name: os.environ.get(name) for name in declared},
+                "workflow": bindings["workflow"]}
+    return hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()

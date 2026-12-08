@@ -263,15 +263,15 @@ that passed or was skipped this way. A run stores no pass while a variable of `S
 it may have run only part of the tests: it reads no stored pass and no sync record, so every command runs and is
 graded as usual; it writes no ledger entry, no `verified-tree.json` and no run record, the answer carries
 `"pass_not_stored"` with the reason and stderr prints `verified-tree: <reason>`; it still drops the passes its own
-failures refute. A run stores no pass either when `git status --porcelain --untracked-files=all
---ignore-submodules=none` prints anything (an untracked file or a dirty submodule the repository's configuration
-hides from the clean check), when an ignored file matches a `bindings.workflow.tests.paths` glob, or when git
-cannot read that: the commands read their tests from the files on disk, which the tree does not hold; stderr
-prints `verified-tree: no same-tree pass stored: <reason>` and the verdict is unchanged. An id that failed at
-any point of a run, then passed on its rerun, stores no pass from that run either, and drops the pass stored for
-its input, so the flaky command runs again at that tree until a run passes it with no failure. A ledger that cannot be read or
-parsed counts as empty and is
-replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
+failures refute. A run stores no pass either, in the ledger, in `verified-tree.json` or in the run record, while
+`worktree_inspection.hidden_from_status` names a reason (read before the passes are, and again after the commands
+ran): an untracked file or dirty submodule the configuration hides from the clean check, an ignored file matching a
+`bindings.workflow.tests.paths` glob (in a submodule too), or git failing to say, since the commands read their
+tests from files the tree does not hold; stderr prints `verified-tree: no same-tree pass stored: <reason>`, the
+verdict is unchanged, and no stored pass or sync record is read while the reason holds. An id that failed at any
+point of a run, then passed on its rerun, stores no pass from that run either, and drops the pass stored for its
+input, so it runs again until a run passes it with no failure. A ledger that cannot be read or parsed counts as
+empty and is replaced by the next write; one that cannot be written prints `verified-tree: cannot record the
 passes: <error>` on stderr and changes no verdict.
 
 The tree is what a Git-backed build sees: the index's entries, staged new
@@ -330,8 +330,10 @@ from agent_tools.project_contract import resolve_project
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import suite_record
+from agent_tools.verification.worktree_inspection import hidden_from_status
 from agent_tools.verification.pass_ledger import (
     MAX_PASSES, PASSES_NAME, PASSES_SCHEMA, TREE_PATTERN, changed_digest as _changed_digest,
+    command_key as _command_key, contract_digest as _contract_digest,
     passes_lock as _passes_lock, read_passes as _read_passes, same_tree_pass as _same_tree_pass)
 
 SCHEMA = "verified-tree/v1"
@@ -730,30 +732,6 @@ def _clean(root: Path) -> bool:
     return not _git(["status", "--porcelain"], root)
 
 
-def _hidden_from_status(root: Path, tests: Mapping | None) -> str | None:
-    """Why a clean worktree may still hold files a test run reads that the tree lacks, or None when it holds none.
-
-    `git status` is read with the untracked files and the submodules the repository's configuration may hide
-    switched on, so a `status.showUntrackedFiles=no` or an ignored submodule shows; an ignored file counts only
-    under the paths the contract's `tests.paths` names. A git failure is a reason too."""
-    try:
-        shown = _git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], root)
-        if shown:
-            return "the worktree holds an untracked file or a dirty submodule that its configuration hides"
-        globs = [] if tests is None else tests["paths"]
-        if not globs:
-            return None
-        directories = {re.split(r"[*?\[]", glob)[0].rpartition("/")[0] or "." for glob in globs}
-        listed = _git_bytes(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
-                             *sorted(directories)], root)
-    except (VerifiedTreeError, KeyError, TypeError) as error:
-        return f"the worktree could not be read: {error}"
-    names = [os.fsdecode(name) for name in listed.split(b"\0") if name]
-    if any(resolve_project.any_path_matches([name], globs) for name in names):
-        return "the worktree holds an ignored file under a path the tests are read from"
-    return None
-
-
 def _output_summary(output: str) -> str:
     """The last `SUMMARY_LINES` non-blank lines of `output`."""
     lines = [line for line in output.splitlines() if line.strip()]
@@ -996,31 +974,6 @@ def _record_pass(root: Path, head: str, run_ids: Sequence[str]) -> None:
         print(f"verified-tree: cannot record the pass: {error}", file=sys.stderr)
 
 
-def _relative(root: Path, cwd: str) -> str:
-    """`cwd` relative to `root` when it lies under it, else as given."""
-    try:
-        return Path(cwd).resolve().relative_to(root.resolve()).as_posix()
-    except ValueError:
-        return str(cwd)
-
-
-def _command_key(root: Path, command: Mapping) -> dict:
-    """The command's argv and its cwd relative to the root: what makes one run the same as another."""
-    return {"argv": list(command["argv"]), "cwd": _relative(root, command["cwd"])}
-
-
-def _contract_digest(root: Path, snapshot: Mapping) -> str:
-    """SHA-256 of the snapshot's commands, cwds relative to the root, workflow, and the current value (null
-    when unset) of every environment variable a command declares: a command receives them as they are now."""
-    bindings = snapshot["bindings"]
-    commands = {name: {**command, "cwd": _relative(root, command["cwd"])}
-                for name, command in bindings["commands"].items()}
-    declared = sorted({name for command in commands.values() for name in command.get("env", [])})
-    document = {"commands": commands, "environment": {name: os.environ.get(name) for name in declared},
-                "workflow": bindings["workflow"]}
-    return hashlib.sha256(_canonical(document).encode("utf-8")).hexdigest()
-
-
 def _base_unmoved(root: Path, policy: Mapping, base_tree: str | None) -> bool:
     """Whether the merge base still has the tree the run keyed its passes on (a fetch can move it mid-run).
 
@@ -1217,13 +1170,15 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
         if not _clean(root):
             return 0, {"clean": False, "head": head, "results": [], "tree": tree,
                        "verdict": "dirty"}
+        tests = snapshot["bindings"]["workflow"].get("tests")
+        selecting = [name for name in SELECTION_ENVIRONMENT if os.environ.get(name)]
+        hidden_before = None if selecting else hidden_from_status(root, tests)
         ids = _run_ids(policy)
         planned = _plan_of(root, tree, {**policy, "verification": ids})
         reasons = {entry["id"]: entry["reason"] for entry in planned["skipped"]}
         bound = isinstance(policy["before_pull_request"], list)
-        selecting = [name for name in SELECTION_ENVIRONMENT if os.environ.get(name)]
         earlier = (_synced_since(root, tree, planned, policy)
-                   if bound and narrowing is None and not selecting else None)
+                   if bound and narrowing is None and not selecting and hidden_before is None else None)
         if earlier is not None:
             if planned["run"]:  # the synced tree is the verified one, so landing can ready it
                 _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
@@ -1235,7 +1190,6 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                                     "summary": reasons[item], "reason": reasons[item]}
                                    for item in ids]}
         commands = snapshot["bindings"]["commands"]
-        tests = snapshot["bindings"]["workflow"].get("tests")
         not_collected = None
         if tests is not None and "record" in tests and "file" in tests["results"]:
             try:  # a stale report is never read as this run's
@@ -1258,7 +1212,8 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
             else _unaffected_by(root, narrowing.head, conditions))
         # a narrowed run whose evidence did not bind runs every id: no stored pass stands in for one
         passes = (_read_passes(record_path(root).with_name(PASSES_NAME))
-                  if (narrowing is None or phase is not None) and not selecting else [])
+                  if (narrowing is None or phase is not None) and not selecting and hidden_before is None
+                  else [])
         contract = _contract_digest(root, snapshot)
         changed_digest = _changed_digest(changed, base_tree)
         results = []
@@ -1321,12 +1276,13 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 verdict = "dirty" if moved or not clean else verdict
         passed = [entry["id"] for entry in results
                   if entry["status"] == "pass" or entry["id"] in repeated]
-        if verdict == "passed" and passed and not selecting:
+        hidden = hidden_before or (hidden_from_status(root, tests) if not selecting and not moved and clean else None)
+        withheld = hidden is not None or bool(observed)  # a run that failed an id at any point proves no tree
+        if verdict == "passed" and passed and not selecting and not withheld:
             _write_atomically(record_path(root), {"schema": SCHEMA, "tree": tree,
                                                   "verification": passed})
         if selecting:
             print(f"verified-tree: {PASS_NOT_STORED_REASON.format(names=', '.join(selecting))}", file=sys.stderr)
-        hidden = _hidden_from_status(root, tests) if not selecting and not moved and clean else None
         if hidden is not None:
             print(f"verified-tree: no same-tree pass stored: {hidden}", file=sys.stderr)
         _record_passes(root, ran_head, ran_tree, contract, changed_digest, commands, results,
@@ -1340,7 +1296,7 @@ def run(worktree: Path, narrowing: Narrowing | None = None) -> tuple[int, dict]:
                 print(f"verified-tree: cannot record the results: {error}", file=sys.stderr)
     except (VerifiedTreeError, OSError) as error:
         return 1, {"detail": str(error), "verdict": "error"}
-    if bound and verdict == "passed" and not selecting:
+    if bound and verdict == "passed" and not selecting and not withheld:
         _record_pass(root, head, planned["run"])
     return 0, {"clean": clean, "head": head, "results": results, "tree": tree,
                "verdict": verdict, **({"timings": timings} if timings is not None else {}),
