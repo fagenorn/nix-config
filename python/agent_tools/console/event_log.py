@@ -102,7 +102,11 @@ console's give-up that opens an item for the owner) and `SPRINT_CONTINUED` (`spr
 owner's answer to it). Like the other manager rows they are not in `KEPT_KINDS`. `MANAGER_HELD`
 (`manager.held`, `{sprint_id, goal, reason}`) says why a takeover was dropped when only the fresh
 registry listing, and no session the console holds, carries the manager's name; the digest and the
-sprint fold ignore it.
+sprint fold ignore it. `MANAGER_PROGRESSED` (`manager.progressed`, `{sprint_id}`, #2399) is the console's
+own row that a no-progress card is no longer true: the manager answered or a delivery moved after the
+card's window start. The sprint fold clears the card and the nudge count on it as it does on
+`SPRINT_CONTINUED`, but it is not the owner's answer, so the digest and the thread ignore it. It is
+written once per stale card and, the log being append-only, is never invalidated.
 
 Two kinds are kept in part (#1193): `ACTIVATION_STARTED` (`activation.started`) and
 `ACTIVATION_FINISHED` (`activation.finished`) are not in `KEPT_KINDS`, but the retention pass leaves
@@ -266,6 +270,7 @@ MANAGER_WOKEN = "manager.woken"
 MANAGER_STALLED = "manager.stalled"
 MANAGER_NUDGED = "manager.nudged"
 MANAGER_NO_PROGRESS = "manager.no_progress"
+MANAGER_PROGRESSED = "manager.progressed"
 MANAGER_HELD = "manager.held"
 SPRINT_CONTINUED = "sprint.continued"
 SPRINT_REPORTED = "sprint.reported"
@@ -335,7 +340,7 @@ SHARING_REMOVED = "sharing.removed"
 # by a raw connection (the delete trigger of schema 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13).
 # `SPRINT_NUDGED` and `MANAGER_STOP_FAILED` are not among them, nor is any manager kind other
 # than `MANAGER_STOPPED` (`MANAGER_STARTED`, `MANAGER_FAILED`, `MANAGER_WAITING`,
-# `MANAGER_WOKEN`, `MANAGER_STALLED`, `MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`), nor is
+# `MANAGER_WOKEN`, `MANAGER_STALLED`, `MANAGER_NUDGED`, `MANAGER_NO_PROGRESS`, `MANAGER_PROGRESSED`), nor is
 # `SPRINT_CONTINUED`.
 KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         BRIEF_SENT, BRIEF_APPROVED, BRIEF_REPLIED,
