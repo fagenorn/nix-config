@@ -20,7 +20,11 @@ Event kinds read:
   nothing, and none of them is an inbox item (only a stall is, `view.py`). A wake that ran with
   `resumed` exactly true (work resumed after a quota wait, #929) says `quota_resumed` in place of
   `manager_restarted`. A takeover start with `moved` exactly true (a listed manager moved off an
-  account that is out, #1378) says `manager_moved` in place of `manager_takeover`.
+  account that is out, #1378) says `manager_moved` in place of `manager_takeover`. A takeover start with
+  `continued` exactly true (the takeover of a marked sprint, #2418: the console wrote a `sprint.continued`
+  row right before it) says one `manager_continued` in place of `manager_moved` or `manager_takeover`:
+  `<title> continued on another account` when it is also `moved`, else `<title> continued with a new
+  manager`. That `sprint.continued` row stays silent, so the list has one line per such launch.
 - `manager.nudged` (`event_log.MANAGER_NUDGED`, #929): the console told an idle manager to go on. It
   speaks only when the event's project is a str, the payload `goal` is a str, `ok` is exactly true
   and `resumed` is exactly true (the nudge that ended a quota wait): `quota_resumed`. Any other
@@ -147,6 +151,8 @@ withdrawal removes the sprint).
     manager_restarted The manager of <title> was restarted
     manager_takeover A new manager took over <title>
     manager_moved    <title> moved to another account
+    manager_continued <title> continued on another account
+                     (`<title> continued with a new manager` when the takeover was not a move, #2418)
     quota_resumed    <title> resumed after the quota reset
     project_registered <project_id> was registered.
     delivery_ended   The delivery of <project_id> #<issue> ended: <how>
@@ -228,6 +234,7 @@ SPRINT_DONE_MOMENT = "sprint_done"
 MANAGER_RESTARTED = "manager_restarted"
 MANAGER_TAKEOVER = "manager_takeover"
 MANAGER_MOVED = "manager_moved"
+MANAGER_CONTINUED = "manager_continued"
 QUOTA_RESUMED = "quota_resumed"
 PROJECT_REGISTERED = "project_registered"
 QUESTION_WITHDRAWN_MOMENT = "question_withdrawn"
@@ -445,6 +452,10 @@ def _manager_moment(event: Event, folded: Mapping[str, SprintState]) -> tuple[st
     if event.kind == MANAGER_WOKEN and event.payload.get("ok") is True:
         return MANAGER_RESTARTED, f"The manager of {title} was restarted"
     if event.kind == MANAGER_STARTED and event.payload.get("takeover") is True:
+        if event.payload.get("continued") is True:
+            if event.payload.get("moved") is True:
+                return MANAGER_CONTINUED, f"{title} continued on another account"
+            return MANAGER_CONTINUED, f"{title} continued with a new manager"
         if event.payload.get("moved") is True:
             return MANAGER_MOVED, f"{title} moved to another account"
         return MANAGER_TAKEOVER, f"A new manager took over {title}"
