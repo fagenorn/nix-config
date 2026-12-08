@@ -29,7 +29,7 @@ from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
-from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE
+from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE, DESK_LANE_PAUSES_STATE
 from . import console_screenshot_coming_up as coming_up
 from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .test_console_screenshot_clock import chromium_or_skip
@@ -1137,8 +1137,8 @@ class ScreenshotsTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_seventy_five_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 75)
+    def test_the_set_is_seventy_six_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 76)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1172,6 +1172,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                                               "register-draft", "register-reconcile-apply", "register-reconcile-draft",
                                               "adoption-merge", "adoption-moved", "adoption-failed"))
         self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
+        self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, "spend-page"))
         self.assertEqual(shots.WIDTHS, (1440, 480))
 
     def test_the_desk_busy_idle_state_seeds_a_busy_and_an_idle_sprint_with_manager_readings(self) -> None:
@@ -1421,6 +1422,47 @@ class ScreenshotFixtureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             browser, page = fake_browser(set())
             shots._shoot(browser, "http://console.test/", "desk-lanes", 1440, Path(tmp))
+        self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
+
+    def test_the_desk_lane_pauses_state_seeds_a_wide_pause_clipped_at_the_window_and_narrow_ones(self) -> None:
+        self.assertEqual(shots.STATES.index(DESK_LANE_PAUSES_STATE), shots.STATES.index(DESK_BUSY_IDLE_STATE) + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), DESK_LANE_PAUSES_STATE, now_s)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 2)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
+        self.assertEqual(sorted(sprints), ["Fix the settings page", "Keep the importer fast"])
+
+        def seconds(stamp: str) -> float:
+            return datetime.fromisoformat(stamp).timestamp()
+
+        window_start = now_s - 24 * 3600
+        # Sprint A: one pause stretch cut at the window's start, filling the lane, its deadline ahead of its end.
+        only = sprints["Fix the settings page"]["lane"]["stretches"]
+        self.assertEqual([p["bucket"] for p in only], ["pause"])
+        self.assertAlmostEqual(seconds(only[0]["from"]), window_start, delta=2)
+        self.assertAlmostEqual(seconds(only[0]["to"]) - seconds(only[0]["from"]), 24 * 3600, delta=2)
+        self.assertGreater(seconds(only[0]["until"]), seconds(only[0]["to"]))
+        # Sprint B: three ended pauses, each with a deadline after its end: two narrow (the first from the window's start) and one wide with a label.
+        pauses = [p for p in sprints["Keep the importer fast"]["lane"]["stretches"] if p["bucket"] == "pause"]
+        self.assertEqual(len(pauses), 3)
+        self.assertTrue(all(p["until"] is not None and seconds(p["until"]) > seconds(p["to"]) for p in pauses))
+        widths = [seconds(p["to"]) - seconds(p["from"]) for p in pauses]
+        self.assertAlmostEqual(seconds(pauses[0]["from"]), window_start, delta=2)
+        # In time order: the narrow one cut at the window's start, the wide one with its label, the narrow one inside the lane.
+        self.assertLess(widths[0], 3600)
+        self.assertGreaterEqual(widths[1], 3 * 3600)
+        self.assertLess(widths[2], 3600)
+        self.assertEqual([p["label"] is None for p in pauses], [True, False, True])
+        self.assertGreater(seconds(pauses[2]["from"]), window_start + 3600, "the second narrow pause lies inside the lane")
+        with tempfile.TemporaryDirectory() as tmp:
+            browser, page = fake_browser(set())
+            shots._shoot(browser, "http://console.test/", DESK_LANE_PAUSES_STATE, 1440, Path(tmp))
         self.assertEqual(page.clicks, [shots.SPRINT_FOLD])
 
     def test_the_spend_page_state_seeds_two_sprints_ledgers(self) -> None:

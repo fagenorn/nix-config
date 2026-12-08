@@ -36,6 +36,12 @@ idle sprint ("Try a new cache") has one stopped run (issue 51) and no session ro
 folds into the busy sprint's working and delivery-moving time; each run's ledger sits under the fixture's engine runs root, as `desk-lanes`'.
 The scene is shot on the desk page; its fixture also holds the spend page's rows, which one state's shot does not draw (a state is one page).
 
+`desk-lane-pauses` (#2430) is two running sprints on `owner/web` whose lanes are about usage-limit pauses (`PAUSE_LANE_RUNS`, issues 21 and 31). The
+first started 31 hours ago and its run's usage-limit wait began 30 hours ago with its deadline an hour ahead, so its one paused stretch is cut at
+the window's start, fills the lane and carries "until HH:MM". The second has three ended waits, each with its deadline after its end: two narrow
+ones (the first starts before the window) and one about four hours wide, whose label fits the opened lane at 1440 px and not at 390. Its shot
+opens the first sprint's row. `desk-lanes` is left as it was.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
@@ -59,6 +65,7 @@ DESK_ROW_OPEN_STATE = "desk-row-open"
 SPEND_PAGE_STATE = "spend-page"
 DESK_LANES_STATE = "desk-lanes"
 DESK_BUSY_IDLE_STATE = "desk-busy-idle"
+DESK_LANE_PAUSES_STATE = "desk-lane-pauses"
 DESK_BUSY_TITLE = "Keep the importer fast"
 DESK_IDLE_TITLE = "Try a new cache"
 BUSY_MANAGER = "5a1b2c3d-0000-4000-8000-0000000000b1"
@@ -304,6 +311,19 @@ BUSY_IDLE_RUNS = {31: [(10, _BUILD), (8, _STOP)], 32: [(9, _BUILD), (7, _STOP)],
                   51: [(9, _BUILD), (5, _STOP)]}
 
 
+_WAIT = {"event": "wait_started", "wait": "usage-limit"}
+_WAIT_END = {"event": "wait_ended", "wait": "usage-limit"}
+# The `desk-lane-pauses` runs, by issue, in hours before now. `("ahead", h)` is `h` hours from now, a negative `h` a deadline already past: sprint A's
+# one wait began 30 hours ago and ends an hour ahead; sprint B's three ended before their deadlines, with build steps between them.
+PAUSE_LANE_RUNS = {
+    21: [(31, _BUILD), (30, {**_WAIT, "until": ("ahead", 1)})],
+    31: [(26, _BUILD), (24.2, {**_WAIT, "until": ("ahead", -23.5)}), (23.9, _WAIT_END),
+         (23.5, _BUILD), (9, {**_WAIT, "until": ("ahead", -4.5)}), (5, _WAIT_END),
+         (4.5, _BUILD), (3, {**_WAIT, "until": ("ahead", -2.5)}), (2.8, _WAIT_END),
+         (2.5, _BUILD)],
+}
+
+
 def _stamp(at: float) -> str:
     return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -357,6 +377,12 @@ def seed_desk_lanes(seed: _Seed, web: str) -> None:
     seed.sprint(web, "Keep the importer fast", started=10 * HOUR, report=1.5 * HOUR,
                 report_extra={"status": _REFUSED}, issues=[{"issue": 31, "stage": "building"}])
     seed.sprint(web, "Try a new cache", started=9 * HOUR, report=2 * HOUR, issues=[{"issue": 51, "stage": "building"}])
+
+
+def seed_desk_lane_pauses(seed: _Seed, web: str) -> None:
+    """The two sprints, each reporting the one issue whose ledger `write_lane_runs` writes from `PAUSE_LANE_RUNS`."""
+    seed.sprint(web, "Fix the settings page", started=31 * HOUR, report=HOUR, issues=[{"issue": 21, "stage": "building"}])
+    seed.sprint(web, "Keep the importer fast", started=27 * HOUR, report=HOUR, issues=[{"issue": 31, "stage": "building"}])
 
 
 def seed_spend_page_sprint(seed: _Seed, web: str) -> tuple[str, ...]:
