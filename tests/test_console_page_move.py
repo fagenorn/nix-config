@@ -68,6 +68,10 @@ class PageMoveTest(unittest.TestCase):
         self.assertEqual(json.loads(post["body"]), {"profile": "work", "sprint_id": "a" * 16})
         self.assertEqual([full(n) for n in nodes(card) if has_class(n, "fail")],
                          ["Could not sign out: this sprint's manager is not waiting for you"])
+        (stale,) = render([START, {"frame": frame([{**self.account_out("signout"), "action": "continue"}])},
+                           {"snapshot": True}])
+        (card,) = [n for n in nodes(stale["inbox"]) if has_class(n, "account-out")]
+        self.assertEqual([n for n in nodes(card) if n["tag"] == "button"], [])
 
     def test_the_account_out_card_posts_the_move_and_the_sign_out_to_their_endpoints(self) -> None:
         for action, label, url, body in (

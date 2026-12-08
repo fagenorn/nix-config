@@ -937,6 +937,17 @@ class ColleagueAccountMoveTest(StopServiceTest):
                 self.assertEqual(str(raised.exception), account_remove.CARD_STALE)
                 self.assertEqual(self.order, [])
                 self.assertEqual(self.rows("signin.acted"), [])
+        with self.subTest("the sprint is marked: the mark no longer stales the card (#2418)"):
+            self.setUp()
+            svc = self.begin_pool()
+            sid = self.sids[0]
+            svc._apply(svc.log.append([(capacity.READING, None, {
+                "profile": "colleague-1", **manager_service.ManagerServiceCase.exhausted(int(T0) + 3600)})]))
+            svc._apply(svc.log.append([("manager.no_progress", "owner/p01", {
+                "sprint_id": sid, "goal": GOAL_TEXT, "status": None})]))
+            svc.sign_out_account("colleague-1", sid)
+            self.assertEqual(self.order[0], ("signout", "colleague-1"))
+            self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
 
     def test_a_failed_sign_out_moves_nothing(self):
         svc = self.begin_pool()
