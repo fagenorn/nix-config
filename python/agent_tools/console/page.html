@@ -608,7 +608,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .sprint-check { display: flex; align-items: flex-start; min-height: 44px; }
   .sprint-checks .wait { min-height: 44px; }
   .report-task { min-height: 44px; }
-  .sprint-checks .wait:has(a.wait-issue) { padding: 12px 0; }
+  .wait:has(a.wait-issue) { padding: 12px 0; min-height: 44px; }
   .report-issue, a.wait-issue { position: relative; }
   .report-issue::after, a.wait-issue::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; }
   .sprint-checks .live-fault { min-height: 44px; }
