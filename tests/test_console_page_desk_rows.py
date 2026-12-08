@@ -6,9 +6,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.console import turns as turns_module
+from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import moment_1, moment_2, moment_3, moment_4
+from .console_desk_moments import (
+    CARD_QUESTION, UNWAKEABLE_NOW, WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6, moment_7)
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
 
 TIER = "fast"
@@ -266,12 +268,58 @@ class PageDeskRowsTest(unittest.TestCase):
                 (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
                 self.assertEqual((shown_label, sentence), (label, building))
 
+    def test_a_closed_row_with_an_open_card_beside_a_stated_wait_shows_the_wait_and_its_reason_under_a_quiet_card_count(self) -> None:
+        waiting = f"waiting until Thu 12:01: {WAIT_REASON}"
+        for name, derived, label, sentence in (("a stated wait", moment_5(), "1 card open", waiting),
+                                               ("no stated wait", moment_5(until=None, reason=None), "waits on you",
+                                                NOW_DECISION_TEXT)):
+            with self.subTest(name):
+                (snap,) = render([START, {"frame": derived}, {"snapshot": True}])
+                (line,) = sprint_lines(snap)
+                (ball,) = [n for n in outside(line) if has_class(n, "sprint-ball")]
+                shown_label = full(ball)
+                self.assertEqual(has_class(ball, "st-dim"), label == "1 card open", "a card count is quiet, the owner's turn is not")
+                (now,) = [n for n in outside(line) if has_class(n, "sp-now")]
+                self.assertEqual((shown_label, full(now)), (label, sentence))
+                self.assertEqual(now["title"], sentence)
+                self.assertIn(CARD_QUESTION, full(snap["inbox"]), "the owner's card is drawn beside the row")
+
+    def test_a_closed_row_with_work_finished_since_its_card_shows_what_just_finished_beside_its_label(self) -> None:
+        finished = "Just finished: \u201cResume the import\u201d"
+        for name, derived, sentence in (("finished since the card", moment_6(), finished),
+                                        ("nothing finished", moment_6(finished=None), NOW_DECISION_TEXT)):
+            with self.subTest(name):
+                (snap,) = render([START, {"frame": derived}, {"snapshot": True}])
+                (line,) = sprint_lines(snap)
+                (shown_label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
+                (now,) = [n for n in outside(line) if has_class(n, "sp-now")]
+                self.assertEqual((shown_label, full(now)), ("waits on you", sentence))
+                self.assertEqual(now["title"], sentence)
+                self.assertIn(CARD_QUESTION, full(snap["inbox"]), "the owner's card is drawn beside the row")
+
     def test_a_stalled_closed_row_shows_nothing_is_running_beside_its_label(self) -> None:
         (snap,) = render([START, {"frame": moment_3()}, {"snapshot": True}])
         (line,) = sprint_lines(snap)
         (label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
         (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
         self.assertEqual((label, sentence), ("waits on you", "nothing is running"))
+
+    def test_a_manager_that_cannot_be_woken_draws_one_card_with_its_sprint_time_and_step(self) -> None:
+        (snap,) = render([{"start": {"focused": False, "clock": UNWAKEABLE_NOW}}, {"frame": moment_7()}, {"snapshot": True}])
+        (card,) = [n for n in nodes(snap["inbox"]) if has_class(n, "unwakeable")]
+        self.assertEqual(card["tag"], "article")
+        self.assertTrue(has_class(card, "card"))
+        self.assertIn("The manager of Ship the importer cannot be woken", full(card))
+        (meta,) = [n for n in nodes(card) if has_class(n, "meta")]
+        self.assertEqual(full(meta), "not answered for 35 min")
+        (since,) = [n for n in nodes(card) if n["tag"] == "time"]
+        self.assertEqual(full(since), "35 min", "the first lost turn was 35 minutes before the page's clock")
+        self.assertEqual([full(n) for n in nodes(card) if has_class(n, "unwakeable-steps")],
+                         ["Send the message again to try once more, or drop the sprint."])
+        self.assertEqual([full(n) for n in nodes(card) if n["tag"] == "button"], ["Drop the sprint"])
+        (line,) = sprint_lines(snap)
+        self.assertEqual([full(n) for n in nodes(line) if has_class(n, "message-state")],
+                         ["not answered: the manager's turn ended early"])
 
     def test_a_desk_with_five_cards_and_stopped_runs_draws_the_headline_of_five_cards(self) -> None:
         (snap,) = render([START, {"frame": moment_4()}, {"snapshot": True}])

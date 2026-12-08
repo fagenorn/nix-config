@@ -1915,6 +1915,24 @@ function progressCard(item) {
   card.appendChild(stallAct(guestDoor ? [[onward, going]] : [[onward, going], [withdrawn, away]]));
   return card;
 }
+function isUnwakeable(item) {
+  return item.reason === "unwakeable";
+}
+// A manager whose turns ended early and could not be woken again (#2398, ADR-console-116): the sprint, since when, the step, and a Drop.
+function unwakeableCard(item) {
+  const card = el("article", "card unwakeable");
+  card.appendChild(el("p", "q", item.headline));
+  card.appendChild(phrase("p", "meta", "not answered for ", timeEl("since", item.waiting_since, "")));
+  card.appendChild(el("p", "reason", item.what));
+  card.appendChild(el("p", "unwakeable-steps", item.steps));
+  const away = stallPosts.get("unwakeable-withdraw\n" + item.sprint_id);
+  const withdrawn = actionButton("unwakeable-withdraw btn-danger", "Drop the sprint",
+    () => stallPost(item, "unwakeable-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
+      method: "POST", headers: stallHeaders(), body: stallBody(item),
+    })));
+  card.appendChild(stallAct(guestDoor ? [] : [[withdrawn, away]]));
+  return card;
+}
 function isHeldSprint(item) { return item.reason === "held_sprint"; }
 function heldSprintCard(item) {
   const card = el("article", "card held-sprint");
@@ -5736,6 +5754,7 @@ function drawInbox(view, guest = null) {
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
+  const unwakeable = open.filter(isUnwakeable);
   const heldSprints = open.filter(isHeldSprint);
   // A sign-in stays the owner's: the colleague's page draws none.
   const signins = guest === null ? open.filter(isSignin) : [];
@@ -5748,11 +5767,12 @@ function drawInbox(view, guest = null) {
     signins.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
       headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
   }
-  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
+  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isUnwakeable(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
   const looks = open.filter(isLookCard);
   for (const [key, state] of [...stallPosts]) {
     const id = key.split("\n")[1];
     const shown = key.startsWith("look-retry\n") ? looks : key.startsWith("continue\n") || key.startsWith("progress-withdraw\n") ? progress
+      : key.startsWith("unwakeable-withdraw\n") ? unwakeable
       : key.startsWith("start-retry\n") || key.startsWith("start-withdraw\n") ? starts : stalls;
     if (state.phase !== "sending" && !shown.some((item) => item.sprint_id === id || itemId(item) === id)) stallPosts.delete(key);
   }
@@ -5854,6 +5874,7 @@ function drawInbox(view, guest = null) {
     for (const item of pick(stalls)) seat(item, stallCard(item));
     for (const item of pick(starts)) seat(item, failedStartCard(item));
     for (const item of pick(progress)) seat(item, progressCard(item));
+    for (const item of pick(unwakeable)) seat(item, unwakeableCard(item));
     for (const item of pick(heldSprints)) seat(item, heldSprintCard(item));
   };
   seatKinds(ownFirst);
@@ -7360,19 +7381,27 @@ if (guestDoor) {
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;
 }
-// A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); the rest wait on the owner.
+// A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); every other owner-turn row, the owner's or another colleague's, is counted in the "waiting, not on you" part (#2402), never dropped.
+const WAITING_NOT_YOU = "waiting, not on you";
 function turnCountText(text, running) {
+  // "waiting, not on you" is true of every reader, so no reading of "you" as the owner touches it.
+  const words = (part) => part.split(WAITING_NOT_YOU).map((piece) => ownerWords(piece)).join(WAITING_NOT_YOU);
   const found = /^(\d+) waits? on you(.*)$/.exec(text);
-  if (!guestDoor || found === null) return ownerWords(text);
+  if (!guestDoor || found === null) return words(text);
   const total = Number(found[1]);
   const owners = running.filter(({ sprint }) => sprint.turn === "owner");
   const mine = Math.min(total, owners.filter(({ entry, sprint }) => steersHere(sprint, entry.project_id)).length);
-  // A row addressed to another colleague (`turn_to`, #2402) waits on neither the owner nor the reader: the line leaves it out.
-  const others = Math.min(total - mine, owners.filter(({ entry, sprint }) => typeof sprint.turn_to === "string" && !steersHere(sprint, entry.project_id)).length);
-  const part = (n, who) => n + (n === 1 ? " waits on " : " wait on ") + who;
-  const parts = [mine > 0 ? part(mine, "you") : null, total - mine - others > 0 ? part(total - mine - others, "the owner") : null].filter((p) => p !== null);
-  const rest = ownerWords(found[2]);
-  return parts.join(", ") + (parts.length > 0 ? rest : rest.replace(/^, /, ""));
+  const elsewhere = total - mine;
+  let rest = words(found[2]);
+  if (elsewhere > 0) {
+    const counted = new RegExp("(\\d+) " + WAITING_NOT_YOU).exec(rest);
+    const paused = /, \d+ paused/.exec(rest);
+    if (counted !== null) rest = rest.replace(counted[0], (Number(counted[1]) + elsewhere) + " " + WAITING_NOT_YOU);
+    else if (paused !== null) rest = rest.slice(0, paused.index) + ", " + elsewhere + " " + WAITING_NOT_YOU + rest.slice(paused.index);
+    else rest += ", " + elsewhere + " " + WAITING_NOT_YOU;
+  }
+  const line = (mine > 0 ? mine + (mine === 1 ? " waits on you" : " wait on you") : "") + rest;
+  return mine > 0 ? line : line.replace(/^, /, "");
 }
 function ownerWords(text, whole) {
   if (!guestDoor) return text;

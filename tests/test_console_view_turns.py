@@ -5,6 +5,7 @@ import unittest
 from agent_tools.console import guest
 from agent_tools.console.movement import PullMovement
 from agent_tools.console.sprints import LiveFault, Manager, Question
+from agent_tools.console.turns import RULE_CARD_WAIT, count_line, sprint_turn
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_sprint_engine import LIVE, engine_state
@@ -48,6 +49,10 @@ def reading(got):
 
 
 class SprintTurnTest(unittest.TestCase):
+    def test_a_stated_wait_beside_open_cards_is_a_pause_that_counts_the_cards(self):
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=1), ("paused", "1 card open", None, None))
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=3), ("paused", "3 cards open", None, None))
+
     def test_each_reading_gives_one_turn_and_a_refused_merge_under_a_usage_limit_follows_the_sentence(self):
         ci = moving(pulls=(PullMovement(40, frozenset({4}), NOW - MIN, None),), read_ms=NOW - MIN)
         cases = (
@@ -195,6 +200,16 @@ class DeskCountTest(unittest.TestCase):
                 got = self.desk([waiting])
                 self.assertEqual(got["turns"], {"text": "1 paused", "until": None, "order": [A]})
                 self.assertEqual(reading(got["entries"][0]["sprints"][0]), ("paused", "paused", None))
+
+    def test_a_row_waiting_on_a_colleague_is_counted_as_waiting_not_on_you_where_the_view_knows_its_reader(self):
+        rows = [{"sprint_id": "a", "turn": "owner", "turn_text": "waits on you", "turn_to": None},
+                {"sprint_id": "b", "turn": "owner", "turn_text": "waits on " + LOGIN, "turn_to": LOGIN},
+                {"sprint_id": "c", "turn": "paused", "turn_text": "1 card open", "turn_to": None},
+                {"sprint_id": "d", "turn": "paused", "turn_text": "paused", "turn_to": None}]
+        self.assertEqual(count_line(rows, elsewhere=True), ("1 waits on you, 2 waiting, not on you, 1 paused", None))
+        self.assertEqual(count_line(rows), ("2 wait on you, 1 waiting, not on you, 1 paused", None),
+                         "a colleague's view does not know its reader, so its page splits the owner-turn rows")
+        self.assertEqual(count_line(rows[1:2], elsewhere=True), ("1 waiting, not on you", None))
 
     def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones(self):
         ids = self.IDS

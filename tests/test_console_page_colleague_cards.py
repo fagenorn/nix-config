@@ -6,7 +6,7 @@ from agent_tools.console import guest
 from agent_tools.console.view import derive_view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .console_desk_moments import moment_5
+from .console_desk_moments import moment_8
 from .test_console_guest_page import GUEST, named, page_of
 from .test_console_page import START, approvals, brief_cards, frame, full, has_class, nodes, render, sprint_lines
 from .test_console_view import A, T0_MS, asked, briefed, iso, permission_item, sprint, started, state
@@ -59,7 +59,7 @@ class ColleagueCardPageTest(unittest.TestCase):
         self.assertTrue(owners.startswith("Waiting on the owner"), owners)
 
     def test_enter_answers_the_owners_card_never_the_colleagues_brief_drawn_before_it(self) -> None:
-        shown = moment_5()
+        shown = moment_8()
         self.assertEqual([i["reason"] for i in shown["inbox"]["open"]], ["held_sprint", "question", "brief"])
         steps = [START, {"frame": frame(shown["inbox"]["open"])}, {"key": "Enter"}, {"clock": 5000}, {"snapshot": True}]
         (snap,) = render(steps)
@@ -69,7 +69,7 @@ class ColleagueCardPageTest(unittest.TestCase):
         self.assertEqual(approvals(snap), [])
 
     def test_a_colleagues_brief_is_drawn_after_the_owners_cards_and_is_never_the_lead(self) -> None:
-        shown = moment_5()
+        shown = moment_8()
         (snap,) = render([START, {"frame": shown}, {"snapshot": True}])
         (card,) = brief_cards(snap)
         placed = [i for i, child in enumerate(snap["inbox"]["children"]) if card in nodes(child)]
@@ -149,7 +149,7 @@ class ColleagueCardOrderTest(unittest.TestCase):
 
 class ColleagueBriefTypingTest(unittest.TestCase):
     def test_words_typed_in_a_colleagues_brief_and_their_focus_survive_a_redraw(self) -> None:
-        shown = moment_5()
+        shown = moment_8()
         steps = [START, {"frame": shown}, {"type": {"class": "reply-text", "text": "split it"}}, {"frame": shown},
                  {"snapshot": True}]
         (snap,) = render(steps)
@@ -170,11 +170,12 @@ class ColleagueRowTest(unittest.TestCase):
         self.assertEqual(rows(LOGIN), [owners, ("waits on you", "waiting for your approval of the brief")])
         self.assertEqual(rows(OTHER), [owners, ("waits on " + LOGIN, "waiting for " + LOGIN + "'s approval of the brief")])
 
-    def test_the_line_above_the_rows_counts_each_row_by_whom_it_waits_on_for_every_reader(self) -> None:
+    def test_the_line_above_the_rows_counts_what_waits_on_the_reader_and_every_other_row_as_waiting_not_on_you(self) -> None:
         def count(login: str) -> list[str]:
             return [full(n) for n in nodes(seen_by(login)["projects"]) if has_class(n, "turn-count")]
-        self.assertEqual(count(LOGIN), ["1 waits on you, 1 waits on the owner"])
-        self.assertEqual(count(OTHER), ["1 waits on the owner"])
+        # The owner's row and another colleague's row are never dropped: each is counted in "waiting, not on you".
+        self.assertEqual(count(LOGIN), ["1 waits on you, 1 waiting, not on you"])
+        self.assertEqual(count(OTHER), ["2 waiting, not on you"])
 
 
 if __name__ == "__main__":

@@ -66,12 +66,12 @@ class ColleagueCardTest(unittest.TestCase):
         self.assertEqual((got["statement"]["inbox_items"], got["statement"]["headline"]), (0, view.DEAF_HEADLINE))
         self.assertEqual(got["statement"]["sentence"], "Bring Ship the importer's manager back, or drop it.")
 
-    def test_the_count_line_counts_only_the_sprints_that_wait_on_the_owner(self):
+    def test_the_count_line_counts_the_sprints_that_wait_on_the_owner_and_a_colleagues_as_waiting_not_on_you(self):
         mine = briefed(sprint(A), at=iso(self.now - DAY))
         both = derive_view([state("p00", 1)], sprints={THEIRS: colleague_brief(self.now - DAY), A: mine}, now_ms=self.now)
-        self.assertEqual(both["turns"]["text"], "1 waits on you")
+        self.assertEqual(both["turns"]["text"], "1 waits on you, 1 waiting, not on you")
         alone = shown(self.now - DAY, self.now)
-        self.assertIsNone(alone["turns"])
+        self.assertEqual(alone["turns"]["text"], "1 waiting, not on you")
         theirs = shown(self.now - DAY, self.now, owner_view=False)
         self.assertEqual(theirs["turns"]["text"], "1 waits on you")
 

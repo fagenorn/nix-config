@@ -144,7 +144,7 @@ Each sentence about sprint cards is two templates, filled by `named_sentence` fr
 several do; none says "the manager" or "the sprint" bare (#2402). They are the brief, stall (`MANAGER`), failed-start, progress, question
 (its look, go-ahead and action included), permission, held (`card_entries.HELD_SENTENCE`, `HELD_MIXED_SENTENCE`) and deaf sentences.
 A sprint card (brief, question with its look, go-ahead and action, permission, stall, failed start, no progress, held sprint) carries
-`to` and `to_owner_at` (#2402, ADR-console-116, amending ADR-console-111): `to` is the login of the guest who started its sprint for
+`to` and `to_owner_at` (#2402, ADR-console-117, amending ADR-console-111): `to` is the login of the guest who started its sprint for
 `held_checks.TO_OWNER_AFTER_MS` from when the card began to wait (its `waiting_since`: the brief's `sent_at`, a question's `first_asked` or `at`,
 the prompt's `at`, `stalled_at`, `no_progress_at`, the manager's `at`, `held_since`), else null, the owner (`held_checks.card_address`, from
 the pure `held_checks.addressed`); `to_owner_at` is when it comes to the owner, null when `to` is null. With no clock the three days never
@@ -289,6 +289,18 @@ one entry of `inbox.open`, after the stalls and the failed starts and before the
 
 `PROGRESS_SENTENCE` (with a `_MANY` form) says what the page offers. The sentence precedence is all out, stale, briefs,
 stalls, progress, sign-in, questions, then the existing ones.
+
+A shown sprint for which `sprints.unwakeable_since` gives a time (#2398, ADR-console-116, a manager that cannot be woken)
+is one entry of `inbox.open`, right after the no-progress ones, ordered by `(that time, sprint_id)`, and counts in
+`inbox_items` and the headline. Its entry is
+
+    {"type": "inbox_item", "reason": "unwakeable", "key": "unwakeable/<sprint id>", "project_id",
+     "sprint_id", "title", "headline": "The manager of <title> cannot be woken", "what", "why_you", "steps",
+     "after", "answered": false, "waiting_since": "<time of the first lost turn>"}
+
+(the card parts are `UNWAKEABLE_WHAT`, `UNWAKEABLE_WHY_YOU`, `UNWAKEABLE_STEPS` and `UNWAKEABLE_AFTER` of `sprints`).
+The sentence is `UNWAKEABLE_SENTENCE` right after `PROGRESS_SENTENCE`'s place, the sprint's ball and turn are the
+owner's and its now-sentence is `NOW_UNWAKEABLE_TEXT`, after the no-progress one. A later owner message removes the card.
 
 A held sprint is one entry of `inbox.open`, derived as the `card_entries` module docstring says. Its quiet reading
 counts a working session associated with the sprint by `sprint_sessions_of` (a worker running a delivery of its
@@ -800,13 +812,14 @@ sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
 to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
-`NOW_DECISION_TEXT`; a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
+`NOW_DECISION_TEXT` (for those three card waits, a stated wait still ahead with its `wait_reason`, #2401, stands in their sentence, `NOW_WAIT_TEXT`
+with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule is `RULE_CARD_WAIT`, whose turn is `paused` and whose label counts the sprint's open cards ("1 card open", quiet; the wait is the manager's, not the reader's); below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's age, a question's `first_asked` else its `at` (an answered look card not yet posted counts) or a record's `waiting_since`, compared as instants, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `NOW_QUOTA_TEXT`; with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
 \u201cA\u201d, \u201cB\u201d and 1 more") in place of every sentence above it that is not a stop, a draft or the brief's, and of every
 one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
 `NOW_REFUSED_TEXT` with its reason, below the quota and above every stated hold (#2303; `NOW_QUIET_TEXT` prefixes it when the ball is `nobody`); a stated pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead
 (or with no clock), `NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one, and
-under the moving sentence; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
+under the moving sentence; beside an open card it stands in the card's sentence only with its reason, above; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
@@ -821,14 +834,15 @@ move note, or the moving sentence in their place; `turn_until` is the quota's en
 ahead (`turn_until` is its time) when no run moves, and the usage-limit sentence (`turn_until` is its end, `SprintEngine.later_until`),
 `lead` ("waits on the lead") for a shown merge refusal (`sprints.merge_refused`; ranked above a stated pause, a stated wait and a usage limit, below the manager's quota,
 which a refusal does not change: it reads paused until its end), else `moving`; a moving run keeps a stated wait, a stated pause and a usage limit from labelling it. `turn_text` is "waits on you", "waits on the lead", "moving on its own" ("may be stuck" when the ball is `nobody`),
-"paused" or, with a `turn_until`, "paused until". An `owner` sprint whose cards are all addressed to the colleague who started it
-(each within `held_checks.TO_OWNER_AFTER_MS`, and no open tracker item of the owner's among its waiting items; #2402, ADR-console-116) keeps `owner`
+"paused" or, with a `turn_until`, "paused until"; "<n> card(s) open" (turn `paused`, no time, #2401) when a stated wait with its reason stands in the sentence of an open card. An `owner` sprint whose cards are all addressed to the colleague who started it
+(each within `held_checks.TO_OWNER_AFTER_MS`, and no open tracker item of the owner's among its waiting items; #2402, ADR-console-117) keeps `owner`
 and its rank but reads `turn_text` "waits on <login>" with `turn_to` that login (null otherwise); `guest.mark_steer`
 rewrites it to "waits on you" for that login, and the page reads the row's now-sentence's "you" and "your" as that login's for every reader but
-that login ("waiting for <login>'s approval of the brief"; the login's own page keeps "your"), so no reader sees the owner's approval under a tag naming another person. The owner's view leaves such a
-sprint out of the count line (the line counts what waits on its reader). A colleague view's `turns` counts it, as it counts every owner-turn sprint, because the view does not know its reader; the page
-then counts the line by whom each row waits on: "<n> waits on you" for the rows that wait on the reader (`turn_to` is the reader's login), "<n> waits on the owner" for the other owner-turn rows with no `turn_to`, and
-no part for a row whose `turn_to` is another colleague, which waits on neither (a line left with nothing is not drawn). A host-slot wait, CI, the land lock and an idle sprint are all moving.
+that login ("waiting for <login>'s approval of the brief"; the login's own page keeps "your"), so no reader sees the owner's approval under a tag naming another person. The count line counts under "wait on you" only what waits on its reader, and a row that waits on someone else is never dropped:
+it is counted in the part "<n> waiting, not on you" (#2401), the part that counts a sprint waiting beside open cards. The owner's view counts such a
+sprint there (`turns.count_line` with `elsewhere`), because it waits on its colleague. A colleague view's `turns` counts it as it counts every owner-turn sprint, because the view does not know its reader; the page
+then rewrites the line by whom each row waits on: "<n> waits on you" for the rows that wait on the reader (`turn_to` is the reader's login), and every other owner-turn row, the owner's with no
+`turn_to` and another colleague's with theirs, in "<n> waiting, not on you" with the rows already counted there; no visible row is counted nowhere. A host-slot wait, CI, the land lock and an idle sprint are all moving.
 `sign` (#2399, `sprint_sign`) is what the row's icon shows, null for an ended sprint: `paused` for a paused turn, and for a moving turn
 that a stated pause or stated wait is labelling (a moving run keeps the label, not the sign); else `moving` when work moves, that is the
 manager session works now, `SprintEngine.moving_issues` is not empty, or a delivery of its sessions (`sprint_delivery_moves`) moved within
@@ -837,7 +851,7 @@ manager session works now, `SprintEngine.moving_issues` is not empty, or a deliv
 draws the pause icon only for `paused`, `owner` and `lead` (`turnLook`).
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
-"2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "1 paused until", "<n> paused, the first until" when several are
+"2 wait on you", "1 on the lead", "4 moving on their own", "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "<n> waiting, not on you" (#2401: the paused sprints whose `turn_text` counts open cards, counted apart right before the paused part, which counts only the sprints someone paused), "1 paused until", "<n> paused, the first until" when several are
 paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
 and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
@@ -1020,6 +1034,7 @@ from agent_tools.console.turns import (
     PAUSED as TURN_PAUSED,
     RULE_LATER,
     RULE_OTHER,
+    RULE_CARD_WAIT,
     RULE_OWNER,
     RULE_PAUSED,
     RULE_QUOTA,
@@ -1070,9 +1085,17 @@ from agent_tools.console.sprints import (
     MESSAGE_APPROVED,
     MESSAGE_LOOK_MOVED, MESSAGE_RUN_STOPPED, MESSAGE_STEPS,
     NO_PROGRESS_TEXT,
+    UNWAKEABLE_AFTER,
+    UNWAKEABLE_STEPS,
+    UNWAKEABLE_TEXT,
+    UNWAKEABLE_WHAT,
+    UNWAKEABLE_WHY_YOU,
+    unwakeable_since,
     NUDGE_ACTION_TEXT,
     NONE,
     NOT_PICKED_UP,
+    NOT_ANSWERED,
+    NOT_ANSWERED_TEXT,
     NOT_PICKED_UP_TEXT,
     NOW_BRIEF_TEXT,
     NOW_CI_TEXT,
@@ -1086,6 +1109,7 @@ from agent_tools.console.sprints import (
     NOW_LOCK_POSITION_TEXT,
     NOW_LOCK_TEXT,
     NOW_NO_PROGRESS_TEXT,
+    NOW_UNWAKEABLE_TEXT,
     NOW_PAUSED_TEXT,
     NOW_PERMISSION_TEXT,
     NOW_QUESTION_TEXT,
@@ -1224,6 +1248,7 @@ MANAGER_SENTENCE = "Try again to start a new manager for {title}, or drop it."
 MANAGER_SENTENCE_MANY = "Try again to start a new manager, or drop it, in each of {n} sprints."
 PROGRESS_SENTENCE = "Tell {title}'s manager to continue, or drop it."
 PROGRESS_SENTENCE_MANY = "Tell a manager to continue, or drop it, in each of {n} sprints."
+UNWAKEABLE_SENTENCE = "Send the message again, or drop the sprint."
 FAILED_START_HEADLINE = "The manager for {title} failed to start."
 SENTENCE_STOPS = " .!?"
 FAILED_START_SENTENCE = "Retry to start a manager for {title}, or drop it."
@@ -1237,7 +1262,7 @@ DEAF_HEADLINE = "A sprint's manager cannot hear the console"
 DEAF_HEADLINE_MANY = "{n} sprints' managers cannot hear the console"
 PERMISSION_SENTENCE = "Allow {title}'s command once or refuse it on its card."
 PERMISSION_SENTENCE_MANY = "Allow each command once or refuse it on its card, in {n} sprints."
-# The owner's view of a sprint card addressed to a colleague (#2402, ADR-console-116): open, uncounted, after the owner's.
+# The owner's view of a sprint card addressed to a colleague (#2402, ADR-console-117): open, uncounted, after the owner's.
 WAITS_ON_TEXT = "Waits on {login}; you may answer too"
 COLLEAGUE_SENTENCE = "1 card waits on {logins}"
 COLLEAGUE_SENTENCE_MANY = "{n} cards wait on {logins}"
@@ -2050,7 +2075,7 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     if ended_at(state) is not None:
         return None
     if (waiting or deaf or prompted or brief_pending(state) or state.stalled is not None
-            or no_progress_shown(state, *signals) or failed_start):
+            or no_progress_shown(state, *signals) or unwakeable_since(state) is not None or failed_start):
         return BALL_OWNER
     hold = stated_hold(state, now_ms)
     if hold is not None:
@@ -2077,6 +2102,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
                    deaf: bool = False, prompted: bool = False,
                    hold: tuple[str, str] | None = None, work: str | None = None,
                    moving: str | None = None, idle: bool = False,
+                   finished: str | None = None,
                    signals: tuple[int | None, int | None] = NO_SIGNALS) -> tuple[str | None, str | None]:
     """The rule that wrote a running sprint's now-sentence and the sentence, `(None, None)` once it has ended. The one
     place the order of the rules lives (the view docstring gives it); `turns.sprint_turn` maps the rule to whose turn it
@@ -2086,7 +2112,12 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     moving sentence (`deliveries.moving_sentence`): once the sprint is not stopping, drafting or waiting on its brief it
     stands in every sentence below the brief's, whatever rule's label it keeps. `idle` (work queued, no run moving, the
     sprint quiet, #2303, a working session tied to it by a delivery counting as moving) writes `NOW_IDLE_TEXT` for a card
-    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged."""
+    wait (a stalled or unprogressed manager's included) and for the last quiet fallback, the rule unchanged. A stated wait
+    still ahead with its reason (`hold` a WAIT_UNTIL and the report's `wait_reason`, #2401) stands in the sentence of the
+    open-question and waiting-item rules after `moving` and before `idle`, the rule `RULE_CARD_WAIT` (the manager's wait, not the
+    reader's, so the turn counts the open cards instead of reading "waits on you"). `finished` (the
+    just-finished clause, passed only when the report's `finished_at` is later than the sprint's oldest open owner card, #2401)
+    stands in the same sentences after the stated wait and before `idle`."""
     if ended_at(state) is not None:
         return None, None
     brief, report = state.brief, state.report
@@ -2105,20 +2136,26 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         return RULE_OTHER, NOW_DRAFTING_TEXT
     if brief.decision == NONE:
         return RULE_OWNER, NOW_BRIEF_TEXT
+    stated_wait = (hold is not None and hold[0] == WAIT_UNTIL and report is not None
+                   and report.wait_reason is not None)
+    standing = moving or (NOW_WAIT_TEXT if stated_wait else None) or finished
+    card_rule = RULE_CARD_WAIT if standing == NOW_WAIT_TEXT else RULE_OWNER
     if questions := open_questions(state):
-        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_QUESTION_TEXT.format(question=questions[0].question))
+        return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_QUESTION_TEXT.format(question=questions[0].question))
     if waiting > 0:
         # An approval the console holds is the owner's Retry on the page (#1260), never an answer on the tracker.
         looks = pending_looks(state)
         if any(question.look_state == LOOK_FAILED for question in looks):
-            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
+            return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
         if looks:
-            return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
-        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
+            return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
+        return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)
     if no_progress_shown(state, *signals):
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_NO_PROGRESS_TEXT)
+    if unwakeable_since(state) is not None:
+        return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_UNWAKEABLE_TEXT)
     if quota is not None:
         return RULE_QUOTA, moving or NOW_QUOTA_TEXT
     reason = merge_refused(state)
@@ -2183,6 +2220,7 @@ def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bo
     shown = message_state(message, now_ms)
     pickup = PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT
     text = {PICKED_UP: PICKED_UP_TEXT, REPLIED: REPLIED_TEXT, NOT_PICKED_UP: NOT_PICKED_UP_TEXT,
+            NOT_ANSWERED: NOT_ANSWERED_TEXT,
             SENT: SENT_ENDED_TEXT if ended else "sent, " + pickup}[shown]
     action = None
     if shown == NOT_PICKED_UP and not ended:
@@ -2501,13 +2539,24 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
             else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
     idle = (any(group in ("delivery", QUEUED) for _, group in groups) and not engine.moving_issues
             and quiet is not None)
+    parts = (None, None, None) if report is None else work_words.work_parts(
+        groups, report.finished, titles, sprint_title(state))
+    finished_since_card = None
+    if report is not None and report.finished_at is not None:
+        # The card's age as the card shows it: a replacing question keeps the first one's, and an answered look
+        # card whose approval is not yet posted still waits (the cards `sprint_waiting` counts).
+        opened = [datetime.fromisoformat(q.first_asked or q.at) for q in (*open_questions(state), *pending_looks(state))]
+        opened += [datetime.fromisoformat(r.waiting_since) for r in _sprint_named(state, mine)
+                   if r not in checks and not r.item.get("answered")]
+        if opened and datetime.fromisoformat(report.finished_at) > min(opened):
+            finished_since_card = parts[1]
     building = (work_words.moving_sentence(engine.moving_issues, titles, sprint_title(state))
                 if engine.moving_issues else None)
     rule, now_text = ((RULE_QUOTA, with_refusal(state, building) if building and shows_moving(state) else move.text)
                       if move is not None else sprint_reading(
         state, quota, listed, waiting, stages, ball, wait,
         failed_start=failed, deaf=deaf, prompted=prompted, hold=hold, work=work, moving=building, idle=idle,
-        signals=signals))
+        finished=finished_since_card, signals=signals))
     limit = rule == RULE_OTHER and "usage-limit" in engine.waits and now_text == engine.later
     first_wait = state.brief is None and state.manager is not None and state.manager.state == WAITING
     until = (quota.until if quota is not None else state.manager.until if first_wait else None) if rule == RULE_QUOTA else (
@@ -2516,12 +2565,10 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     # it (`waiting` less its own open questions and pending looks, which are cards): the owner's turn is read as the colleague's.
     theirs = (colleague if rule == RULE_OWNER and not deaf
               and waiting - len(open_questions(state)) - len(pending_looks(state)) == 0 else None)
-    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until, theirs)
+    turn = sprint_turn(None if ended is not None else RULE_LATER if limit else rule, ball, until, theirs, waiting)
     sign = (None if ended is not None else
             sprint_sign(turn.turn, ball, hold is not None, manager_working or bool(engine.moving_issues)
                         or (delivered_ms is not None and now_ms is not None and now_ms - delivered_ms < QUIET_AFTER_MS)))
-    parts = (None, None, None) if report is None else work_words.work_parts(
-        groups, report.finished, titles, sprint_title(state))
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
@@ -2920,6 +2967,15 @@ def _progress_entry(sprint: SprintState) -> dict:
             "answered": False, "waiting_since": sprint.no_progress_at}
 
 
+def _unwakeable_entry(sprint: SprintState, since: str) -> dict:
+    title = sprint_title(sprint)
+    return {"type": "inbox_item", "reason": "unwakeable", "key": f"unwakeable/{sprint.sprint_id}",
+            "project_id": sprint.project_id, "sprint_id": sprint.sprint_id,
+            "title": title, "headline": UNWAKEABLE_TEXT.format(title=title),
+            "what": UNWAKEABLE_WHAT, "why_you": UNWAKEABLE_WHY_YOU, "steps": UNWAKEABLE_STEPS,
+            "after": UNWAKEABLE_AFTER, "answered": False, "waiting_since": since}
+
+
 def _signin_entry(entry: Mapping, runs: Mapping[str, Mapping]) -> dict:
     profile = entry["profile"]
     signin = entry["signin"]
@@ -3102,6 +3158,9 @@ def derive_view(
     unprogressed = sorted((s for group in drafted.values() for s in group
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
+    unwakeable = sorted(((since, s) for group in drafted.values() for s in group
+                         if (since := unwakeable_since(s)) is not None),
+                        key=lambda pair: (pair[0], pair[1].sprint_id))
     signins = sorted((e for e in capacity["profiles"] if isinstance(e.get("signin"), Mapping)
                       and e["signin"].get("ask") and not e.get("owner")), key=lambda e: e["profile"])
     adoptions = [dict(item) for item in adoption_items]
@@ -3241,12 +3300,14 @@ def derive_view(
     stall_cards = [address(_stall_entry(s)) for s in stalls]
     start_cards = [address(_failed_start_entry(s)) for s in starts]
     progress_cards = [address(_progress_entry(s)) for s in unprogressed]
+    unwakeable_cards = [address(_unwakeable_entry(s, since)) for since, s in unwakeable]
     prompt_cards = [address(card) for card in prompts]
     question_cards = [address(_question_entry(s, q)) for s, q in asked]
     # A sprint whose every card is addressed to its starter reads "waits on <login>" (`turns.sprint_turn`, #2402); the
     # held sprint is quiet, nobody's turn, so it is no part of the row.
     addressees: dict[str, set[str | None]] = {}
-    for card in (*brief_cards, *stall_cards, *start_cards, *progress_cards, *prompt_cards, *question_cards):
+    for card in (*brief_cards, *stall_cards, *start_cards, *progress_cards, *unwakeable_cards, *prompt_cards,
+                 *question_cards):
         addressees.setdefault(card["sprint_id"], set()).add(card["to"])
     colleague_of = {sprint_id: next(iter(found)) for sprint_id, found in addressees.items()
                     if len(found) == 1 and None not in found}
@@ -3276,21 +3337,24 @@ def derive_view(
                                     working_managers=working_managers, colleague_of=colleague_of)
                      for s in quiet]
     held = [address(card) for card in card_entries.held_cards(entries, SENTENCE_STOPS)]
-    sprint_cards = (*brief_cards, *stall_cards, *start_cards, *progress_cards, *held, *prompt_cards, *question_cards)
+    sprint_cards = (*brief_cards, *stall_cards, *start_cards, *progress_cards, *unwakeable_cards, *held, *prompt_cards, *question_cards)
     colleague_cards = [{**card, "waits_on": WAITS_ON_TEXT.format(login=card["to"]),
                         **({"card_parts": [p for p in card["card_parts"] if p["part"] != "why"]}
                            if "card_parts" in card else {})} for card in sprint_cards if theirs(card)]
-    brief_cards, stall_cards, start_cards, progress_cards, held, prompt_cards, question_cards = (
+    (brief_cards, stall_cards, start_cards, progress_cards, unwakeable_cards, held, prompt_cards,
+     question_cards) = (
         [card for card in group if not theirs(card)]
-        for group in (brief_cards, stall_cards, start_cards, progress_cards, held, prompt_cards, question_cards))
+        for group in (brief_cards, stall_cards, start_cards, progress_cards, unwakeable_cards, held, prompt_cards,
+                      question_cards))
     # A sprint with a card counted on the owner's desk is not left alone, nor is one whose cards are all a colleague's
     # (`turn_to`, set only for a manager that can hear); a deaf manager under a colleague's card still is.
-    counted = {card["sprint_id"] for group in (brief_cards, stall_cards, start_cards, progress_cards, prompt_cards, question_cards)
+    counted = {card["sprint_id"] for group in (brief_cards, stall_cards, start_cards, progress_cards, unwakeable_cards, prompt_cards,
+                         question_cards)
                for card in group}
     deaf = {sprint["sprint_id"]: sprint["title"] for project in (*entries, *quiet_entries) for sprint in project["sprints"]
             if sprint["ball"] == BALL_OWNER and not sprint["waiting"] and sprint["turn_to"] is None
             and sprint["sprint_id"] not in counted}
-    open_count = (len(brief_cards) + len(stall_cards) + len(start_cards) + len(progress_cards) + len(signins)
+    open_count = (len(brief_cards) + len(stall_cards) + len(start_cards) + len(progress_cards) + len(unwakeable_cards) + len(signins)
                   + len(adoptions) + len(releases) + len(prompt_cards) + len(question_cards) + len(retries)
                   + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
@@ -3311,6 +3375,8 @@ def derive_view(
     elif progress_cards:
         sentence = named_sentence(PROGRESS_SENTENCE, PROGRESS_SENTENCE_MANY,
                                   (titles[c["sprint_id"]] for c in progress_cards))
+    elif unwakeable_cards:
+        sentence = UNWAKEABLE_SENTENCE
     elif signins:
         sentence = SIGNIN_SENTENCE
     elif adoptions:
@@ -3365,8 +3431,9 @@ def derive_view(
         })
     running = [sprint for entry in entries for project in entry.get("projects", (entry,))
                for sprint in project["sprints"]]
-    # The owner's count line counts the sprints that wait on the owner: one whose cards are a colleague's waits on them (#2402).
-    counted = count_line([sprint for sprint in running if not (owner_view and sprint["turn_to"] is not None)])
+    # The owner's count line counts under "wait on you" what waits on the owner: a sprint whose cards are a colleague's waits
+    # on them and is counted as waiting, not on you, never dropped (#2402). A colleague's view is counted by its page.
+    counted = count_line(running, elsewhere=owner_view)
     return {
         "statement": {"inbox_items": open_count, "headline": headline,
                       "sentence": sentence, "stale": bool(stale_projects)},
@@ -3379,7 +3446,7 @@ def derive_view(
                              else NEW_REPLIES_TEXT.format(n=len(new_replies))),
         "capacity": capacity,
         "time": time_entry, "host_time": host_spans,
-        "inbox": {"open": brief_cards + stall_cards + start_cards + progress_cards
+        "inbox": {"open": brief_cards + stall_cards + start_cards + progress_cards + unwakeable_cards
                           + held
                           + [_signin_entry(e, signin_runs) for e in signins]
                           + adoptions
