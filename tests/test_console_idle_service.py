@@ -1072,6 +1072,18 @@ class IdleQuotaTest(IdleCase):
         self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
         self.assertIs(self.launches.calls[-1].takeover, True)
 
+    def test_a_gone_marked_manager_moved_to_an_account_with_room_is_recorded_moved_and_continued_and_leaves_the_quota_mark(self):
+        svc, sid = self.start_out(listed=False)
+        self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
+        self.gone(svc)
+        self.poll(svc, 600)
+        self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
+        started = self.rows("manager.started")[-1]
+        self.assertEqual((started["moved"], started["continued"]), (True, True))
+        self.assertNotIn(sid, svc._quota_held)
+        self.assertEqual(self.said(svc).count(PARTS["title"] + " continued on another account"), 1)
+        self.assertEqual(self.said(svc).count(RESUMED), 0)
+
     def test_a_gone_manager_whose_stated_wait_is_ahead_still_moves_to_an_account_with_room(self):
         svc, sid = self.start_out(listed=False)
         svc.send_report(sid, self.secret(sid), {
