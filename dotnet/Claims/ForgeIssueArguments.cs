@@ -1,3 +1,4 @@
+using AgentTools.System;
 using global::System.Globalization;
 using global::System.Numerics;
 using global::System.Text;
@@ -242,7 +243,7 @@ public static class ForgeIssueArguments
                 throw Refuse($"cannot read --body-file {path}: [Errno 21] Is a directory: {PythonRepr.Of(PosixText(path))}");
             }
 
-            var bytes = File.ReadAllBytes(opened);
+            var bytes = FileBytes.Read(opened);
             if (Undecodable(bytes) is { } reason)
             {
                 throw Refuse($"cannot read --body-file {path}: {reason}");

@@ -79,6 +79,6 @@ public sealed class GitHubRemoteTests
     private static void Checkout(string path, string slug)
     {
         Directory.CreateDirectory(Path.Combine(path, ".git"));
-        File.WriteAllText(Path.Combine(path, ".git", "config"), $"[remote \"origin\"]\n\turl = git@github.com:{slug}.git\n");
+        FileBytes.Write(Path.Combine(path, ".git", "config"), $"[remote \"origin\"]\n\turl = git@github.com:{slug}.git\n");
     }
 }

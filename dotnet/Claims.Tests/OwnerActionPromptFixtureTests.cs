@@ -1,3 +1,4 @@
+using AgentTools.System;
 using global::System.Numerics;
 using global::System.Text.Json;
 using System.Text.RegularExpressions;
@@ -57,7 +58,7 @@ public sealed class OwnerActionPromptFixtureTests
         }
 
         var path = Path.GetFullPath(Path.Combine(root, "..", "tests", "fixtures", "owner-action-prompts.json"));
-        return JsonDocument.Parse(global::System.IO.File.ReadAllText(path)).RootElement.Clone();
+        return JsonDocument.Parse(FileBytes.Read(path)).RootElement.Clone();
     }
 
     private static List<PromptQuestion> Asked(JsonElement array) =>

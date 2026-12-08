@@ -1,3 +1,5 @@
+using global::System.Text;
+using AgentTools.System;
 using Xunit;
 
 namespace AgentTools.Hosts.Tests.Architecture;
@@ -53,7 +55,7 @@ public sealed class EdgeTableTests
     ];
 
     private static EdgeTable RealGuide() =>
-        EdgeTable.FromGuide(File.ReadAllText(SolutionTree.Guide(SolutionTree.Root())));
+        EdgeTable.FromGuide(Encoding.UTF8.GetString(FileBytes.Read(SolutionTree.Guide(SolutionTree.Root()))));
 
     [Fact]
     public void TheGuideHoldsExactlyTheRecordsEdges()

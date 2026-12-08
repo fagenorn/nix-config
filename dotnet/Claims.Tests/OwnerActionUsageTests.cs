@@ -49,7 +49,7 @@ public sealed class OwnerActionUsageTests
         }
 
         var path = Path.GetFullPath(Path.Combine(root, "..", "tests", "fixtures", "claims-parity", "forge-claim.json"));
-        return JsonNode.Parse(File.ReadAllText(path))!["cases"]!.AsArray().ToDictionary(node => node!["name"]!.GetValue<string>(), node => node!);
+        return JsonNode.Parse(FileBytes.Read(path))!["cases"]!.AsArray().ToDictionary(node => node!["name"]!.GetValue<string>(), node => node!);
     }
 
     [Theory]

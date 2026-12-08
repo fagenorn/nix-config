@@ -137,7 +137,14 @@ public sealed class ProcessRunnerTests
             for (var attempt = 0; attempt < 300 && seen == ""; attempt++)
             {
                 await Task.Delay(100, TestContext.Current.CancellationToken);
-                seen = await File.ReadAllTextAsync(written, TestContext.Current.CancellationToken).ContinueWith(read => read.IsCompletedSuccessfully ? read.Result : "", TestContext.Current.CancellationToken);
+                try
+                {
+                    seen = await File.ReadAllTextAsync(written, TestContext.Current.CancellationToken);
+                }
+                catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
+                {
+                    // Not written yet.
+                }
             }
 
             Assert.Equal(seen, pid.ToString(global::System.Globalization.CultureInfo.InvariantCulture));
@@ -270,7 +277,7 @@ public sealed class ProcessRunnerTests
     {
         try
         {
-            using var _ = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var _ = File.OpenHandle(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             return true;
         }
         catch (IOException)

@@ -73,17 +73,17 @@ public static class CommandTable
             Description = "Write the listing as a JSON array",
         };
         var commands = new Command("commands", "List the command table") { json };
-        commands.SetAction(parse =>
+        commands.SetAction(async (parse, cancellationToken) =>
         {
             if (parse.GetValue(json))
             {
-                output.WriteLine(JsonSerializer.Serialize(Ids));
+                await output.WriteLineAsync(JsonSerializer.Serialize(Ids).AsMemory(), cancellationToken);
                 return 0;
             }
 
             foreach (var id in Ids)
             {
-                output.WriteLine(id);
+                await output.WriteLineAsync(id.AsMemory(), cancellationToken);
             }
 
             return 0;

@@ -1,3 +1,4 @@
+using AgentTools.System;
 using global::System.Numerics;
 using global::System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -204,10 +205,7 @@ public static class AgentPlatform
 
         try
         {
-            using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
-            using var bytes = new MemoryStream();
-            stream.CopyTo(bytes);
-            return bytes.ToArray();
+            return FileBytes.Read(handle);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {

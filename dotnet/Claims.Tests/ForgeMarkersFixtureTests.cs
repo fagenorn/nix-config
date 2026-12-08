@@ -54,7 +54,7 @@ public sealed class ForgeMarkersFixtureTests
         }
 
         var path = Path.GetFullPath(Path.Combine(root, "..", "tests", "fixtures", "forge-markers-grammar.json"));
-        return JsonDocument.Parse(global::System.IO.File.ReadAllText(path)).RootElement.Clone();
+        return JsonDocument.Parse(FileBytes.Read(path)).RootElement.Clone();
     }
 
     private static List<KeyValuePair<string, string>> Pairs(JsonElement array) =>

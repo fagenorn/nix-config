@@ -1,3 +1,4 @@
+using AgentTools.System;
 using AgentTools.Claims;
 using Xunit;
 
@@ -34,9 +35,9 @@ public sealed class SessionReadingTests : IDisposable
     public SessionReadingTests()
     {
         Directory.CreateDirectory(Path.Combine(Proc, "self", "ns"));
-        File.WriteAllText(Path.Combine(Proc, "self", "stat"), "1 (x) S");
+        FileBytes.Write(Path.Combine(Proc, "self", "stat"), "1 (x) S");
         File.CreateSymbolicLink(Path.Combine(Proc, "self", "ns", "pid"), "pid:[4026532224]");
-        File.WriteAllText(MachineId, MachineName + "\n");
+        FileBytes.Write(MachineId, MachineName + "\n");
         Running(2164);
         Running(2166);
         Directory.CreateDirectory(Registry);
@@ -60,13 +61,13 @@ public sealed class SessionReadingTests : IDisposable
     private static string Document(params (string Key, string? Raw)[] fields) =>
         "{" + string.Join(",", fields.Where(field => field.Raw is not null).Select(field => $"\"{field.Key}\":{field.Raw}")) + "}";
 
-    private void Write(string name, string text) => File.WriteAllText(Path.Combine(Registry, name + ".json"), text);
+    private void Write(string name, string text) => FileBytes.Write(Path.Combine(Registry, name + ".json"), text);
 
     // /proc/<pid>/stat of a process started at 976: the fields after the name are the state, then eighteen zeros up to the start time.
     private void Running(int pid)
     {
         Directory.CreateDirectory(Path.Combine(Proc, pid.ToString()));
-        File.WriteAllText(Path.Combine(Proc, pid.ToString(), "stat"), $"{pid} (a) S {string.Join(" ", Enumerable.Repeat("0", 18))} 976 0 0\n");
+        FileBytes.Write(Path.Combine(Proc, pid.ToString(), "stat"), $"{pid} (a) S {string.Join(" ", Enumerable.Repeat("0", 18))} 976 0 0\n");
     }
 
     // The registry emptied.
@@ -267,11 +268,11 @@ public sealed class SessionReadingTests : IDisposable
             case "no start": Write("2165", Record(2165, Dead, start: null)); break;
             case "boolean start": Write("2165", Record(2165, Dead, start: "true")); break;
             case "truncated stat":
-                File.WriteAllText(Path.Combine(Proc, "2167", "stat"), "2167 (a) S 0 0\n");
+                FileBytes.Write(Path.Combine(Proc, "2167", "stat"), "2167 (a) S 0 0\n");
                 Write("2167", Record(2167, Dead));
                 break;
             case "start field not digits":
-                File.WriteAllText(Path.Combine(Proc, "2167", "stat"), "2167 (a) S " + string.Join(" ", Enumerable.Repeat("0", 18)) + " x 0 0\n");
+                FileBytes.Write(Path.Combine(Proc, "2167", "stat"), "2167 (a) S " + string.Join(" ", Enumerable.Repeat("0", 18)) + " x 0 0\n");
                 Write("2167", Record(2167, Dead));
                 break;
             case "no pid domain": Write("2165", Record(2165, Dead, domain: null)); break;
@@ -286,7 +287,7 @@ public sealed class SessionReadingTests : IDisposable
                 break;
             case "machine id empty":
                 Write("2165", Record(2165, Dead));
-                File.WriteAllText(MachineId, "");
+                FileBytes.Write(MachineId, "");
                 break;
             case "a stat read that fails":
                 Write("2166", Record(2166, Dead));
@@ -367,8 +368,8 @@ public sealed class SessionReadingTests : IDisposable
         }
 
         Directory.CreateDirectory(Path.Combine(accounts, "profiles", "d"));
-        File.WriteAllText(Path.Combine(accounts, "profiles", "d", "sessions"), ""); // a file named sessions
-        File.WriteAllText(Path.Combine(accounts, "profiles", "e"), "");
+        FileBytes.Write(Path.Combine(accounts, "profiles", "d", "sessions"), ""); // a file named sessions
+        FileBytes.Write(Path.Combine(accounts, "profiles", "e"), "");
         var bare = Directory.CreateDirectory(Path.Combine(root, "tree", "bare")).FullName;
         var profiles = Path.Combine(accounts, "profiles");
         var home = Path.Combine(Home, ".claude", "sessions");

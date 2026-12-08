@@ -22,7 +22,7 @@ public static partial class OwnerActions
     /// <summary>Everything <c>statusline</c> prints on stdout for <paramref name="stdinText"/>: the expected blank cases give
     /// <c>""</c>, and every other failure throws (P10). A failure to claim or start the refresh is one line on
     /// <paramref name="error"/>, and the cached value is still returned.</summary>
-    public static string Statusline(string stdinText, IRefreshStarter starter, TextWriter error, Func<double>? clock = null)
+    public static async Task<string> StatuslineAsync(string stdinText, IRefreshStarter starter, TextWriter error, Func<double>? clock = null, CancellationToken cancellationToken = default)
     {
         clock ??= Clock;
         string? cwd;
@@ -51,7 +51,7 @@ public static partial class OwnerActions
 
         if (stale)
         {
-            Refresh(slug, starter, error, clock);
+            await RefreshAsync(slug, starter, error, clock, cancellationToken);
         }
 
         var text = Render(ReadEntry(slug), now);
@@ -83,16 +83,16 @@ public static partial class OwnerActions
     /// The claim is released when the start returns; the child takes it itself and holds it until it exits. A rival that
     /// takes the claim in between reads its clock only once it holds the lock, so it is later than the attempt time just
     /// recorded and finds that attempt recent, whatever its earlier staleness reading was.</summary>
-    private static void Refresh(string slug, IRefreshStarter starter, TextWriter error, Func<double> clock)
+    private static async Task RefreshAsync(string slug, IRefreshStarter starter, TextWriter error, Func<double> clock, CancellationToken cancellationToken)
     {
         OwnerActionsClaim? claim;
         try
         {
-            claim = OwnerActionsClaim.TryTake(ClaimPath(slug), clock);
+            claim = await OwnerActionsClaim.TryTakeAsync(ClaimPath(slug), clock, cancellationToken);
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException)
         {
-            error.WriteLine($"owner-actions: refresh claim for {slug} failed: {failure.Message}");
+            await error.WriteLineAsync($"owner-actions: refresh claim for {slug} failed: {failure.Message}");
             return;
         }
 
@@ -107,11 +107,11 @@ public static partial class OwnerActions
         }
         catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or ProcessNotStarted)
         {
-            error.WriteLine($"owner-actions: refresh spawn for {slug} failed: {failure.Message}");
+            await error.WriteLineAsync($"owner-actions: refresh spawn for {slug} failed: {failure.Message}");
         }
         finally
         {
-            claim.Dispose();
+            await claim.DisposeAsync();
         }
     }
 }

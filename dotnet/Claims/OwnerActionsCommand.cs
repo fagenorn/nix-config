@@ -60,7 +60,7 @@ public sealed class OwnerActionsCommand(Forge forge, IRefreshStarter starter, Te
         string text;
         try
         {
-            text = OwnerActions.Statusline(await (input ?? Console.In).ReadToEndAsync(cancellationToken), starter, error);
+            text = await OwnerActions.StatuslineAsync(await (input ?? Console.In).ReadToEndAsync(cancellationToken), starter, error, cancellationToken: cancellationToken);
         }
         catch (Exception failure) when (failure is not OperationCanceledException)
         {

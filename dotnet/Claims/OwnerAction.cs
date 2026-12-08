@@ -266,7 +266,7 @@ public sealed class OwnerAction(Forge forge)
                 throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: [Errno 21] Is a directory: {PythonRepr.Of(ForgeIssueArguments.PosixText(path))}");
             }
 
-            var bytes = File.ReadAllBytes(opened);
+            var bytes = FileBytes.Read(opened);
             if (ForgeIssueArguments.Undecodable(bytes) is { } undecodable)
             {
                 throw new ItemsError($"{what} file {PythonRepr.Of(path)} is unreadable: {undecodable}");
