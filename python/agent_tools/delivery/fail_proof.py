@@ -110,7 +110,7 @@ import unicodedata
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from agent_tools.delivery import build_slot, issue_branch, never_rise, stacked_branch, stdin_args
+from agent_tools.delivery import build_slot, host_admission, issue_branch, never_rise, stacked_branch, stdin_args
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
 
@@ -372,7 +372,8 @@ def clear_leftovers(root: Path, fail_proof_dir: Path) -> None:
 
 
 def command_env(entry: dict) -> dict[str, str]:
-    names = (*KEPT_ENV, *entry.get("env", ()))
+    # The build slot the call holds rides along, so a verify run the adapter starts takes no second one (ADR-delivery-042).
+    names = (*KEPT_ENV, build_slot.ENV, build_slot.DIR_ENV, *entry.get("env", ()))
     return {name: os.environ[name] for name in names if name in os.environ}
 
 
@@ -634,11 +635,16 @@ def main(argv: list[str] | None = None) -> int:
                                              for name in error.files]})
         return 1
     except build_slot.NoBuildSlot as error:
-        line = NO_BUILD_SLOT.format(count=build_slot.declared())
+        line = NO_BUILD_SLOT.format(count=error.count)
         print(line, file=sys.stderr)
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": line,
                                    "tests": [], "passing": [], "named": []})
         return NO_BUILD_SLOT_EXIT
+    except (host_admission.DeclarationError, OSError) as error:  # the host declaration or the slot directory is unusable
+        resolve_project.emit_json({"verdict": "error", "measured": False,
+                                   "reason": f"the host's build slots cannot be used: {error}",
+                                   "tests": [], "passing": [], "named": []})
+        return 1
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
                                    "tests": [], "passing": [], "named": [],

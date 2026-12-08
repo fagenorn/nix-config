@@ -38,7 +38,11 @@ _OPEN_FLAGS = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 class NoBuildSlot(Exception):
-    """Every build slot stayed taken for the whole `wait_limit`."""
+    """Every one of the `count` build slots stayed taken for the whole `wait_limit`."""
+
+    def __init__(self, count: int, wait_limit: float | None) -> None:
+        super().__init__(f"no build slot of {count} came free within {wait_limit}s")
+        self.count = count
 
 
 class WaitStopped(Exception):
@@ -147,7 +151,7 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         if deadline is not None:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise NoBuildSlot(f"no build slot of {count} came free within {wait_limit}s")
+                raise NoBuildSlot(count, wait_limit)
             pause = min(pause, remaining)
         time.sleep(pause)
     path, descriptor = taken

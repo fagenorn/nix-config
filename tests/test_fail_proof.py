@@ -192,6 +192,28 @@ class ProveTest(unittest.TestCase):
                          ("passing", True, ["tests/indep.sh"]))
         self.assertEqual(len(self.log.read_text(encoding="utf-8").splitlines()), 2)
 
+    def test_the_adapter_inherits_the_build_slot_and_an_unusable_host_declaration_or_slot_directory_is_an_error_verdict(self):
+        with mock.patch.dict(os.environ, {build_slot.ENV: "file:token"}):
+            kept = fail_proof.command_env({})
+        self.assertEqual((kept[build_slot.ENV], kept[build_slot.DIR_ENV]),
+                         ("file:token", os.environ[build_slot.DIR_ENV]))
+
+        target = self.home / ".agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text("{", encoding="utf-8")
+        invalid = self.prove(self.declared(), expect=1)
+        self.assertEqual((invalid["verdict"], invalid["measured"]), ("error", False))
+        self.assertIn("build slots cannot be used", invalid["reason"])
+
+        target.write_text(json.dumps({**json.loads(COMMITTED_DECLARATION.read_text()), "build_slots": 1}),
+                          encoding="utf-8")
+        plain = self.home / "not-a-directory"
+        plain.write_text("x", encoding="utf-8")
+        with mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(plain)}):
+            unusable = self.prove(self.declared(), expect=1)
+        self.assertIn("build slots cannot be used", unusable["reason"])
+        self.assertFalse(self.log.exists())
+
     def test_a_test_file_only_renamed_is_not_proved_and_one_renamed_with_edits_is(self):
         self.move_main("tests/same.sh", "same\n")
         tip = self.move_main("tests/edit.sh", "edit\n")
