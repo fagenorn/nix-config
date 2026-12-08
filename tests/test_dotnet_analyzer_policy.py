@@ -72,6 +72,36 @@ internal class PlantedUnsealed
     public int Value => 1;
 }
 """),
+    ("IDE0161", "PlantedBlockNamespace.cs", """namespace Probe
+{
+    public static class PlantedBlockNamespace
+    {
+        public static int Value() => 1;
+    }
+}
+"""),
+    ("IDE0029", "PlantedTernaryNull.cs", """namespace Probe;
+
+public static class PlantedTernaryNull
+{
+    public static string Read(string? value) => value == null ? "none" : value;
+}
+"""),
+    ("IDE0270", "PlantedAssignThenThrow.cs", """namespace Probe;
+
+public static class PlantedAssignThenThrow
+{
+    public static string Read(Func<string?> source)
+    {
+        var value = source();
+        if (value is null)
+        {
+            throw new InvalidOperationException("none");
+        }
+        return value;
+    }
+}
+"""),
 )
 
 ERROR_LINE = re.compile(r"(?:(?P<file>[^\s()]+\.cs)\(\d+,\d+\): )?error (?P<id>[A-Za-z]+\d+)\b")

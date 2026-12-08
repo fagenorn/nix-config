@@ -18,6 +18,13 @@ dotnet_diagnostic.RS0030.severity = error        # NET4.b: do not use a symbol B
 dotnet_diagnostic.CA1852.severity = error        # NET11: seal an internal type that nothing derives from
 dotnet_diagnostic.CA1507.severity = error        # NET11: use nameof, not a string literal, for a parameter name
 
+# Rule NET11: a file-scoped namespace, and a coalesce expression for a null check (EnforceCodeStyleInBuild puts these IDE ids in the build).
+csharp_style_namespace_declarations = file_scoped
+dotnet_style_coalesce_expression = true
+dotnet_diagnostic.IDE0161.severity = error       # NET11: use a file-scoped namespace
+dotnet_diagnostic.IDE0029.severity = error       # NET11: use ?? for a null-check conditional expression
+dotnet_diagnostic.IDE0270.severity = error       # NET11: use ?? throw for an assignment followed by a null check
+
 # Meziantou.Analyzer rules the solution does not take up (this slice turns on the ones above only).
 dotnet_diagnostic.MA0004.severity = none         # ConfigureAwait(false) - an executable has no SynchronizationContext
 dotnet_diagnostic.MA0006.severity = none         # string.Equals over == - == on strings is already ordinal

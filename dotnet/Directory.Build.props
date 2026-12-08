@@ -4,6 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
     <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
     <AssemblyName>AgentTools.$(MSBuildProjectName)</AssemblyName>
     <RootNamespace>AgentTools.$(MSBuildProjectName)</RootNamespace>
