@@ -324,7 +324,7 @@ class CapacityStateTest(unittest.TestCase):
 
 
 class AccountOutThroughTest(unittest.TestCase):
-    """`account_out_through` (issue 2400, ADR-console-116): the latest moment the readings show an account out."""
+    """`account_out_through` (issue 2400, ADR-console-117): the latest moment the readings show an account out."""
     OUT = report(http_status=429, status="rejected", binding="7d", windows={"7d": window("rejected", 1.0, None)})
     ROOM = report(windows={"7d": window("allowed", 0.1, T + 9999)})
 

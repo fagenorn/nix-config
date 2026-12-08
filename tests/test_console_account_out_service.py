@@ -1,4 +1,4 @@
-"""The service clears the no-progress mark at the reset of its manager's account (issue 2400, ADR-console-116); the
+"""The service clears the no-progress mark at the reset of its manager's account (issue 2400, ADR-console-117); the
 fixtures are those of `test_console_idle_service`.
 
 Run: just agent-workflow-tests

@@ -1802,7 +1802,7 @@ again after the permission read, with a fresh conclusive listing. Nothing listed
 On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
 `no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
 console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
-and of those that left it, each cut at the first room reading of another of them) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-116): the
+and of those that left it, each cut at the first room reading of another of them) is open or at or after the mark (`_continue_at_reset`, issue 2400, ADR-console-117): the
 reset clears the mark, so the return and the idle nudge are no longer blocked. A mark set while the account had room, with no
 out reading after it, stays.
 `revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
@@ -9407,7 +9407,7 @@ class ConsoleService(ActionPermit):
 
     def _continue_at_reset(self) -> None:
         """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
-        reset of its manager's account clears (issue 2400, ADR-console-116): marked, its manager's account read as having
+        reset of its manager's account clears (issue 2400, ADR-console-117): marked, its manager's account read as having
         room now (a reading of it, not a profile the console lacks) and `capacity.account_out_through` open or at or after
         the mark. The fold is persisted, so a reset that came while the console was down is recorded on the first poll
         after start."""

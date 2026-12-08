@@ -30,7 +30,7 @@ profile each id was last seen with (`accounts[account] = profile`, last wins); o
 malformed payloads are ignored. `CapacityState(readings, accounts)` leaves `kept` empty, and a
 profile then holds only its last reading.
 
-`out_through[profile]` (issue 2400, ADR-console-116) is folded the same way: the profile's latest out stretch as an
+`out_through[profile]` (issue 2400, ADR-console-117) is folded the same way: the profile's latest out stretch as an
 `OutStretch`, absent for a profile never read out. A reading is out when `profile_capacity`, at the reading's own time
 (its event's `at`), reads it out; a later out reading replaces the stretch (`through`: its `out_until`, or `math.inf` while
 none is known; `seq`: that reading's) and clears its `closers`. A reading of the profile that is not out ends a stretch
@@ -533,7 +533,7 @@ EMPTY = capacity_view((), CapacityState({}, {}), 0.0)
 
 def account_out_through(view: Mapping, state: CapacityState, signins: Mapping[str, signin_state.SignIn],
                         profile: str) -> float | None:
-    """The latest moment `profile`'s account is shown out (issue 2400, ADR-console-116): the largest `through` of the
+    """The latest moment `profile`'s account is shown out (issue 2400, ADR-console-117): the largest `through` of the
     out stretches that belong to it, each cut at its first closer that belongs to it too; None when there is none.
 
     The account is the profile and its `same_account_as`, and the profiles that left it (the view credits their readings
