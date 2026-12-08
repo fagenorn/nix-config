@@ -4,16 +4,9 @@ namespace AgentTools.ProjectContract;
 public sealed record Violation(string Pointer, string Message);
 
 /// <summary>One refusal from a platform data-file reader: a stable repair id and an ordered, non-empty violation list.</summary>
-public sealed class PlatformRefusal : Exception
+public sealed class PlatformRefusal(string repairId, IReadOnlyList<Violation> violations) : Exception(repairId)
 {
-    public PlatformRefusal(string repairId, IReadOnlyList<Violation> violations)
-        : base(repairId)
-    {
-        RepairId = repairId;
-        Violations = violations;
-    }
+    public string RepairId { get; } = repairId;
 
-    public string RepairId { get; }
-
-    public IReadOnlyList<Violation> Violations { get; }
+    public IReadOnlyList<Violation> Violations { get; } = violations;
 }

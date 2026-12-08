@@ -102,6 +102,20 @@ public static class PlantedAssignThenThrow
     }
 }
 """),
+    ("IDE0290", "PlantedConstructor.cs", """namespace Probe;
+
+public sealed class PlantedConstructor
+{
+    private readonly int _value;
+
+    public PlantedConstructor(int value)
+    {
+        _value = value;
+    }
+
+    public int Value => _value;
+}
+"""),
 )
 
 ERROR_LINE = re.compile(r"(?:(?P<file>[^\s()]+\.cs)\(\d+,\d+\): )?error (?P<id>[A-Za-z]+\d+)\b")

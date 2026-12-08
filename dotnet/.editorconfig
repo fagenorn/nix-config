@@ -25,6 +25,10 @@ dotnet_diagnostic.IDE0161.severity = error       # NET11: use a file-scoped name
 dotnet_diagnostic.IDE0029.severity = error       # NET11: use ?? for a null-check conditional expression
 dotnet_diagnostic.IDE0270.severity = error       # NET11: use ?? throw for an assignment followed by a null check
 
+# Rule NET11: a primary constructor for a class whose constructor only assigns its parameters.
+csharp_style_prefer_primary_constructors = true
+dotnet_diagnostic.IDE0290.severity = error       # NET11: use a primary constructor
+
 # Meziantou.Analyzer rules the solution does not take up (this slice turns on the ones above only).
 dotnet_diagnostic.MA0004.severity = none         # ConfigureAwait(false) - an executable has no SynchronizationContext
 dotnet_diagnostic.MA0006.severity = none         # string.Equals over == - == on strings is already ordinal
