@@ -1881,6 +1881,9 @@ out reading after it, stays.
 `revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
 account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
 published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
+`revive()` also keeps in `_no_room` (#2445, ADR-console-124) the open sprints whose manager waits on its account's reset with no account to move it to (`_move_target` None)
+and is stopped (gone, or `_limit_stopped`) with a cause (`_stopped_without_room`): recomputed every poll from the live capacity view and the fold, published when it
+changes, so a restart loses nothing; the view reads it as `no_room`: one `wait` account-out card for each such sprint, and its unread messages read `waiting` for the reset.
 `_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no cause: `revive.cause`): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
@@ -5023,6 +5026,7 @@ class ConsoleService(ActionPermit):
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
         self._room: frozenset[str] = frozenset()
+        self._no_room: frozenset[str] = frozenset()
         self._unmoved: frozenset[str] = frozenset()
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
@@ -5555,7 +5559,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, room=self._room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            moves=self._move_notes, room=self._room, no_room=self._no_room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
             owner_view=True)
         return inputs
@@ -9911,6 +9915,17 @@ class ConsoleService(ActionPermit):
                 self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
                     "sprint_id": sprint_id, "goal": sprint.goal})]))
 
+    def _stopped_without_room(self, sprint: sprints.SprintState, now: int) -> bool:
+        """Under the ingest lock: whether the sprint's manager is stopped on an out account with no account to move it to (#2445).
+
+        The caller has read that the manager waits on its account's reset (`_awaits_reset`) and that `_move_target`
+        finds no account with room. The manager is stopped when it is gone (`_gone`) or stopped on its usage limit
+        (`_limit_stopped`), the sprint is not stalled and has a cause for its manager (`revive.cause`).
+        """
+        return (sprint.manager is not None and sprint.manager.state == sprints.STARTED and sprint.stalled is None
+                and (self._limit_stopped(sprint) or self._gone(sprint, now))
+                and self._revive_cause(sprint) is not None)
+
     def revive(self) -> None:
         """Bring back each manager that is gone while its sprint has work (#893)."""
         if self._launcher is None:
@@ -9927,12 +9942,16 @@ class ConsoleService(ActionPermit):
             self._continue_at_reset()
             notes = {}
             room = set()
+            no_room = set()
             unmoved = set()
             for sprint_id, sprint in list(self._sprints.items()):
-                if self._awaits_reset(sprint) and self._move_target(sprint) is not None:
-                    room.add(sprint_id)
-                    if self._manager_listed(sprint) and not self._listed_move_due(sprint, now, cancelled=True):
-                        unmoved.add(sprint_id)  # a listed manager moves only through `_listed_move_due`: no card promises a move
+                if self._awaits_reset(sprint):
+                    if self._move_target(sprint) is not None:
+                        room.add(sprint_id)
+                        if self._manager_listed(sprint) and not self._listed_move_due(sprint, now, cancelled=True):
+                            unmoved.add(sprint_id)  # a listed manager moves only through `_listed_move_due`: no card promises a move
+                    elif self._stopped_without_room(sprint, now):
+                        no_room.add(sprint_id)
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note
                 if self._manager_listed(sprint):
@@ -9950,8 +9969,9 @@ class ConsoleService(ActionPermit):
                 step = self._reserve_revive(sprint, now)
                 if step is not None:
                     jobs.append((step, sprint_id))
-            if notes != self._move_notes or room != self._room or unmoved != self._unmoved:
+            if notes != self._move_notes or room != self._room or unmoved != self._unmoved or no_room != self._no_room:
                 self._move_notes, self._room, self._unmoved = notes, frozenset(room), frozenset(unmoved)
+                self._no_room = frozenset(no_room)
                 self._publish()
         for step, sprint_id in jobs:
             self._dispatch_revive(step, sprint_id)

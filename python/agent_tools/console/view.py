@@ -303,9 +303,17 @@ in neither `inbox_items` nor the "needs you" headline, nor in the ball. When it 
 sprint whose manager cannot hear the console still reads its own headline and sentence beside it) and the sentence `card_entries.ACCOUNT_OUT_SENTENCE` (`ACCOUNT_OUT_SENTENCE_MANY` for several sprints). Its entry is
 
     {"type": "inbox_item", "reason": "account_out", "key": "account-out/<sprint id>", "project_id", "sprint_id", "title",
-     "headline": "<title> waits for its account to reset", "action": "move" | "signout",
+     "headline": "<title> waits for its account to reset", "action": "move" | "signout" | "wait",
      "profile": "<the manager's profile>" | null, "until": "<ISO time>" | null, "card_parts": [...],
      "steps_missing": false, "answered": false, "waiting_since": "<time the manager's wait began>"}
+
+The no-room form (#2445, ADR-console-124): a sprint in the `no_room` argument of `derive_view` (the service's set of open sprints whose manager is
+stopped, gone or on its usage limit, on an account that is out while no account has room to move it to; none on a guest's view) gets one more account-out
+card with `action` `wait` in place of any other: its `headline` says the manager is stopped until its account resets (`card_entries.NO_ROOM_HEADLINE`, or
+`NO_ROOM_HEADLINE_UNKNOWN` when no reset time is known), `until` is the reset (null when unknown), its parts (`card_entries.no_room_parts`) say to sign in or
+add an account with room, after which the console moves the manager, or to wait for the reset, and the page draws the steps with no button. It is optional
+as the others are. The sprint's unread, unheld messages read `waiting` with `state_until` the reset and `state_text` `card_entries.NO_ROOM_MESSAGE_TEXT`,
+never `not_picked_up`.
 
 `PROGRESS_SENTENCE` (with a `_MANY` form) says what the page offers. The sentence precedence is all out, stale, briefs,
 stalls, progress, sign-in, questions, then the existing ones.
@@ -2295,13 +2303,14 @@ def _shown_messages(messages: Sequence[Message], looked: str | None) -> list[Mes
 
 def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bool,
                    looked: str | None = None, ended: bool = False, reset_wait: bool = False,
-                   reset: str | None = None) -> dict:
+                   reset: str | None = None, no_room: bool = False) -> dict:
     """A message entry. `reset_wait` (`waits_on_reset`, issue 2400) and the reset time `reset` (None when unknown) make an
-    unread, unheld message `waiting`, with `state_until` the reset; `state_until` is null for every other state."""
+    unread, unheld message `waiting`, with `state_until` the reset; `state_until` is null for every other state. `no_room`
+    (#2445) words that wait as the one for an account with room, `card_entries.NO_ROOM_MESSAGE_TEXT`."""
     shown = message_state(message, now_ms, reset_wait and not ended)
     pickup = PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT
     text = {PICKED_UP: PICKED_UP_TEXT, REPLIED: REPLIED_TEXT, NOT_PICKED_UP: NOT_PICKED_UP_TEXT,
-            MESSAGE_WAITING: MESSAGE_WAITING_TEXT, NOT_ANSWERED: NOT_ANSWERED_TEXT,
+            MESSAGE_WAITING: card_entries.NO_ROOM_MESSAGE_TEXT if no_room else MESSAGE_WAITING_TEXT, NOT_ANSWERED: NOT_ANSWERED_TEXT,
             NOT_CONFIRMED: NOT_CONFIRMED_TEXT,
             SENT: SENT_ENDED_TEXT if ended else "sent, " + pickup}[shown]
     action = None
@@ -2318,11 +2327,11 @@ def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bo
 
 def _approval_entry(state: SprintState, now_ms: int | None, minute: bool, retry: bool,
                     looked: str | None, ended: bool, reset_wait: bool = False,
-                    reset: str | None = None) -> dict | None:
+                    reset: str | None = None, no_room: bool = False) -> dict | None:
     """The sprint's earliest approval as a message entry, whether or not `messages` shows it (a
     read approval with no reply is left out of `messages`), else None."""
     first = next((m for m in state.messages if m.kind == MESSAGE_APPROVED), None)
-    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended, reset_wait, reset)
+    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended, reset_wait, reset, no_room)
 
 
 def _missed_needs(state: SprintState) -> list[dict]:
@@ -2566,7 +2575,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
-                  unmoved: bool = False, gone: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS, delivered_ms: int | None = None) -> dict:
+                  unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS, delivered_ms: int | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2731,9 +2740,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                         for f in open_faults(state)],
         "sessions": [_session_entry(s, deliveries, now_ms, STATE_TEXT, waits_of)
                      for s in _ordered(sessions)],
-        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None, reset_wait, reset)
+        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None, reset_wait, reset, no_room)
                      for m in _shown_messages(state.messages, looked)],
-        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None, reset_wait, reset),
+        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None, reset_wait, reset, no_room),
         "tell_text": (None if ended is not None
                       else TELL_MINUTE_TEXT if minute else TELL_TURN_TEXT),
         "reach_text": UNREACHABLE_TEXT if unreachable(state) else None,
@@ -2779,7 +2788,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    lane_of: Mapping[str, Mapping] | None = None,
                    held_away: Collection[tuple[str, str]] = (),
                    working_managers: Collection[str] = (), room: Collection[str] = (),
-                   unmoved: Collection[str] = (), gone: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
+                   unmoved: Collection[str] = (), gone: Collection[str] = (), no_room: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
                    progress: Mapping[str, tuple[int | None, int | None]] | None = None,
                    delivered: Mapping[str, int | None] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
@@ -2811,7 +2820,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
-                              room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone,
+                              room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone, no_room=s.sprint_id in no_room,
                               signals=(progress or {}).get(s.sprint_id, NO_SIGNALS),
                               delivered_ms=(delivered or {}).get(s.sprint_id))
                 for s in group]
@@ -3077,15 +3086,30 @@ def _account_out_entry(sprint: SprintState, action: str, until: str | None, owne
             "answered": False, "waiting_since": sprint.manager.at}
 
 
+def _no_room_entry(sprint: SprintState, until: str | None) -> dict:
+    title = sprint_title(sprint)
+    profile = sprint.manager.profile
+    return {"type": "inbox_item", "reason": "account_out", "key": f"account-out/{sprint.sprint_id}",
+            "project_id": sprint.project_id, "sprint_id": sprint.sprint_id, "title": title,
+            "headline": card_entries.no_room_headline(title.rstrip(SENTENCE_STOPS), until),
+            "action": card_entries.NO_ROOM_ACTION, "profile": profile, "until": until,
+            **card_entries.no_room_parts(title, until),
+            "answered": False, "waiting_since": sprint.manager.at}
+
+
 def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: Mapping, moves: Mapping[str, MoveNote],
-                       room: Collection[str], now_ms: int | None) -> list[dict]:
+                       room: Collection[str], now_ms: int | None, no_room: Collection[str] = ()) -> list[dict]:
     """The account-out cards (issue 2400): one for each shown sprint in `room` whose manager waits on its account's reset
-    and for which a step holds, by `(waiting_since, sprint_id)`."""
+    and for which a step holds, by `(waiting_since, sprint_id)`, and one `wait` card (#2445) for each shown sprint in
+    `no_room`, whose manager is stopped with no account to move it to."""
     owners = {e["profile"]: e.get("owner") for e in capacity["profiles"]}
     cards = []
     for group in drafted.values():
         for sprint in group:
             quota = started_quota(sprint, capacity)
+            if sprint.sprint_id in no_room and sprint.manager is not None:
+                cards.append(_no_room_entry(sprint, quota.until if quota is not None else sprint.manager.until))
+                continue
             if sprint.sprint_id not in room or sprint.manager is None or not waits_on_reset(sprint, quota, now_ms):
                 continue
             owner = owners.get(sprint.manager.profile)
@@ -3230,7 +3254,7 @@ def derive_view(
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
     engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
-    owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
+    owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), no_room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -3305,7 +3329,7 @@ def derive_view(
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
                            and not waits_on_reset(s, started_quota(s, capacity), now_ms)),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
-    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms)
+    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms, no_room)
     unwakeable = sorted(((since, s) for group in drafted.values() for s in group
                          if (since := unwakeable_since(s)) is not None),
                         key=lambda pair: (pair[0], pair[1].sprint_id))
@@ -3465,7 +3489,7 @@ def derive_view(
                               notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves, room=room, unmoved=unmoved, gone=gone_sprints,
+                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves, room=room, unmoved=unmoved, gone=gone_sprints, no_room=no_room,
                               closed_issues=(closed_issues or {}).get(s.project_id, ()),
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
