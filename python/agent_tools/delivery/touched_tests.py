@@ -77,7 +77,14 @@ at HEAD (`git show`), and its path then leaves the touched, path and `--build-wh
 What it changes is the recipes (a recipe of one name defined per platform is one) or rows whose
 text differs, added or removed ones included. They select the members that use them: a member
 whose text holds the name as a whole word (not inside a longer `-`/`_` word), or one named
-`test_<name with _>.py` or starting `test_<name with _>_`. A recipe or row added or removed
+`test_<name with _>.py` or starting `test_<name with _>_`. A changed recipe also selects the members that use a caller of
+it, found through the justfile's call graph taken to its closure: a recipe calls another when its
+header after the colon names it, when a body line (backslash continuations joined) runs `just` or
+`just_executable()` and names it, or when it uses a variable whose value, through the variables
+that value names, runs just and names it; a blank line before an indented line stays in the
+body, and the graph is the union of both revisions, so a renamed or removed recipe still reaches the callers
+that name it. `matched` states each caller as `<path>: <caller>
+(calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
 also selects the members whose text holds the table's path, the readers of the table. The
 suite recipe is the exception: a member added to its list (the others unmoved) selects only the
 added members. The whole tier is selected, as `whole_because` with the reason, when a justfile
@@ -450,6 +457,7 @@ class TableChange(NamedTuple):
     structural: bool = False
     whole: tuple[str, ...] = ()
     added_members: tuple[str, ...] = ()
+    callers: tuple[tuple[str, str], ...] = ()
 
     @property
     def narrow(self) -> bool:
@@ -458,6 +466,7 @@ class TableChange(NamedTuple):
     @property
     def matches(self) -> list[str]:
         found = [f"{self.path}: {name}" for name in self.names]
+        found += [f"{self.path}: {caller} (calls {changed})" for caller, changed in self.callers]
         if self.added_members:
             found.append(f"{self.path}: {SUITE_NAME} (adds {', '.join(self.added_members)})")
         return found
@@ -468,6 +477,8 @@ SHARED_JUST = "a shared part changed (a variable, an import or a setting)"
 _JUST_ASSIGNMENT = re.compile(r"^(?:export\s+)?[\w-]+\s*:?=")
 _JUST_HEADER = re.compile(r"^@?([A-Za-z_][\w-]*)(?:\s[^:]*?)?\s*:(?!=)")
 _JUST_KEYWORDS = ("set", "import", "mod", "alias", "export")
+_JUST_VARIABLE = re.compile(r"^(?:export\s+)?([\w-]+)\s*:?=\s*(.*)")
+_RUNS_JUST = re.compile(r"(?<![\w-])just(?![\w-])|just_executable\s*\(\s*\)")
 _NIX_COMMANDS = re.compile(r"^\s*commands\s*=\s*\{\s*$")
 _NIX_END = re.compile(r"^\s*\};\s*$")
 _NIX_ROW = re.compile(r'\s*"([^"]+)"\s*=\s*"([^"]+)";\s*')
@@ -479,17 +490,22 @@ def parse_recipes(text: str) -> tuple[dict[str, tuple[tuple[str, ...], ...]], li
     shared: list[str] = []
     pending: list[str] = []
     current: list[str] | None = None
+    blanks: list[str] = []
     for line in text.splitlines():
         if line[:1] in (" ", "\t"):
             if current is not None:
+                current.extend(blanks)  # just reads a blank line before an indented one as body
                 current.append(line)
             elif line.strip():
                 shared.append(line.strip())
+            blanks = []
             continue
         if not line.strip():
-            current = None
+            if current is not None:
+                blanks.append("")
             pending.clear()
             continue
+        blanks = []
         current = None
         header = _JUST_HEADER.match(line)
         if line.startswith("#") or line.startswith("["):
@@ -506,6 +522,89 @@ def parse_recipes(text: str) -> tuple[dict[str, tuple[tuple[str, ...], ...]], li
                         for definition in definitions)
             for name, definitions in recipes.items()}
     return done, shared
+
+
+def _mentions(name: str, text: str) -> bool:
+    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
+
+
+def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> dict[str, set[str]]:
+    """Each variable's recipes it calls: it runs just and names the recipe, directly or through the variables it names."""
+    values: dict[str, str] = {}
+    last: str | None = None
+    for line in shared:
+        assignment = _JUST_VARIABLE.match(line)
+        if assignment:
+            last = assignment.group(1)
+            values[last] = assignment.group(2)
+        elif line.split()[0] in _JUST_KEYWORDS:
+            last = None
+        elif last is not None:
+            values[last] += " " + line  # an indented continuation of the value
+    calls = {name: {r for r in recipes if _mentions(r, value)} if _RUNS_JUST.search(value) else set()
+             for name, value in values.items()}
+    grown = True
+    while grown:
+        grown = False
+        for name, value in values.items():
+            for other in values:
+                if other != name and _mentions(other, value) and not calls[other] <= calls[name]:
+                    calls[name] |= calls[other]
+                    grown = True
+    return calls
+
+
+def _recipe_calls(definitions: Sequence[Sequence[str]], recipes: Sequence[str],
+                  variables: Mapping[str, set[str]]) -> set[str]:
+    """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does."""
+    calls: set[str] = set()
+    for lines in definitions:
+        start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
+        header = _JUST_HEADER.match(lines[start])
+        dependencies = lines[start][header.end():] if header else ""
+        logical: list[str] = []
+        joined = ""
+        for line in lines[start + 1:]:
+            piece = line.strip()
+            if piece.endswith("\\"):
+                joined += piece[:-1] + " "
+                continue
+            logical.append(joined + piece)
+            joined = ""
+        logical = [line for line in [*logical, joined] if line and not line.startswith("#")]
+        calls.update(r for r in recipes if _mentions(r, dependencies))
+        for line in logical:
+            if _RUNS_JUST.search(line):
+                calls.update(r for r in recipes if _mentions(r, line))
+        text = "\n".join([dependencies, *logical])
+        for name, reached in variables.items():
+            if _mentions(name, text):
+                calls |= reached
+    return calls
+
+
+def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Sequence[str]]],
+             names: Sequence[str], known: Sequence[str]) -> tuple[tuple[str, str], ...]:
+    """The unchanged recipes that reach a changed one through calls, each with the changed recipe it reaches first.
+
+    The graph is the union of every revision's, with an edge to any name in `known`, so a recipe
+    renamed or removed still reaches the callers that name it.
+    """
+    graph: dict[str, set[str]] = {}
+    for recipes, shared in revisions:
+        variables = _variable_calls(shared, known)
+        for name, definitions in recipes.items():
+            graph.setdefault(name, set()).update(_recipe_calls(definitions, known, variables))
+    origin = {name: name for name in names}
+    queue = list(names)
+    while queue:
+        target = queue.pop(0)
+        for caller, called in graph.items():
+            if target in called and caller not in origin:
+                origin[caller] = origin[target]
+                queue.append(caller)
+    return tuple((caller, changed) for caller, changed in origin.items() if caller != changed
+                 and caller not in names)
 
 
 def _suite_parts(definitions: Sequence[Sequence[str]]) -> tuple[str, str, list[str]] | None:
@@ -565,7 +664,9 @@ def recipe_change(path: str, base: str | None, head: str | None,
                 whole.append(f"{path}: the suite member list lost or reordered a member")
             else:
                 added = tuple(m for m in expand(new[2], path_listing(listing)) if m not in was)
-    return TableChange(path, tuple(names), set(before) != set(after), tuple(whole), added)
+    callers = _callers([(after, after_shared), (before, before_shared)], names,
+                       [*after, *(n for n in before if n not in after)])
+    return TableChange(path, tuple(names), set(before) != set(after), tuple(whole), added, callers)
 
 
 def parse_rows(text: str) -> tuple[dict[str, str], list[str]] | None:
@@ -600,25 +701,25 @@ def row_change(path: str, base: str | None, head: str | None) -> TableChange:
         return TableChange(path, whole=(f"{path}: a part outside the commands table changed",))
     names = [n for n in [*after[0], *(n for n in before[0] if n not in after[0])]
              if before[0].get(n) != after[0].get(n)]
-    return TableChange(path, tuple(names), set(before[0]) != set(after[0]))
+    return TableChange(path, tuple(names), bool(names))
 
 
 def _names(name: str, text: str, member: str) -> bool:
     stem = "test_" + name.replace("-", "_")
     base = Path(member).name
-    return (base == f"{stem}.py" or base.startswith(f"{stem}_")
-            or re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None)
+    return base == f"{stem}.py" or base.startswith(f"{stem}_") or _mentions(name, text)
 
 
 def table_members(change: TableChange, members: Sequence[str],
                   read: Callable[[str], str]) -> set[str]:
-    """The members using a changed recipe or row, the table's readers when one was added or removed, and the added suite members."""
+    """The members using a changed recipe or row, the table's readers when a recipe was added or removed or a row changed, and the added suite members."""
     picked: set[str] = set()
     for member in members:
         text = read(member)
         if (member in change.added_members
                 or (change.structural and change.path in text)
-                or any(_names(name, text, member) for name in change.names)):
+                or any(_names(name, text, member)
+                       for name in (*change.names, *(caller for caller, _ in change.callers)))):
             picked.add(member)
     return picked
 
