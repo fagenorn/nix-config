@@ -37,7 +37,7 @@ SLICE_PROCEDURE = "outline-slice"
 SLICE_READ = "slice"
 PLAN_FIELD_LABELS = (("decided_in", "Decided in"), ("extends", "Extends"), ("expensive_reason", "Expensive level"))
 OUTLINE_MEMBERS = ("approach", "rejected", "slices", "criteria", "risks", "questions")
-SNAPSHOT = (("start", ("details", "merged_refs")),
+SNAPSHOT = (("start", ("merged_refs",)),
             ("plan-preflight", ("branch", "worktree_path", "integration_branch", "issue_text", "routed",
                                 "route_detail")))
 

@@ -164,7 +164,7 @@ slices not yet in HEAD and removes them.
 
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
-`{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
+`{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, merged_refs, routed,
 route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff <base>...HEAD` in
 the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that base, `<base>` being
 `origin/<integration>` or a stacked run's `base` as `preflight` gives it); a `k` the approved outline lacks is `error` `slice_unknown`.
@@ -1152,7 +1152,7 @@ def outline_slice(args: argparse.Namespace) -> dict:
         commits = _branch_commits(path, integration, base if run_stack(args.holder) else None)[1]
     return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": branch,
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
-            "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
+            "merged_refs": record["merged_refs"], "routed": record["routed"],
             "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
             "commits": commits, "fail_proof": fail_proof(_resolve(args.repo_root or str(Path.cwd())))}
 

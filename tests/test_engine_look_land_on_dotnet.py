@@ -169,7 +169,7 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(stopped.action, Stop("awaiting-look", "owner-look", "attempt"))
         self.assertEqual(edges_of(stopped), [("attempt", "awaiting-look"), ("release", "awaiting-look")])
 
-        delivery = [("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w")),
+        delivery = [("start", "done", ended("done", merged_refs=[], branch="b", worktree_path="/w")),
                     ("issue", "read", {"body": MARKED, "marked": True, "lane_paths": {}}),
                     ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": "b",
                                                  "integration_branch": "main", "routed": [], "route_detail": ""}),

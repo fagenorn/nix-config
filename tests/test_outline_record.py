@@ -68,7 +68,7 @@ class OutlineRecordTest(unittest.TestCase):
 
     def test_snapshot_reads_the_latest_start_and_plan_preflight_results(self):
         self.tree.result(self.root, "start", 1, {
-            "items": [], "details": "SETUP FACT", "merged_refs": [{"closes": False, "number": 5}],
+            "items": [], "merged_refs": [{"closes": False, "number": 5}],
             "branch": "x", "worktree_path": "/x"})
         self.tree.result(self.root, "plan-preflight", 1, {
             "branch": "issue-7-a", "worktree_path": "/w/a", "integration_branch": "main",
@@ -81,7 +81,7 @@ class OutlineRecordTest(unittest.TestCase):
 
         self.assertEqual(snapshot["branch"], "issue-7-earlier-title")
         self.assertEqual(snapshot["worktree_path"], "/w/earlier")
-        self.assertEqual(snapshot["details"], "SETUP FACT")
+        self.assertNotIn("details", snapshot)
         self.assertEqual(snapshot["merged_refs"], [{"closes": False, "number": 5}])
 
     def test_approved_skips_a_note_that_did_not_post(self):

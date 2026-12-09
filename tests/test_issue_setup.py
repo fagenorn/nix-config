@@ -833,7 +833,7 @@ OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "
 REPLY = {"approach": "Do it.", "rejected": "Not that.", "slices": OUTLINE_SLICES,
          "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"}],
          "risks": ["r1"], "questions": ["q1"]}
-SNAPSHOT_FACTS = {"details": "SETUP FACT", "merged_refs": [{"closes": False, "number": 5}],
+SNAPSHOT_FACTS = {"merged_refs": [{"closes": False, "number": 5}],
                   "integration_branch": "main", "issue_text": "# t", "routed": None, "route_detail": "why"}
 OUTLINE_BRANCH = "issue-7-earlier-title"
 OUTLINE_SUBCOMMANDS = ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-slice",
@@ -952,7 +952,7 @@ class OutlineCommandsTest(unittest.TestCase):
 
     def store_setup(self, reply=REPLY):
         self.tree.result(self.run_dir, "outline", 1, reply)
-        self.tree.result(self.run_dir, "start", 1, {k: SNAPSHOT_FACTS[k] for k in ("details", "merged_refs")})
+        self.tree.result(self.run_dir, "start", 1, {k: SNAPSHOT_FACTS[k] for k in ("merged_refs",)})
         self.tree.result(self.run_dir, "plan-preflight", 1, {
             "branch": OUTLINE_BRANCH, "worktree_path": str(self.worktree),
             **{k: SNAPSHOT_FACTS[k] for k in ("integration_branch", "issue_text", "routed", "route_detail")}})
@@ -1001,7 +1001,7 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertNotIn("ALTERED", json.dumps(report))
         self.assertEqual((report["branch"], report["worktree_path"], report["integration_branch"]),
                          (OUTLINE_BRANCH, str(self.worktree), "main"))
-        for member in ("details", "merged_refs", "routed", "route_detail", "reads"):
+        for member in ("merged_refs", "routed", "route_detail", "reads"):
             self.assertEqual(report[member], self.record[member], member)
         self.assertEqual(report["outline"], "TEXT")
         self.assertEqual(report["digest"], "d")

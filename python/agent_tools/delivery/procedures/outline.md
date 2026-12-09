@@ -2,7 +2,6 @@ Issue {{run.issue}} of {{run.repo}}. Worktree: {{plan-preflight.worktree_path}} 
 Use your shell only to read: read-only git (diff, log, show, status, rev-parse, ls-files, blame, merge-base) and read-only inspection, never a command that changes the tree, the index, HEAD or a branch. Search with the Grep tool, find files with Glob, read with Read. Write no file: your reply is the whole outline.
 Outline this issue. The issue, with its comments:
 {{plan-preflight.issue_text}}
-Setup facts (what still applies, where, and what already exists, from the setup's check): {{start.details}}
 Merged pull requests that reference the issue, as the setup read them, each {number, closes}: {{start.merged_refs}}
 The routed set of the files the issue names (the router at stage planning over the issue worktree: the standards shards with their rule ids, the hint, the records to read and the context-map index; null when nothing was routed, the reason after it): {{plan-preflight.routed}} {{plan-preflight.route_detail}}
 The adopted branch (what plan-preflight found already on the issue branch: the branch, its merge base with origin/{{plan-preflight.integration_branch}} and the commits beyond it, each with its sha and subject; null when the branch holds none): {{plan-preflight.adopted}}

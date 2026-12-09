@@ -1416,6 +1416,20 @@ def shipped_coverage(name: str):
 
 
 class ShippedProcedureTest(unittest.TestCase):
+    def test_no_shipped_step_prompt_or_outline_record_reads_the_setup_details(self):
+        from agent_tools.delivery import outline_record
+        gone = ("start.details", "applies.details", "slice.details")
+        for path in sorted(PROCEDURES.glob("*.json")):
+            document = json.loads(path.read_text(encoding="utf-8"))
+            for item in document.get("steps", ()) if isinstance(document, dict) else ():
+                named = [*item.get("in", ()), *item.get("returns", ())]
+                self.assertEqual([n for n in named if n in gone], [], f"{path.name}.{item.get('id')}")
+        for path in sorted(PROCEDURES.glob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("{{start.details}}", text, path.name)
+            self.assertNotIn("{{slice.details}}", text, path.name)
+        self.assertEqual(outline_record.SNAPSHOT[0], ("start", ("merged_refs",)))
+
     def test_each_shipped_header_names_the_claim_renewal_as_its_keep_alive(self):
         for name in ("setup", "deliver", "direct", "verify"):
             with self.subTest(name=name):

@@ -73,7 +73,7 @@ class FirstAgentGoneTest(unittest.TestCase):
         self.assertEqual(walked & {"prove", "lite-group", "lite-publish", "lite-checks", "implemented"}, set())
 
     def test_the_outline_planner_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
-        started = {"items": [{"end": "done"}], "details": "d", "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
+        started = {"items": [{"end": "done"}], "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
         cleared = {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH, "integration_branch": "main",
                    "routed": [], "route_detail": "", "adopted": None}
         reply = {"status": "no-longer-applies", "obsolete_facts": FACTS}
@@ -98,7 +98,7 @@ class FirstAgentGoneTest(unittest.TestCase):
 
     def test_the_blueprint_planner_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
         procedure = load(PROCEDURES, "deliver")
-        started = {"items": [{"end": "done"}], "details": "d", "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
+        started = {"items": [{"end": "done"}], "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
         cleared = {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH, "integration_branch": "main",
                    "routed": [], "route_detail": "", "adopted": None}
         reply = {"status": "no-longer-applies", "obsolete_facts": FACTS}

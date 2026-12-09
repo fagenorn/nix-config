@@ -7,7 +7,6 @@ Name for each part where its decision is made (decided_in), the existing test it
 Write the three fields in each task file and return them on each entry of tasks.
 Plan this issue. The issue, with its comments:
 {{plan-preflight.issue_text}}
-Setup facts (what still applies, where, and what already exists, from the setup's check): {{start.details}}
 Merged pull requests that reference the issue, as the setup read them, each {number, closes}: {{start.merged_refs}}
 The routed set of the files the issue names (the router at stage planning over the issue worktree: the standards shards with their rule ids, the hint, the records to read and the context-map index; null when nothing was routed, the reason after it): {{plan-preflight.routed}} {{plan-preflight.route_detail}}
 Start from these facts and the routed set: open the code to check a fact a task relies on or where they are silent, not to map the codebase from nothing.
