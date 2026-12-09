@@ -254,7 +254,7 @@ class GuestActionsTest(GuestWriteCase):
         (messaged,) = self.rows("sprint.messaged")
         self.assertEqual(set(stated), {"sprint_id", "goal"})
         self.assertEqual(set(messaged), {"sprint_id", "goal", "text"})
-        (entry,) = svc.read_inbox(sid, self.secret(sid))
+        (entry,) = svc.read_inbox(sid, self.secret(sid), confirms=True)
         self.assertNotIn("by", entry)
 
     def test_the_guest_view_marks_what_the_colleague_may_steer(self):
@@ -283,12 +283,12 @@ class GuestActionsTest(GuestWriteCase):
         bodies = self.bodies(plain, plain)
         status, body = self.guest_post(svc, "/api/round-answer", bodies["/api/round-answer"])
         self.assertEqual(status, 204, body)
-        (entry,) = svc.read_inbox(plain, self.secret(plain))
+        (entry,) = svc.read_inbox(plain, self.secret(plain), confirms=True)
         self.assertEqual((entry["kind"], entry["by"]), ("answer", COLLEAGUE))
         bodies = self.bodies(look, look)
         status, body = self.guest_post(svc, "/api/round-answer", bodies["/api/round-answer"])
         self.assertEqual((status, body), (204, b""))
-        (entry,) = svc.read_inbox(look, self.secret(look))
+        (entry,) = svc.read_inbox(look, self.secret(look), confirms=True)
         self.assertEqual((entry["kind"], entry["by"]), ("answer", COLLEAGUE))
 
     def test_an_owner_only_question_is_the_starter_s_to_answer_and_the_owner_s(self):
