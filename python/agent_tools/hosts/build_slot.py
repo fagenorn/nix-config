@@ -16,7 +16,7 @@ descriptor the variable names, in its own table, is that very file and still car
 takes a second slot or waits on its parent, and nothing readable in the files or the environment lets another process
 skip admission: a same-valued variable in a process that never inherited the descriptor names a descriptor of its own,
 which cannot hold a lock another process has. With every slot taken `hold` calls `on_wait` once, polls every
-`POLL_SECONDS`, and calls `on_waited` once when it gets one; when `wait_limit` seconds pass first it raises
+`POLL_SECONDS`, and calls `on_waited` once when the wait ends, by a slot or by any exception (a signal's exit included); when `wait_limit` seconds pass first it raises
 `NoBuildSlot`, and a `stop` that comes true raises `WaitStopped`.
 
 Arrival order (issue 2492, ADR-delivery-042, applying ADR-delivery-022). Waiters are granted slots in the order they
@@ -299,7 +299,9 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     Yields at once when `count` is None or the environment names a descriptor that holds a slot. Waiters are granted
     slots in arrival order (`join`, `try_admit`, `leave`), a `live` one first. `key` names the waiter in the line
     (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
-    tries once and leaves), and `WaitStopped` (after `on_waited`) when `stop()` is true on a poll while no slot came."""
+    tries once and leaves), and `WaitStopped` when `stop()` is true on a poll while no slot came. `on_waited` is called
+    once on every way out of a wait that `on_wait` began (the slot taken, or any exception, a `SystemExit` from a signal
+    handler included), before the ticket is removed."""
     if count is None or inherited(os.environ):
         yield
         return
@@ -316,7 +318,6 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
                 waited = True
                 on_wait()
             if stop is not None and stop():
-                on_waited()
                 raise WaitStopped("a stop was requested while every build slot was taken")
             pause = POLL_SECONDS
             if deadline is not None:
@@ -325,6 +326,10 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
                     raise NoBuildSlot(count, wait_limit)
                 pause = min(pause, remaining)
             time.sleep(pause)
+    except BaseException:  # a stop, the limit, an error or a signal ended the wait: it is reported before the line is left
+        if waited:
+            on_waited()
+        raise
     finally:
         leave(waiting)
     path, descriptor = taken

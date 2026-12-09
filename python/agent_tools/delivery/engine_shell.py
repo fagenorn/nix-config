@@ -191,6 +191,7 @@ import hashlib
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -538,8 +539,9 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         _release(held)
         raise
     try:
-        with build_slot.hold(build_slot.declared(), on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
-                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT), stop=lambda: engine_stop.requested(run_dir, holder),
+        sigterm = _WaitSigterm()
+        with build_slot.hold(build_slot.declared(), on_wait=lambda: (sigterm.exit_on(), _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None)),
+                             on_waited=lambda: (sigterm.restore(), _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT)), stop=lambda: engine_stop.requested(run_dir, holder),
                              key=run_dir.name):
             if moved is not None:
                 return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
@@ -570,6 +572,27 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise Fault(str(error)) from error
     finally:
         _release(held)
+
+
+class _WaitSigterm:
+    """SIGTERM is an exit, as under `engine_session.reaping`, only while the run waits for a build slot, so the wait's
+    end is recorded (`on_waited`) and its ticket removed before the process ends (issue 2492); `restore` puts the old handler back."""
+
+    def __init__(self) -> None:
+        self.previous: object = None
+        self.installed = False
+
+    def exit_on(self) -> None:
+        try:
+            self.previous = signal.signal(signal.SIGTERM, engine_session._terminate)
+            self.installed = True
+        except ValueError:  # not the main thread: no handler can be installed
+            pass
+
+    def restore(self) -> None:
+        if self.installed:
+            self.installed = False
+            signal.signal(signal.SIGTERM, self.previous)
 
 
 def _parked(table: CommandTable, guard: engine_guard.Hook, run_dir: Path, repo: str | None, issue: int,

@@ -467,6 +467,40 @@ class HostBuildSlotsTest(unittest.TestCase):
         self.assertEqual(names, [("wait_started", "host-build"), ("wait_ended", "host-build"),
                                  ("stop_reached", "stopped-by-request")])
 
+    def test_a_sigterm_while_waiting_for_a_build_slot_records_the_end_of_the_wait(self) -> None:
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        slots = project.tmp / "build-slots"
+        project.env["BUILD_SLOT_DIR"] = str(slots)
+        copy_roles(project, "implementer")
+        project.declare({**ONE_SLOT, "build_slots": 1})
+        procedures = one_step(project)
+        ready = project.tmp / "ready"
+        holder = subprocess.Popen(
+            [sys.executable, str(BUILD_HOLDER), "1", str(ready)],
+            env={**os.environ, "BUILD_SLOT_DIR": str(slots), "PYTHONPATH": str(REPO_ROOT / "python")})
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        wait_for(self, ready.exists, "the holder never took the build slot")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = subprocess.Popen(argv, **options)
+        self.addCleanup(process.communicate)
+        self.addCleanup(process.kill)
+        wait_for(self, lambda: any(e["event"] == "wait_started" for run in project.runs()
+                                   for e in project.events(run)), "the delivery never waited for a build slot")
+        self.assertEqual(len(list(slots.glob("ticket-*.lock"))), 1)
+
+        process.send_signal(signal.SIGTERM)
+        process.communicate(timeout=30)
+
+        # An exit (128 + SIGTERM), not the default kill (-SIGTERM): the wait's end is recorded and the line left (issue 2492).
+        self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+        (run,) = project.runs()
+        names = [(e["event"], e.get("wait")) for e in project.events(run) if e["event"] in ("wait_started", "wait_ended")]
+        self.assertEqual(names, [("wait_started", "host-build"), ("wait_ended", "host-build")])
+        self.assertEqual(list(slots.glob("ticket-*.lock")), [])
+
     def test_engine_stop_ends_a_continued_delivery_that_waits_for_a_build_slot(self) -> None:
         project = EngineProject(self)
         project.env.pop("CLAUDE_ACCOUNT", None)
