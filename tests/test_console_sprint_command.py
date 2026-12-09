@@ -1756,6 +1756,9 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertIn(needle, text)
         self.assertNotIn("is not part of the contract yet", text)
         for needle in ("`sprint: <n> messages, end of inbox`", "counts as read only once the command has written all of it",
+                       "A cut read ends with `sprint: inbox output was cut; nothing confirmed` on stderr and exit 1: run `sprint inbox` again",
+                       "Do not act again on a message whose id you already acted on or replied to",
+                       "read that file in full and do not run `sprint inbox` again",
                        "Never pipe `sprint inbox` into a reader that keeps only part"):
             with self.subTest(inbox=needle):
                 self.assertIn(needle, text)
