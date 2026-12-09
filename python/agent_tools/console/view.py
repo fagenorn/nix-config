@@ -291,9 +291,11 @@ owner's ball), is one entry of `inbox.open`, after the stalls and the failed sta
      "waiting_since": "<time the stop was noticed>"}
 
 An account-out card (issue 2400) is one entry of `inbox.open`, right after the progress entries, for a sprint whose manager
+(read against the account it runs under, issue 2539: `manager.live_profile`, the profile of its lowest-id unended listed session
+when that is known, else the `manager.started` row's; the row's wait, the card's `profile` and its `owner` all read it)
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
-manager's profile has a colleague's `owner`); a `moves` note that offers no move gives none. A sprint the console moves itself (no `moves` note, not stalled,
+manager's live profile has a colleague's `owner`); a `moves` note that offers no move gives none. A sprint the console moves itself (no `moves` note, not stalled,
 not in the `unmoved` argument, a listed manager the console cannot move now: no stopper, the revival limit reached or no work, and its profile has no
 colleague's `owner`, whose sign-out card stays) gets no card, #2418:
 its headline stays calm and its row (`now_text`, `state_text`, `manager_text`, no `until`) says `MOVING_TO_ROOM_TEXT`, the manager being moved to an account
@@ -1081,7 +1083,7 @@ from agent_tools.console.event_log import (
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import (
-    ACCOUNT_OUT_PREFIX, ACCOUNT_OUT_TEXT, ACCOUNT_OUT_UNKNOWN_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, plain_reason, quota_wait, session_name)
+    ACCOUNT_OUT_PREFIX, ACCOUNT_OUT_TEXT, ACCOUNT_OUT_UNKNOWN_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, live_profile, plain_reason, quota_wait, session_name)
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
@@ -2081,9 +2083,12 @@ def waits_on_reset(state: SprintState, quota: Wait | None, now_ms: int | None = 
         return True
 
 
-def started_quota(state: SprintState, capacity: Mapping) -> Wait | None:
-    """The wait of a started manager whose profile `capacity` reads out (`manager.quota_wait`), else None."""
-    return (quota_wait(capacity, state.manager.profile)
+def started_quota(state: SprintState, capacity: Mapping, listed: Iterable[SessionState] = ()) -> Wait | None:
+    """The wait of a started manager whose profile `capacity` reads out (`manager.quota_wait`), else None.
+
+    The profile is the one the manager runs under (`manager.live_profile` over the sprint's `listed` sessions, issue 2539),
+    the record's only when none is listed."""
+    return (quota_wait(capacity, live_profile(state, listed))
             if state.manager is not None and state.manager.state == STARTED else None)
 
 
@@ -2597,7 +2602,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     }
     progressing = report is not None and closing is None
     manager_state, manager_text, retry = manager_status(state, bool(sessions), now_ms, managers, gone)
-    quota = started_quota(state, capacity)
+    quota = started_quota(state, capacity, sessions)
+    live = live_profile(state, sessions)
     account_out = quota is not None and manager_state == STARTED
     listed = [s.state for s in sessions]
     manager_ids = {s.session_id for s in sessions}
@@ -2613,7 +2619,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     reset_wait = waits_on_reset(state, quota, now_ms)
     # Another account has room and the console moves this manager itself (#2418): the row says so, not the reset.
     self_moved = (reset_wait and room and move is None and state.stalled is None and not unmoved
-                  and not any(e.get("owner") for e in capacity["profiles"] if e["profile"] == state.manager.profile))
+                  and not any(e.get("owner") for e in capacity["profiles"] if e["profile"] == live))
     if self_moved and name == QUOTA:
         text = MOVING_TO_ROOM_TEXT
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
@@ -3067,9 +3073,8 @@ def _progress_entry(sprint: SprintState) -> dict:
             "answered": False, "waiting_since": sprint.no_progress_at}
 
 
-def _account_out_entry(sprint: SprintState, action: str, until: str | None, owner: str | None) -> dict:
+def _account_out_entry(sprint: SprintState, action: str, until: str | None, owner: str | None, profile: str | None) -> dict:
     title = sprint_title(sprint)
-    profile = sprint.manager.profile
     return {"type": "inbox_item", "reason": "account_out", "key": f"account-out/{sprint.sprint_id}",
             "project_id": sprint.project_id, "sprint_id": sprint.sprint_id, "title": title,
             "headline": ACCOUNT_OUT_HEADLINE.format(title=title.rstrip(SENTENCE_STOPS)),
@@ -3078,9 +3083,8 @@ def _account_out_entry(sprint: SprintState, action: str, until: str | None, owne
             "answered": False, "waiting_since": sprint.manager.at}
 
 
-def _no_room_entry(sprint: SprintState, until: str | None) -> dict:
+def _no_room_entry(sprint: SprintState, until: str | None, profile: str | None) -> dict:
     title = sprint_title(sprint)
-    profile = sprint.manager.profile
     return {"type": "inbox_item", "reason": "account_out", "key": f"account-out/{sprint.sprint_id}",
             "project_id": sprint.project_id, "sprint_id": sprint.sprint_id, "title": title,
             "headline": card_entries.no_room_headline(title.rstrip(SENTENCE_STOPS), until),
@@ -3090,26 +3094,30 @@ def _no_room_entry(sprint: SprintState, until: str | None) -> dict:
 
 
 def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: Mapping, moves: Mapping[str, MoveNote],
-                       room: Collection[str], now_ms: int | None, no_room: Collection[str] = ()) -> list[dict]:
+                       room: Collection[str], now_ms: int | None, no_room: Collection[str] = (),
+                       in_sprint: Mapping[str, Sequence[SessionState]] = EMPTY) -> list[dict]:
     """The account-out cards (issue 2400): one for each shown sprint in `room` whose manager waits on its account's reset
     and for which a step holds, by `(waiting_since, sprint_id)`, and one `wait` card (#2445) for each shown sprint in
-    `no_room`, whose manager is stopped with no account to move it to."""
+    `no_room`, whose manager is stopped with no account to move it to. A card names the account the manager runs under
+    (`manager.live_profile` over the sprint's `in_sprint` sessions, issue 2539), the record's when none is listed."""
     owners = {e["profile"]: e.get("owner") for e in capacity["profiles"]}
     cards = []
     for group in drafted.values():
         for sprint in group:
-            quota = started_quota(sprint, capacity)
+            listed = in_sprint.get(sprint.sprint_id, ())
+            quota = started_quota(sprint, capacity, listed)
+            profile = live_profile(sprint, listed)
             if sprint.sprint_id in no_room and sprint.manager is not None:
-                cards.append(_no_room_entry(sprint, quota.until if quota is not None else sprint.manager.until))
+                cards.append(_no_room_entry(sprint, quota.until if quota is not None else sprint.manager.until, profile))
                 continue
             if sprint.sprint_id not in room or sprint.manager is None or not waits_on_reset(sprint, quota, now_ms):
                 continue
-            owner = owners.get(sprint.manager.profile)
+            owner = owners.get(profile)
             note = moves.get(sprint.sprint_id)
             action = "move" if note is not None and note.offer else "signout" if owner is not None else None
             if action is not None:
                 cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
-                                                owner))
+                                                owner, profile))
     return sorted(cards, key=lambda c: (c["waiting_since"], c["sprint_id"]))
 
 
@@ -3335,11 +3343,6 @@ def derive_view(
                     key=lambda s: (s.stalled_at, s.sprint_id))
     progress = {s.sprint_id: sprint_progress(s, activity, deliveries or {}, engine_states, engine_events or {}, now_ms)
                 for group in drafted.values() for s in group if s.no_progress_at is not None}
-    unprogressed = sorted((s for group in drafted.values() for s in group
-                           if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
-                           and not waits_on_reset(s, started_quota(s, capacity), now_ms)),
-                          key=lambda s: (s.no_progress_at, s.sprint_id))
-    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms, no_room)
     unwakeable = sorted(((since, s) for group in drafted.values() for s in group
                          if (since := unwakeable_since(s)) is not None),
                         key=lambda pair: (pair[0], pair[1].sprint_id))
@@ -3388,6 +3391,12 @@ def derive_view(
             if mine:
                 in_sprint[sprint.sprint_id] = mine
                 owned[project_id] = [s for s in owned[project_id] if s.name != name]
+
+    unprogressed = sorted((s for group in drafted.values() for s in group
+                           if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
+                           and not waits_on_reset(s, started_quota(s, capacity, in_sprint.get(s.sprint_id, ())), now_ms)),
+                          key=lambda s: (s.no_progress_at, s.sprint_id))
+    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms, no_room, in_sprint)
 
     associated: dict[str, list[str]] = {}
     live = {s.session_id: s.state for s in sessions}

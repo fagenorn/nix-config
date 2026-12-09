@@ -246,7 +246,7 @@ from agent_tools.console import permission as permissions
 from agent_tools.console import permit
 from agent_tools.system import github_remote
 from agent_tools.console.event_log import Event
-from agent_tools.console.sessions import DEFAULT_PROFILE, GONE, HOOK, PROFILE, SEEN, account_name
+from agent_tools.console.sessions import DEFAULT_PROFILE, ENDED, GONE, HOOK, PROFILE, SEEN, account_name
 
 if TYPE_CHECKING:
     from agent_tools.console.sprints import SprintState
@@ -883,6 +883,18 @@ def is_manager_session(sprint: "SprintState", session_id: str) -> bool:
     if sprint.manager_short_id is not None:
         return isinstance(session_id, str) and short_id(session_id) == sprint.manager_short_id
     return sprint.manager_session is not None and session_id == sprint.manager_session
+
+
+def live_profile(sprint: "SprintState", listed: Iterable) -> str | None:
+    """The account the sprint's manager runs under (issue 2539): the known profile of the lowest-id unended session of
+    `listed` carrying its manager name, else the profile of its `manager.started` row, None with no manager.
+
+    A listed session whose profile is not known (hooks alone, not yet read) leaves the record's, never `default`."""
+    if sprint.manager is None:
+        return None
+    name = session_name(sprint.project_id, sprint.sprint_id)
+    live = min((s for s in listed if s.name == name and s.state != ENDED), key=lambda s: s.session_id, default=None)
+    return live.profile if live is not None and live.profile is not None else sprint.manager.profile
 
 
 def earlier_session(sprint: "SprintState", session_ids: Iterable[str]) -> str | None:

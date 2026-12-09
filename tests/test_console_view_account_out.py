@@ -321,3 +321,35 @@ class AccountOutCardTest(unittest.TestCase):
                 if label != "account has room":
                     self.assertEqual(entry(view)["manager_text"], KNOWN)
         self.assertEqual(self.shown(self.sprint, offer=False)["statement"]["inbox_items"], 0)
+
+
+class AccountOutLiveSessionTest(unittest.TestCase):
+    """The account a sprint is read against is the listed manager session's, the record's only when none is listed (issue 2539)."""
+    sprint = with_manager(started(A))  # the record says `work`
+    NOW = T0_MS + 5 * MIN
+
+    def shown(self, capacity, listed_profile="home", **extra):
+        listed = dataclasses.replace(session("s-1", "idle", name=NAME), profile=listed_profile)
+        return line(self.sprint, self.NOW, capacity=capacity, sessions=[listed], room=[A], **extra)
+
+    def test_a_listed_manager_on_another_account_than_its_record_is_read_against_that_account(self):
+        room = out()
+        room["profiles"].append({"profile": "home", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                 "next_reset": None, "out_until": None, "read_at": T0})
+        shown = self.shown(room)
+        row = entry(shown)
+        self.assertEqual([i for i in shown["inbox"]["open"] if i["reason"] == "account_out"], [])
+        for words in ("manager_text", "now_text", "state_text"):
+            self.assertNotIn("allowance", row[words] or "", words)
+        self.assertNotIn(row["turn_text"], ("paused until", "moving to another account"))
+        self.assertNotIn("another account", shown["turns"]["text"])
+        home_out = out("home")
+        home_out["profiles"].append({"profile": "work", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0})
+        home_out["profiles"][0]["owner"] = "colleague"
+        shown = self.shown(home_out)
+        (card,) = [i for i in shown["inbox"]["open"] if i["reason"] == "account_out"]
+        self.assertEqual(card["profile"], "home")
+        self.assertIn("home", " ".join(p["text"] for p in card["card_parts"]))
+        self.assertNotIn("work", " ".join(p["text"] for p in card["card_parts"]))
+        self.assertEqual(entry(shown)["manager_text"], KNOWN)
