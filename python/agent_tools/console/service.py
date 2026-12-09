@@ -14,8 +14,8 @@ one lookup per connection, and at most `PEER_LOOKUPS` lookups run at once: a con
 no free slot is answered as `unreadable` (fail closed) rather than queued. The guest door is not judged by this rule; it has its own (below). A request line or header block the
 inherited parser refuses as malformed is answered `400` before this check; it is not a route of the port and carries nothing of the console.
 
-Slow calls (#2473, `request_timing`): a manager route (`MANAGER_ROUTES`: report, close, inbox, inbox-confirm, message-reply,
-ask, withdraw-question, notice, notices, withdraw-notice, live-fault, picture and recap) records, for the one request, the
+Slow calls (#2473, `request_timing`): a manager route (`MANAGER_WRITES`: brief, report, close, inbox, inbox-confirm, message-reply,
+ask, withdraw-question, notice, notices, withdraw-notice, live-fault, permit, permission-prompt, picture and recap) records, for the one request, the
 seconds its endpoint method waited for `_ingest`, the seconds it held it, and the seconds the caller check (`_owner_peer`) took.
 When the whole request took over 2 s it writes one stderr line `console: slow_request <path> wait=<s> held=<s> peer=<s>`.
 `_publish(cause=...)` counts each page rebuild and its seconds in an in-memory tally per cause (`write` by default, the poll
@@ -2357,7 +2357,7 @@ OWNER_ONLY: frozenset[str] = ((PAGE_WRITES - GUEST_WRITES - GUEST_ACCOUNT_WRITES
 MANAGER_ROUTES: frozenset[str] = frozenset({
     REPORT_PATH, CLOSE_PATH, INBOX_PATH, INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, ASK_PATH,
     WITHDRAW_QUESTION_PATH, NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH, LIVE_FAULT_PATH,
-    PICTURE_PATH, RECAP_PATH})  # the routes whose wait a slow request line reports (`request_timing`)
+    PICTURE_PATH, RECAP_PATH})  # the routes that keep their connection open (`_keepable`)
 ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
                           | {PICTURE_PREFIX})
 SESSION_POLL_SECONDS = 5.0
@@ -2549,7 +2549,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         finally:
             timing = request_timing.end()
             route = self.path.split("?", 1)[0]
-            if (timing is not None and route in MANAGER_ROUTES
+            if (timing is not None and route in MANAGER_WRITES
                     and timing[1] > request_timing.SLOW_REQUEST_SECONDS):
                 print(request_timing.slow_request_line(route, timing[0]), file=sys.stderr)
 
@@ -5857,7 +5857,7 @@ class ConsoleService(ActionPermit):
     def ask_prompt(self, sprint_id: str, secret: str, session_id: str, command: str,
                    description: str | None) -> tuple[int | None, str]:
         """Hold one prompt of the sprint's manager as a card; see the module docstring."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if (refusal := prompt_card.ask_refusal(sprint, session_id, description)) is not None:
                 return None, refusal
@@ -5869,7 +5869,7 @@ class ConsoleService(ActionPermit):
 
     def prompt_secret(self, sprint_id: str, auth: str, signed: bytes) -> str:
         """The sprint's secret, when `auth` is the hook's HMAC under it of `signed` (the secret is never sent)."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             if sprint_id not in self._sprints:
                 raise sprints.Refused(sprints.NOT_OPEN)
             expected = sprints.read_secret(self._sprint_secrets, sprint_id)
@@ -5880,7 +5880,7 @@ class ConsoleService(ActionPermit):
 
     def prompt_state(self, sprint_id: str, secret: str, session_id: str, prompt_id: int) -> str:
         """The state of a held prompt as its hook's wait reads it; see the module docstring."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             prompt = self._held_prompt(sprint_id, secret, session_id, prompt_id)
             if prompt.state != prompt_card.OPEN:
                 return prompt_card.wire_state(prompt)
@@ -5895,7 +5895,7 @@ class ConsoleService(ActionPermit):
 
     def close_prompt(self, sprint_id: str, secret: str, session_id: str, prompt_id: int) -> str:
         """The hook gives a prompt up: closed, unless the owner's answer was accepted first."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             prompt = self._held_prompt(sprint_id, secret, session_id, prompt_id)
             self._prompt_contact.pop(prompt_id, None)
             if prompt.state != prompt_card.OPEN:
@@ -8683,7 +8683,7 @@ class ConsoleService(ActionPermit):
 
     def send_brief(self, sprint_id: str, secret: str, brief: dict) -> int:
         """Append one `brief.sent` event for an open sprint whose secret is presented; its version."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint, checked = self._checked_brief(sprint_id, secret, brief)
             version = (sprint.brief.version if sprint.brief else 0) + 1
             payload = {"sprint_id": sprint_id, "version": version, "goal": sprint.goal,
@@ -8711,7 +8711,7 @@ class ConsoleService(ActionPermit):
 
     def check_brief(self, sprint_id: str, secret: str, brief: dict) -> None:
         """Refuse a brief `send_brief` would refuse now; nothing is written."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             self._checked_brief(sprint_id, secret, brief)
 
     def store_picture(self, sprint_id: str, secret: str, data: bytes) -> str:
@@ -10566,7 +10566,7 @@ class ConsoleService(ActionPermit):
                command: str) -> permit.Verdict:
         """The console's verdict on one command of the sprint's manager session (#1377, ADR-console-094)."""
         verb = permit.verb_of(command)
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if verb is None:
                 return permit.Verdict(None, "", None, {})
@@ -10576,12 +10576,12 @@ class ConsoleService(ActionPermit):
             sets = None if refusal is not None else self._permit_sets(sprint)
         slug, pattern, strategy, delete_branch = self._permit_reads(root)
         if refusal is not None:
-            with self._ingest:
+            with request_timing.timed(self._ingest):
                 return self._permit_record(sprint, session_id, tool_use_id, slug, refusal)
         memo = permit.memoized(self._permit_forge)
         first = permit.judge(command, permit.Grant(
             slug, root, strategy, delete_branch, pattern, *sets), memo)
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             verdict = first
             try:
                 fresh = self._manager_sprint(sprint_id, secret)
@@ -10602,7 +10602,7 @@ class ConsoleService(ActionPermit):
     def permit_landed(self, sprint_id: str, secret: str, session_id: str, tool_use_id: str,
                       command: str) -> bool:
         """Record a merge or rerun the console allowed and the manager's session ran; False records nothing."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             state = self._states.get(sprint.project_id)
             root = None if state is None else state.root
@@ -10614,7 +10614,7 @@ class ConsoleService(ActionPermit):
         if landing is None:
             return False
         key = (sprint_id, session_id, tool_use_id, slug, *landing[1])
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             self._manager_sprint(sprint_id, secret)
             judged = self._permit_allows.get(key)
             if judged is None or self._clock() - judged > PERMIT_LANDED_SECONDS:

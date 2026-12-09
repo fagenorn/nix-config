@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import service
+from agent_tools.console import prompt_card, service
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT, JSON, PARTS
@@ -61,6 +61,42 @@ class RequestTimingTest(Case):
         self.assertEqual([m["path"] for m in lines], [REPORT_PATH], errors.getvalue())
         self.assertGreaterEqual(float(lines[0]["wait"]), 2.0)
         self.assertLess(float(lines[0]["held"]), 1.0)
+
+    def test_a_brief_a_permit_and_a_prompt_held_behind_the_lock_log_their_wait(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start()
+        sid, secret = self.started(svc)
+        prompt = {"sprint_id": sid, "phase": "wait", "session_id": "s-1", "prompt": 1,
+                  "nonce": "a" * 32}
+        prompt["auth"] = prompt_card.request_auth(secret, prompt_card.signed_bytes(prompt))
+        requests = {
+            service.BRIEF_PATH: {"sprint_id": sid, "secret": secret, "brief": PARTS},
+            service.PERMIT_PATH: {"sprint_id": sid, "secret": secret, "phase": "judge",
+                                  "session_id": "s-1", "tool_use_id": "t-1",
+                                  "command": "git status"},
+            service.PROMPT_PATH: prompt}
+        for path, body in requests.items():
+            with self.subTest(path=path):
+                holding, release = threading.Event(), threading.Event()
+
+                def hold():
+                    with svc._ingest:
+                        holding.set()
+                        release.wait(HOLD_SECONDS)
+
+                holder = threading.Thread(target=hold)
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    holder.start()
+                    self.assertTrue(holding.wait(5))
+                    status, _, answer = support.post_page(
+                        svc.address, path, JSON, json.dumps(body).encode())
+                    holder.join()
+                self.assertIn(status, (200, 409), answer)  # the wait is what is measured, not the verdict
+                lines = [m for m in SLOW_LINE.finditer(errors.getvalue())]
+                self.assertEqual([m["path"] for m in lines], [path], errors.getvalue())
+                self.assertGreaterEqual(float(lines[0]["wait"]), 2.0)
+                self.assertLess(float(lines[0]["held"]), 1.0)
 
     def test_recap_notices_and_an_empty_inbox_answer_within_a_second_while_the_view_rebuilds(self):
         support.write_registry(self.registry, support.entries(2))
