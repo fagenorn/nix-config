@@ -18,6 +18,7 @@ from agent_tools.console import console, deliveries, engine_runs, guest, inbox, 
 from agent_tools.console.engine_runs import NO_ENGINE, EngineRuns, SprintEngine
 from agent_tools.delivery import engine, engine_ledger, procedure_check
 from agent_tools.delivery.engine_ledger import RunState
+from agent_tools.hosts import build_slot
 
 from . import console_test_support as support
 from . import test_console_page as page
@@ -565,12 +566,24 @@ class StatusParityTest(unittest.TestCase):
                     if held:
                         self.addCleanup(os.close, engine_ledger.take_run_lock(run_dir, "2026-11-21T16:00:00Z"))
                     out = io.StringIO()
-                    with mock.patch.dict(os.environ, {"HOME": tmp}), contextlib.redirect_stdout(out):
+                    slots = Path(tmp) / "build-slots"
+                    environ = {"HOME": tmp, build_slot.DIR_ENV: str(slots)}
+                    with mock.patch.dict(os.environ, environ), contextlib.redirect_stdout(out):
                         self.assertEqual(engine.main(["status", "41"]), 0)
                     state = EngineRuns(root).poll().states[0]
                     printed = json.loads(out.getvalue())
                     self.assertEqual(printed.pop("strays"), [])
+                    wait = printed["wait"]
+                    if wait is not None and wait["wait"] == "host-build":
+                        self.assertIsNone(wait.pop("place"))  # the slot directory does not exist
+                        seconds = wait.pop("seconds")
+                        self.assertIsInstance(seconds, (int, float))
+                        self.assertGreaterEqual(seconds, 0)
+                    elif wait is not None:
+                        self.assertNotIn("place", wait)
+                        self.assertNotIn("seconds", wait)
                     self.assertEqual(state.as_json(), printed)
+                    self.assertFalse(slots.exists())
                     self.assertIs(state.engine_alive, label == "alive")
 
 
