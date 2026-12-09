@@ -556,6 +556,28 @@ class ReviveServiceTest(ReviveCase):
                 self.assertEqual(command, ["claude-account", "run", "--resume", "s-1", "--bg",
                                            *([] if bare else named), takeover.prompt])
 
+    def test_a_takeover_under_another_account_than_the_one_holding_the_record_carries_the_name_and_settings(self):
+        dirs = self.profiles(work=0, home=0)
+        asked = []
+        svc = self.begin(profile_dirs=list(dirs.values()),
+                         full_listing=lambda profile, cwd: asked.append(profile) or (
+                             {"s-1"} if profile == "work" else set()))
+        self.readings(svc, lambda p: self.weekly(0.1 if p == "work" else 0.9))
+        self.on_track(svc)
+        path = (support.profile_dir(self.store, "home") / "projects" / "-srv-p01" / "s-1.jsonl")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}\n")
+        self.readings(svc, lambda p: self.weekly(0.9 if p == "work" else 0.1))
+        self.take_over_after_two_failed_wakes(svc)
+
+        takeover = self.launches.calls[-1]
+        self.assertEqual((takeover.profile, takeover.resume, takeover.takeover), ("home", "s-1", True))
+        self.assertIs(takeover.recorded, False)
+        self.assertEqual(asked[-1], "home")
+        self.assertEqual(manager.launch_command(takeover, "darwin")[:9], [
+            "claude-account", "run", "--resume", "s-1", "--bg", "--name", takeover.session_name,
+            "--settings", str(takeover.settings)])
+
     def test_a_takeover_resumes_the_session_its_launch_id_names_not_a_later_namesake(self):
         launched = "bbbbbbbb-2222-4222-8222-222222222222"
         namesake = "cccccccc-3333-4333-8333-333333333333"

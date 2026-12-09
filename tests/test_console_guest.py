@@ -582,6 +582,13 @@ class ScopeTest(unittest.TestCase):
             COLLEAGUE, frozenset({"a"}))
         self.assertEqual([i["steer"] for i in marked["inbox"]["open"]], [True, False])
 
+    def test_a_guest_view_keeps_the_gone_managers_of_the_sprints_it_keeps(self):
+        inputs = guest_inputs()
+        inputs["gone_sprints"] = frozenset({"s-p00", "s-p01", "unknown"})
+        self.assertEqual(guest.scoped(inputs, frozenset({"owner/p01"}))["gone_sprints"], frozenset({"s-p01"}))
+        self.assertEqual(guest.scoped(inputs, frozenset())["gone_sprints"], frozenset())
+        self.assertNotIn("gone_sprints", guest.scoped({"now_ms": 1}, frozenset()))
+
     def test_an_unclassified_input_is_refused(self):
         with self.assertRaisesRegex(ValueError, "new_member"):
             guest.scoped({"now_ms": 1, "new_member": 2}, frozenset())
