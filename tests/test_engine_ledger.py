@@ -25,6 +25,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine, engine_ledger, engine_shell
 from agent_tools.delivery.engine_ledger import EVENT_MEMBERS, RUN_ID_RE, LedgerError
+from agent_tools.hosts import build_slot
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROCEDURES = REPO_ROOT / "python/agent_tools/delivery/procedures"
@@ -688,6 +689,28 @@ class FoldTableTest(unittest.TestCase):
         walked = [*faulted, at("step_entered", step="draft", visit=1, stage="building")]
         self.assertEqual(engine_ledger.fold(RUN, waited, never).stop["name"], "engine-fault")
         self.assertIsNone(engine_ledger.fold(RUN, walked, never).stop)
+
+    def test_a_host_build_wait_shows_its_place_and_an_age_that_grows_with_the_clock(self):
+        since = "2026-11-21T16:00:00Z"
+        started = NOW.replace(minute=0, second=0)
+
+        def state(wait):
+            events = [] if wait is None else [{**EXAMPLES["wait_started"], "at": since, "wait": wait,
+                                               "until": None if wait == "host-build" else AT}]
+            return engine_ledger.fold(RUN, [engine_ledger.validate_event(e) for e in events], never)
+
+        build = state("host-build")
+        with mock.patch.object(build_slot, "place", return_value=2) as line:
+            for seconds in (5, 9):
+                viewed = build_slot.wait_view(build, started + timedelta(seconds=seconds))
+                self.assertEqual(viewed.wait, {**build.wait, "place": 2, "seconds": seconds})
+            line.assert_called_with(build.run)
+            self.assertEqual(build_slot.wait_view(build, started).wait["seconds"], 0)
+            self.assertNotIn("place", build.wait)  # the recorded state is not changed
+            for other in (state("usage-limit"), state(None)):
+                self.assertIs(build_slot.wait_view(other, started + timedelta(seconds=5)), other)
+        with mock.patch.object(build_slot, "place", return_value=None):
+            self.assertIsNone(build_slot.wait_view(build, started).wait["place"])
 
     def test_the_fold_reads_no_file_and_no_clock(self):
         events = engine_ledger.replay(FIXTURES / "orphan.jsonl")
