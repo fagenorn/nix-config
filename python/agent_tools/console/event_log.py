@@ -27,7 +27,7 @@ not, and retention removes it like any other row.
 One kind records what a manager's read was handed (#2462, ADR-console-119): `SPRINT_FETCHED`
 (`sprint.fetched`, `{sprint_id, through, covers, confirms}`) is in `KEPT_KINDS`. It marks nothing read: the
 fold sets `fetched_at` and counts a fetch on each covered unread message, and a later `sprint.read` row that
-carries `covers` (the confirmation) is what sets `read_at`. The delete trigger of a store created before it
+carries `covers` (the confirmation) is what sets `read_at` and clears `fetched_at` (#2496; `fetches` stays). The delete trigger of a store created before it
 does not name it (the schema stays 13); retention still keeps it, as it reads `KEPT_KINDS`.
 
 Two kinds record a manager turn that ended early on an API error and the console's tries to wake the

@@ -104,7 +104,7 @@ def ended(end: str, **returned) -> dict:
 MARKED = ("## Acceptance criteria\n\n- [ ] [human] before merge: the settings page at 390 px"
           " \u2014 measured: the owner, on the console\n")
 # a delivery of a look-marked issue on the standard lane, replayed from its start to the end of its verification
-DELIVERED = [("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w")),
+DELIVERED = [("start", "done", ended("done", merged_refs=[], branch="b", worktree_path="/w")),
              ("issue", "read", {"body": MARKED, "marked": True, "lane_paths": {}}),
              ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": "b",
                                           "integration_branch": "main", "routed": [], "route_detail": ""}),

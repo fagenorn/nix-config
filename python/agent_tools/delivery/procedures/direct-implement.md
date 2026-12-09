@@ -19,6 +19,8 @@ END APPROVED PLAN
 
 Otherwise, with no approved plan, eligibility first: the direct lane takes an issue with concrete, checkable criteria, a few-file fix and no open design decision or preference. If the issue fails that, change nothing and return status blocked, ineligible true and the reason in notes.
 
+Whether the issue still applies comes before any work. If it no longer applies (already fixed on {{preflight.base}}, the code this run starts from, or obsolete), commit nothing, change nothing and return status no-longer-applies with the facts that show it in obsolete_facts (the files, the symbols, the commit); the engine posts them to the issue and stops for the owner. With any other status give obsolete_facts empty.
+
 Give the change evidence that fails without it, at the cheapest level the project's testing standard offers: an assertion added to an existing test counts, and a test may be replaced when the replacement is named with the fault it catches.
 
 Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion. Never weaken, skip or disable a check to make it pass.
@@ -40,3 +42,4 @@ Return:
 - acceptance: the issue's criteria, each with id, text, kind (kind code if a test or command in this repo can show it, evidence if it needs a deploy, an activation or observation over time, human if only the user can judge, note if a decision makes a post-deploy reading the orchestrator's own observation or not a hold) and result (its tests and, when the fail proof is run by the builder, what the removal check showed; when it is run by the engine, that the engine proves them after the build).
 - sensitive: true when the diff touches authentication or authorization, permission or command guards, secrets or credentials, CI/CD or deploy config, or data migrations.
 - ineligible and tests (the tests you ran).
+- obsolete_facts: empty, unless the status is no-longer-applies.

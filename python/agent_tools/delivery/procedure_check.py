@@ -26,14 +26,16 @@ stored result holds when a stopped run continues; `read` is `live` for a command
 continue that would resume an interrupted session runs again first, and the session is resumed when it answers as before), `in` (distinct paths,
 `<step id>.<member>` or `run.<input>`), `on` (outcome -> target; required on every step except a group
 member, forbidden on one), `max_visits` (integer >= 1; its presence makes the
-step bounded) and `mutates` (bool). Kind members: `command`: `command`,
+step bounded) and `mutates` (bool). A command step also has `heavy` (bool): the engine holds a build slot around its processes and no other time; a step that runs a `HEAVY_COMMANDS` command carries `heavy: true`, and no other kind carries `heavy`. Kind members: `command`: `command`,
 optional `subcommand`, optional `wait` (one of `WAITS`), its arguments being its `in` paths, and optional `check`
 (an object with `command` and optional `subcommand`: the command that reads
 whether the step's effect already happened; a command step with `mutates` true
 requires one and no other step carries one); `agent`: `role`,
 `prompt` (a bare `*.md` name), `reply` (a bare `*.reply.json` name),
-`outcome_from` and optional `worktree` (an object of exactly `path` and `branch`, each one of the step's
-`in` paths, only on a step whose `role` is in `WHOLE_SHELL_ROLES`); `decide`: `grader`; `group`: `members`, a non-empty list of
+`outcome_from`, optional `worktree` (an object of exactly `path` and `branch`, each one of the step's
+`in` paths, only on a step whose `role` is in `WHOLE_SHELL_ROLES`) and optional `nonblank` (a non-empty object of
+outcome -> non-empty list of distinct reply member names: such an outcome with a blank, empty or whitespace only, member
+is no usable reply, asked once more on the same session, then `no-reply`; `engine_session.reading_problem`); `decide`: `grader`; `group`: `members`, a non-empty list of
 objects with exactly `step` and `pass` (distinct strings); `call`: `procedure`,
 optional `each` (one of the step's `in` paths), `parallel` (an integer >= 1,
 only with `each`), `sequential` (`true`, only with `each` and never with `parallel`: the call runs its items one at a time, in
@@ -57,7 +59,8 @@ no step), `missing_claim_lost` (a `keep_alive` and no stop `claim-lost`), `unkno
 `command` step, its `check` or `keep_alive` against `command_verdicts.json`: an id that is no key, or a `subcommand` on a `verdicts`-form
 declaration, is the first; a `null` declaration, or a `subcommands`-form declaration that lacks the named subcommand, is the
 second), `unknown_role` (not in `ROLES`), `missing_prompt`, `missing_reply` (no such file in the procedure directory, a file
-that resolves outside it, or for `missing_prompt` a prompt that is not UTF-8 text), `invalid_reply` (the reply schema is not
+that resolves outside it, or for `missing_prompt` a prompt that is not UTF-8 text), `invalid_reply` (a step's `nonblank` names an outcome outside the
+enum of its reply, or a member that is not a required string property of it; or the reply schema is not
 a strict-JSON object with a `properties` object, a `required` list of strings that contains `outcome_from`, and an `enum` of
 distinct non-empty strings under `properties[outcome_from]` that names neither `exhausted` nor `no-reply`, both reserved), `unsupported_reply` (a reply schema that passes
 `invalid_reply` but uses a construct outside the subset `engine_reply` defines, named in the detail), `unknown_grader`
@@ -144,7 +147,7 @@ from agent_tools.delivery import engine_graders, size_caps
 from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.delivery.engine_reply import schema_problem
 from agent_tools.delivery.procedure_terms import (
-    CLAIM_LOST, ENGINE_FAULT, ENGINE_UPDATED, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
+    CLAIM_LOST, ENGINE_FAULT, ENGINE_UPDATED, EXHAUSTED, FORMAT, HEAVY_COMMANDS, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
     QUOTA_WAIT, REFUSAL_MEMBERS, ROLES, STAGES, SUPERSEDED, TOOL_DENIED, UNREAD_ANSWER, WAITS, WHOLE_SHELL_ROLES, CommandDeclaration, DeclarationError, _inside, _strict_load, load_commands,
     readable_format)
 
@@ -192,10 +195,10 @@ SUBCOMMAND_LISTS: Mapping[tuple[str, str], frozenset[str]] = {
 
 HOLDS = ("run", "head", "live", "read")
 COMMON_REQUIRED = ("id", "stage", "kind", "holds")
-COMMON_OPTIONAL = ("in", "on", "max_visits", "mutates")
+COMMON_OPTIONAL = ("in", "on", "max_visits", "mutates", "heavy")
 KIND_MEMBERS = {
     "command": (("command",), ("subcommand", "check", "wait")),
-    "agent": (("role", "prompt", "reply", "outcome_from"), ("worktree",)),
+    "agent": (("role", "prompt", "reply", "outcome_from"), ("worktree", "nonblank")),
     "decide": (("grader",), ()),
     "group": (("members",), ()),
     "call": (("procedure",), ("each", "parallel", "sequential", "returns")),
@@ -416,6 +419,8 @@ def _kind_members(item: dict, kind: str, label: str | None, found: _Findings) ->
             invalid("outcome_from must be a non-empty string.")
         if "worktree" in item:
             _worktree(item, label, found)
+        if "nonblank" in item:
+            _nonblank_shape(item["nonblank"], label, found)
     elif kind == "decide":
         if "grader" in item and not _is_text(item["grader"]):
             invalid("grader must be a non-empty string.")
@@ -502,6 +507,24 @@ def _group_members(item: dict, label: str | None, found: _Findings) -> None:
             found.add("invalid_field", "a group member pass is a non-empty list of distinct strings.", label)
 
 
+def _nonblank_shape(rule: object, label: str | None, found: _Findings) -> None:
+    """`nonblank` is an object of outcome -> non-empty list of distinct reply member names."""
+    if not (isinstance(rule, dict) and rule and all(_is_text(o) and _distinct_strings(m) and m and all(map(_is_text, m))
+                                                    for o, m in rule.items())):
+        found.add("invalid_field", "nonblank must be a non-empty object of outcome -> non-empty list of distinct "
+                  "reply member names.", label)
+
+
+def _nonblank_reply(rule: object, reply: "_Reply", name: str, label: str, found: _Findings) -> None:
+    """Each outcome of the rule is in the reply's outcome enum and each member a required string property."""
+    for outcome, members in rule.items() if isinstance(rule, dict) else ():
+        if outcome not in reply.outcomes:
+            found.add("invalid_reply", f"nonblank names the outcome {outcome!r}, outside the enum of {name}.", label)
+        for member in members if isinstance(members, list) else ():
+            if member not in reply.strings:
+                found.add("invalid_reply", f"nonblank names {member!r}, not a required string property of {name}.", label)
+
+
 def _step(item: dict, index: int, layout: _Layout, found: _Findings) -> None:
     label = item["id"] if isinstance(item.get("id"), str) else None
     kind = item.get("kind")
@@ -531,6 +554,8 @@ def _step(item: dict, index: int, layout: _Layout, found: _Findings) -> None:
         found.add("invalid_field", f"holds must be one of {', '.join(HOLDS)}.", label)
     if "mutates" in item and not isinstance(item["mutates"], bool):
         found.add("invalid_field", "mutates must be a boolean.", label)
+    if "heavy" in item and (kind != "command" or not isinstance(item["heavy"], bool)) or (item.get("command"), item.get("subcommand")) in HEAVY_COMMANDS and item.get("heavy") is not True:
+        found.add("invalid_field", "heavy is a boolean of a command step only, and true on a step that runs a HEAVY_COMMANDS command.", label)
     if item.get("holds") == "read" and (kind != "command" or item.get("mutates") is True or "wait" in item):
         found.add("invalid_field", "holds read is for a command step that neither mutates nor waits.", label)
     if "on" in item:
@@ -595,6 +620,7 @@ class _Reply:
     required: frozenset[str]
     outcomes: tuple[str, ...]
     lists: frozenset[str]
+    strings: frozenset[str] = frozenset()
 
 
 def _reply_schema(path: Path, outcome_from: str, name: str) -> _Reply | tuple[str, str]:
@@ -626,7 +652,9 @@ def _reply_schema(path: Path, outcome_from: str, name: str) -> _Reply | tuple[st
         return "unsupported_reply", f"{name} uses {problem}, outside the reply schema subset."
     lists = frozenset(name for name, schema in properties.items()
                       if isinstance(schema, dict) and schema.get("type") == "array")
-    return _Reply(frozenset(properties), frozenset(required), tuple(enum), lists)
+    strings = frozenset(name for name in required if isinstance(properties.get(name), dict)
+                        and properties[name].get("type") == "string")
+    return _Reply(frozenset(properties), frozenset(required), tuple(enum), lists, strings)
 
 
 def _command_outcomes(reference: dict, commands: Mapping[str, CommandDeclaration | None],
@@ -674,6 +702,8 @@ def _agent_references(item: dict, directory: Path, replies: dict[str, _Reply | t
     if isinstance(reply, tuple):
         found.add(reply[0], reply[1], label)
         return StepResolved(prompt=prompt)
+    if "nonblank" in item:
+        _nonblank_reply(item["nonblank"], reply, item["reply"], label, found)
     return StepResolved(reply.outcomes, reply.properties, reply.required,
                         reply.lists, prompt=prompt)
 

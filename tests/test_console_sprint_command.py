@@ -7,12 +7,16 @@ import json
 import os
 import re
 import socket
+import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -290,7 +294,7 @@ class SprintCommandTest(Case):
         again = run_sprint(*args)
         self.assertEqual((again.returncode, again.stderr), (0, ""))
         line, count = again.stdout.splitlines()
-        self.assertEqual([m["id"] for m in json.loads(line)["messages"]], [message])
+        self.assertEqual([(m["id"], m["repeat"]) for m in json.loads(line)["messages"]], [(message, 1)])
         self.assertEqual(count, "sprint: 1 messages, end of inbox")
         (read,) = reads()
         self.assertEqual(json.loads(read[4]),
@@ -413,10 +417,9 @@ class SprintCommandTest(Case):
         before = len(support.log_rows(self.store))
         got = run_sprint("report", "--sprint", sid, "--secret-file", secret,
                          "--report-file", "-", "--port", port, stdin=json.dumps(REPORT))
-        self.assertEqual((got.returncode, got.stdout, got.stderr),
-                         (0, "sprint: report sent\n", ""))
-        rows = support.log_rows(self.store)
-        self.assertEqual((len(rows), rows[-1][2]), (before + 1, "sprint.reported"))
+        self.assertEqual((got.returncode, got.stderr), (0, ""))  # the same report again is a repeat (ADR-console-122)
+        self.assertRegex(got.stdout, r"^sprint: the console already had this report, stored at \S+\n$")
+        self.assertEqual(len(support.log_rows(self.store)), before)
 
     def test_a_refused_report_exits_1_with_the_console_reason(self):
         svc = self.open()
@@ -765,7 +768,7 @@ class SprintCommandTest(Case):
     def test_inbox_reads_the_notices_before_the_messages(self):
         paths = []
 
-        def fake(port, method, path, body=None, headers=None):
+        def fake(port, method, path, body=None, headers=None, check=None, retry=False):
             paths.append(path)
             if path == service.NOTICES_PATH:
                 raise sprint.Refused("sprint: refused 403: secret refused")
@@ -961,7 +964,13 @@ class SprintCommandTest(Case):
         first = run_sprint("ask", *common, "--round-file", plain)
         self.assertEqual((first.returncode, first.stderr), (0, no_steps_lines(self.asked_rows()[-1][0], [Q0])))
         got = self.assert_unchanged(svc, lambda: run_sprint(
-            "ask", *common, "--round-file", plain))
+            "ask", *common, "--round-file", plain))  # the round again whole is a repeat, not a refusal (ADR-console-122)
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (
+            0, f"sprint: the console already had this round: round {self.asked_rows()[0][0]}, 1 question\n", ""))
+        beside = self.store.parent / "beside.json"
+        beside.write_text(json.dumps({"questions": [Q0, Q1]}))
+        got = self.assert_unchanged(svc, lambda: run_sprint(
+            "ask", *common, "--round-file", beside))
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
             1, "", "sprint: refused 409: " + sprints.REPEATS_OPEN.format(
                 n=1, round=self.asked_rows()[0][0], index=0) + "\n"))
@@ -985,10 +994,10 @@ class SprintCommandTest(Case):
         common = ("--sprint", sid, "--secret-file", secret, "--port", port)
         (before,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
         reason = sprints.REPEATS_OPEN.format(n=1, round=r, index=0)
-        for name, round_ in (("plain", {"questions": [Q0]}),
+        for name, round_ in (("beside a new question", {"questions": [Q0, Q1]}),
                              ("blocker", {"questions": [Q0], "blocker": True})):
             with self.subTest(round=name):
-                path = self.store.parent / f"{name}.json"
+                path = self.store.parent / f"{name.split()[0]}.json"
                 path.write_text(json.dumps(round_))
                 got = self.assert_unchanged(svc, lambda: run_sprint(
                     "ask", *common, "--round-file", path))
@@ -1159,7 +1168,7 @@ class SprintCommandTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (0, "sprint: closing report sent\n", ""))
 
-    SECTION = "## After a restart or a takeover\n\n1. When the console tells you that it restarted this session, or your first prompt says you take over a sprint whose manager is gone, run `sprint recap`, then `sprint inbox`, and act on what `sprint inbox` prints first; a read cut by the restart returns its messages again, so check for the end line. When your first prompt says the console resumed this conversation, you are the same manager and go on from what was said here, after `sprint recap` and `sprint inbox`. When your first prompt says you start fresh, say so in the status line of your first report. When a prompt lists deliveries no running session holds any more, name each in your next report before anything else: say in its status line, in plain words and without their numbers, that they stopped, and in its next step how you resume each one.\n2. `sprint recap` prints the goal, the latest brief with its decision and the owner's reply, the last report and how many of the owner's messages are unread. The console keeps this record; nothing was handed over to you.\n3. The latest brief's decision comes before the last report, because a newer brief does not remove an older report:\n   - No brief: draft one, as Drafting the brief says.\n   - Decision `changes`: revise the brief from the reply `sprint recap` printed and send the new version, even when `sprint inbox` printed nothing, because that change request was read before the restart.\n   - Decision `none`: the brief waits for the owner; end your turn.\n   - Decision `approved`: the last report may describe an earlier version of the brief, so check its next step against the approved brief's parts before following it. Continue only the work the approved brief still includes and drop what it removed; follow After approval when there is no report or nothing is left.\n"
+    SECTION = "## After a restart or a takeover\n\n1. When the console tells you that it restarted this session, or your first prompt says you take over a sprint whose manager is gone, run `sprint recap`, then `sprint inbox`, and act on what `sprint inbox` prints first; a read cut by the restart returns its messages again, marked `repeat`. When your first prompt says the console resumed this conversation, you are the same manager and go on from what was said here, after `sprint recap` and `sprint inbox`. When your first prompt says you start fresh, say so in the status line of your first report. When a prompt lists deliveries no running session holds any more, name each in your next report before anything else: say in its status line, in plain words and without their numbers, that they stopped, and in its next step how you resume each one.\n2. `sprint recap` prints the goal, the latest brief with its decision and the owner's reply, the last report and how many of the owner's messages are unread. The console keeps this record; nothing was handed over to you.\n3. The latest brief's decision comes before the last report, because a newer brief does not remove an older report:\n   - No brief: draft one, as Drafting the brief says.\n   - Decision `changes`: revise the brief from the reply `sprint recap` printed and send the new version, even when `sprint inbox` printed nothing, because that change request was read before the restart.\n   - Decision `none`: the brief waits for the owner; end your turn.\n   - Decision `approved`: the last report may describe an earlier version of the brief, so check its next step against the approved brief's parts before following it. Continue only the work the approved brief still includes and drop what it removed; follow After approval when there is no report or nothing is left.\n"
 
     def test_the_contract_says_a_bash_prompt_waits_for_the_owner_and_a_worktree_is_never_entered(self):
         section = run_sprint("contract").stdout.split("\n## ", 2)[1]
@@ -1272,7 +1281,7 @@ class RecapTest(Case):
         svc.approve_brief("owner/p01", sid, 1)
         svc.send_message("owner/p01", sid, "hello")
         self.assert_unchanged(svc, lambda: svc.recap(sid, secret))
-        self.assertEqual([m["kind"] for m in svc.read_inbox(sid, secret)],
+        self.assertEqual([m["kind"] for m in svc.read_inbox(sid, secret, confirms=True)],
                          ["approved", "text"])
 
     def test_recap_is_refused_without_the_secret(self):
@@ -1325,6 +1334,154 @@ class RecapTest(Case):
             "recap", "--sprint", sid, "--port", svc.address[1]))
         self.assertEqual((got.returncode, got.stdout, got.stderr), (2, "", (
             "sprint: no secret: pass --secret-file or set CONSOLE_SPRINT_SECRET\n")))
+
+
+class OldConsoleInboxTest(unittest.TestCase):
+    def test_inbox_against_a_console_without_the_confirm_step_prints_one_line_and_reads_nothing(self):
+        requests = []
+
+        class OldConsole(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                requests.append((self.path, json.loads(body)))
+                if self.path == service.NOTICES_PATH:
+                    status, answer = 200, b'{"notices":[],"overlaps":[]}'
+                elif self.path == service.INBOX_PATH and "confirms" in json.loads(body):
+                    status, answer = 400, b"bad inbox"
+                else:
+                    status, answer = 200, b'{"messages":[{"id":3}]}'
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer((service.HOST, 0), OldConsole)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            out, err = StringIO(), StringIO()
+            with mock.patch.dict(os.environ, {manager.ID_ENV: "a" * 16, manager.SECRET_ENV: "s"}), \
+                    redirect_stdout(out), redirect_stderr(err):
+                code = sprint.main(["inbox", "--port", str(server.server_address[1])])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        self.assertEqual((code, out.getvalue(), err.getvalue()), (1, "", sprint.OLD_CONSOLE_TEXT + "\n"))
+        self.assertEqual(len(sprint.OLD_CONSOLE_TEXT.splitlines()), 1)
+        for words in ("nothing was read", "run `sprint inbox` again after the console restarts"):
+            self.assertIn(words, err.getvalue())
+        self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.INBOX_PATH])
+        self.assertEqual(requests[1][1]["confirms"], True)
+
+
+class StubbedConsoleTimeoutTest(unittest.TestCase):
+    """The command's wording when the console does not answer, and when it answers a repeat (#2473)."""
+    REPEAT_AT = "2026-12-08T10:00:00.000000Z"
+
+    def serve(self, answer, hang=None):
+        """An in-process console; `answer` None accepts a request and never answers it. The request paths seen.
+
+        `hang` is how many leading requests are accepted and never answered (all of them when `answer` is None)."""
+        seen, release = [], threading.Event()
+
+        class Console(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append(self.path)
+                if answer is None or len(seen) <= (hang or 0):
+                    release.wait(10)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer((service.HOST, 0), Console)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop():
+            release.set()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        self.addCleanup(stop)
+        return server.server_address[1], seen
+
+    def run_command(self, port, *args):
+        out, err = StringIO(), StringIO()
+        with mock.patch.dict(os.environ, {manager.ID_ENV: "a" * 16, manager.SECRET_ENV: "s"}), \
+                mock.patch.object(sprint, "TIMEOUT_SECONDS", 0.2), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = sprint.main([*map(str, args), "--port", str(port)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_timed_out_send_says_it_may_be_taken_and_a_repeat_answer_says_the_console_had_it(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        report, reply = directory / "report.json", directory / "reply.txt"
+        report.write_text(json.dumps(REPORT))
+        reply.write_text("yes, go ahead")
+        sends = {"report": ("report", "--report-file", report), "reply": ("reply", "--message", 3, "--reply-file", reply)}
+        port, seen = self.serve(None)
+        code, out, err = self.run_command(port, *sends["report"])
+        self.assertEqual((code, out, len(seen)), (1, "", 1))
+        self.assertIn("may have taken", err)
+        self.assertIn("`sprint recap`", err)
+        self.assertNotIn("unreachable", err)
+        code, out, err = self.run_command(port, *sends["reply"])
+        self.assertEqual((code, out, len(seen)), (1, "", 2))
+        self.assertIn("may have taken", err)
+        self.assertIn("send the same again", err)
+        self.assertNotIn("`sprint recap`", err)
+        self.assertNotIn("unreachable", err)
+
+        port, seen = self.serve(json.dumps({"at": self.REPEAT_AT, "repeat": True}).encode())
+        code, out, err = self.run_command(port, *sends["report"])
+        self.assertEqual((code, err, len(seen)), (0, "", 1))
+        self.assertIn("the console already had this", out)
+        self.assertIn(self.REPEAT_AT, out)
+        self.assertNotIn("report sent", out)
+
+    def test_a_timed_out_withdrawal_or_close_names_the_refusal_a_second_send_would_get(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        closing = directory / "closing.json"
+        closing.write_text("{}")
+        port, seen = self.serve(None)
+        sends = (("withdraw-question", "--round", 1, "--index", 1),
+                 ("withdraw-notice", "--notice", 3),
+                 ("close", "--closing-file", closing))
+        for send in sends:
+            with self.subTest(command=send[0]):
+                code, out, err = self.run_command(port, *send)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("may have taken", err)
+                self.assertIn("a refusal that says it was already taken back or has ended", err)
+                self.assertNotIn("answers a repeat without storing it twice", err)  # a withdrawal repeated is refused
+                self.assertNotIn("`sprint recap`", err)  # recap does not show a withdrawal or a close
+        self.assertEqual(len(seen), len(sends))
+
+    def test_a_read_only_call_that_times_out_is_sent_once_more(self):
+        answer = json.dumps({"notices": [], "overlaps": []})
+        for command in ("recap", "notices"):
+            with self.subTest(command=command):
+                port, seen = self.serve(answer.encode(), hang=1)
+                code, out, err = self.run_command(port, command)
+                self.assertEqual((code, out.strip(), err, len(seen)), (0, answer, "", 2))
+        port, seen = self.serve(None)
+        code, out, err = self.run_command(port, "recap")
+        self.assertEqual((code, out, len(seen)), (1, "", 2))
+        self.assertIn("sprint: ", err)
 
 
 class ManagerContractTest(unittest.TestCase):
@@ -1714,7 +1871,9 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertIn(needle, text)
         self.assertNotIn("is not part of the contract yet", text)
         for needle in ("`sprint: <n> messages, end of inbox`", "counts as read only once the command has written all of it",
-                       "output without the end line was cut, so run `sprint inbox` again",
+                       "A cut read ends with `sprint: inbox output was cut; nothing confirmed` on stderr and exit 1: run `sprint inbox` again",
+                       "Do not act again on a message whose id you already acted on or replied to",
+                       "read that file in full and do not run `sprint inbox` again",
                        "Never pipe `sprint inbox` into a reader that keeps only part"):
             with self.subTest(inbox=needle):
                 self.assertIn(needle, text)
@@ -1725,6 +1884,18 @@ class ManagerContractTest(unittest.TestCase):
             with self.subTest(section=needle):
                 self.assertIn(needle, after)
 
+
+    def test_the_contract_says_not_to_act_twice_and_to_read_saved_output_in_full(self):
+        text = CONTRACT.read_text(encoding="utf-8")
+        for needle in ("`repeat`", "Do not act again on a message whose id you already acted on or replied to",
+                       "read that file in full and do not run `sprint inbox` again",
+                       "`sprint: inbox output was cut; nothing confirmed`",
+                       "is compatible with `earlier_turn_ended`",
+                       "wait for the console to restart and run `sprint inbox` again"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        self.assertNotIn("output without the end line was cut", text)
+        self.assertNotIn("so check for the end line", text)
 
     def test_the_contract_says_how_a_sprint_ends(self):
         text = CONTRACT.read_text(encoding="utf-8")

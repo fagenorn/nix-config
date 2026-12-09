@@ -302,15 +302,15 @@ manager's read was handed) with an int `through` and a list of ids `covers` sets
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
 with an int (not bool) `through` and no `covers` sets `read_at` (the row's `at`) on every message up to that id still unread
 and not held, and resets `failed_nudges`; with a list of ids `covers` it sets `read_at` on exactly the listed messages that
-are unread and not held (a lower message not listed stays unread), and resets `failed_nudges` the same way. `sprint.nudged` with a
-bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
+are unread and not held (a lower message not listed stays unread), and resets `failed_nudges` the same way. Either form also clears `fetched_at` and
+`unconfirmed_nudges` and makes `fetches` at least 1 on each message it marks read (#2496). `sprint.nudged` with a bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
 to `through` without one and resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed
 messages instead: a message released after the nudge began, a look approval the console had held, was not told of), `ok`
 false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `relays` and sets `relayed_at` (the row's
 `at`) on the same messages (a message already relayed twice keeps both, so later traffic never moves its wake), and one
-whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); a failed row, a null route or any other route
-changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
-sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
+whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); an `ok` row of any route also adds one to `unconfirmed_nudges` on each
+such message with `fetched_at` and no `read_at` (#2496; only a read resets it); a failed row, a null route or any other route changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
+sets that message's `reply` and `reply_at` (the latest row wins) and adds the pair to its `replies`, every reply with its time (#2473, ADR-console-122). Every other such row changes nothing, and a withdrawn
 sprint keeps nothing.
 
 A lost turn (#2398, ADR-console-116) gives a message back with two more kept rows, both with the project in
@@ -356,7 +356,7 @@ sprint's manager waits on its account's reset) and the message is not held, `NOT
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
 changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
 `woken_at` feed its escalation likewise. `unread(state)` is the messages without `read_at` and not
-held, in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`.
+held, and without a `reply` (a replied message is never returned, confirmed, nudged or counted again, #2496), in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`, or when an unread, not lost message has `unconfirmed_nudges` at or above `UNCONFIRMED_NUDGE_LIMIT` (2, #2496).
 `unread_step(state, now_ms)` is pure and decides what a message that was relayed and is still unread
 needs, the first of these that holds: None when `unreachable(state)`; None when `last_nudge_at` is
 less than `UNREAD_AGAIN_MS` before `now_ms` and failed (`last_nudge_ok` false); `RELAY_AGAIN` when an unread, not lost message was
@@ -376,7 +376,7 @@ message_id, reply)`. All three are as strict as `parse_reply` (`ValueError` othe
 characters>}` and returns the frozen `PermitRequest` of those six members, `ValueError` for any other body (#1377).
 `inbox_entry(message)` is the wire entry `{"id", "kind", "version", "text", "at"}`, and for a
 `MESSAGE_ANSWER` message also `"question"`, `"round"`, `"chosen"` and `"words"` (see below).
-A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too. `retry_due(state,
+A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too, and one handed over before (`fetches` of 1 or more, #2496) carries `"repeat": <fetches>`. `retry_due(state,
 now_ms)` is the ids of the messages `retry_step` finds due.
 
 Rounds of questions (#891) are what an approved sprint's manager asks the owner. Three rows carry
@@ -1123,7 +1123,7 @@ _NOTICE_LIMITS = {"text": MAX_NOTICE_TEXT_CHARS, "what": MAX_CLAIM_WHAT_CHARS,
                   "until": MAX_CLAIM_UNTIL_CHARS}
 NOT_AN_OPTION = "choose one of the question's options"
 UNREACHABLE_TEXT = "manager not reachable"
-UNREACHABLE_AFTER = 2
+UNREACHABLE_AFTER, UNCONFIRMED_NUDGE_LIMIT = 2, 2
 RENUDGE_AFTER_MS = 60_000
 UNREAD_AGAIN_MS = 300_000
 RELAY_AGAIN, WAKE_UNREAD = "relay_again", "wake_unread"
@@ -1273,8 +1273,10 @@ class Message:
     read_at: str | None = None
     fetched_at: str | None = None
     fetches: int = 0
+    unconfirmed_nudges: int = 0
     reply: str | None = None
     reply_at: str | None = None
+    replies: tuple[tuple[str, str], ...] = ()  # every stored reply with its time, in order (#2473)
     question: str | None = None
     round_id: int | None = None
     chosen: str | None = None
@@ -2225,6 +2227,51 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
             == [(p.picture, p.line, p.pair) for p in old.pictures])
 
 
+def repeated_round(state: SprintState, checked: dict, same_picture: Callable[[str, str], bool] | None) -> int | None:
+    """The id of the sprint's still-open round that `checked` repeats whole, else None (#2473, ADR-console-122).
+
+    A round repeats when it has the same questions in the same order and the same blocker, each question
+    saying what `unchanged` compares, none of them replacing another, and every question of that round is
+    still open. `same_picture(new, old)` says whether two picture ids are one picture (the caller compares the
+    stored content); None leaves the pictures out of the comparison, for a dry run whose files are not stored."""
+    marked = checked["questions"]
+    if any("replaces" in question for question in marked):
+        return None
+    for round_id in sorted({question.round_id for question in state.questions}):
+        old = sorted((question for question in state.questions if question.round_id == round_id),
+                     key=lambda question: question.index)
+        if len(old) != len(marked) or any(
+                question.answer is not None or question.withdrawn_at is not None for question in old):
+            continue
+        if all(unchanged(_as_pictured(asked, was, same_picture), was, checked["blocker"])
+               for asked, was in zip(marked, old)):
+            return round_id
+    return None
+
+
+def _as_pictured(asked: dict, old: Question, same_picture: Callable[[str, str], bool] | None) -> dict:
+    """`asked` with each picture that is the stored picture `old` has in its place named as `old` names it."""
+    if same_picture is None:
+        return {**asked, "pictures": [{"picture": p.picture, "line": p.line, **({} if p.pair is None else {"pair": p.pair})}
+                                      for p in old.pictures]}
+    members = asked.get("pictures", ())
+    if len(members) != len(old.pictures):
+        return asked
+    return {**asked, "pictures": [
+        {**member, "picture": was.picture} if same_picture(member["picture"], was.picture) else member
+        for member, was in zip(members, old.pictures)]}
+
+
+def repeated_notice(state: SprintState, checked: dict) -> int | None:
+    """The id of the sprint's open notice that `checked` repeats, else None; no time window (#2473, ADR-console-122)."""
+    for notice in open_notices(state):
+        if (notice.kind, notice.text, notice.what, notice.until, notice.to, notice.issue, notice.live_fault) == (
+                checked["kind"], checked.get("text", ""), checked.get("what"), checked.get("until"),
+                checked.get("to"), checked.get("issue"), checked.get("live_fault", False)):
+            return notice.notice_id
+    return None
+
+
 def replaced(checked: dict) -> list[tuple[int, int]]:
     """The `(round, index)` each question's `replaces` names in a checked round, in question order."""
     return [(row["replaces"]["round"], row["replaces"]["index"])
@@ -2271,6 +2318,31 @@ def checked_reply(text: str) -> str:
     return text
 
 
+def repeated_reply(message: Message, reply: str) -> str | None:
+    """The time of the first stored reply to `message` that is exactly `reply`, else None (#2473, ADR-console-122)."""
+    return next((at for text, at in message.replies if text == reply), None)
+
+
+REPORT_REPEAT_SECONDS = 5 * 60
+
+
+def repeated_report(state: "SprintState", checked: dict, now_seconds: float) -> str | None:
+    """The time of the sprint's latest report when `checked` says the same and it was stored at most 5 minutes
+    before `now_seconds`, else None (#2473, ADR-console-122). `checked` is `checked_report`'s answer."""
+    report = state.report
+    if report is None or now_seconds - _ms(report.at) / 1000 > REPORT_REPEAT_SECONDS:
+        return None
+    same = (
+        (report.status, report.phase, report.milestone, report.tracker_url, report.issues, report.inbox,
+         report.next_step, report.wait_until, report.paused, report.wait_reason, report.pictures)
+        == (checked["status"], checked["phase"], checked["milestone"], checked["tracker_url"],
+            tuple((row["issue"], row["stage"]) for row in checked["issues"]), tuple(checked["inbox"]),
+            checked["next"], checked.get("wait_until"), checked.get("paused"), checked.get("wait_reason"),
+            tuple(QuestionPicture(p["picture"], p["line"], p.get("pair"))
+                  for p in checked.get("pictures", ()))))
+    return report.at if same else None
+
+
 def checked_message(text: str) -> str:
     if not text.strip():
         raise Refused(EMPTY_MESSAGE)
@@ -2297,7 +2369,7 @@ def message_state(message: Message, now_ms: int | None, reset_wait: bool = False
 
 def unread(state: SprintState) -> tuple[Message, ...]:
     return tuple(message for message in state.messages
-                 if message.read_at is None and not message.held)
+                 if message.read_at is None and message.reply is None and not message.held)
 
 
 def pending_looks(state: SprintState) -> tuple[Question, ...]:
@@ -2310,7 +2382,7 @@ def pending_looks(state: SprintState) -> tuple[Question, ...]:
 
 
 def unreachable(state: SprintState) -> bool:
-    return state.failed_nudges >= UNREACHABLE_AFTER
+    return state.failed_nudges >= UNREACHABLE_AFTER or any(m.unconfirmed_nudges >= UNCONFIRMED_NUDGE_LIMIT and m.lost_at is None for m in unread(state))
 
 
 def unread_step(state: SprintState, now_ms: int) -> str | None:
@@ -2623,7 +2695,7 @@ def postable_notice(state: SprintState, notice: object, others: Iterable[SprintS
         if not any(other.sprint_id == to and other.project_id == state.project_id
                    and takes_notices(other) for other in others):
             raise Refused(NOTICE_TO_REFUSED)
-    if len(open_notices(state)) >= MAX_OPEN_NOTICES:
+    if len(open_notices(state)) >= MAX_OPEN_NOTICES and repeated_notice(state, checked) is None:
         raise Refused(NOTICE_LIMIT)
     return checked
 
@@ -2898,7 +2970,7 @@ def notice_block(entries: Iterable[Mapping], sprint_id: str, now_ms: int) -> str
 def inbox_entry(message: Message) -> dict:
     entry = {"id": message.message_id, "kind": message.kind, "version": message.version,
              "text": message.text, "at": message.at}
-    entry.update({k: v for k, v in (("by", message.by), ("check", message.check)) if v is not None})
+    entry.update({k: v for k, v in (("by", message.by), ("check", message.check), ("repeat", message.fetches or None)) if v is not None})
     if message.lost_at is not None:
         entry["earlier_turn_ended"] = True
     if message.kind == MESSAGE_ANSWER:
@@ -3073,8 +3145,7 @@ def _landed_claims(state: SprintState, at: str) -> SprintState:
 
 
 def _nudged_message(message: Message, at: str, route: object) -> Message:
-    if message.delivered_at is None:
-        message = replace(message, delivered_at=at)
+    message = replace(message, delivered_at=message.delivered_at or at, unconfirmed_nudges=message.unconfirmed_nudges + (message.fetched_at is not None and message.read_at is None))
     if route == "relay":
         if message.relays >= 2:
             return message
@@ -3115,7 +3186,7 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         if _id(through) and (covers is None or (isinstance(covers, list)
                                                 and all(_id(item) for item in covers))):
             return replace(state, failed_nudges=0, messages=tuple(
-                replace(message, read_at=event.at)
+                replace(message, read_at=event.at, fetched_at=None, unconfirmed_nudges=0, fetches=max(message.fetches, 1))
                 if (message.read_at is None and not message.held
                     and (message.message_id <= through if covers is None
                          else message.message_id in covers)) else message
@@ -3155,7 +3226,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         target, reply = payload.get("message"), payload.get("reply")
         if _id(target) and isinstance(reply, str):
             return replace(state, messages=tuple(
-                replace(message, reply=reply, reply_at=event.at)
+                replace(message, reply=reply, reply_at=event.at,
+                        replies=(*message.replies, (reply, event.at)))
                 if message.message_id == target else message for message in state.messages))
     return state
 

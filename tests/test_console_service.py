@@ -911,6 +911,7 @@ class ReadingsRouteTest(Case):
         rows = support.log_rows(self.store)
         self.now[0] = NOW + 3601
         svc.poll_sessions()
+        svc.poll_clock()
         work = self.entry(svc, "work")
         self.assertEqual((work["state"], work["week_left"]), ("reset", 100))
         self.assertEqual(support.log_rows(self.store), rows)
@@ -2391,6 +2392,7 @@ class DeliveryTest(Case):
         self.assertEqual(self.sprint_of(second), kept)
         self.now += 15 * 60
         second.poll_deliveries()
+        second.poll_clock()
         shown = self.sprint_of(second)
         self.assertEqual((shown["state"], shown["state_text"]),
                          ("quiet", "quiet for 16 min \u2014 may be stuck"))
@@ -2492,6 +2494,7 @@ class DeliveryTest(Case):
         self.svc.poll_deliveries()
         self.now += 16 * 60
         self.svc.poll_deliveries()
+        self.svc.poll_clock()
         self.assertIs(self.runs()[0]["quiet"], True)
         self.assertEqual(self.runs()[0]["moved_text"], "quiet for 16 min")
         self.assertEqual(len(self.rows("delivery.seen")), 1)
@@ -2656,6 +2659,7 @@ class MovementTest(Case):
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
             svc.poll_movement()
+            svc.poll_clock()
         return errors.getvalue()
 
     def test_a_failed_forge_read_keeps_the_last_reading_for_the_quiet_window(self):

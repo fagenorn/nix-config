@@ -2,7 +2,7 @@
 
 Usage: `python -m agent_tools.delivery.touched_tests --base REF [--root DIR]
 [--source-root DIR]... [--pair SOURCE=TEST]... [--cover SOURCE_GLOB=MEMBER_GLOB]...
-[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
+[--cover-table PATH] [--new-test-judges PATH] [--suite-file PATH] [--recipes PATH]... [--rows PATH]... [--build-when GLOB]... [--online-only GLOB]... [--online-only-file PATH]... [--build-command CMD] [--env-from MEMBER=CMD]... [--results PATH]
 [--env-after-build NAME=CMD]... [--member-env GLOB=NAME=CMD]... [--dotnet-tests [--dotnet-input SOURCE_GLOB=TEST_PROJECT]...]`
 
 A project's `test-touched` recipe runs this module (it has no command-table row, after
@@ -55,8 +55,9 @@ parsed list, only when the flag is given, and `compare` replays it (`rules.get`,
 no judges).
 
 Full rule: `full_because` is every changed path, in diff order, matching a `--build-when` glob
-(`fnmatch`, so `*` also matches `/`), and the selection is full when it is not empty. A full
-selection builds first, after `test-touched: building with <command>: <path> changed` on
+(`fnmatch`, so `*` also matches `/`), and the selection is full when it is not empty (a
+table's `whole_because` also makes it full, without a build). A full selection with a
+`full_because` builds first, after `test-touched: building with <command>: <path> changed` on
 stderr (a non-zero build exit is the result with no suite run), then runs every member, then
 the pair tests of changed pair sources that are not members. With no match no build runs and
 the selection is the rules above. `--build-when` without `--build-command` is a usage error
@@ -69,6 +70,34 @@ members that `test-touched` leaves to the full suite (`just test`, CI's `Agent W
 full one, a retry's and one changed under its own name included. `rules` does not carry the globs: `compare` keeps
 an online-only member in what each side picks, because the landing freshness decision needs the combination of a
 branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
+
+Table scope: `--recipes PATH` names a justfile and `--rows PATH` a Nix file holding a
+`commands = { "name" = "module"; ... };` table; a changed one is compared at the merge base and
+at HEAD (`git show`), and its path then leaves the touched, path and `--build-when` rules.
+What it changes is the recipes (a recipe of one name defined per platform is one) or rows whose
+text differs, added or removed ones included. They select the members that use them: a member
+whose text holds the name as a whole word (not inside a longer `-`/`_` word), or one named
+`test_<name with _>.py` or starting `test_<name with _>_`. A changed recipe also selects the members that use a caller of
+it, found through the justfile's call graph taken to its closure: a recipe calls another when its
+header after the colon names it, when a body line (backslash continuations joined) runs `just` or
+`just_executable()` and names it, or when it uses a variable whose value, through the variables
+that value names, runs just and names it; a blank line before an indented line stays in the
+body, and the graph is the union of both revisions, so a renamed or removed recipe still reaches the callers
+that name it. `matched` states each caller as `<path>: <caller>
+(calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
+also selects the members whose text holds the table's path, the readers of the table. The
+suite recipe is the exception: a member added to its list (the others unmoved) selects only the
+added members. The whole tier is selected, as `whole_because` with the reason, when a justfile
+line outside any recipe changes (a variable, an import or a setting), the suite recipe's header
+or runner line changes or a member leaves or moves, a Nix line outside the commands table
+changes, the table is missing at either revision, or the file was added or deleted. A change
+that only moves comments or blank lines leaves the file to the ordinary rules. A whole-tier
+selection from a table builds only when a `--build-when` glob matches a changed path outside a
+narrowed table: a recipe or row change alone never builds, because `just conformance` builds the
+platform package. The selection file gains `matched` (`<path>: <name>` per recipe or row, and
+`<path>: agent-workflow-tests (adds <members>)`) and `whole_because` when they are not empty,
+and stderr names them as `test-touched: matched <path>: <names>; ...` and
+`test-touched: running the whole tier: <reasons>`.
 
 Environment member: `--env-from MEMBER=CMD` names a test file that needs variables only a
 build gives it. When MEMBER is selected, the build command runs first (unless a full
@@ -209,7 +238,8 @@ from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import (
-    REPORT_ENV, REPORT_VERSION, suite_members, write_report)
+    REPORT_ENV, REPORT_VERSION, SUITE_RECIPE, suite_members, write_report)
+from agent_tools.delivery.suite_patterns import expand, path_listing
 
 
 PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
@@ -319,6 +349,20 @@ def exact_changed_paths(root: Path, base: str, *, moved: bool = False) -> list[s
     return [os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
 
 
+def committed(root: Path, ref: str, path: str) -> str | None:
+    """`path` as committed at `ref`; None when it is absent there."""
+    shown = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"],
+                           capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def merge_base(root: Path, base: str) -> str:
+    """The commit `base...HEAD` diffs from, or `base` itself when git names none."""
+    found = subprocess.run(["git", "-C", str(root), "merge-base", base, "HEAD"],
+                           capture_output=True, text=True)
+    return found.stdout.strip() if found.returncode == 0 and found.stdout.strip() else base
+
+
 def build_trigger(changed: Sequence[str], globs: Sequence[str]) -> str | None:
     for path in changed:
         if any(fnmatch.fnmatchcase(path, glob) for glob in globs):
@@ -406,6 +450,280 @@ def tree_files(root: Path) -> list[str]:
             if name and (root / name.decode("utf-8", errors="replace")).is_file()]
 
 
+class TableChange(NamedTuple):
+    """What a diff did to a table file: the recipes or rows it changed, and why it needs the whole tier."""
+    path: str
+    names: tuple[str, ...] = ()
+    structural: bool = False
+    whole: tuple[str, ...] = ()
+    added_members: tuple[str, ...] = ()
+    callers: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def narrow(self) -> bool:
+        return not self.whole and bool(self.names or self.added_members)
+
+    @property
+    def matches(self) -> list[str]:
+        found = [f"{self.path}: {name}" for name in self.names]
+        found += [f"{self.path}: {caller} (calls {changed})" for caller, changed in self.callers]
+        if self.added_members:
+            found.append(f"{self.path}: {SUITE_NAME} (adds {', '.join(self.added_members)})")
+        return found
+
+
+SUITE_NAME = SUITE_RECIPE.split()[0]
+SHARED_JUST = "a shared part changed (a variable, an import or a setting)"
+_JUST_ASSIGNMENT = re.compile(r"^(?:export\s+)?[\w-]+\s*:?=")
+_JUST_HEADER = re.compile(r"^@?([A-Za-z_][\w-]*)(?:\s[^:]*?)?\s*:(?!=)")
+_JUST_KEYWORDS = ("set", "import", "mod", "alias", "export")
+_JUST_VARIABLE = re.compile(r"^(?:export\s+)?([\w-]+)\s*:?=\s*(.*)")
+_RUNS_JUST = re.compile(r"(?<![\w-])just(?![\w-])|just_executable\s*\(\s*\)")
+_NIX_COMMANDS = re.compile(r"^\s*commands\s*=\s*\{\s*$")
+_NIX_END = re.compile(r"^\s*\};\s*$")
+_NIX_ROW = re.compile(r'\s*"([^"]+)"\s*=\s*"([^"]+)";\s*')
+
+
+def parse_recipes(text: str) -> tuple[dict[str, tuple[tuple[str, ...], ...]], list[str]]:
+    """The justfile's recipes (name to its definitions, doc comment and attributes first) and its shared lines."""
+    recipes: dict[str, list[list[str]]] = {}
+    shared: list[str] = []
+    pending: list[str] = []
+    current: list[str] | None = None
+    blanks: list[str] = []
+    for line in text.splitlines():
+        if line[:1] in (" ", "\t"):
+            if current is not None:
+                current.extend(blanks)  # just reads a blank line before an indented one as body
+                current.append(line)
+            elif line.strip():
+                shared.append(line.strip())
+            blanks = []
+            continue
+        if not line.strip():
+            if current is not None:
+                blanks.append("")
+            pending.clear()
+            continue
+        blanks = []
+        current = None
+        header = _JUST_HEADER.match(line)
+        if line.startswith("#") or line.startswith("["):
+            pending.append(line)
+        elif (header and line.split()[0] not in _JUST_KEYWORDS
+              and not _JUST_ASSIGNMENT.match(line)):
+            current = [*pending, line]
+            recipes.setdefault(header.group(1), []).append(current)
+            pending = []
+        else:
+            pending.clear()
+            shared.append(line.strip())
+    done = {name: tuple(tuple("\n".join(definition).rstrip().split("\n"))
+                        for definition in definitions)
+            for name, definitions in recipes.items()}
+    return done, shared
+
+
+def _mentions(name: str, text: str) -> bool:
+    return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
+
+
+def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> dict[str, set[str]]:
+    """Each variable's recipes it calls: it runs just and names the recipe, directly or through the variables it names."""
+    values: dict[str, str] = {}
+    last: str | None = None
+    for line in shared:
+        assignment = _JUST_VARIABLE.match(line)
+        if assignment:
+            last = assignment.group(1)
+            values[last] = assignment.group(2)
+        elif line.split()[0] in _JUST_KEYWORDS:
+            last = None
+        elif last is not None:
+            values[last] += " " + line  # an indented continuation of the value
+    calls = {name: {r for r in recipes if _mentions(r, value)} if _RUNS_JUST.search(value) else set()
+             for name, value in values.items()}
+    grown = True
+    while grown:
+        grown = False
+        for name, value in values.items():
+            for other in values:
+                if other != name and _mentions(other, value) and not calls[other] <= calls[name]:
+                    calls[name] |= calls[other]
+                    grown = True
+    return calls
+
+
+def _recipe_calls(definitions: Sequence[Sequence[str]], recipes: Sequence[str],
+                  variables: Mapping[str, set[str]]) -> set[str]:
+    """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does."""
+    calls: set[str] = set()
+    for lines in definitions:
+        start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
+        header = _JUST_HEADER.match(lines[start])
+        dependencies = lines[start][header.end():] if header else ""
+        logical: list[str] = []
+        joined = ""
+        for line in lines[start + 1:]:
+            piece = line.strip()
+            if piece.endswith("\\"):
+                joined += piece[:-1] + " "
+                continue
+            logical.append(joined + piece)
+            joined = ""
+        logical = [line for line in [*logical, joined] if line and not line.startswith("#")]
+        calls.update(r for r in recipes if _mentions(r, dependencies))
+        for line in logical:
+            if _RUNS_JUST.search(line):
+                calls.update(r for r in recipes if _mentions(r, line))
+        text = "\n".join([dependencies, *logical])
+        for name, reached in variables.items():
+            if _mentions(name, text):
+                calls |= reached
+    return calls
+
+
+def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Sequence[str]]],
+             names: Sequence[str], known: Sequence[str]) -> tuple[tuple[str, str], ...]:
+    """The unchanged recipes that reach a changed one through calls, each with the changed recipe it reaches first.
+
+    The graph is the union of every revision's, with an edge to any name in `known`, so a recipe
+    renamed or removed still reaches the callers that name it.
+    """
+    graph: dict[str, set[str]] = {}
+    for recipes, shared in revisions:
+        variables = _variable_calls(shared, known)
+        for name, definitions in recipes.items():
+            graph.setdefault(name, set()).update(_recipe_calls(definitions, known, variables))
+    origin = {name: name for name in names}
+    queue = list(names)
+    while queue:
+        target = queue.pop(0)
+        for caller, called in graph.items():
+            if target in called and caller not in origin:
+                origin[caller] = origin[target]
+                queue.append(caller)
+    return tuple((caller, changed) for caller, changed in origin.items() if caller != changed
+                 and caller not in names)
+
+
+def _suite_parts(definitions: Sequence[Sequence[str]]) -> tuple[str, str, list[str]] | None:
+    if len(definitions) != 1:
+        return None
+    lines = list(definitions[0])
+    start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
+    body = [line.strip().removesuffix(" \\") for line in lines[start + 1:] if line.strip()]
+    return (lines[start], body[0], body[1:]) if body else None
+
+
+def _is_subsequence(part: Sequence[str], whole: Sequence[str]) -> bool:
+    rest = iter(whole)
+    return all(item in rest for item in part)
+
+
+def _member_set(entries: Sequence[str], listing: Sequence[str]) -> set[str] | None:
+    try:
+        return set(expand(entries, path_listing(listing)))
+    except ValueError:
+        return None
+
+
+def recipe_change(path: str, base: str | None, head: str | None,
+                  listing: Sequence[str] = ()) -> TableChange:
+    """The recipes the justfile text change touches; a shared line or the suite's runner line asks for the whole tier.
+
+    The suite's member list is compared as the members its entries name in `listing` (the tree's
+    paths): the entries added must leave every old member in, else the whole tier is selected.
+    """
+    if base is None or head is None:
+        return TableChange(path, whole=(f"{path}: the file was added or deleted",))
+    before, before_shared = parse_recipes(base)
+    after, after_shared = parse_recipes(head)
+    whole: list[str] = []
+    if before_shared != after_shared:
+        whole.append(f"{path}: {SHARED_JUST}")
+    names: list[str] = []
+    added: tuple[str, ...] = ()
+    for name in [*after, *(n for n in before if n not in after)]:
+        if before.get(name) == after.get(name):
+            continue
+        if name != SUITE_NAME:
+            names.append(name)
+            continue
+        old = _suite_parts(before.get(name, ())) if name in before else None
+        new = _suite_parts(after.get(name, ())) if name in after else None
+        if old is None or new is None or old[:2] != new[:2]:
+            whole.append(f"{path}: the suite recipe {name} changed beyond its member list")
+        elif old[2] == new[2]:
+            continue
+        elif not (_is_subsequence(old[2], new[2]) and len(set(new[2])) == len(new[2])):
+            whole.append(f"{path}: the suite member list lost or reordered a member")
+        else:
+            was, now = _member_set(old[2], listing), _member_set(new[2], listing)
+            if was is None or now is None or not was <= now:
+                whole.append(f"{path}: the suite member list lost or reordered a member")
+            else:
+                added = tuple(m for m in expand(new[2], path_listing(listing)) if m not in was)
+    callers = _callers([(after, after_shared), (before, before_shared)], names,
+                       [*after, *(n for n in before if n not in after)])
+    return TableChange(path, tuple(names), set(before) != set(after), tuple(whole), added, callers)
+
+
+def parse_rows(text: str) -> tuple[dict[str, str], list[str]] | None:
+    """The `commands` table's rows and the file's other code lines (comments and blanks left out); None when unreadable."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if _NIX_COMMANDS.match(line)), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if _NIX_END.match(lines[i])), None)
+    if end is None:
+        return None
+    rows: dict[str, str] = {}
+    for line in lines[start + 1:end]:
+        row = _NIX_ROW.fullmatch(line)
+        if row:
+            rows[row.group(1)] = row.group(2)
+        elif line.strip() and not line.strip().startswith("#"):
+            return None
+    outside = [line.strip() for line in [*lines[:start + 1], *lines[end:]]
+               if line.strip() and not line.strip().startswith("#")]
+    return rows, outside
+
+
+def row_change(path: str, base: str | None, head: str | None) -> TableChange:
+    """The command rows the Nix text change touches; any other code line changing asks for the whole tier."""
+    if base is None or head is None:
+        return TableChange(path, whole=(f"{path}: the file was added or deleted",))
+    before, after = parse_rows(base), parse_rows(head)
+    if before is None or after is None:
+        return TableChange(path, whole=(f"{path}: no commands table to compare",))
+    if before[1] != after[1]:
+        return TableChange(path, whole=(f"{path}: a part outside the commands table changed",))
+    names = [n for n in [*after[0], *(n for n in before[0] if n not in after[0])]
+             if before[0].get(n) != after[0].get(n)]
+    return TableChange(path, tuple(names), bool(names))
+
+
+def _names(name: str, text: str, member: str) -> bool:
+    stem = "test_" + name.replace("-", "_")
+    base = Path(member).name
+    return base == f"{stem}.py" or base.startswith(f"{stem}_") or _mentions(name, text)
+
+
+def table_members(change: TableChange, members: Sequence[str],
+                  read: Callable[[str], str]) -> set[str]:
+    """The members using a changed recipe or row, the table's readers when a recipe was added or removed or a row changed, and the added suite members."""
+    picked: set[str] = set()
+    for member in members:
+        text = read(member)
+        if (member in change.added_members
+                or (change.structural and change.path in text)
+                or any(_names(name, text, member)
+                       for name in (*change.names, *(caller for caller, _ in change.callers)))):
+            picked.add(member)
+    return picked
+
+
 def select(changed: Sequence[str], members: Sequence[str], read: Callable[[str], str], *,
            source_roots: Sequence[str] = (),
            pairs: Mapping[str, Sequence[str]] = {},
@@ -446,19 +764,33 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
               cover_table: Mapping | None = None,
               exact: Sequence[str] = (),
               build_globs: Sequence[str] = (),
-              judges: Sequence[str] = ()) -> dict:
-    full_because = [p for p in changed if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
-    if full_because:
+              judges: Sequence[str] = (),
+              tables: Sequence[TableChange] = ()) -> dict:
+    scoped = [t for t in tables if t.narrow]
+    scoped_paths = {t.path for t in scoped}
+    rest = [p for p in changed if p not in scoped_paths]
+    full_because = [p for p in rest if any(fnmatch.fnmatchcase(p, g) for g in build_globs)]
+    whole_because = [reason for t in tables for reason in t.whole]
+    if full_because or whole_because:
         selected = list(members)
         for source, tests in pairs.items():
             if source in changed:
                 selected.extend(t for t in tests if t not in selected)
     else:
-        selected = select(changed, members, read, source_roots=source_roots,
-                          pairs=pairs, covers=covers, cover_table=cover_table, exact=exact,
-                          judges=judges)
-    return {"changed": list(changed), "full": bool(full_because),
-            "full_because": full_because, "selected": selected}
+        found = select(rest, members, read, source_roots=source_roots,
+                       pairs=pairs, covers=covers, cover_table=cover_table,
+                       exact=[p for p in exact if p not in scoped_paths], judges=judges)
+        extra = set().union(*(table_members(t, members, read) for t in scoped))
+        selected = [m for m in members if m in extra or m in found]
+        selected += [m for m in found if m not in members]
+    result = {"changed": list(changed), "full": bool(full_because or whole_because),
+              "full_because": full_because, "selected": selected}
+    matched = [m for t in scoped for m in t.matches] if not whole_because else []
+    if matched:
+        result["matched"] = matched
+    if whole_because:
+        result["whole_because"] = whole_because
+    return result
 
 
 def without_online_only(selected: Sequence[str], online_only: Sequence[str], members: Sequence[str]) -> list[str]:
@@ -796,6 +1128,21 @@ def merge_reports(reports: Sequence[Mapping]) -> dict:
     }
 
 
+def report_scope(chosen: Mapping) -> list[str]:
+    """The stderr lines naming the recipes or rows a selection matched and why it ran the whole tier."""
+    lines: list[str] = []
+    if chosen.get("matched"):
+        by_path: dict[str, list[str]] = {}
+        for match in chosen["matched"]:
+            path, _, name = match.partition(": ")
+            by_path.setdefault(path, []).append(name)
+        lines.append("test-touched: matched " + "; ".join(
+            f"{path}: {', '.join(names)}" for path, names in by_path.items()))
+    if chosen.get("whole_because"):
+        lines.append("test-touched: running the whole tier: " + "; ".join(chosen["whole_because"]))
+    return lines
+
+
 def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
@@ -824,6 +1171,8 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--cover-table", default=None)
     parser.add_argument("--new-test-judges", default=None)
     parser.add_argument("--suite-file", default="justfile")
+    parser.add_argument("--recipes", action="append", default=[])
+    parser.add_argument("--rows", action="append", default=[])
     parser.add_argument("--build-when", action="append", default=[])
     parser.add_argument("--online-only", action="append", default=[])
     parser.add_argument("--online-only-file", action="append", default=[])
@@ -895,14 +1244,21 @@ def main(argv: Sequence[str] | None = None, *,
             return ""
 
     members = suite_members(read(args.suite_file), root)
+    fork = merge_base(root, base)
+    tree = tree_files(root)
+    tables = [recipe_change(path, committed(root, fork, path), committed(root, "HEAD", path), tree)
+              for path in args.recipes if path in changed]
+    tables += [row_change(path, committed(root, fork, path), committed(root, "HEAD", path))
+               for path in args.rows if path in changed]
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
+                       tables=tables,
                        judges=judges(new_files, members, listed_judges or [], nightly_files(read(args.suite_file))))
     exact_members = (set(exact) & set(members)) - set(chosen["selected"])
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
-    chosen["unmatched"] = unmatched_globs(cover_table, tree_files(root)) if cover_table else []
+    chosen["unmatched"] = unmatched_globs(cover_table, tree) if cover_table else []
     if chosen["unmatched"]:
         _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
                          + " ".join(chosen["unmatched"]))
@@ -942,7 +1298,9 @@ def main(argv: Sequence[str] | None = None, *,
         except OSError as error:
             _say(sys.stderr, f"test-touched: cannot write the selection to {target}: {error}")
 
-    built = chosen["full"]
+    for line in report_scope(chosen):
+        _say(sys.stderr, line)
+    built = bool(chosen["full_because"])
     if built:
         _say(sys.stderr, f"test-touched: building with {args.build_command}: "
                          f"{chosen['full_because'][0]} changed")

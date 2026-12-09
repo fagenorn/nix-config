@@ -13,7 +13,6 @@ git -C {{slice.worktree_path}} diff origin/{{slice.integration_branch}}...HEAD
 
 Never push, open a pull request, run git stash, run sed -i or run a destructive git command.
 
-Setup facts (what still applies, where, and what already exists, from the setup's check): {{slice.details}}
 Merged pull requests that reference the issue, each {number, closes}: {{slice.merged_refs}}
 The routed set of the files the issue names (the standards shards with their rule ids, the hint, the records to read and the context-map index; null when nothing was routed, the reason after it): {{slice.routed}} {{slice.route_detail}}
 The files the planner read while planning, as leads and not a list you must read: {{slice.reads}}

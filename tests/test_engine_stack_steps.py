@@ -183,19 +183,20 @@ class StackStepsTest(unittest.TestCase):
             self.assertEqual(issue_setup.own_base("host-a/41-none", str(self.root), "main"), "origin/main")
             self.assertEqual(issue_setup.own_base(None, str(self.root), "main"), "origin/main")
 
-    def test_a_review_reads_the_run_s_own_diff_and_the_applicability_reviewer_the_code_the_run_starts_from(self):
+    def test_a_review_reads_the_run_s_own_diff_and_the_direct_implementer_the_code_the_run_starts_from(self):
         for name in ("direct-review.md", "direct-review-lite.md"):
             text = (PROCEDURES / name).read_text(encoding="utf-8")
             self.assertIn("git diff {{preflight.base}}...{{preflight.branch}}", text, name)
             self.assertNotIn("origin/{{preflight.integration_branch}}", text, name)
-        self.assertIn("{{preflight.base}}", (PROCEDURES / "setup-applies.md").read_text(encoding="utf-8"))
+        self.assertIn("{{preflight.base}}", (PROCEDURES / "direct-implement.md").read_text(encoding="utf-8"))
         for name in ("direct", "outline-build"):
             for step in load(PROCEDURES, name)["steps"]:
                 if step.get("prompt") in ("direct-review.md", "direct-review-lite.md") or step.get("command") == "independent-review":
                     self.assertIn("preflight.base", step["in"], f"{name}.{step['id']}")
         setup = {step["id"]: step for step in load(PROCEDURES, "setup")["steps"]}
         self.assertIn("run.holder", setup["preflight"]["in"])
-        self.assertIn("preflight.base", setup["applies"]["in"])
+        implement = {step["id"]: step for step in load(PROCEDURES, "direct")["steps"]}["implement"]
+        self.assertIn("preflight.base", implement["in"])
 
     def test_landing_waits_for_the_blocker_then_lands_on_the_integration_branch_that_holds_it(self):
         for name in sorted(path.stem for path in PROCEDURES.glob("*.json")):  # every entry that calls `land` is gated

@@ -41,12 +41,12 @@ def schema_problem(schema: object, where: str = "reply") -> str | None:
     return _node_problem(schema, where)
 
 
-def reply_problem(schema: Mapping, value: object, where: str = "reply") -> str | None:
-    """None when `value` conforms to the subset `schema`, else the first way it does not."""
-    problem = schema_problem(schema, where)
-    if problem:
+def reply_problem(schema: Mapping, value: object, where: str = "reply", nonblank: Mapping | None = None, outcome_from: str = "") -> str | None:
+    """None when `value` conforms to the subset `schema` and leaves blank no member `nonblank` lists for its outcome."""
+    if problem := schema_problem(schema, where):
         return f"the schema uses {problem}"
-    return _value_problem(schema, value, where)
+    return (_value_problem(schema, value, where) or next((f"{where}.{m} is blank for the outcome {value[outcome_from]!r}"
+            for m in (nonblank or {}).get(value.get(outcome_from), ()) if not value[m].strip()), None))
 
 
 def cites_rules(reply: object) -> bool:

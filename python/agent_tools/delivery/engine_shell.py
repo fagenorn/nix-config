@@ -30,7 +30,7 @@ path that exists and is not a stack record file (only an absent one means unstac
 whichever entry continues it, and a run created without the file is unstacked. A stop at `blocker-dropped` ends its detail
 with a sentence naming the run's blocker.
 
-A run holds one of the host's build slots for its whole walk, waiting as the `host-build` wait, which a stop request ends (`agent_tools.hosts.build_slot`, ADR-delivery-042).
+A heavy command step (`heavy: true`) holds one of the host's build slots around its processes only, waiting in the root run's ledger as the `host-build` wait, which a stop request ends; an agent session holds none (`agent_tools.hosts.build_slot`, ADR-delivery-042).
 
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
@@ -41,7 +41,7 @@ from before `session_starting` to the end of its last launch, waiting with `wait
 `outcome_from` member of its structured reply, so neither the prose nor the exit code selects an outcome. A stored
 reply's finding whose `rule` names no id of the platform or project standards layer is stored with `rule` blank when the
 step's schema admits the blank, and the outcome is unchanged. A reading with no usable reply (none, or one that breaks
-the schema) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
+the schema or the step's `nonblank` rule, so a blank answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
 (`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
 measurements the sums of both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any other
 reading with no usable reply is a `Fault`. A session denied a tool call (any tool, the resume launches included) is not
@@ -538,33 +538,29 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         _release(held)
         raise
     try:
-        with build_slot.hold(build_slot.declared(), on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
-                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT), stop=lambda: engine_stop.requested(run_dir, holder), key=run_dir.name, exit_on_sigterm=True):
-            if moved is not None:
-                return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
-            if continued:
-                origin = engine_resume.reload_origin(run_dir)
-                parked = _parked_stop(run_dir)
-                try:
-                    _continue(run_dir, table, inputs, answer)
-                except (engine_session.EngineStop, engine_stop.Stopped):
-                    raise
-                except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
-                    if not engine_session.ending():
-                        engine_ledger.record_fault(run_dir, error)
-                    raise Fault(str(error) or type(error).__name__) from error
-                if origin is not None:
-                    engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
-                                                         "from": origin, "to": dict(installed)})
-            engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
-                                          tracker=tracker_factory, identity=identity)
-            return _parked(table, guard, run_dir, supplied["repo"], issue,
-                           _walk_recorded(run_dir, table,
-                                          _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
-                                                  tuple(snapshot["bindings"]["paths"]["standards"])),
-                                          clock, renew_first=continued and parked))
-    except build_slot.WaitStopped:  # a request ended the wait for a build slot
-        return _parked(table, guard, run_dir, supplied["repo"], issue, _stopped(run_dir, _last_entered(run_dir)))
+        if moved is not None:
+            return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
+        if continued:
+            origin = engine_resume.reload_origin(run_dir)
+            parked = _parked_stop(run_dir)
+            try:
+                _continue(run_dir, table, inputs, answer)
+            except (engine_session.EngineStop, engine_stop.Stopped):
+                raise
+            except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
+                if not engine_session.ending():
+                    engine_ledger.record_fault(run_dir, error)
+                raise Fault(str(error) or type(error).__name__) from error
+            if origin is not None:
+                engine_ledger.append_event(run_dir, {"event": "run_reloaded", "at": _now(),
+                                                     "from": origin, "to": dict(installed)})
+        engine_housekeeping.housekeep(project=project, run=run_dir.name, clock=clock,
+                                      tracker=tracker_factory, identity=identity)
+        return _parked(table, guard, run_dir, supplied["repo"], issue,
+                       _walk_recorded(run_dir, table,
+                                      _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
+                                              tuple(snapshot["bindings"]["paths"]["standards"])),
+                                      clock, renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
     finally:
@@ -869,7 +865,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                     return stopped
                 ran += 1
             elif isinstance(action, engine_core.RunCommand):
-                _visit(run_dir, table, steps[action.step], action, stop, installed=scope.installed)
+                _visit(run_dir, table, steps[action.step], action, stop, installed=scope.installed, root=scope.root)
                 ran += 1
             elif isinstance(action, engine_core.RunGroup):
                 _group(run_dir, table, steps, action, scope)
@@ -1062,8 +1058,8 @@ def _graded(run_dir: Path, step: dict, visit: int, outcome: str, *, bound: bool 
 
 def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.RunCommand,
            stop: Callable[[], bool], member: bool = False,
-           installed: Mapping[str, str | None] | None = None) -> None:
-    """Run a command step and grade it. With `installed` (the files the process started with), a step that does not
+           installed: Mapping[str, str | None] | None = None, root: Path | None = None) -> None:
+    """Run a command step and grade it; a `heavy` one runs in a build slot, its wait kept in `root`'s (the root run's, by default `run_dir`) ledger. With `installed` (the files the process started with), a step that does not
     mutate and ended while they differ raises `_Updated` before anything is recorded: a check it ran on the changed
     files is not a result, and the reloaded engine runs the step again."""
     name, visit = action.step, action.visit
@@ -1079,19 +1075,23 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
             ran = engine_commands.run(table, command, subcommand, action.args, guard=_guard(), model=action.model,
                                       on_start=lambda pid: engine_process_events.started(
                                           run_dir, name, visit, pid, _now, answered=reads),
-                                      timeout=timeout, stop=stop)
+                                      timeout=timeout, stop=stop, slot=slot)
         engine_process_events.command_ended(run_dir, name, visit, ran, _now)
         return ran
 
     before = read_head(table.root) if step["holds"] == "head" else None
     ran = None
-    if action.recheck:
-        check = step["check"]
-        ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))
-        if ran.outcome == ABSENT and not ran.timed_out:
-            ran = None
-    if ran is None:
-        ran = run(action.command, action.subcommand, table.wall_seconds(action.command))
+    root = run_dir if root is None else root
+    with build_slot.heavy(step.get("heavy") is True, key=root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped,
+                          on_wait=lambda: _record(root, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
+                          on_waited=lambda: _record(root, "wait_ended", wait=procedure_terms.BUILD_WAIT)) as slot:
+        if action.recheck:
+            check = step["check"]
+            ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))
+            if ran.outcome == ABSENT and not ran.timed_out:
+                ran = None
+        if ran is None:
+            ran = run(action.command, action.subcommand, table.wall_seconds(action.command))
     if wait:
         _record(run_dir, "wait_ended", wait=wait)
     after =read_head(table.root) if step["holds"] == "head" else None
@@ -1139,7 +1139,7 @@ def _member(run_dir: Path, table: CommandTable, step: dict,
                 line = stopped[1]
                 raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
         else:
-            _visit(run_dir, table, step, action, scope.stop, member=True)
+            _visit(run_dir, table, step, action, scope.stop, member=True, root=scope.root)
     except Exception as error:
         error.fault_at = (run_dir, step["id"])  # `record_fault` names this member, not the sibling that entered last
         raise
@@ -1373,7 +1373,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
             _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
                     account=os.environ.get("CLAUDE_ACCOUNT") or "console")
         launched, reading, stopped, no_reply = _launch_until_answered(
-            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system), scope.stop,
+            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"]), scope.stop,
             defer=member, resumed=resumed, answered=answered, worktree=w is not None)
     if stopped is not None:
         return stopped
@@ -1397,7 +1397,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         reason = engine_session.diagnostic(launched.stderr)
         raise Fault(f"step {name} gave no structured reply, exit {launched.exit_code}"
                     + (f": {reason}" if reason else ""))
-    problem = engine_reply.reply_problem(schema, reply)
+    problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"])
     if problem is None and engine_reply.cites_rules(reply):
         blanked = engine_reply.without_unknown_rules(reply, rule_reader.known_ids(
             agent_platform.standards_dir(), Path(root) / rule_reader.PROJECT_STANDARDS))
@@ -1406,7 +1406,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     outcome = reply.get(step["outcome_from"])
     store(reply, outcome if problem is None and isinstance(outcome, str) else None)
     if problem is not None:
-        raise Fault(f"step {name} gave a reply that breaks its schema: {problem}")
+        raise Fault(f"step {name} gave a reply that breaks its schema or rule: {problem}")
     if not isinstance(outcome, str):
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
     _graded(run_dir, step, visit, outcome, member=member)
@@ -1415,7 +1415,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
 
 def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
-        launch_of: tuple[engine_session.Role, Mapping, Path], stop: Callable[[], bool],
+        launch_of: tuple[engine_session.Role, Mapping, Path, Mapping | None, str], stop: Callable[[], bool],
         defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
         worktree: bool = False,  # the step names one: each process_started records the session's directory as cwd
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
@@ -1425,7 +1425,7 @@ def _launch_until_answered(
     `quota-wait` stop (wait open; unrecorded with `defer`) and whether the outcome is `no-reply`. With `resumed` a
     miss on the first launch is `no-reply`, a denial on it is asked again only if the visit has not (`asked_calls`)."""
     name, visit, session = visit_of
-    role, schema, system = launch_of
+    role, schema, system, *rule = launch_of
     attempt, limited, waiting, released, retried, no_reply = (
         1 if resumed is None else resumed.attempt), set(), False, False, False, False
     replay = None if resumed is None else resumed.answered
@@ -1450,7 +1450,7 @@ def _launch_until_answered(
                   else ".resume" if missed else "")
         if not (run_dir / "sessions" / f"{name}.{visit}{suffix}.json").exists():  # a replayed answer is recorded once
             engine_session.store_record(run_dir, (name, visit, session, attempt), launched, reading, schema,
-                                        suffix, retry, earlier)
+                                        suffix, retry, earlier, *rule)
 
     def stop_at(launched: engine_session.Launched, reading: engine_session.Reading, end: str,
                 need: str, detail: str) -> tuple:
@@ -1529,7 +1529,7 @@ def _launch_until_answered(
             engine_stop.pause(API_RETRY_SECONDS, stop)
             continue
         if reading.api_failure != engine_session.USAGE_LIMIT:
-            if engine_session.is_miss(reading) and engine_session.reading_problem(schema, reading) is not None:
+            if engine_session.is_miss(reading) and engine_session.reading_problem(schema, reading, *rule) is not None:
                 if missed or asked is not None:
                     no_reply = True
                     break

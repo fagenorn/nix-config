@@ -142,6 +142,7 @@ class EngineProject:
             "standin-says-exhausted": entry("verdict", "exhausted", "0"),
             "standin-says-out-of-bounds": entry("verdict", "out-of-bounds", "0"),
             "standin-block": entry("block", str(self.release)),
+            "standin-nested": entry("nested", str(self.release), str(self.tmp / "nested.code")),
             "release": entry("json", "0"),
             "standin-stamp": entry("stamp", str(self.stamps), "1.0", "0"),
             "standin-stamp-fail": entry("stamp", str(self.stamps), "1.0", "1"),
