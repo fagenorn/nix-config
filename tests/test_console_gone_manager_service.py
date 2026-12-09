@@ -4,12 +4,15 @@ Run: just agent-workflow-tests
 """
 import json
 import os
+from datetime import datetime, timezone
 
-from agent_tools.console import nudge, presence
+from agent_tools.console import capacity, nudge, presence, sprints
 
 from . import console_test_support as support
 from .test_console_idle_service import IdleCase
+from .test_console_messages import PARTS
 from .test_console_questions import ROUND
+from .test_console_reports import REPORT
 from .test_console_revive_service import GOAL, ReviveCase, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -76,6 +79,59 @@ class GoneManagerServiceTest(ReviveCase):
         (woken,) = self.rows("manager.woken")
         self.assertEqual((woken["sprint_id"], woken["goal"], woken["ok"]), (sid, GOAL, True))
         self.assertEqual(self.rows("manager.nudged"), [])
+
+    def second_sprint(self, svc):
+        """A second sprint on track whose manager session s-2 the full listing has dropped, with a wait stated an hour ahead."""
+        sid = svc.state_goal("owner/p01", "Keep the second sprint going")
+        self.queued.run_next()
+        wait = datetime.fromtimestamp(T0 + 3600, timezone.utc).isoformat()
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": "s-2", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "idle", "name": self.name(sid)})])
+        svc.send_brief(sid, self.secret(sid), PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": wait, "wait_reason": "the daily workflow"})
+        self.drain()
+        self.append(svc, [("session.unlisted", "owner/p01", {"session_id": "s-2"})])
+        return sid
+
+    def test_continue_and_retry_on_a_sprint_whose_manager_is_gone_bring_it_back(self):
+        svc = self.begin()
+        first = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 300  # no poll runs: only the owner's ask can bring a manager back now
+        second = self.second_sprint(svc)
+        self.nudges.clear()
+        self.assertIsNone(svc._sprints[first].no_progress_at)
+        self.assertEqual(svc._manager_state(svc._sprints[second])[0], "gone")
+
+        svc.continue_sprint("owner/p01", first)
+        self.drain()
+        svc.retry_manager("owner/p01", second)
+        self.drain()
+        self.assertEqual(self.nudges, [
+            nudge.Nudge(first, "revive", self.name(first), "s-1", "work", "/srv/p01"),
+            nudge.Nudge(second, "revive", self.name(second), "s-2", "work", "/srv/p01")])
+        self.assertEqual([r["sprint_id"] for r in self.rows("sprint.continued")], [first])
+        self.assertEqual(sorted(r["sprint_id"] for r in self.rows("manager.woken")), sorted([first, second]))
+
+    def test_with_no_account_with_room_continue_and_retry_on_a_gone_manager_are_refused_for_room(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 300
+        self.append(svc, [(capacity.READING, None, {
+            "profile": "work", "http_status": 429, "status": "rejected", "windows": {
+                "7d": {"status": "rejected", "utilization": 1.0, "reset": int(T0) + 3600}}})])
+        self.drain()
+        self.nudges.clear()
+        for ask in (svc.continue_sprint, svc.retry_manager):
+            with self.subTest(ask.__name__), self.assertRaises(sprints.Refused) as caught:
+                ask("owner/p01", sid)
+            self.assertEqual(str(caught.exception), capacity.NO_ROOM_REFUSAL)
+        self.drain()
+        self.assertEqual((self.nudges, self.rows("sprint.continued")), ([], []))
 
 
 class LimitStopServiceTest(IdleCase):

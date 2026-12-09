@@ -1814,7 +1814,13 @@ Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manag
 work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` and `_quota_target` read the same cause, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run; the last reads no input yet) is woken
 or replaced. `send_message` to a sprint whose started manager is not listed and reads as gone, or whose account is out, calls `_revive_one(sprint_id)`
 (`_manager_away`): the same decision as `revive()` for that sprint, so its wake or takeover is reserved and dispatched at once, and the message takes the
-usual nudge only when that decision is no step yet. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
+usual nudge only when that decision is no step yet. The owner's own ask (#2445): `retry_manager` on a sprint whose manager `_manager_state` reads `gone` with Retry,
+and `continue_sprint` on one (the no-progress mark is not needed), append `sprint.continued` (Continue) and reserve the bring-back now through `_ask_revive`
+(`_reserve_revive` with `asked`, kept in `_asked` while the reservation stands): `revive.next_step`'s `asked` skips the cause rule, a stated wait
+and `GONE_AFTER_MS`, and keeps the stall and limit checks and the room check, so with the manager's account out and no account with room both refuse with
+`capacity.NO_ROOM_REFUSAL`, and neither raises `HAS_MANAGER` or `NOT_STUCK` for such a manager; a stopped, stopping, closing or done sprint is not asked for
+(`revive.askable`: Retry then keeps `HAS_MANAGER`, Continue `NOT_STUCK`). The takeover of an asked bring-back is a `_TakeoverReservation`, which `_prepared_launch` lets
+pass the `STARTED` refusal as a move does. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
 revive_failed <Type>: <message>`) and returning at once without a launcher, runs under the ingest lock
 over each open sprint: a manager listed (`_manager_listed`) sets `_last_listed[sprint_id]` to now and
 the sprint is skipped, as is a sprint reserved for a launch or a nudge. `_revive_step(sprint, now)` is
@@ -5042,6 +5048,7 @@ class ConsoleService(ActionPermit):
         self._nudging: set[str] = set()
         self._nudge_again: set[str] = set()
         self._held_said: dict[str, str] = {}
+        self._asked: set[str] = set()
         self._notice_due: dict[str, int] = {}
         self._launcher = launcher
         self._dispatch = self._on_new_thread if dispatch is None else dispatch
@@ -8315,6 +8322,7 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: end the reservation `token` names; a later attempt's stays."""
         if token is not None and self._launching.get(sprint_id) is token:
             del self._launching[sprint_id]
+            self._asked.discard(sprint_id)
 
     def _manager_session(self, sprint: sprints.SprintState) -> sessions.SessionState | None:
         """The folded session a listed manager is: the lowest session id carrying its name, or None."""
@@ -8435,9 +8443,17 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(sprints.NOT_OPEN)
             if sprint_id in self._launching or sprint_id in self._nudging:
                 raise sprints.Refused(sprints.LAUNCHING)
+            asked = None
             state, _, retry = self._manager_state(sprint)
             offered = self._move_notes.get(sprint_id)
-            if not retry and offered is not None and offered.offer:
+            if state == sprints.GONE and retry:
+                if not revive.askable(sprint, self._waiting(sprint)):
+                    raise sprints.Refused(sprints.HAS_MANAGER)
+                step = self._ask_revive(sprint, by)
+                if step is None:
+                    return
+                asked = step
+            elif not retry and offered is not None and offered.offer:
                 target = self._move_target(sprint)
                 if target is None:
                     raise sprints.Refused(capacity.NO_ROOM_REFUSAL)
@@ -8453,7 +8469,31 @@ class ConsoleService(ActionPermit):
                     else sprints.TOO_SOON)
             else:
                 self._launching[sprint_id] = _RetryReservation(_by(by))
-        self._dispatch_launch(sprint_id)
+        if asked is not None:
+            self._dispatch_revive(asked, sprint_id)
+        else:
+            self._dispatch_launch(sprint_id)
+
+    def _ask_revive(self, sprint: sprints.SprintState, by: "guest.GuestActor | None") -> str | None:
+        """Under the ingest lock: the owner's Continue or Retry on a gone manager reserves its bring-back now (#2445, ADR-console-124).
+
+        The decision is `_reserve_revive` with `asked`: it skips the cause rule and the wait of `GONE_AFTER_MS` and
+        keeps the stall, the limit and the room checks. Returns `WAKE`, `TAKEOVER`, or None when the decision is
+        the stall (its row is appended) or no step; refuses with `capacity.NO_ROOM_REFUSAL` when the manager's account
+        is out and no account has room to take it over, and drops the owner's cancelled-move mark, as asking a move does.
+        """
+        sprint_id = sprint.sprint_id
+        self._ask_room(sprint)
+        self._move_cancelled.discard(sprint_id)
+        step = self._reserve_revive(sprint, int(self._clock() * 1000), asked=True)
+        if step == sprints.TAKEOVER and by is not None:
+            self._launching[sprint_id].by = _by(by)
+        return step
+
+    def _ask_room(self, sprint: sprints.SprintState) -> None:
+        """Under the ingest lock: refuse an asked bring-back of a manager whose account is out while no account has room (#2445)."""
+        if self._quota_wait(sprint) is not None and not self._room_elsewhere(sprint):
+            raise sprints.Refused(capacity.NO_ROOM_REFUSAL)
 
     def _launch_reserved(self, sprint_id: str) -> None:
         """Start the reserved sprint's manager and record the outcome; the reservation ends here."""
@@ -8934,16 +8974,20 @@ class ConsoleService(ActionPermit):
                 and (self._quota_wait(sprint) is not None
                      or self._gone(sprint, int(self._clock() * 1000))))
 
-    def _reserve_revive(self, sprint: sprints.SprintState, now: int) -> str | None:
+    def _reserve_revive(self, sprint: sprints.SprintState, now: int, asked: bool = False) -> str | None:
         """Under the ingest lock: decide the sprint's bring-back and reserve it; `WAKE`, `TAKEOVER` or None (`STALL` appends its row, no job).
 
         The one decision `revive()` makes for each sprint whose manager is not listed and `_revive_one`
-        makes for one: a sprint already reserved for a launch or a nudge is skipped.
+        makes for one: a sprint already reserved for a launch or a nudge is skipped. `asked` is the owner's
+        Continue or Retry (#2445): the reservation then carries the mark `_revive_step` reads while it stands.
         """
         sprint_id = sprint.sprint_id
         if sprint_id in self._launching or sprint_id in self._nudging:
             return None
-        step = self._revive_step(sprint, now)
+        self._asked.discard(sprint_id)
+        step = self._revive_step(sprint, now, asked)
+        if asked and step in (sprints.WAKE, sprints.TAKEOVER):
+            self._asked.add(sprint_id)
         if step == revive.STALL:
             self._apply(self.log.append([(MANAGER_STALLED, sprint.project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal,
@@ -9656,15 +9700,20 @@ class ConsoleService(ActionPermit):
                 self._apply(self.log.append([(MANAGER_STOPPED, project_id, {
                     "sprint_id": sprint_id})]))
 
-    def _revive_step(self, sprint: sprints.SprintState, now: int) -> str | None:
-        """Under the ingest lock: the one bring-back decision for the sprint at `now` (milliseconds)."""
+    def _revive_step(self, sprint: sprints.SprintState, now: int, asked: bool = False) -> str | None:
+        """Under the ingest lock: the one bring-back decision for the sprint at `now` (milliseconds).
+
+        `asked` (or a reservation the owner's Continue or Retry holds, `_asked`, #2445) is `revive.next_step`'s.
+        """
+        sprint_id = sprint.sprint_id
+        asked = asked or (sprint_id in self._asked and (sprint_id in self._nudging or sprint_id in self._launching))
         out = self._quota_wait(sprint) is not None
         return revive.next_step(
             sprint, self._waiting(sprint),
             self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now,
             self._nudger is not None, out,
             out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint),
-            self._limit_stopped(sprint))
+            self._limit_stopped(sprint), asked=asked)
 
     def _limit_stopped(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether the sprint's manager session stopped on a usage limit, either window (#2445).
@@ -10053,6 +10102,7 @@ class ConsoleService(ActionPermit):
                       else f"{type(error).__name__}: {error}")
         with self._ingest:
             self._nudging.discard(sprint_id)
+            self._asked.discard(sprint_id)
             self._settled[sprint_id] = int(self._clock() * 1000)
             sprint = self._sprints.get(sprint_id)
             back = (reason is None and sprint is not None
@@ -10223,17 +10273,29 @@ class ConsoleService(ActionPermit):
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
-            if sprint.no_progress_at is None:
+            gone = (self._launcher is not None and sprint_id not in self._launching
+                    and sprint_id not in self._nudging and revive.askable(sprint, self._waiting(sprint))
+                    and self._manager_state(sprint)[0::2] == (sprints.GONE, True))
+            if sprint.no_progress_at is None and not gone:
                 raise sprints.Refused(sprints.NOT_STUCK)
+            step = None
+            if gone:
+                self._ask_room(sprint)
             self._apply(self.log.append([(SPRINT_CONTINUED, project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal, **_by(by)})]))
-            reserved = (self._nudger is not None and sprint_id not in self._nudging
-                        and sprint_id not in self._launching and sprint_id not in self._stopping)
+            if gone:
+                step = self._ask_revive(sprint, by)
+                reserved = False
+            else:
+                reserved = (self._nudger is not None and sprint_id not in self._nudging
+                            and sprint_id not in self._launching and sprint_id not in self._stopping)
             if reserved:
                 self._nudging.add(sprint_id)
-            if self._reachable(sprint_id) is None:
+            if not gone and self._reachable(sprint_id) is None:
                 self._say_held(NUDGE_HELD, sprint_id)
-        if reserved:
+        if step is not None:
+            self._dispatch_revive(step, sprint_id)
+        elif reserved:
             self._dispatch_idle(sprint_id, forced=True)
 
     def _dispatch_idle(self, sprint_id: str, forced: bool = False) -> None:

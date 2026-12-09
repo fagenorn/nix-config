@@ -26,7 +26,7 @@ the owner is never nudged to go on. `limit_stopped` and `ended_run_ms` are `Fals
 service reads them.
 
 `next_step(state, waiting, last_listed_ms, now_ms, can_wake, out=False, room_elsewhere=False, limit_stopped=False,
-ended_run_ms=None)` returns `sprints.WAKE`,
+ended_run_ms=None, asked=False)` returns `sprints.WAKE`,
 `sprints.TAKEOVER`, `STALL` or `None` (no step). The first rule that matches wins:
 
 1. The sprint has no manager or it is stalled: `None`. The no-progress mark (`no_progress_at`, the owner's
@@ -44,6 +44,11 @@ ended_run_ms=None)` returns `sprints.WAKE`,
    time and the last revival's time; while `now_ms - since < GONE_AFTER_MS` the manager is not
    gone: `None`. A takeover `WAITING` manager with a string `until` also gets `None` while
    `now_ms < until`.
+
+   `asked` (#2445, ADR-console-124) is the owner's Continue or Retry on a manager the console reads as
+   gone: rules 3, 4 and 5 are skipped (no cause, no stated wait and no two minutes are asked for) and the
+   rest stands, so the stall, the limit and the room checks still decide. A stopped, stopping, closing or
+   done sprint is never asked for.
 6. `counted(state, now_ms) >= LIMIT`: `STALL`, or `None` while the wait of rule 4 stands (the
    limit stops the quota move, and the wait stays in force).
 7. The manager is `FAILED` or `WAITING` (a takeover), or `not can_wake`, or the sprint has no
@@ -122,6 +127,12 @@ def cause(state: SprintState, waiting: int, limit_stopped: bool, ended_run_ms: i
     return None
 
 
+def askable(state: SprintState, waiting: int) -> bool:
+    """Whether the owner may ask for the sprint's manager (#2445): not a stopped, stopping, closing or done sprint."""
+    return view.sprint_state(state, None, waiting)[0] not in (
+        sprints.STOPPED, sprints.STOPPING, sprints.CLOSING, sprints.DONE)
+
+
 def counted(state: SprintState, now_ms: int) -> int:
     return sum(sprints._ms(r.at) > now_ms - WINDOW_MS
                and (r.how == sprints.TAKEOVER or (r.how == sprints.WAKE and r.ok and r.back))
@@ -134,11 +145,12 @@ def _failed_wake(revival: sprints.Revival) -> bool:
 
 def next_step(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,
               can_wake: bool, out: bool = False, room_elsewhere: bool = False,
-              limit_stopped: bool = False, ended_run_ms: int | None = None) -> str | None:
+              limit_stopped: bool = False, ended_run_ms: int | None = None, asked: bool = False) -> str | None:
     hold = sprints.stated_hold(state, now_ms)
     why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)
+    asked = asked and askable(state, waiting)
     return _step(state, last_listed_ms, now_ms, can_wake, out, room_elsewhere,
-                 hold is not None and hold[0] == sprints.WAIT_UNTIL and why not in (MESSAGE, RUN_ENDED), why)
+                 hold is not None and hold[0] == sprints.WAIT_UNTIL and why not in (MESSAGE, RUN_ENDED), why, asked)
 
 
 def quota_move(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,
@@ -151,21 +163,21 @@ def quota_move(state: SprintState, waiting: int, last_listed_ms: int, now_ms: in
 
 
 def _step(state: SprintState, last_listed_ms: int, now_ms: int, can_wake: bool,
-          out: bool, room_elsewhere: bool, held: bool, why: str | None) -> str | None:
+          out: bool, room_elsewhere: bool, held: bool, why: str | None, asked: bool = False) -> str | None:
     manager = state.manager
     if manager is None or state.stalled is not None:
         return None
     retried = manager.state in (sprints.FAILED, sprints.WAITING) and manager.takeover
     if manager.state != sprints.STARTED and not retried:
         return None
-    if why is None:
+    if why is None and not asked:
         return None
-    if held and not (out and room_elsewhere):
+    if held and not asked and not (out and room_elsewhere):
         return None
     since = max(last_listed_ms, sprints._ms(manager.at))
     if state.revivals:
         since = max(since, sprints._ms(state.revivals[-1].at))
-    if now_ms - since < GONE_AFTER_MS:
+    if now_ms - since < GONE_AFTER_MS and not asked:
         return None
     if retried and manager.state == sprints.WAITING and manager.until is not None \
             and now_ms < sprints._ms(manager.until):
