@@ -76,6 +76,7 @@ Wire format, one object:
      "pin_launches": ["<profile>", ...],
      "profile_sessions": {"<profile>": <int>, ...},
      "unstopped": [{"project_id", "sprint_id", "title", "text", "failed_at"}, ...],
+     "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
      "activation": <activation line> | null,
      "spend": <spend view> | null,
      "host_time": {"legend": [...], "today": <span>, "week": <span>} | null,
@@ -932,6 +933,12 @@ finished sprint's manager session renders inside it, not in `outside_sprints`.
 `unstopped` (always present) lists each pending stop of a registered project that has a `reason`,
 ordered by `(failed_at, sprint_id)`, with `text` `UNSTOPPED_TEXT` over that reason; `derive_view`
 reads them from its `pending` argument (default none).
+`console_faults` (always present, `[]` with none, #2528) lists the console's own faults beside the statement, from the `console_faults` argument of
+`derive_view` (a sequence of structured entries, default none): `listing_unreadable {account, root}` has the text `CONSOLE_FAULT_LISTING_TEXT`
+(the account's listing could not be read, so managers on it that stopped may not be noticed; `account` is the label, a colleague's account by that
+label, never the profile) and `copy_standing {sprint_id, short_id}` has `CONSOLE_FAULT_COPY_TEXT` (names the sprint by its goal title, says a second
+manager may be running and says to stop that session in the client, then Retry). Each member is `{"kind", "text"}`, listing faults first by
+`(account, root)`, then copy faults by sprint id. A console fault counts in no `inbox_items`, and changes neither the headline, the sentence nor `stale`.
 `manager_state`, `manager_text` and `retry` are all `sprints.manager_status` (its docstring holds
 the rules, so the view and the service's retry agree) over the sprint, whether it has a listed
 session of its own (below), `now_ms` and whether the sprint is in the `gone_sprints` argument of `derive_view` (#2445, the service's
@@ -1283,6 +1290,10 @@ _SUMMARY_PARTS = (
     ("stopped on a usage limit", (LIMIT,)),
     ("idle", (IDLE,)),
 )
+CONSOLE_FAULT_LISTING_TEXT = (
+    "The sessions of {account} could not be read, so managers on it that stopped may not be noticed")
+CONSOLE_FAULT_COPY_TEXT = (
+    "A second manager may be running for {title} ({short_id}): stop that session in the client, then press Retry")
 STALE_HEADLINE = "The tracker cannot be read"
 ALL_OUT_HEADLINE = "No account has allowance left"
 ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
@@ -3204,6 +3215,22 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
     return many.format(n=len(found))
 
 
+def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, SprintState]) -> list[dict]:
+    """The `console_faults` member: one `{"kind", "text"}` per fault, listing faults first (by account, root), then copy faults (by sprint id)."""
+    faults = list(faults)
+    listing = sorted((f for f in faults if f["kind"] == "listing_unreadable"),
+                     key=lambda f: (f["account"], f["root"]))
+    copies = sorted((f for f in faults if f["kind"] == "copy_standing"), key=lambda f: f["sprint_id"])
+    entries = [{"kind": "listing_unreadable", "text": CONSOLE_FAULT_LISTING_TEXT.format(account=f["account"])}
+               for f in listing]
+    for fault in copies:
+        sprint = sprints.get(fault["sprint_id"])
+        title = goal_title(sprint.goal) if sprint is not None else fault["short_id"]
+        entries.append({"kind": "copy_standing",
+                        "text": CONSOLE_FAULT_COPY_TEXT.format(title=title, short_id=fault["short_id"])})
+    return entries
+
+
 def _headline(open_count: int, stale: bool, all_out: bool, registered: int, deaf: int = 0, optional: int = 0) -> str:
     if open_count == 1:
         return "1 card needs you"
@@ -3255,6 +3282,7 @@ def derive_view(
     engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
     owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), no_room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
+    console_faults: Iterable[Mapping] = (),
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -3666,6 +3694,7 @@ def derive_view(
                 (p for p in (pending or {}).values()
                  if p.reason is not None and p.project_id in registered),
                 key=lambda p: (p.failed_at, p.sprint_id))],
+        "console_faults": _console_fault_entries(console_faults, sprints or {}),
         "activation": _activation_line(activation, activation_run, now_ms),
         "spend": dict(spend) if spend is not None else None, "host_alerts": dict(host_alerts) if host_alerts is not None else None,
         "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing), "host": host,

@@ -4352,3 +4352,24 @@ class ViewTest(unittest.TestCase):
                                            sessions=idle))["sign"], "lead")
         ended = dataclasses.replace(base, stopped_at=iso(R + 5 * MIN))
         self.assertIsNone(entry(derive_view([state("p00", 1)], sprints={A: ended}, now_ms=R + 20 * MIN))["sign"])
+
+
+class ConsoleFaultsViewTest(unittest.TestCase):
+    def test_console_faults_name_the_account_and_the_sprint_and_count_no_card(self):
+        sid = "ffff9999" + "0" * 8
+        sprints = {sid: sprint(sid, goal="Make the importer resumable. More detail follows.")}
+        faults = [{"kind": "copy_standing", "sprint_id": sid, "short_id": sid[:8]},
+                  {"kind": "listing_unreadable", "account": "colleague-a", "root": "/srv/p01"}]
+        plain = derive_view([state("p00", 1)], sprints=sprints)
+        view = derive_view([state("p00", 1)], sprints=sprints, console_faults=faults)
+        self.assertEqual(plain["console_faults"], [])
+        texts = [fault["text"] for fault in view["console_faults"]]
+        self.assertEqual(len(texts), 2)
+        self.assertIn("colleague-a", texts[0])
+        self.assertIn("managers on it that stopped may not be noticed", texts[0])
+        self.assertIn("Make the importer resumable.", texts[1])
+        self.assertIn("second manager", texts[1])
+        self.assertIn("stop that session in the client, then press Retry", texts[1])
+        self.assertEqual(derive_view([state("p00", 1)], sprints=sprints,
+                                     console_faults=reversed(faults))["console_faults"], view["console_faults"])
+        self.assertEqual(view["statement"], plain["statement"])

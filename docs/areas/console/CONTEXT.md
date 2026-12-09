@@ -196,3 +196,7 @@ _Avoid_: auto-adoption, auto-merge
 **Merged adoption**:
 An approved adoption whose pull request the owner merged: the console registers its project once origin's integration branch carries the adoption, says so in the digest, and asks the owner to Retry on a question card when the registration is refused (ADR-console-028).
 _Avoid_: auto-registration
+
+**Console fault**:
+A fault of the console itself, not a decision for the owner: an account's session listing that could not be read (so managers on it that stopped may not be noticed), or a copy of a sprint's manager that could not be stopped (so a second manager may be running). The view lists each as one plain-words line in `console_faults`, drawn under the statement; it counts no card, changes no headline and is never on a guest's view (#2528).
+_Avoid_: inbox card, live fault
