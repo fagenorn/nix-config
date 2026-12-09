@@ -17,14 +17,26 @@ takes a second slot or waits on its parent, and nothing readable in the files or
 skip admission: a same-valued variable in a process that never inherited the descriptor names a descriptor of its own,
 which cannot hold a lock another process has. With every slot taken `hold` calls `on_wait` once, polls every
 `POLL_SECONDS`, and calls `on_waited` once when it gets one; when `wait_limit` seconds pass first it raises
-`NoBuildSlot`, and a `stop` that comes true raises `WaitStopped`. There is no FIFO among waiters (ADR-delivery-042),
-but a `live` waiter registers a shared lock on `LIVE_MARKER` while it waits and an ordinary waiter that took a slot
-gives it back while the marker is held, so a live-fault run is next for a slot as for a verify slot (ADR-delivery-016)."""
+`NoBuildSlot`, and a `stop` that comes true raises `WaitStopped`.
+
+Arrival order (issue 2492, ADR-delivery-042, applying ADR-delivery-022). Waiters are granted slots in the order they
+arrived, because a first-free-poller-wins race passed a waiter for 30 minutes on 8 Dec: a waiter that polled just
+after each release was always beaten by a later one whose poll fell right after it. A waiter `join`s the line first:
+under `queue.lock` it takes a numbered `ticket-<12 digits>.lock` (`verify_queue.join`; the content is its `key`,
+the caller's identity, by default its pid, and its `live` flag) and holds an exclusive `flock` on it while it waits, so a
+ticket whose holder died is no waiter and the next queue read removes it. `try_admit` runs under `queue.lock`: the
+waiters in service order (`verify_queue.service_order`: live first, then ticket number) and the waiter's `place` in it
+decide, and a slot is taken only when that place is within the number of free slots; a free slot with nobody ahead is
+taken at once. `leave` removes the ticket. A live-fault run keeps its priority through the ticket's `live` flag, and
+every waiter in line also holds `LIVE_MARKER` shared, so an ordinary waiter of an older module of this file, which
+polls the slot files directly, gives a slot it took back rather than pass the line; an older live waiter can still
+take one ahead of it."""
 
 from __future__ import annotations
 
 import contextlib
 import fcntl
+from dataclasses import dataclass
 import os
 import re
 import stat
@@ -39,6 +51,7 @@ DIR_ENV = "BUILD_SLOT_DIR"
 ENV = "AGENT_BUILD_SLOT"
 LIVE_MARKER = "live-waiting.lock"
 POLL_SECONDS = 0.2
+QUEUE_RETRY_SECONDS = 0.01
 _SLOT_NAME = re.compile(r"slot-\d+\.lock")
 
 
@@ -154,45 +167,108 @@ def _register(directory: Path) -> int | None:
     return marker
 
 
-def _live_waiting(directory: Path) -> bool:
-    """Whether a live waiter holds the marker. Another probe's exclusive lock counts as one, so the later probe waits."""
+@dataclass
+class Waiting:
+    """One waiter's place in the line: its ticket (None once it has left) and its shared `LIVE_MARKER` descriptor."""
+
+    ticket: verify_queue.Ticket | None
+    marker: int | None = None
+
+
+@contextlib.contextmanager
+def _queue(directory: Path) -> Iterator[None]:
+    """Hold `queue.lock` for the block; the lock is held only for a moment, so a taken lock is retried."""
+    while True:
+        lock = verify_queue.lock_queue(directory)
+        if lock is not None:
+            break
+        time.sleep(QUEUE_RETRY_SECONDS)
     try:
-        marker = os.open(directory / LIVE_MARKER, os.O_RDWR | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return False
-    try:
-        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        return True
+        yield
     finally:
-        os.close(marker)
-    return False
+        os.close(lock)
+
+
+def _free(directory: Path, count: int) -> int:
+    """How many of the `count` slots nobody holds now (a probe takes a free slot's lock for a moment, shared)."""
+    free = 0
+    for index in range(count):
+        descriptor = verify_queue.open_shared(directory / f"slot-{index}.lock")
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            free += 1
+        except BlockingIOError:
+            pass
+        finally:
+            os.close(descriptor)
+    return free
+
+
+def join(directory: Path, key: str, live: bool) -> Waiting:
+    """Join the line behind every waiter already in it: number a ticket under `queue.lock` and register in line."""
+    with _queue(directory):
+        ticket = verify_queue.join(directory, key, live, None, time.time())
+    waiting = Waiting(ticket)
+    try:
+        waiting.marker = _register(directory)
+    except BaseException:
+        leave(waiting)
+        raise
+    return waiting
+
+
+def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int] | None:
+    """`(file, descriptor)` of the slot this waiter takes now, else None; a waiter that takes one has left the line.
+
+    Under `queue.lock`: the waiter's place in service order must be within the free slot count, so a waiter never
+    passes one that arrived before it, whatever the order of their polls."""
+    ticket = waiting.ticket
+    if ticket is None:
+        raise ValueError("this waiter has left the line")
+    if waiting.marker is None:
+        waiting.marker = _register(directory)
+    with _queue(directory):
+        queue = verify_queue.waiters(directory, ticket, time.time())
+        if verify_queue.place(queue, ticket.seq) > _free(directory, count):
+            return None
+        taken = _take(directory, count)
+        if taken is not None:
+            leave(waiting)
+        return taken
+
+
+def leave(waiting: Waiting) -> None:
+    """Remove the waiter's ticket and its marker; a second call does nothing."""
+    ticket, waiting.ticket = waiting.ticket, None
+    marker, waiting.marker = waiting.marker, None
+    try:
+        if ticket is not None:
+            verify_queue.leave(ticket)
+    finally:
+        if marker is not None:
+            os.close(marker)
 
 
 @contextlib.contextmanager
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
-         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False) -> Iterator[None]:
-    """Hold one of the host's `count` build slots for the block, waiting for a free one.
+         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
+         key: str | None = None) -> Iterator[None]:
+    """Hold one of the host's `count` build slots for the block, waiting in line for a free one.
 
-    Yields at once when `count` is None or the environment names a descriptor that holds a slot. Raises `NoBuildSlot`
-    when `wait_limit` seconds pass with every slot taken, and `WaitStopped` (after `on_waited`) when `stop()` is true on
-    a poll while every slot is taken. A `live` waiter is next for a freed slot; an ordinary one gives a slot it took
-    back while a live waiter is registered."""
+    Yields at once when `count` is None or the environment names a descriptor that holds a slot. Waiters are granted
+    slots in arrival order (`join`, `try_admit`, `leave`), a `live` one first. `key` names the waiter in the line
+    (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
+    tries once and leaves), and `WaitStopped` (after `on_waited`) when `stop()` is true on a poll while no slot came."""
     if count is None or inherited(os.environ):
         yield
         return
     directory = slot_dir()
     deadline = None if wait_limit is None else time.monotonic() + wait_limit
     waited = False
-    marker = None
+    waiting = join(directory, str(os.getpid()) if key is None else key, live)
     try:
         while True:
-            if live and marker is None:
-                marker = _register(directory)
-            taken = _take(directory, count)
-            if taken is not None and not live and _live_waiting(directory):
-                os.close(taken[1])
-                taken = None
+            taken = try_admit(directory, count, waiting)
             if taken is not None:
                 break
             if not waited:
@@ -209,8 +285,7 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
                 pause = min(pause, remaining)
             time.sleep(pause)
     finally:
-        if marker is not None:
-            os.close(marker)
+        leave(waiting)
     path, descriptor = taken
     previous = os.environ.get(ENV)
     try:

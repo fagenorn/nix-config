@@ -78,8 +78,9 @@ class BuildSlotTest(unittest.TestCase):
         second, second_value = self.start_holder("b", 2)
 
         self.assertEqual(stat.S_IMODE(self.slots.stat().st_mode), 0o1777)
+        # The slots, and the queue's two files; a waiter that took its slot left no ticket behind (issue 2492).
         self.assertEqual(sorted(path.name for path in self.slots.iterdir()),
-                         ["slot-0.lock", "slot-1.lock"])
+                         ["live-waiting.lock", "queue.lock", "slot-0.lock", "slot-1.lock"])
         for path in self.slots.iterdir():
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o666)
         first_file = first_value.rsplit(":", 1)[0]
@@ -270,6 +271,37 @@ class BuildSlotTest(unittest.TestCase):
         release["live"].set()
         self.assertTrue(got["ordinary"].wait(30))
         self.assertEqual(order, ["live", "ordinary"])
+
+    def test_freed_slots_go_to_waiters_in_arrival_order_even_when_the_latest_polls_first(self) -> None:
+        directory = build_slot.slot_dir()
+        occupant = build_slot._take(directory, 1)
+        self.assertIsNotNone(occupant)
+        line = {name: build_slot.join(directory, name, False) for name in ("a", "b", "c")}
+        for waiting in line.values():
+            self.addCleanup(build_slot.leave, waiting)
+        # Nobody passes the held slot, and the latest waiter's poll finds nothing while it is held.
+        self.assertIsNone(build_slot.try_admit(directory, 1, line["c"]))
+        os.close(occupant[1])
+
+        # The slot is free and C polls first: A, who arrived first, is next, so C gets nothing.
+        self.assertIsNone(build_slot.try_admit(directory, 1, line["c"]))
+        first = build_slot.try_admit(directory, 1, line["a"])
+        self.assertIsNotNone(first)
+        self.assertIsNone(build_slot.try_admit(directory, 1, line["c"]))
+        self.assertIsNone(build_slot.try_admit(directory, 1, line["b"]))
+        os.close(first[1])
+
+        self.assertIsNone(build_slot.try_admit(directory, 1, line["c"]))
+        second = build_slot.try_admit(directory, 1, line["b"])
+        self.assertIsNotNone(second)
+        os.close(second[1])
+        third = build_slot.try_admit(directory, 1, line["c"])
+        self.assertIsNotNone(third)
+        os.close(third[1])
+        # A waiter that took a slot has left the line, and a free slot with nobody ahead is taken at once.
+        self.assertEqual(sorted(path.name for path in directory.glob("ticket-*.lock")), [])
+        with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+            pass
 
     def test_a_stop_ends_the_wait_for_a_slot_after_reporting_it(self) -> None:
         holder, _ = self.start_holder("a", 1)
