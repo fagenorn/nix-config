@@ -96,20 +96,29 @@ def wait_until(condition):
 def hold_the_publish(svc, kind, wait=5):
     """Hold a hook's republish, under `svc._ingest`, until the reading thread is at the ingest lock.
 
-    A view read outside the lock sees the stale view and one made inside it sees the republish.
+    A view read outside the lock sees the stale view; the reader takes the lock after the pass that publishes it.
     The publisher gives the reader `wait` seconds, then goes on; leaving the block then fails the test.
     """
     reader = threading.current_thread()
     arrived = threading.Event()
     settled = threading.Event()
+    passed = threading.Event()
     waited = []
     real = svc._ingest
     append = EventLog.append
+    run_pass = svc._rebuild_pass
+
+    def pass_then_note():
+        try:
+            run_pass()
+        finally:
+            passed.set()
 
     class Fence:
         def __enter__(self):
             if threading.current_thread() is reader:
                 arrived.set()
+                passed.wait(wait)  # the release runs the pass after the lock is free (ADR-console-125)
             real.acquire()
             return self
 
@@ -127,7 +136,8 @@ def hold_the_publish(svc, kind, wait=5):
             settled.set()
         return rows
 
-    with mock.patch.object(svc, "_ingest", Fence()), mock.patch.object(EventLog, "append", late):
+    with mock.patch.object(svc, "_ingest", Fence()), mock.patch.object(EventLog, "append", late), \
+            mock.patch.object(svc, "_rebuild_pass", pass_then_note):
         yield
         if not settled.wait(wait + 5) or waited != [True]:
             raise AssertionError(
