@@ -32,7 +32,7 @@ The owner is not an engineer, so every status line, card and question you write 
    - `asks`: a list of texts, what you expect to ask the owner.
    - `pictures`: optional, at most 8: `[{"file": "<path to a PNG>", "line": "<one line, at most 140 characters>", "pair": "before" | "after"}]`, for example a mock-up. `sprint brief` uploads each `file` for you and sends its id; the `line` is what the owner reads beside the picture, and `pair` (optional, each of `before` and `after` at most once) marks a before-and-after pair. Only pictures of this sprint are accepted; a picture over 2 MiB, one that is not a PNG, or a list over these limits is refused with the reason and the brief is not sent. A list refused before the first upload leaves nothing uploaded, while a picture refused while uploading leaves the ones uploaded before it stored, named by nothing, until the console's sweep removes them: fix the file and send again.
 4. Send it with `sprint brief --brief-file -`, the JSON on standard input. It prints `sprint: brief version <n> sent`.
-5. Refused with `the brief has no <part>` or `the brief's title is at most 60 characters`: fix that part and send again. Refused with `secret refused` or `this sprint is not open`, or the console unreachable: say so in one line and stop.
+5. Refused with `the brief has no <part>` or `the brief's title is at most 60 characters`: fix that part and send again. Refused with `secret refused` or `this sprint is not open`, or the console unreachable: say so in one line and stop. A send that prints `the console did not answer in <n> s and may have taken this send` is not a refusal: the console may have stored it. Do what the line names (for a brief or a report, run `sprint recap` and look; for a round, a reply or a notice, send the same again, since the console answers a repeat without storing it twice), and never conclude it was lost. A send that prints `the console already had this` was stored earlier, with the time or id shown: go on.
 6. End your turn. The owner's answer arrives as a message: read it with `sprint inbox` at the start of your next turn.
 
 ## Every turn
@@ -63,6 +63,8 @@ The owner is not an engineer, so every status line, card and question you write 
 ## Reporting
 
 `sprint report --report-file -` takes one JSON object of seven members, all required, on standard input. The console refuses a report with `the report has no valid <member>` at the first member that is missing or wrong, so check these before the first send:
+
+A report sent again within 5 minutes of an identical one is not stored twice: `sprint report` prints `the console already had this report` with its time, and you go on. When `sprint report` prints `may have taken this send`, run `sprint recap` and compare its `report` with yours before sending it again.
 
 - `status`: one line, at most 500 characters, saying how the sprint is going. It names no issue number: a `#` followed by a digit is refused.
 - `phase`: where the sprint is, one of `running`, `closing` or `done`.
