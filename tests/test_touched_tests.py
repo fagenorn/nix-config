@@ -511,7 +511,7 @@ class TableScopeTest(unittest.TestCase):
 
     UNFOLLOWED = {
         "a call through a recipe alias": (
-            "alias t := target\n\ntarget:\n  echo one\n\ncaller:\n  just t\n", "alias"),
+            "alias t := target\n\ntarget:\n  echo one\n\ncaller:\n  just t\n", ("alias", "t", "target")),
         "a variable whose value is only just_executable()": (
             "runner := quote(just_executable())\n\ntarget:\n  echo one\n\n"
             "caller:\n  {{runner}} target\n", ("caller", "runner", "only runs just")),
@@ -520,6 +520,11 @@ class TableScopeTest(unittest.TestCase):
         "a parameter default that names a variable that runs just": (
             "runner := quote(just_executable()) + ' target'\n\ntarget:\n  echo one\n\n"
             "caller arg=runner:\n  {{arg}}\n", ("caller", "parameter default", "runner")),
+        "a later just on a line whose first just names a recipe": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+            "  r=target\n  just lint && just \"$r\"\n", ("caller", "another line")),
+        "a parameter default that names the recipe a just runs": (
+            "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n", ("caller", "another line")),
     }
 
     def test_a_change_reaching_a_call_the_selector_cannot_follow_selects_the_whole_tier_and_says_why(self):
@@ -563,7 +568,7 @@ class TableScopeTest(unittest.TestCase):
             with self.subTest(recipe=name):
                 lines = justfile.split("\n")
                 at = next(i for i, line in enumerate(lines)
-                          if line.startswith((name + " ", name + ":", "@" + name)))
+                          if re.match(rf"@?{re.escape(name)}(?![\w-])", line))
                 head = "\n".join([*lines[:at + 1], "  @true", *lines[at + 1:]])
                 self.assertEqual(recipe_change("justfile", justfile, head, tree_files(REPO_ROOT)).whole, ())
 
@@ -588,6 +593,7 @@ class TableScopeTest(unittest.TestCase):
         expected = [m for m in members
                     if any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", read(m)) for r in reaching)]
         self.assertEqual(chosen, expected)
+        self.assertEqual({c for c, _ in change.callers} | set(change.names), set(reaching))
         self.assertGreater(len(chosen), len(members) // 4)
         self.assertEqual([m for m in members if "agent-workflow-tests" in read(m) and m not in chosen], [])
 

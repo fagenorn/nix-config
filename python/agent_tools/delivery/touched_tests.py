@@ -560,6 +560,18 @@ def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> tuple[dict
     return calls, runners
 
 
+_COMMAND_BREAK = re.compile(r"&&|\|\||[;|]")
+
+
+def _runs_just_without_recipe(line: str, recipes: Sequence[str]) -> bool:
+    """Whether some `just` on the line has no recipe name after it before the next command."""
+    for command in _COMMAND_BREAK.split(line):
+        found = _RUNS_JUST.search(command)
+        if found and not any(_mentions(r, command[found.end():]) for r in recipes):
+            return True
+    return False
+
+
 class _Unfollowed(NamedTuple):
     """A recipe that runs just in a way the call scan cannot read: the recipes it may call, and the reason."""
     caller: str
@@ -573,8 +585,8 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
     """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does.
 
     A recipe that runs just in a way this scan cannot follow, through a variable that only runs just, on a
-    line that names no recipe (the recipe may be on another line) or through a variable a parameter default
-    names, is also returned with the recipes it may call.
+    command that names no recipe after it (the recipe may be on another line) or through a variable a parameter
+    default names, is also returned with the recipes it may call.
     """
     calls: set[str] = set()
     unfollowed: list[_Unfollowed] = []
@@ -601,7 +613,7 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
         for variable, reached in variables.items():
             if _mentions(variable, text):
                 calls |= reached
-        named = frozenset(r for r in recipes if r != name and _mentions(r, text))
+        named = frozenset(r for r in recipes if r != name and _mentions(r, f"{parameters}\n{text}"))
         for variable in runners:
             if not variables[variable] and _mentions(variable, text):
                 unfollowed.append(_Unfollowed(
@@ -610,10 +622,9 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
                 unfollowed.append(_Unfollowed(
                     name, named | frozenset(variables[variable]),
                     f"{name} has a parameter default that names {variable}, a variable that runs just"))
-        if any(_RUNS_JUST.search(line) and not any(_mentions(r, line) for r in recipes)
-               for line in logical):
+        if any(_runs_just_without_recipe(line, recipes) for line in logical):
             unfollowed.append(_Unfollowed(
-                name, named, f"{name} runs just on a line that names no recipe, and a recipe on another line is not followed"))
+                name, named, f"{name} runs just where no recipe name follows it, and a recipe on another line is not followed"))
     return calls, unfollowed
 
 
