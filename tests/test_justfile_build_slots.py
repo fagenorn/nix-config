@@ -170,5 +170,47 @@ class JustfileBuildSlotTest(unittest.TestCase):
             self.assertIn("lint: exempt (stale) but runs no build or test", problems)
 
 
+class BuildSlotCommandTest(unittest.TestCase):
+    """The justfile's `build_slot` word runs what follows it through `build-slot run`, or bare on a host with no `python3`."""
+
+    def setUp(self) -> None:
+        self.assertIsNotNone(JUST, "just is not on PATH")
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "sh").symlink_to(shutil.which("sh"))
+        self.record = self.tmp / "record"
+        self.install("probe", 'echo "probe $*" >> "$RECORD"; exit 7')
+
+    def install(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def word(self) -> str:
+        done = subprocess.run([JUST, "--justfile", str(REPO_ROOT / "justfile"), "--evaluate", "build_slot"],
+                              capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def run_word(self) -> int:
+        return subprocess.run(f"{self.word()} probe a 'b c'", shell=True, timeout=60, check=False,
+                              env={"PATH": str(self.bin), "RECORD": str(self.record)}).returncode
+
+    def test_a_host_with_no_python3_runs_the_command_bare_and_one_with_it_runs_it_through_build_slot_run(self) -> None:
+        with self.subTest(host="no python3"):
+            self.assertEqual(self.run_word(), 7)  # the command's own exit code
+            self.assertEqual(self.record.read_text(encoding="utf-8"), "probe a b c\n")
+        self.record.unlink()
+        self.install("python3", 'echo "python3 PYTHONPATH=$PYTHONPATH $*" >> "$RECORD"; exit 9')
+        with self.subTest(host="python3 on PATH"):
+            self.assertEqual(self.run_word(), 9)
+            self.assertEqual(self.record.read_text(encoding="utf-8"),
+                             f"python3 PYTHONPATH={REPO_ROOT / 'python'} -m agent_tools.hosts.build_slot_run run "
+                             "--wait-limit 600 -- probe a b c\n")
+
+
 if __name__ == "__main__":
     unittest.main()

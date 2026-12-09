@@ -117,7 +117,9 @@ dotnet_member_env := 'tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET='
 # (`agent_tools.hosts.build_slot_run`, ADR-delivery-042): it waits at most 600 s for a slot, then prints its no-slot line and
 # exits 75 with nothing run (ADR-delivery-014 D9, ADR-delivery-022; the caller runs the identical call again). A slot the
 # caller already holds (an engine heavy step's) is used and none is taken; a host that declares no build slots has no bound.
-build_slot := 'PYTHONPATH=' + quote(agent_tools_path) + ' python3 -m agent_tools.hosts.build_slot_run run --wait-limit 600 --'
+# A host with no `python3` on PATH (a fresh one, before its first activation) runs the command with no slot, so `just switch`
+# can still bootstrap it: only `build`, `trace` and `switch` can run there, the other wrapped recipes need `python3` anyway.
+build_slot := 'sh -c ' + quote('if command -v python3 >/dev/null 2>&1; then PYTHONPATH="$0" exec python3 -m agent_tools.hosts.build_slot_run run --wait-limit 600 -- "$@"; fi; exec "$@"') + ' ' + quote(agent_tools_path)
 
 # Run the lints (verification command `lint`): every member runs and each failing one is named.
 lint:
