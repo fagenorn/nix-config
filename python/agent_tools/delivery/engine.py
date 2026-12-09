@@ -170,8 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser = commands.add_parser("status", help="print the state a run's recorded events fold to")
     status_parser.add_argument("issue", type=_issue_number)
     status_parser.add_argument("--project")
-    stop_parser = commands.add_parser(
-        "stop", help="ask the run of an issue that is running on this host to stop")
+    stop_parser = commands.add_parser("stop", help="ask the run of an issue that is running on this host to stop")
     stop_parser.add_argument("issue", type=_issue_number)
     stop_parser.add_argument("--project")
     deliver_parser = commands.add_parser(
@@ -257,8 +256,7 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
         batch = batch.absolute()
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
-        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
-                                         batch=batch)
+        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text, batch=batch)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -316,8 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:
-        code, document = engine_check.verdict(args.procedures, engine_shell.check_project_commands(),
-                                              caps=True)
+        code, document = engine_check.verdict(args.procedures, engine_shell.check_project_commands(), caps=True)
     except (procedure_terms.DeclarationError, engine_shell.Refused, engine_check.CheckError) as error:
         return _usage(str(error))
     sys.stdout.write(compact(document))

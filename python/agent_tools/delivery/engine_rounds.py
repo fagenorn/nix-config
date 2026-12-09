@@ -416,14 +416,12 @@ def named_sentence(named: Sequence[Mapping]) -> str:
     return " " + "; ".join(f"{n['finding']} restates {n['restates']}" for n in named) + "." if named else ""
 
 
-def next_round(run_dir: Path, procedure: Mapping, inputs: Mapping, events: Sequence[Mapping],
-               stop_name: str) -> None:
+def next_round(run_dir: Path, procedure: Mapping, inputs: Mapping, events: Sequence[Mapping], stop_name: str) -> None:
     """Record the round the walk stopped at and rewind to the stop's reenter step."""
     stop = procedure["stops"][stop_name]
     visits = engine_core.result_visits(procedure, inputs, events)
     if stop["reenter"] not in visits:
-        raise engine_core.CoreError(
-            f"round stop {stop_name} re-enters {stop['reenter']}, which holds no result")
+        raise engine_core.CoreError(f"round stop {stop_name} re-enters {stop['reenter']}, which holds no result")
     ledger = engine_ledger.replay(Path(run_dir) / "events.jsonl")
     last = engine_ledger.last_decisive(ledger)
     if not (last and last["event"] == "review_round" and last["stop"] == stop_name):

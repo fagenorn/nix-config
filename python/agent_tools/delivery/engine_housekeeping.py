@@ -53,15 +53,14 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator, Mapping
+from typing import Mapping
 from urllib.parse import urlsplit
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import engine_ledger, engine_session
+from agent_tools.delivery import engine_ledger, engine_session, engine_stop
 from agent_tools.system import forge_api
 
 HISTORY_FORMAT = 1
@@ -129,14 +128,8 @@ def record_history(run_dir: Path, clock: Callable[[], datetime], *, fault: bool 
                          f"{type(error).__name__}: {' '.join(str(error).split())}\n")
 
 
-@contextmanager
-def _locked(path: Path) -> Iterator[None]:
-    lock = os.open(path.parent / f".{path.name}.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(lock)
+def _locked(path: Path):
+    return engine_stop.exclusive(path.parent / f".{path.name}.lock", os.O_RDWR | os.O_CREAT)
 
 
 def append_history(line: Mapping, path: Path | None = None) -> None:
@@ -311,26 +304,25 @@ def _github_cli(binding: Mapping, root: str | Path | None) -> str:
     return cli
 
 
-def default_tracker(binding: Mapping, root: str | Path | None = None) -> Tracker:
-    """The tracker of a project's tracker binding; a kind other than github fails on its first read."""
+def _bound(binding: Mapping, root: str | Path | None, make: Callable):
+    """`make(slug, cli, host)` for a github binding; any other kind answers a function failing on its first read."""
     kind = binding["kind"]
     if kind == "github":
-        return forge_tracker(binding["repo_slug"], _github_cli(binding, root), forge_host())
+        return make(binding["repo_slug"], _github_cli(binding, root), forge_host())
 
-    def unsupported(number: int) -> datetime | None:
+    def unsupported(number: int):
         raise TrackerError(f"tracker kind {kind} is not supported")
     return unsupported
+
+
+def default_tracker(binding: Mapping, root: str | Path | None = None) -> Tracker:
+    """The tracker of a project's tracker binding; a kind other than github fails on its first read."""
+    return _bound(binding, root, forge_tracker)
 
 
 def default_issue_reader(binding: Mapping, root: str | Path | None = None) -> Callable[[int], IssueReading]:
     """The issue reader of a project's tracker binding, as `default_tracker` is its tracker."""
-    kind = binding["kind"]
-    if kind == "github":
-        return forge_issue_reader(binding["repo_slug"], _github_cli(binding, root), forge_host())
-
-    def unsupported(number: int) -> IssueReading:
-        raise TrackerError(f"tracker kind {kind} is not supported")
-    return unsupported
+    return _bound(binding, root, forge_issue_reader)
 
 
 def cursor_path() -> Path:
@@ -437,8 +429,7 @@ def _record_end(run: Path, history: Path, now: datetime) -> None:
     if not (state.done or state.stop is not None) or _recorded(state.run, history):
         return
     ends = ("run_done",) if state.done else ("stop_reached",)
-    ended = [event["at"] for event in engine_ledger.replay(run / "events.jsonl")
-             if event["event"] in ends][-1]
+    ended = [event["at"] for event in engine_ledger.replay(run / "events.jsonl") if event["event"] in ends][-1]
     when = parse_rfc3339_utc(ended)
     if when >= now - timedelta(days=HISTORY_DAYS):
         append_history(history_line(state, when), history)
@@ -453,8 +444,7 @@ def _delete(root: Path, issue: int, run: Path, history: Path, now: datetime,
     descriptors = []
     try:
         try:
-            creation = os.open(engine_ledger.creation_lock_path(root, issue),
-                               os.O_RDWR | os.O_CREAT, 0o600)
+            creation = os.open(engine_ledger.creation_lock_path(root, issue), os.O_RDWR | os.O_CREAT, 0o600)
             descriptors.append(creation)
             fcntl.flock(creation, fcntl.LOCK_EX | fcntl.LOCK_NB)
             held = os.open(run / "lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -516,8 +506,7 @@ def sweep_runs(root: Path, *, project: str, tracker: Tracker, tracker_id: str, n
         _update_cursor(cursor, project, asked)
     for entry in entries:
         match = engine_ledger.RUN_ID_RE.match(entry.name[1:].removesuffix(".expired"))
-        if entry.name.startswith(".") and entry.name.endswith(".expired") \
-                and match is not None and entry.is_dir():
+        if entry.name.startswith(".") and entry.name.endswith(".expired") and match is not None and entry.is_dir():
             _remove(entry)
     deleted = []
     for issue in sorted(expired):
@@ -533,8 +522,7 @@ def housekeep(*, project: str, run: str, clock: Callable[[], datetime],
     try:
         now = clock()
     except Exception as error:
-        sys.stderr.write("engine: housekeeping skipped the history prune and the run sweep: "
-                         f"{_line(error)}\n")
+        sys.stderr.write("engine: housekeeping skipped the history prune and the run sweep: " f"{_line(error)}\n")
         return
     try:
         prune_history(now)

@@ -61,7 +61,6 @@ reads from `CLAUDE_CODE_SESSION_ID`."""
 
 from __future__ import annotations
 
-import contextlib
 import fcntl
 import hashlib
 import json
@@ -76,6 +75,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
+from agent_tools.delivery import engine_stop
 from agent_tools.delivery.procedure_terms import (
     BUILD_WAIT, ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
 from agent_tools.project_contract import agent_platform
@@ -630,19 +630,28 @@ def record_fault(run_dir: Path, error: BaseException) -> None:
                            "fault": " ".join(str(error).split()) or type(error).__name__})
 
 
-def _publish(path: Path, data: bytes) -> None:
-    """Publish `data` at `path` atomically, refusing a destination that exists."""
+def _atomically(path: Path, data: bytes, place: Callable[[Path, Path], None]) -> None:
+    """Write `data` beside `path`, `place` it there, and fsync the directory; the temporary file never stays."""
     token = "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(8))
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{token}.tmp")
     try:
         _write_file(temporary, data)
-        try:
-            os.link(temporary, path)
-        except FileExistsError as error:
-            raise LedgerError(f"{path.name} is already stored") from error
+        place(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
     _fsync_path(path.parent)
+
+
+def _link(temporary: Path, path: Path) -> None:
+    try:
+        os.link(temporary, path)
+    except FileExistsError as error:
+        raise LedgerError(f"{path.name} is already stored") from error
+
+
+def _publish(path: Path, data: bytes) -> None:
+    """Publish `data` at `path` atomically, refusing a destination that exists."""
+    _atomically(path, data, _link)
 
 
 def _write_result(path: Path, document: object) -> None:
@@ -656,14 +665,7 @@ def staged_path(run_dir: Path, step: str, visit: int) -> Path:
 
 def _write_staged(path: Path, event: Mapping[str, object]) -> None:
     """Replace `path` with the compact `event`, atomically: a cut leaves the old file or the new one."""
-    token = "".join(secrets.choice(TOKEN_ALPHABET) for _ in range(8))
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{token}.tmp")
-    try:
-        _write_file(temporary, _compact(event).encode("utf-8"))
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    _fsync_path(path.parent)
+    _atomically(path, _compact(event).encode("utf-8"), os.replace)
 
 
 def staged_event(run_dir: Path, step: str, visit: int) -> dict | None:
@@ -686,15 +688,9 @@ def staged_event(run_dir: Path, step: str, visit: int) -> dict | None:
     return event
 
 
-@contextlib.contextmanager
 def _results_lock(run_dir: Path):
     """An exclusive `flock` on the run's `results/` directory, held from a writer's absence check to its publish."""
-    descriptor = os.open(Path(run_dir) / "results", os.O_RDONLY)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        yield
-    finally:
-        os.close(descriptor)
+    return engine_stop.exclusive(Path(run_dir) / "results")
 
 
 def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: str,

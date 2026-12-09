@@ -169,8 +169,7 @@ def _question(entry: Entry) -> dict:
         ask = f"#{n} needs from you: {text}"
         context = _cut(text, sprints.MAX_CONTEXT_CHARS)
         options, extra = [DONE, ANSWER], {"needs_words": [ANSWER]}
-    need = {"issue": n, **({"credential": True} if entry.credential else {}),
-            **({} if entry.late else {"start": True})}
+    need = {"issue": n, **({"credential": True} if entry.credential else {}), **({} if entry.late else {"start": True})}
     return {"question": _cut(ask, sprints.MAX_ASK_CHARS), "context": context,
             "blocks": BLOCKS.format(n=n), "options": options, "recommended": options[0],
             "steps": card_parts.start_steps(entry.credential, options), **extra, "need": need}
