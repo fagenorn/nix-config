@@ -548,6 +548,15 @@ class ScopedReadTest(GuestCase):
         status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
         self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
+    def test_every_view_input_of_a_shared_service_is_classified_for_a_guest(self):
+        self.seed()
+        svc = self.start()
+        with svc._ingest:
+            inputs = svc._view_inputs()
+        kept = guest.scoped(inputs, frozenset({"owner/p01"}))
+        self.assertLessEqual(set(inputs), set(kept))
+        self.assertEqual(self.guest(svc, "GET", "/api/state")[0], 200)
+
     def test_a_guest_reads_the_pictures_of_their_projects_goals_and_no_other_projects(self):
         self.seed()
         svc = self.start()
