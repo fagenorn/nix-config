@@ -933,7 +933,7 @@ permission".
 `messages` are the `SHOWN_MESSAGES` (10) newest of the sprint's messages (`SprintState.messages`)
 and every older one whose reply is `new`, oldest first (so a reply to an old message is never
 cut); a look approval the console still holds (`Message.held`, #1260), the manager's `look-moved` notice (#1260) and an approval the manager picked up without a reply are left out and take no slot, while one
-it replied to stays, its reply `new` until a later look and listed in `new_replies`. `approval` is the sprint's earliest approval message as one `messages` entry (same members), whether or not `messages` shows it, else null: the read receipt the verify check reads, which the presentation filter must not hide. `state` is `sprints.message_state` over `now_ms`: `replied` once the manager answered, else `picked_up` once it read the message, else `not_picked_up` five minutes after the message was
+it replied to stays, its reply `new` until a later look and listed in `new_replies`. `approval` is the sprint's earliest approval message as one `messages` entry (same members), whether or not `messages` shows it, else null: the read receipt the verify check reads, which the presentation filter must not hide. `state` is `sprints.message_state` over `now_ms`: `replied` once the manager answered, else `picked_up` once it read the message, else `not_confirmed` (`NOT_CONFIRMED_TEXT`, "not picked up yet: the manager's read did not finish"; #2462, ADR-console-119) once a fetch handed it over and no confirmation came, with no `action_text` because the console nudges again by itself, else `not_picked_up` five minutes after the message was
 sent, else `sent`; a nudge never changes it. The pick-up is the minute form (`PICKUP_MINUTE_TEXT`)
 exactly when `derive_view(..., nudges=True)` (default; the service passes whether it has a nudger)
 and the sprint's manager is a `started` row, else the turn form (`PICKUP_TURN_TEXT`). `state_text` is
@@ -1129,6 +1129,8 @@ from agent_tools.console.sprints import (
     NOT_PICKED_UP,
     NOT_ANSWERED,
     NOT_ANSWERED_TEXT,
+    NOT_CONFIRMED,
+    NOT_CONFIRMED_TEXT,
     NOT_PICKED_UP_TEXT,
     NOW_BRIEF_TEXT,
     NOW_CI_TEXT,
@@ -2290,6 +2292,7 @@ def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bo
     pickup = PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT
     text = {PICKED_UP: PICKED_UP_TEXT, REPLIED: REPLIED_TEXT, NOT_PICKED_UP: NOT_PICKED_UP_TEXT,
             MESSAGE_WAITING: MESSAGE_WAITING_TEXT, NOT_ANSWERED: NOT_ANSWERED_TEXT,
+            NOT_CONFIRMED: NOT_CONFIRMED_TEXT,
             SENT: SENT_ENDED_TEXT if ended else "sent, " + pickup}[shown]
     action = None
     if shown == NOT_PICKED_UP and not ended:

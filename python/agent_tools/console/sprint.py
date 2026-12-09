@@ -210,19 +210,24 @@ stdin), a JSON object, and sends `POST /api/close` with `{"sprint_id", "secret",
 `Origin`. On success it prints `sprint: closing report sent` and exit 0. The command validates no
 member of the closing report: the console decides, in one place.
 
-`sprint inbox` reads the secret the same way and sends `POST /api/inbox` with
-`{"sprint_id", "secret"}`, no `Origin`. It prints the console's answer as one line of JSON,
-`{"messages": [{"id", "kind", "version", "text", "at"}, ...]}`: the unread messages of the sprint, in id
-order, each once, and exit 0. An entry from a listed colleague who started the sprint also carries the
+`sprint inbox` reads the secret the same way, first sends `POST /api/notices` with `{"sprint_id", "secret"}` (a
+refused notices request is the command's refusal and no message is read), then sends `POST /api/inbox` with
+`{"sprint_id", "secret", "confirms": true}`, no `Origin`. It prints, in this order, the console's answer as one line of
+JSON, `{"messages": [{"id", "kind", "version", "text", "at"}, ...]}` (the unread messages of the sprint, in id
+order), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
+line and then one line each, and nothing when there are none), then a last line `sprint: <n> messages, end of inbox`
+(n may be 0), so the JSON line stays line 1. An entry from a listed colleague who started the sprint also carries the
 optional `"by"` login; a message without `by` is the owner's, and one with `by` is never the owner's
 authorization. An answer to one of the manager's questions (kind
 `answer`) also carries `"question"` (the question's text), `"round"` (the round id) and `"chosen"`
 (the option's text, or null for the owner's own words) and `"words"` (the owner's words, or null for
-an option alone). A notice from the console that a look card is stale (kind `look-moved`, #1260) carries its text only. An inbox with nothing unread is
-`{"messages": []}`. Before the inbox request the command sends `POST /api/notices` with the same body
-and, after the JSON line, prints `sprints.notice_block` of that answer: the open notices of the
-project's other sprints, the head line and then one line each, and nothing when there are none, so
-the JSON line stays line 1. A refused notices request is the command's refusal and no message is read.
+an option alone). A notice from the console that a look card is stale (kind `look-moved`, #1260) carries its text only. An inbox with
+nothing unread is `{"messages": []}`. A message counts as read only when the console is told so (#2462, ADR-console-119): the command
+writes all of its output to stdout and flushes it, and only then, when n is above 0, sends `POST /api/inbox-confirm` with
+`{"sprint_id", "secret", "through": <the last printed id>, "covers": [<every printed id>]}`. A `BrokenPipeError` or other `OSError` while writing or flushing
+confirms nothing: it writes `sprint: inbox output was cut; nothing confirmed` to stderr, points stdout at the null device so the
+interpreter's exit flush cannot raise, and exits 1; the next `sprint inbox` returns the messages again. A refused confirmation
+writes its refusal to stderr and exits 1, and the messages come back at the next read. Exit 0 otherwise.
 
 `sprint recap` reads the secret the same way and sends `POST /api/recap` with `{"sprint_id",
 "secret"}`, no `Origin`. It prints the console's answer as one line of JSON, `{"sprint_id", "goal",
@@ -1276,11 +1281,44 @@ def with_block(line: str, block: str) -> str:
     return line if block == "" else f"{line}\n{block}"
 
 
-def read_inbox(args: argparse.Namespace, sprint: str) -> str:
+CUT_TEXT = "sprint: inbox output was cut; nothing confirmed"
+
+
+def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
+    """The whole inbox output (JSON line, notice block, count line) and the ids of its messages."""
     secret = resolve_secret(args)
     block = read_notice_block(args.port, sprint, secret)
-    body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return with_block(ask(args.port, "POST", service.INBOX_PATH, body), block)
+    body = json.dumps({"sprint_id": sprint, "secret": secret, "confirms": True}).encode()
+    line = ask(args.port, "POST", service.INBOX_PATH, body)
+    try:
+        messages = json.loads(line)["messages"]
+        ids = [message["id"] for message in messages]
+        if any(type(item) is not int for item in ids):
+            raise TypeError("a message id is not an integer")
+    except (ValueError, KeyError, TypeError) as error:
+        raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
+    end = f"sprint: {len(messages)} messages, end of inbox"
+    return f"{with_block(line, block)}\n{end}\n", ids
+
+
+def read_inbox(args: argparse.Namespace, sprint: str) -> int:
+    """Print the inbox whole, flush, and only then confirm its last id; a cut write confirms nothing (#2462)."""
+    text, ids = inbox_whole(args, sprint)
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except OSError:
+        print(CUT_TEXT, file=sys.stderr)
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass  # a stdout with no descriptor has no exit flush to fail
+        return 1
+    if ids:
+        body = json.dumps({"sprint_id": sprint, "secret": resolve_secret(args), "through": ids[-1],
+                           "covers": ids}).encode()
+        ask(args.port, "POST", service.INBOX_CONFIRM_PATH, body)
+    return 0
 
 
 def read_status(args: argparse.Namespace, sprint: str) -> str:
@@ -1403,7 +1441,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "close":
             line = send_closing(args, sprint)
         elif args.command == "inbox":
-            line = read_inbox(args, sprint)
+            return read_inbox(args, sprint)
         elif args.command == "recap":
             line = read_recap(args, sprint)
         elif args.command == "reply":
