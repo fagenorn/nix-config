@@ -78,7 +78,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_runs
+from agent_tools.delivery import engine_core, engine_ledger, engine_resume, engine_runs
 from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
@@ -409,6 +409,16 @@ def stop_look(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.
         if stops and "look" in stops[-1]:
             found = stops[-1]["look"]
     return found
+
+
+def echoed_child(ledger: Sequence[Mapping], transition: engine_core.Transition) -> str | None:
+    """The run id of the child run whose stop the stop reached by `transition` repeats (issue 2529): for a call step's
+    stop, the first child by `call` index of that visit whose run did not end `done`, the one `call_outcome` takes
+    its end from; None for a stop of the run's own."""
+    children = sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call"
+                      and (e["step"], e["visit"]) == (transition.step, transition.visit))
+    return next((child for _, child in children
+                 if engine_resume.ended(engine_ledger.runs_root() / child) not in (None, engine_resume.DONE)), None)
 
 
 def named_sentence(named: Sequence[Mapping]) -> str:
