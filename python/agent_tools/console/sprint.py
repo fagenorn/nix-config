@@ -14,6 +14,7 @@
     sprint reply [--sprint <id>] [--secret-file <path>] --message <id> --reply-file <path | -> [--port N]
     sprint picture [--sprint <id>] [--secret-file <path>] --file <path> [--port N]
     sprint status [--sprint <id>] [--secret-file <path>] [--port N]
+    sprint limits [--sprint <id>] [--port N]
     sprint permit [--landed | --prompt] [--sprint <id>] [--secret-file <path>] [--port N]
     sprint contract
 
@@ -316,6 +317,16 @@ session, sprint id or secret, a console that is unreachable or answers other tha
 not `{"prompt", "state", "mac"}` and any other null `prompt`. It prints exactly one line, always exit 0. The allow carries no rule,
 so the deny rules and the `PreToolUse` hooks keep judging the call.
 
+`sprint limits` (#2479) sends `GET /api/state` (the view the page draws, which needs no secret) and prints plain lines
+(`agent_tools.console.limits` says which and in what order): the manager's account and the share of its weekly allowance
+left, every other account with room, the sprint's age, each running delivery's issue, stage and age, the host's declared
+build slot count (or `no bound declared`), the sprint's deliveries that hold a build slot, those that wait with their
+place and wait age, one line saying that a place missing from those is another waiter on the host, and last
+`console answered in <n> ms`, how long the console took to answer the call (measured around the request). It reads the
+console's published copy and, through `build_slot`, the declaration and the line's places, never takes the console's
+ingest lock and writes nothing, so it answers while the console is busy writing. A sprint the view does not list is
+`sprint: refused: the console's state does not list this sprint` and exit 1.
+
 `sprint contract` prints the manager's contract, the document `manager-contract.md` packaged
 beside this module, to stdout exactly as packaged and exit 0. It takes no sprint id, secret or
 port, reads no environment and sends no request; the console's launch prompt tells the manager to
@@ -372,11 +383,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import (card_parts, manager, own_reads, permit, project_question_hook,
+from agent_tools.console import (card_parts, limits, manager, own_reads, permit, project_question_hook,
                                  prompt_card, service, sprints)
 from agent_tools.console.console import port_number
 
 TIMEOUT_SECONDS = 10
+UNLISTED = "sprint: refused: the console's state does not list this sprint"
 PICTURE_ID = re.compile(r"[0-9a-f]{64}")
 REPORT_HELP = """the report's members, all required:
   status:      one line, at most 500 characters; it names no issue number (no # and a digit)
@@ -496,6 +508,7 @@ def build_parser() -> argparse.ArgumentParser:
                        ("reply", "answer one of the owner's messages"),
                        ("picture", "send one PNG picture to the console"),
                        ("permit", "judge one Bash command of the manager's session (a hook)"),
+                       ("limits", "print the limits the manager works under and the sprint's build slots"),
                        ("status", "print the owner's answer to the sprint's brief")):
         epilog = {"report": REPORT_HELP, "close": CLOSING_HELP}.get(name)
         each = commands.add_parser(
@@ -506,9 +519,10 @@ def build_parser() -> argparse.ArgumentParser:
                           help=f"the sprint id (default: ${manager.ID_ENV})")
         each.add_argument("--port", type=port_number, default=service.DEFAULT_PORT,
                           help="the console's loopback port (default: %(default)s)")
-        each.add_argument("--secret-file", type=Path, default=None,
-                          help="the file holding the sprint's secret "
-                               f"(default: ${manager.SECRET_ENV})")
+        if name != "limits":
+            each.add_argument("--secret-file", type=Path, default=None,
+                              help="the file holding the sprint's secret "
+                                   f"(default: ${manager.SECRET_ENV})")
         if name != "status":
             if name in ("brief", "report", "ask"):
                 flag, what = (("--round-file", "round") if name == "ask"
@@ -1351,6 +1365,25 @@ def send_reply(args: argparse.Namespace, sprint: str) -> str:
     return f"sprint: reply to message {args.message} sent"
 
 
+def now() -> float:
+    """The clock `sprint limits` reads the sprint's and the deliveries' ages against (a seam for tests)."""
+    return time.time()
+
+
+def read_limits(args: argparse.Namespace, sprint: str) -> str:
+    """The lines of `limits.limits_lines` and the console's answer time; the console's published view only."""
+    started = time.monotonic()
+    text = ask(args.port, "GET", service.STATE_PATH)
+    took = round((time.monotonic() - started) * 1000)
+    try:
+        lines = limits.limits_lines(json.loads(text), sprint, now())
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
+    if lines is None:
+        raise Refused(UNLISTED)
+    return "\n".join([*lines, f"console answered in {took} ms"])
+
+
 def check_header_secret(secret: str) -> None:
     if not (secret.isascii() and secret.isprintable()):
         # A header cannot carry a newline or a non-ASCII character; naming the value would print it.
@@ -1424,6 +1457,8 @@ def main(argv: list[str] | None = None) -> int:
             line = send_reply(args, sprint)
         elif args.command == "picture":
             line = send_picture(args, sprint)
+        elif args.command == "limits":
+            line = read_limits(args, sprint)
         else:
             line = read_status(args, sprint)
     except Unreadable as error:
