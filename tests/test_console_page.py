@@ -4382,7 +4382,7 @@ SPRINT = {
     "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
     "manager_state": "none", "manager_until": None, "retry": False, "sessions": [],
     "ball": "manager", "ball_text": "manager working", "now_text": "two slices are building",
-    "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None,
+    "turn": "moving", "turn_text": "moving on its own", "sign": "moving", "turn_until": None, "faults_text": None,
     "ended_at": None, "closing": None,
 }
 
@@ -4426,8 +4426,23 @@ def goal_fail(snap: dict) -> list:
     return [full(n) for n in goal_named(snap, "fail")]
 
 
-def with_sprints(sprints: list) -> dict:
+def signed(sprint: dict) -> dict:
+    """The sprint row with the sign its turn gives it, the one the view draws from the readings table: the turn's own
+    name, and `nobody` for a moving turn whose ball is nobody (may be stuck). A row with no turn is left as it is. It
+    replaces any `sign` the row carries, so `with_sprints` always draws the sign the turn gives; a test that wants a
+    sign that disagrees with its turn passes it through `with_signs_as_given`."""
+    turn = sprint.get("turn")
+    if turn not in ("moving", "owner", "lead", "paused"):
+        return sprint
+    return {**sprint, "sign": "nobody" if turn == "moving" and sprint.get("ball") == "nobody" else turn}
+
+
+def with_signs_as_given(sprints: list) -> dict:
     return view([{**project(0, []), "sprints": sprints}])
+
+
+def with_sprints(sprints: list) -> dict:
+    return with_signs_as_given([signed(s) for s in sprints])
 
 
 def sprint_lines(snap: dict) -> list:
@@ -6714,6 +6729,70 @@ class PageSprintGlanceTest(unittest.TestCase):
                     self.assertFalse(has_class(mark, "sic-play"))
                 self.assertTrue(has_class(mark, tone))
                 self.assertIs(has_class(mark, "needs"), turn == "owner")
+
+    def test_every_reading_draws_one_icon_that_agrees_with_its_words(self) -> None:
+        from agent_tools.console import guest
+        from .test_console_sprint_engine import LIVE, engine_state
+        from .test_console_view import NAME, idle_session, moving, out, session
+        from .test_console_view_turns import (
+            BASE, LOGIN, NOW, OPEN_QUESTION, PAUSED, REFUSED, STATED, asked_at)
+
+        run = engine_state("sprint-moving.jsonl", LIVE)
+        working = session("s1", "working", name=NAME)
+        # The icon each set of words names, written out by hand: play only for the moving readings, dashed for may be
+        # stuck, the pause for every other reading.
+        icon_named = {
+            "moving on its own": "sic-play", "moving to another account": "sic-play", "may be stuck": "sic-dashed",
+            "waits on you": "sic-pause", "waits on " + LOGIN: "sic-pause", "waits on the lead": "sic-pause",
+            "1 card open": "sic-pause", "paused": "sic-pause", "paused until": "sic-pause",
+        }
+        card_wait = dataclasses.replace(STATED, report=dataclasses.replace(
+            STATED.report, wait_reason="the daily verification workflow"))
+        readings = (
+            (BASE, {"movement": moving(locks=((4, NOW - MIN),))}),
+            (BASE, {}),
+            (BASE, {"capacity": out(), "room": [BASE.sprint_id]}),
+            (BASE, {"records": OPEN_QUESTION}),
+            (asked_at(BASE, NOW - 86_400_000), {}),
+            (REFUSED, {}),
+            (card_wait, {"records": OPEN_QUESTION}),
+            (PAUSED, {}),
+            (STATED, {}),
+        )
+        beside = ({"sessions": [idle_session]}, {"sessions": [working]},
+                  {"sessions": [idle_session], "engine_runs": [run]},
+                  {"sessions": [working], "engine_runs": [run]})
+        frames = [view_entry(view_line(sprint_state, NOW, **{**extra, **more}))
+                  for sprint_state, extra in readings for more in beside]
+        frames.append(next(s for e in guest.mark_steer(
+            view_line(asked_at(BASE, NOW - 86_400_000), NOW, sessions=[idle_session]), LOGIN, frozenset())["entries"]
+            for s in e["sprints"]))
+        steps = [START]
+        for frame in frames:
+            steps += [{"frame": with_signs_as_given([frame])}, {"snapshot": True}]
+        drawn = render(steps)[:len(frames)]
+        seen = set()
+        for frame, snap in zip(frames, drawn):
+            with self.subTest(frame["turn_text"], now=frame["now_text"]):
+                (line,) = sprint_lines(snap)
+                (said,) = [n for n in top(line) if has_class(n, "sprint-ball")]
+                (mark,) = [n for n in top(line) if has_class(n, "sic")]
+                seen.add(frame["turn_text"])
+                # A pause with an end time draws the time after its words.
+                words = full(said) if frame["turn_until"] is None else full(said).removesuffix(
+                    full([n for n in nodes(said) if n["tag"] == "time"][0])).rstrip()
+                self.assertEqual(words, frame["turn_text"])
+                self.assertEqual([c for c in ("sic-play", "sic-dashed", "sic-pause") if has_class(mark, c)],
+                                 [icon_named[frame["turn_text"]]])
+        self.assertEqual(seen, set(icon_named), "every reading a row can show was drawn")
+        with self.subTest("a working manager, a stated pause and a run building"):
+            reported_row = frames[readings.index((PAUSED, {})) * len(beside) + 3]
+            self.assertTrue(reported_row["now_text"].startswith("Building 1 issue"), reported_row["now_text"])
+            self.assertEqual((reported_row["turn_text"], reported_row["sign"]), ("moving on its own", "moving"))
+        with self.subTest("a frame with no sign"):
+            signless = {k: v for k, v in frames[0].items() if k != "sign"}
+            with self.assertRaisesRegex(AssertionError, "unknown sprint sign"):
+                render([START, {"frame": with_signs_as_given([signless])}, {"snapshot": True}])
 
     def test_a_manager_session_reads_as_words_until_the_detail_opens(self) -> None:
         name = "owner/p00 sprint " + "a" * 16

@@ -21,7 +21,6 @@ ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
 WHOLE_SHELL_ROLES = ("implementer",)
 WAITS = ("usage-limit", "host-slot", "host-build", "lock", "checks")
 BUILD_WAIT = "host-build"  # the wait for one of the host's build slots (`build_slot`, ADR-delivery-042)
-HEAVY_COMMANDS = (("fail-proof", "prove"), ("verified-tree", "run"), ("look-shoot", "shoot"), ("closing", "hold-run"))  # build or run tests: `heavy: true`
 EXHAUSTED = "exhausted"
 OUT_OF_BOUNDS = "out-of-bounds"
 REFUSAL_MEMBERS = ("reason", "verdict")  # all a refused command step stores (`engine_commands._refused`)
@@ -98,7 +97,9 @@ def _declaration(key: str, value: object) -> CommandDeclaration | None:
         for subcommand in listed:
             if not NAME_RE.fullmatch(subcommand):
                 raise DeclarationError(f"{key}: subcommand {subcommand!r} is not a name")
-        return CommandDeclaration(None, {name: _verdict_list(verdicts, f"{key} {name}") for name, verdicts in listed.items()})
+        return CommandDeclaration(None, {
+            subcommand: _verdict_list(verdicts, f"{key} {subcommand}")
+            for subcommand, verdicts in listed.items()})
     raise DeclarationError(f"{key}: null, {{\"verdicts\": [...]}} or {{\"subcommands\": {{...}}}} only")
 
 
