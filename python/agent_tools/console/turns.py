@@ -26,6 +26,25 @@ A sprint whose owner-turn cards are all addressed to the colleague who started i
 `owner` turn, so `RANK` and `order` are unchanged, but reads `COLLEAGUE_TEXT` ("waits on <login>") and its
 entry carries `turn_to`, the login (null otherwise); `guest.mark_steer` reads "waits on you" to that login.
 
+The readings table (`READINGS`, #2452) is the one place a row's words and its sign are written. Each reading holds the turn,
+its words and its `sign`, the icon the page draws (`sprint_turn` fills `Turn.text` and `Turn.sign` from the same row, so the
+two cannot disagree; work that moves beside a reading changes neither):
+
+| reading                    | turn     | words                        | sign      |
+|----------------------------|----------|------------------------------|-----------|
+| moving on its own          | `moving` | "moving on its own"          | `moving`  |
+| moving to another account  | `moving` | "moving to another account"  | `moving`  |
+| may be stuck               | `moving` | "may be stuck"               | `nobody`  |
+| waits on you               | `owner`  | "waits on you"               | `owner`   |
+| waits on a colleague       | `owner`  | "waits on <login>"           | `owner`   |
+| waits on the lead          | `lead`   | "waits on the lead"          | `lead`    |
+| cards open, not on you     | `paused` | "<n> card(s) open"           | `paused`  |
+| paused                     | `paused` | "paused"                     | `paused`  |
+| paused until               | `paused` | "paused until"               | `paused`  |
+
+The sign is `moving` only for the two readings that move, `nobody` for may be stuck, the ball's holder for a reading that waits
+on the owner or the lead, and `paused` for every other reading; an ended sprint has no sign.
+
 The turns rank owner, lead, moving, paused (`RANK`), the order the desk lists them in; that order is separate from the order
 the turn is decided in. An ended sprint has no turn.
 
@@ -63,6 +82,33 @@ PAUSED_UNTIL_TEXT = "paused until"
 CARD_OPEN_SUFFIX = " open"  # the label of a card wait ("1 card open"); `count_line` counts it as waiting, not paused
 WAITING_TEXT = "waiting, not on you"
 
+# The signs the page draws an icon from (`view.sprint_entry`'s `sign`, `SIGN_BALLS` in page.html): the ball a row's turn
+# holds, `nobody` for a moving turn nobody holds the ball of, `paused` for a wait or a pause.
+SIGN_NOBODY = "nobody"
+
+
+class Reading(NamedTuple):
+    """One row of `READINGS`: the turn, the words and the sign a reading gives."""
+
+    turn: str
+    text: str
+    sign: str
+
+
+# Every reading a row can show, the one table its words and its sign come from (#2452). `colleague` and `cards` hold
+# the format fields `sprint_turn` fills.
+READINGS = {
+    "moving": Reading(MOVING, MOVING_TEXT, MOVING),
+    "moved": Reading(MOVING, MOVED_TEXT, MOVING),
+    "stuck": Reading(MOVING, STUCK_TEXT, SIGN_NOBODY),
+    "owner": Reading(OWNER, OWNER_TEXT, OWNER),
+    "colleague": Reading(OWNER, COLLEAGUE_TEXT, OWNER),
+    "lead": Reading(LEAD, LEAD_TEXT, LEAD),
+    "cards": Reading(PAUSED, "{cards} card{plural}" + CARD_OPEN_SUFFIX, PAUSED),
+    "paused": Reading(PAUSED, PAUSED_TEXT, PAUSED),
+    "paused_until": Reading(PAUSED, PAUSED_UNTIL_TEXT, PAUSED),
+}
+
 # The rules of the now-sentence (`view.sprint_now`'s order), by the turn each gives.
 RULE_STOPPING = "stopping"
 RULE_OWNER = "owner"
@@ -77,13 +123,15 @@ RULE_OTHER = "other"
 
 
 class Turn(NamedTuple):
-    """A sprint's turn (`OWNER`..`PAUSED`), its label and the time its pause ends, each None for an ended sprint, and
-    `to`, the colleague an owner turn is addressed to (None for every other)."""
+    """A sprint's turn (`OWNER`..`PAUSED`), its label and the time its pause ends, each None for an ended sprint, `to`,
+    the colleague an owner turn is addressed to (None for every other), and `sign`, the icon the row draws (None for an
+    ended sprint): the label and the sign are the two members of one `READINGS` row."""
 
     turn: str | None
     text: str | None
     until: str | None
     to: str | None = None
+    sign: str | None = None
 
 
 NO_TURN = Turn(None, None, None)
@@ -107,20 +155,24 @@ def sprint_turn(rule: str | None, ball: str | None, until: str | None = None, to
     place of the label (#2401)."""
     if rule is None:
         return NO_TURN
+
+    def turn(reading: str, until: str | None = None, to: str | None = None, **fields) -> Turn:
+        row = READINGS[reading]
+        return Turn(row.turn, row.text.format(**fields), until, to, row.sign)
     if rule == RULE_MOVED:
-        return Turn(MOVING, MOVED_TEXT, None)
+        return turn("moved")
     if rule == RULE_CARD_WAIT:
-        return Turn(PAUSED, f"{cards} card{'' if cards == 1 else 's'}{CARD_OPEN_SUFFIX}", None)
+        return turn("cards", cards=cards, plural="" if cards == 1 else "s")
     until = _clock_time(until)
     if rule == RULE_OWNER:
-        return Turn(OWNER, OWNER_TEXT if to is None else COLLEAGUE_TEXT.format(login=to), None, to)
+        return turn("owner") if to is None else turn("colleague", to=to, login=to)
     if rule in (RULE_QUOTA, RULE_WAIT_UNTIL, RULE_LATER):
-        return Turn(PAUSED, PAUSED_TEXT if until is None else PAUSED_UNTIL_TEXT, until)
+        return turn("paused") if until is None else turn("paused_until", until)
     if rule == RULE_PAUSED:
-        return Turn(PAUSED, PAUSED_TEXT, None)
+        return turn("paused")
     if rule == RULE_REFUSED:
-        return Turn(LEAD, LEAD_TEXT, None)
-    return Turn(MOVING, STUCK_TEXT if ball == BALL_NOBODY else MOVING_TEXT, None)
+        return turn("lead")
+    return turn("stuck" if ball == BALL_NOBODY else "moving")
 
 
 def faults_text(count: int) -> str | None:
