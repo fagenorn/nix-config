@@ -811,14 +811,16 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
     try:
         # The child inherits the build slot's descriptor, so the slot stays held while the command's work outlives this process.
         slots = build_slot.fds()
+        env = build_slot.dotnet_off(os.environ)  # a .NET build leaves no server holding the slot
         if bound is None:
-            child = subprocess.Popen(argv, pass_fds=slots)
+            child = subprocess.Popen(argv, pass_fds=slots, env=env)
         elif interactive:
             # Its own group, made the terminal's foreground before it runs, so a read of stdin does not stop it.
             child = subprocess.Popen(
-                argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()), pass_fds=slots)
+                argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()), pass_fds=slots,
+                env=env)
         else:
-            child = subprocess.Popen(argv, process_group=0, pass_fds=slots)
+            child = subprocess.Popen(argv, process_group=0, pass_fds=slots, env=env)
     except OSError as error:
         _say(f"verify-slot: cannot start {argv[0]}: {error}")
         return CANNOT_START_EXIT

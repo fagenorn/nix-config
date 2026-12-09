@@ -35,6 +35,64 @@ print(answer)
 """
 
 
+DOTNET_PROBE = """\
+import os, sys
+with open(os.environ["PROBE_REPORT"], "a") as report:
+    report.write(",".join(os.environ.get(k, "-") for k in ("UseSharedCompilation", "MSBUILDDISABLENODEREUSE")) + "\\n")
+"""
+
+
+class DotnetServerOffTest(unittest.TestCase):
+    """Every command started inside a held slot runs with the .NET compiler server and node reuse off, so a build
+    leaves no server holding the slot (#2511, 9 Dec)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.probe = self.tmp / "probe.py"
+        self.probe.write_text(DOTNET_PROBE, encoding="utf-8")
+        self.report = self.tmp / "report"
+        patched = mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.tmp / "slots"),
+                                               "PROBE_REPORT": str(self.report)})
+        patched.start()
+        self.addCleanup(patched.stop)
+        os.environ.pop(build_slot.ENV, None)
+        for name in build_slot.DOTNET_ENV:
+            os.environ.pop(name, None)
+        self.argv = [sys.executable, str(self.probe)]
+
+    def test_a_command_started_with_a_held_slot_gets_the_compiler_server_off_and_one_without_a_slot_does_not(self) -> None:
+        def execute() -> None:
+            self.assertEqual(touched_tests.default_execute(self.argv, self.tmp), 0)
+
+        def execute_with_overlay() -> None:
+            self.assertEqual(touched_tests.default_execute(self.argv, self.tmp, {"MEMBER": "1"}), 0)
+
+        def execute_exact() -> None:  # test-touched's `dotnet test`: the environment is its own, whole
+            self.assertEqual(touched_tests.default_execute(
+                self.argv, self.tmp, touched_tests.ExactEnv({"PATH": os.environ["PATH"],
+                                                             "PROBE_REPORT": str(self.report)})), 0)
+
+        for name, call in [("default_execute", execute), ("default_execute with an overlay", execute_with_overlay),
+                           ("default_execute with an exact environment", execute_exact)]:
+            with self.subTest(site=name, held=True):
+                self.report.unlink(missing_ok=True)
+                with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                    call()
+                self.assertEqual(self.report.read_text(encoding="utf-8").split(), ["false,1"])
+            with self.subTest(site=name, held=False):
+                self.report.unlink(missing_ok=True)
+                call()
+                self.assertEqual(self.report.read_text(encoding="utf-8").split(), ["-,-"])
+
+    def test_the_engine_heavy_step_spawn_environment_gets_the_compiler_server_off_with_its_slot_only(self) -> None:
+        with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0) as slot:
+            held = build_slot.with_slot({"PATH": "/bin"}, slot)
+        self.assertEqual({name: held[name] for name in build_slot.DOTNET_ENV}, build_slot.DOTNET_ENV)
+        self.assertFalse(set(build_slot.DOTNET_ENV) & set(build_slot.with_slot({"PATH": "/bin"}, None)))
+
+
 class RecipeRunnerSpawnTest(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()

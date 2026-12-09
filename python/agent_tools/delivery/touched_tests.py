@@ -987,10 +987,10 @@ class ExactEnv(dict):
 
 def default_execute(argv: list[str], cwd: Path, extra: Mapping[str, str] | None = None) -> int:
     if isinstance(extra, ExactEnv):
-        return subprocess.run(argv, cwd=cwd, env=dict(extra), pass_fds=build_slot.fds()).returncode
+        return subprocess.run(argv, cwd=cwd, env=build_slot.dotnet_off(extra), pass_fds=build_slot.fds()).returncode
     env = {k: v for k, v in os.environ.items() if k not in OVERRIDE_ENVS}
     env.update(extra or {})
-    return subprocess.run(argv, cwd=cwd, env=env, pass_fds=build_slot.fds()).returncode
+    return subprocess.run(argv, cwd=cwd, env=build_slot.dotnet_off(env), pass_fds=build_slot.fds()).returncode
 
 
 def default_capture(argv: list[str], cwd: Path) -> tuple[int, str]:

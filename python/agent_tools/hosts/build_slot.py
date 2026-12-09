@@ -71,6 +71,10 @@ DIR_ENV = "BUILD_SLOT_DIR"
 ENV = "AGENT_BUILD_SLOT"
 LIVE_MARKER = "live-waiting.lock"
 POLL_SECONDS = 0.2
+# No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
+# the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
+# Every command started inside a held slot gets these.
+DOTNET_ENV = {"UseSharedCompilation": "false", "MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0"}
 QUEUE_RETRY_SECONDS = 0.01
 ARRIVING = "arriving-{live:1d}-{stamp:020d}-{pid}.lock"
 _ARRIVING = re.compile(r"arriving-([01])-(\d{20})-\d+\.lock")
@@ -541,4 +545,11 @@ def with_slot(environ: Mapping[str, str], slot: Slot | None) -> dict[str, str]:
     env = {key: value for key, value in environ.items() if key != ENV}
     if slot is not None:
         env[ENV] = f"{slot.path}:{slot.descriptor}"
+        env.update(DOTNET_ENV)
     return env
+
+
+def dotnet_off(environ: Mapping[str, str]) -> dict[str, str]:
+    """A copy of `environ` for a command this process starts with the slot it holds (`pass_fds=fds()`): with the .NET
+    compiler server and MSBuild node reuse off when it holds one, `environ` unchanged when it holds none."""
+    return {**environ, **DOTNET_ENV} if fds() else dict(environ)

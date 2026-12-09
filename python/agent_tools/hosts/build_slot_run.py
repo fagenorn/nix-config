@@ -35,9 +35,7 @@ NO_SLOT_EXIT = 75
 USAGE_EXIT = 2
 CANNOT_START_EXIT = 127
 _WAIT_SIGNALS = (signal.SIGINT, signal.SIGHUP)
-# No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive the build and keep
-# the slot's descriptor, and with it the slot.
-DOTNET_ENV = {"UseSharedCompilation": "false", "MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0"}
+DOTNET_ENV = build_slot.DOTNET_ENV
 
 
 def _say(line: str) -> None:
