@@ -1137,8 +1137,9 @@ class ScreenshotsTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_seventy_six_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 76)
+    def test_the_set_is_seventy_seven_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 77)
+        self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))

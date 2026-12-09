@@ -3,7 +3,7 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the seventy-six screens the sprint block, the finished list, the message life, the
+- `STATES` names the seventy-seven screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
@@ -153,6 +153,7 @@ Contract:
   draws as `.guest-wait` with no control. `owner-actors` is the owner's desk over the same seed.
   `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked);
   `host-alerts-panel`, the last state, is the Host alerts panel opened (tests/console_screenshot_host_alerts.py).
+  `console-faults` (#2528, tests/console_screenshot_console_faults.py), after `stopped-runs`, is the statement with the console's two own faults under it: one account's session listing that cannot be read (its full listing raises) and one wake whose copy cannot be stopped (the stand-in nudger prints another session's id and the stand-in stopper refuses, twice), each a `p.console-fault` line. Its shots are at 1440 and 390 px whatever `--widths` leaves to its default, and the run fails the state when either line is missing or overflows its box at 390 px; a base console draws neither line and reads nothing, the before picture.
   `guest-page`, `guest-steer`, `owner-actors` and `owner-accounts` also hold the pool's three accounts, `work-main` and
   `work-spare`, each with a week and a 5h window, and `colleague-1`, which COLLEAGUE added himself (an
   `account.added` row `{"by": COLLEAGUE, "profile": "colleague-1", "identity": <the mark of its directory>}` written straight to the log, the identity without which his row has no token and the page no Sign out or Remove) and
@@ -303,7 +304,7 @@ from agent_tools.console.sprints import TELL_MINUTE_TEXT, Question, SprintState,
 from agent_tools.delivery import engine_housekeeping
 from agent_tools.system.forge_api import ForgeError
 
-from . import console_screenshot_clock as shot_clock, console_screenshot_held_check as held_shot, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
+from . import console_screenshot_clock as shot_clock, console_screenshot_console_faults as fault_shot, console_screenshot_held_check as held_shot, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_card_parts import CARD_PARTS_STATE, seed_card_parts
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_CLOSED_ROW, COMING_UP_ROW, COMING_UP_STATE, coming_up_focus, coming_up_style_checks, seed_coming_up
@@ -317,6 +318,7 @@ from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnect
 from .console_test_support import hook_body, write_registry
 
 STOPPED_RUNS_STATE = "stopped-runs"
+FAULTS_STATE = fault_shot.STATE
 ACTIVATION_CARDS_STATE = "activation-cards"
 ACTIVATION_OPEN_STATE = "activation-cards-open"
 # The two merges the activation-cards state's questions ask to switch on, and the revision this host runs: the first is its ancestor.
@@ -327,7 +329,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
           "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, "spend-page", "notices-fold",
-          "notice-post-open", "live-fault", STOPPED_RUNS_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
+          "notice-post-open", "live-fault", STOPPED_RUNS_STATE, FAULTS_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
@@ -691,6 +693,7 @@ class Fixture:
     prompting: str = ""
     titled: bool = False
     stopping: bool = False  # the stand-in tracker reads the issues of the stopped runs
+    faulting: bool = False  # the stand-in listing and stopper that give the console its two faults (#2528)
     engine_runs: Path | None = None  # the engine runs root the service reads, where a state writes run ledgers
 
 
@@ -2140,6 +2143,7 @@ class Shot:
     broke: tuple[str, ...] = ()
     deeper: tuple | None = None
     row_open: tuple[str, ...] = ()
+    faults: tuple[str, ...] = ()
 
 
 def sandbox_environ(root: Path) -> dict[str, str]:
@@ -2725,6 +2729,15 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             "session_id": DESK_OUTSIDE, "cwd": web_root, "repo": web_root,
             "state": "working", "name": "importer run"})
         return running, ended
+    elif state == FAULTS_STATE:
+        listed, _ = seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE)
+        gone, _ = seed.sprint(web, "Fix the settings page", started=60 * MINUTE, report=10 * MINUTE)
+        for sprint_id, session_id in ((listed, fault_shot.LISTED), (gone, fault_shot.GONE)):
+            seed.put(20 * MINUTE, sessions.SEEN, web, {
+                "session_id": session_id, "cwd": web_root, "repo": web_root, "state": "idle",
+                "name": manager.session_name(web, sprint_id)})
+        seed.put(5 * MINUTE, fault_shot.UNLISTED_KIND, web, {"session_id": fault_shot.GONE})
+        return (listed, gone)
     elif state not in ("nothing-running", STOPPED_RUNS_STATE, alert_shot.STATE, *ACTIVATION_PATHS):
         raise ValueError(f"unknown state {state!r}")
     return ()
@@ -2867,12 +2880,15 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE),
-        stopping=state == STOPPED_RUNS_STATE,
+        stopping=state == STOPPED_RUNS_STATE, faulting=state == FAULTS_STATE,
         engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
     colleague_identity = None
+    if state == FAULTS_STATE:
+        for name in fault_shot.PROFILES:
+            (accounts / "profiles" / name).mkdir(parents=True, exist_ok=True)
     if state in ("accounts-panel", "guest-page", "guest-steer", "owner-actors", "owner-accounts"):
         colleague = ("colleague-1",) if state != "accounts-panel" else ()
         for name in ("work-main", "work-spare", *colleague):
@@ -2902,6 +2918,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         _write_held_manager(fixture, now_s)
     if state == "permission-stale":
         _write_permission_manager(fixture, now_s)
+    if state == FAULTS_STATE:
+        create_secret(fixture.secrets, fault_shot.GONE_SPRINT)  # the wake refreshes the sprint's settings from it
     if state in HELD_PROMPTS:
         create_secret(fixture.secrets, sprint_ids[0])
         fixture = replace(fixture, prompting=sprint_ids[0])
@@ -3061,7 +3079,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
     service = ConsoleService(
         fixture.store, fixture.registry, port=0, session_dirs=lambda: [fixture.config / "sessions"],
         profile_dirs=lambda: sorted((fixture.accounts / "profiles").glob("*")), token_path=fixture.token, sprint_secrets=fixture.secrets,
-        session_poll_seconds=3600, nudger=lambda nudge: None, launcher=launcher,
+        session_poll_seconds=3600, nudger=fault_shot.nudger if fixture.faulting else lambda nudge: None, launcher=launcher,
         activity=lambda root: None,
         slug_of=(lambda root: "owner/web") if fixture.holding or fixture.titled or fixture.stopping else (lambda root: None),
         branch_pattern_of=lambda repo: "issue-<num>-<slug>" if fixture.holding else None,
@@ -3070,6 +3088,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         **({} if guest_dir is None else guest_door_kwargs(ConsoleService, guest_dir)),
         **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}), **(stand_ins.state_kwargs(ConsoleService) if fixture.stopping else {}), **stand_ins.host_kwargs(ConsoleService),
         **({} if telegram is None else alert_shot.service_kwargs(ConsoleService, fixture.root, telegram)),
+        **(fault_shot.service_kwargs(ConsoleService) if fixture.faulting else {}),
         **({"engine_runs_root": fixture.engine_runs} if fixture.engine_runs is not None
            and "engine_runs_root" in inspect.signature(ConsoleService).parameters else {}),
         **forge, **shot_clock.service_clocks(now_s))
@@ -3084,6 +3103,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         service.poll_engine_runs()
     if fixture.stopping:
         stand_ins.poll_issue_states(service)
+    if fixture.faulting:
+        fault_shot.provoke(service, PROJECTS[0])
     if fixture.activating:
         service.poll_activation()
     if fixture.holding:
@@ -3197,7 +3218,8 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
         try:
             for state in states:
                 # A state that clicks changes its console for good, so each width gets its own.
-                groups = [(width,) for width in widths] if state in CLICKED_STATES else [tuple(widths)]
+                state_widths = fault_shot.WIDTHS if state == FAULTS_STATE and tuple(widths) == WIDTHS else widths
+                groups = [(width,) for width in state_widths] if state in CLICKED_STATES else [tuple(state_widths)]
                 shot_paths = []
                 for group in groups:
                     with shot_clock.fixture_dirs(home) as tmp, \
@@ -3599,6 +3621,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         checked: tuple[str, ...] = ()
         broke: tuple[str, ...] = ()
         row_open: tuple[str, ...] = ()
+        faults: tuple[str, ...] = ()
         if style_applies():
             for selector in STYLE_STEPS.get(state, ()):
                 if page.query_selector(selector) is not None:
@@ -3628,12 +3651,14 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         if state == DESK_ROW_OPEN_STATE and opens_rows():
             row_open = row_open_misses(read_row_open(page, HEIGHT))
         style += coming_up_focus(page) if state == COMING_UP_STATE else ()
+        if state == FAULTS_STATE and fault_shot.draws_faults():
+            faults = fault_shot.read_faults(page, HEIGHT)
     finally:
         page.close()
     return Shot(state, width, path, scroll_width, squeezed, jargon, tell, scroll_y=scroll_y,
                 short=short, ask=ask, goal=goal, acts=acts, thread=thread, reading=reading,
                 card=card, activation=activation, register=register, style=style, checked=checked, broke=broke,
-                deeper=deeper, small=small, row_open=row_open)
+                deeper=deeper, small=small, row_open=row_open, faults=faults)
 
 
 def sheet(browser, paths: Sequence[Path], out: Path) -> Path:
@@ -3805,9 +3830,13 @@ def main(argv: list[str] | None = None) -> int:
     for shot in unopened:
         print(f"console-screenshots: {shot.path.name} breaks the opened sprint row "
               f"({'; '.join(shot.row_open)})")
+    unfaulted = [shot for shot in taken if shot.faults]
+    for shot in unfaulted:
+        print(f"console-screenshots: {shot.path.name} breaks the console faults under the statement "
+              f"({'; '.join(shot.faults)})")
     return 1 if (wide or squeezed or jargon or closed or unasked or unfilled or unthreaded or unread
                  or undeep or unlined or proposals or uncarded or offrow or scrolled or controlled or broken
-                 or unopened) else 0
+                 or unopened or unfaulted) else 0
 
 
 if __name__ == "__main__":
