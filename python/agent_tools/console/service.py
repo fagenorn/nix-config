@@ -5821,6 +5821,11 @@ class ConsoleService(ActionPermit):
                 if view != self._view:
                     self._version += 1
                 self._view = view
+            elif epoch != self._guest_epoch:
+                # a revocation landed since the plan: its snapshot stands and the pass it marked derives the next
+                if view != self._view:
+                    self._version += 1
+                self._view = view
             else:
                 before = self._guest
                 revoked = before.revoked + (
@@ -5834,6 +5839,29 @@ class ConsoleService(ActionPermit):
             self._drawn = covered
             self._published.notify_all()
         self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
+
+    def _narrow_guest_snapshot(self) -> None:
+        """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.
+
+        A revocation is answered before the rebuild that derives the new snapshot has run (ADR-console-125), so
+        the snapshot a guest request reads is narrowed in the write itself, as the synchronous rebuild did. A
+        login whose projects changed is served no view until the rebuild publishes its new one, and an open
+        stream is woken to readmit.
+        """
+        with self._published:
+            before = self._guest
+            access, name = self._access, self._tailnet_name
+            kept = {login for login in before.views
+                    if before.policy.access.colleagues.get(login) == access.colleagues.get(login)}
+            revoked = before.revoked + (
+                before.policy.name != name or (before.policy.access.shared and not access.shared))
+            self._guest = guest.Snapshot(
+                guest.Policy(access, name, before.policy.addresses),
+                {login: before.views[login] for login in kept},
+                {login: ids for login, ids in before.pictures.items() if login in kept},
+                revoked, self._guest_epoch)
+            self._version += 1
+            self._published.notify_all()
 
     def _next_numbers(self, capacity: Mapping) -> tuple[dict, dict, dict]:
         """The account numbers, the profiles' established accounts and the retired numbers the capacity gives; nothing is kept."""
@@ -11985,11 +12013,14 @@ class ConsoleService(ActionPermit):
         self._question_keys = project_question.question_keys(appended, self._question_keys)
         self._activation_run = activation_run.fold(appended, self._activation_run)
         self._pending = sprints.pending_stops(appended, self._pending)
+        epoch = self._guest_epoch
         for event in appended:
             after = guest.access_list([event], self._access)
             if guest.revokes(self._access, after):
                 self._guest_epoch += 1
             self._access = after
+        if self._guest_epoch != epoch:
+            self._narrow_guest_snapshot()
         self._moments = digest.keep([*self._moments, *new],
                                     digest.window_start(self._looked, self._now()))
         self._note_ended(appended)
@@ -12258,9 +12289,12 @@ class ConsoleService(ActionPermit):
         addresses = guest.own_addresses(status)
         with self._ingest:
             self._serve_status = found
-            if name != self._tailnet_name:
+            renamed = name != self._tailnet_name
+            if renamed:
                 self._guest_epoch += 1
             self._tailnet_name = name
+            if renamed:
+                self._narrow_guest_snapshot()
             if addresses and addresses != self._tailnet_addresses:
                 # a reading and the other-device flag were judged against the old addresses: a
                 # self-probe from a moved address read as another device (ADR-console-079)

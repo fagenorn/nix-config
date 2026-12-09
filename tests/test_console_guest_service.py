@@ -1604,6 +1604,56 @@ class AccessWriteTest(GuestCase):
             ("sharing.colleague", {"login": COLLEAGUE, "projects": ["owner/p00"]}),
             ("sharing.removed", {"login": COLLEAGUE})])
 
+    def test_a_revocation_refuses_the_colleague_at_once_while_the_rebuild_has_not_run(self):
+        """The rebuild runs after the write answers (ADR-console-125); admission must not wait for it (#2537)."""
+        rows = (("removed", lambda svc: svc.remove_colleague(COLLEAGUE), guest.NOT_SHARED_TEXT),
+                ("sharing off", lambda svc: svc.set_sharing(False), guest.SHARING_OFF_TEXT),
+                ("narrowed", lambda svc: svc.set_colleague(COLLEAGUE, ("owner/p00",)), guest.NOT_SHARED_TEXT))
+        for name, action, text in rows:
+            with self.subTest(change=name), tempfile.TemporaryDirectory() as tmp:
+                self.store = Path(tmp) / "state/console/events.sqlite3"
+                self.registry = Path(tmp) / "state/fleet/registry.json"
+                self.seed()
+                svc = self.start()
+                self.assertEqual(self.guest_state(svc)[0], 200)
+                before = svc.guest_snapshot.revoked
+                svc._rebuild_dispatch = lambda job: None  # the pass is handed out and has not run
+                action(svc)
+                status, _, body = self.guest_state(svc)
+                self.assertEqual((status, body), (403, text.encode() + b"\n"))
+                self.assertEqual(svc.guest_snapshot.revoked, before + (name == "sharing off"))
+                svc.close()  # the next row listens on the same socket
+
+    def test_a_pass_planned_before_a_revocation_does_not_reopen_the_door_when_it_publishes(self):
+        self.seed()
+        svc = self.start(rebuild_dispatch=None, rebuild_interval=0)
+        with svc._published:
+            self.assertTrue(svc._published.wait_for(lambda: svc._drawn >= svc._marked, 5))
+        self.assertEqual(self.guest_state(svc)[0], 200)
+        entered, release = queue.Queue(), queue.Queue()
+        real_derive = service.derive_view
+        calls = []
+
+        def seam(**kwargs):
+            calls.append(None)
+            if len(calls) in (1, 3):  # the owner's view of each pass; the first pass also derives the colleague's
+                entered.put(None)
+                release.get(timeout=5)
+            return real_derive(**kwargs)
+
+        with mock.patch.object(service, "derive_view", seam):
+            svc.set_sharing(True)  # a write: one pass is planned under the colleague's access
+            entered.get(timeout=5)
+            svc.remove_colleague(COLLEAGUE)  # the revocation lands while that pass derives
+            release.put(None)
+            entered.get(timeout=5)  # the first pass has published; the second derives
+            status, _, body = self.guest_state(svc)
+            self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
+            release.put(None)
+            with svc._published:
+                self.assertTrue(svc._published.wait_for(lambda: svc._drawn >= svc._marked, 5))
+        self.assertEqual(self.guest_state(svc)[0], 403)
+
     def test_an_open_guest_stream_is_readmitted_on_every_change(self):
         rows = (("removed", lambda svc: svc.remove_colleague(COLLEAGUE)),
                 ("sharing off", lambda svc: svc.set_sharing(False)))
