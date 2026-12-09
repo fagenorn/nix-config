@@ -234,7 +234,37 @@ class AccountOutServiceTest(IdleCase):
             self.poll(svc, 200)
             self.assertEqual(self.stops, [])
             self.assertEqual(self.cards(svc), [])
-            self.assertIn("moving the manager to an account with room", self.entry(svc, sid)["now_text"])
+            self.assertNotIn("moving", self.entry(svc, sid)["now_text"])
+            self.assertIn("allowance", self.entry(svc, sid)["now_text"])  # the reset text while it works (issue 2539)
+
+    def test_a_working_listed_manager_on_an_out_account_gets_no_move_offer_reservation_or_moving_row(self):
+        reserved = []
+
+        class Counted(service._ListedMoveReservation):
+            def __init__(self, *args, **kwargs):
+                reserved.append(args)
+                super().__init__(*args, **kwargs)
+
+        svc, sid = self.listed_out()
+        self.seen_row(svc, sid, state="working")
+        with svc._ingest:
+            svc._move_cancelled.add(sid)  # an earlier move was called off: a note would offer the Move
+        with mock.patch.object(service, "_ListedMoveReservation", Counted):
+            for seconds in (200, 300, 400):
+                self.poll(svc, seconds)
+                self.assertEqual(self.stops, [])
+                self.assertNotIn(sid, svc._move_notes)
+                with self.assertRaises(sprints.Refused):
+                    svc.retry_manager("owner/p01", sid)
+                self.assertEqual(self.cards(svc), [])
+                self.assertNotIn("moving", self.entry(svc, sid)["now_text"])
+            self.assertEqual((reserved, self.stops), ([], []))
+            with svc._ingest:
+                svc._move_cancelled.discard(sid)
+            self.seen_row(svc, sid, state="idle")  # a later idle reading moves it as today
+            self.poll(svc, 500)
+        self.assertEqual(len(self.stops), 1)
+        self.assertEqual(len(reserved), 1)
 
     def test_an_idle_manager_listed_under_an_account_with_room_is_not_moved_and_shows_no_account_wait(self):
         reserved = []

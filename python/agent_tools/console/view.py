@@ -297,7 +297,7 @@ waits on its account's reset (`waits_on_reset`) and that is in the `room` argume
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
 manager's live profile has a colleague's `owner`); a `moves` note that offers no move gives none. A sprint whose listed manager is working (`manager.listed_working`, or `working_managers`) is never offered the move and never drawn as
 moving (issue 2539): its card, if any, is `signout`, its row reads the reset. A sprint the console moves itself (no `moves` note, not stalled,
-not in the `unmoved` argument, a listed manager the console cannot move now: no stopper, the revival limit reached or no work, and its profile has no
+not in the `unmoved` argument, a listed manager the console cannot move now: no stopper, the revival limit reached, no work or its session working, and its profile has no
 colleague's `owner`, whose sign-out card stays) gets no card, #2418:
 its headline stays calm and its row (`now_text`, `state_text`, `manager_text`, no `until`) says `MOVING_TO_ROOM_TEXT`, the manager being moved to an account
 with room; once moved, the manager's account has room and the row reads as any working sprint's. The no-progress mark does not change the card (#2418): a marked sprint

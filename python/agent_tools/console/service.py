@@ -1894,7 +1894,7 @@ published when it differs, so a restart loses nothing; the view reads it as each
 `revive()` also keeps in `_no_room` (#2445, ADR-console-124) the open sprints whose manager waits on its account's reset with no account to move it to (`_move_target` None)
 and is stopped (gone, or `_limit_stopped`) with a cause (`_stopped_without_room`): recomputed every poll from the live capacity view and the fold, published when it
 changes, so a restart loses nothing; the view reads it as `no_room`: one `wait` account-out card for each such sprint, and its unread messages read `waiting` for the reset.
-`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no cause: `revive.cause`): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
+`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no cause: `revive.cause`, or its listed session working, issue 2539): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
@@ -10007,9 +10007,13 @@ class ConsoleService(ActionPermit):
         message, an open card or a usage-limit stop, #2445), fewer than `revive.LIMIT` counted
         revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
         does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
-        is moved as an unmarked one is, and `_record_launch` records it continued.
+        is moved as an unmarked one is, and `_record_launch` records it continued. A manager whose listed session
+        is working is not moved, offered no Move and left to the reset's row (issue 2539): only a later idle reading
+        makes the move due.
         """
+        working = self._manager_session(sprint)
         return (self._launcher is not None and self._stopper is not None
+                and (working is None or working.state != sessions.WORKING)
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
