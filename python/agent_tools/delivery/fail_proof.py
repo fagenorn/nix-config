@@ -6,7 +6,8 @@ is read: a repository-relative file or another command, whose stdout is the one 
 
     {"tests": [{"name": str, "passed": bool, "seconds": number}]}
 
-where a row may also carry `"ran": false`, written only when false, for a target in which no test ran,
+where a row may also carry `"ran": false`, written only when false, for a target in which no test ran, and then optionally `"reason"`, a
+non-empty string saying why it ran none (the adapter's `AGENT_TOOLS_DOTNET` could not be built: issue 2526), which the `reason` of an unmeasured result appends after the names (`no test ran in <names>: <reason>`),
 and `"untouched": true`, written only when true, for a test the change neither adds nor edits; a row without it is one
 the change adds or edits, so an adapter that cannot tell them apart keeps every stop;
 a row may also carry `"text"`, a non-empty string (anything else is an `error`): the adapter's digest of the test's own
@@ -412,12 +413,14 @@ def read_form(raw: bytes, what: str, exit_code: int, test_paths: list[str]) -> d
                 and isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
                 and math.isfinite(seconds) and seconds >= 0 and isinstance(entry.get("ran", True), bool)
                 and isinstance(entry.get("untouched", False), bool)
-                and ("text" not in entry or isinstance(entry["text"], str) and entry["text"].strip())):
+                and ("text" not in entry or isinstance(entry["text"], str) and entry["text"].strip())
+                and ("reason" not in entry or isinstance(entry["reason"], str) and entry["reason"].strip())):
             raise ProofError(f"{what} reported a test that is not name, passed and seconds")
         if entry["name"] in found:
             raise ProofError(f"{what} reported {entry['name']} twice")
         found[entry["name"]] = {"passed": entry["passed"], "seconds": seconds, "ran": entry.get("ran", True),
-                                "untouched": entry.get("untouched", False), "text": entry.get("text")}
+                                "untouched": entry.get("untouched", False), "text": entry.get("text"),
+                                "reason": entry.get("reason")}
     return found
 
 
@@ -475,6 +478,12 @@ def read_documents(raw: object) -> dict[str, tuple[str, str | None]]:
         raise ProofError("--documents is not a list of {test, behaviour} or {test, behaviour, text} texts")
     return {one["test"]: (one["behaviour"], one.get("text")) for one in raw
             if one["test"].strip() and one["behaviour"].strip()}
+
+
+def no_test_ran(names: list[str], *runs: dict[str, dict]) -> str:
+    """`no test ran in <names>`, with `: <reason>` for the reasons the rows of `names` in `runs` carry (issue 2526)."""
+    why = sorted({row["reason"] for run in runs for name in names if (row := run.get(name)) and row["reason"]})
+    return f"{NO_TEST_RAN} {', '.join(names)}" + (f": {'; '.join(why)}" if why else "")
 
 
 def unmeasured(reason: str) -> dict:
@@ -545,7 +554,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
         if failing:
             idle = sorted(name for name, row in with_change.items() if not row["ran"])
             reason = f"{', '.join(failing)} does not pass with the change"
-            error = ProofError(f"{reason}; {NO_TEST_RAN} {', '.join(idle)}" if idle else reason)
+            error = ProofError(f"{reason}; {no_test_ran(idle, with_change)}" if idle else reason)
             error.unmeasured = idle
             raise error
         # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
@@ -573,7 +582,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
               **({} if row["text"] is None else {"text": row["text"]})}
              for name, row in sorted(with_change.items()) if name not in ran_nothing]
     if len(ran_nothing) == len(with_change):
-        return {**unmeasured(f"{NO_TEST_RAN} {', '.join(ran_nothing)}"), "unmeasured": ran_nothing}
+        return {**unmeasured(no_test_ran(ran_nothing, with_change, without)), "unmeasured": ran_nothing}
     for row in tests:
         name = row["name"]
         if with_change[name]["untouched"]:
@@ -590,7 +599,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
     if ran_nothing:
         result["unmeasured"] = ran_nothing
-        result["reason"] = f"{NO_TEST_RAN} {', '.join(ran_nothing)}"
+        result["reason"] = no_test_ran(ran_nothing, with_change, without)
     if keep_for is not None:
         try:
             suite_record.write_proof(proof_path(root, keep_for), head, result)
