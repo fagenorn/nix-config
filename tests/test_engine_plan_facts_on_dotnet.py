@@ -7,7 +7,7 @@ import unittest
 
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_plan_fixtures import REFUSED_REPLIES
-from tests.engine_stubbed_world import APPLIES, StubbedRun
+from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REPO_ROOT, install_platform_manifest_in_environ
 
 TIER = "integration"  # every case but the last runs the engine
@@ -17,8 +17,8 @@ PROCEDURES = REPO_ROOT / "python/agent_tools/delivery/procedures"
 BODY = ("Add a greet() to `fixture/greet.py`, next to `secrets/x.yaml`.\n\n## Acceptance criteria\n\n"
         "- [ ] [code] greet() returns the greeting\n")
 PLAN_STEPS = ("plan", "plan-revise")
-PLAN_MEMBERS = {"id", "stage", "kind", "role", "prompt", "reply", "outcome_from", "holds", "mutates", "in", "on"}
-APPENDED = ["start.details", "start.merged_refs", "plan-preflight.routed", "plan-preflight.route_detail"]
+PLAN_MEMBERS = {"id", "stage", "kind", "role", "prompt", "reply", "outcome_from", "holds", "mutates", "in", "on", "nonblank"}
+APPENDED = ["start.merged_refs", "plan-preflight.routed", "plan-preflight.route_detail"]
 
 
 def setUpModule() -> None:
@@ -57,15 +57,15 @@ class PlanFactsTest(unittest.TestCase):
         launches = run.launches()
         return {key: next(launch for launch in launches if launch["key"] == key)["prompt"] for key in PLAN_STEPS}
 
-    def test_the_plan_and_revise_prompts_carry_the_setup_details_and_the_merged_references(self):
-        fact = "SETUP FACT: greet() is still missing from fixture/greet.py."
+    def test_the_plan_and_revise_prompts_carry_the_merged_references_and_start_returns_no_details(self):
         pulls = [{"number": 5, "state": "MERGED", "headRefName": "docs-5", "closingIssuesReferences": []}]
 
-        run, _ = self.refused(replies={**REFUSED_REPLIES, "applies": dict(APPLIES, details=fact)}, pulls=pulls)
+        run, _ = self.refused(replies=REFUSED_REPLIES, pulls=pulls)
 
         for key, prompt in self.first_prompts(run).items():
-            self.assertIn(fact, prompt, key)
             self.assertIn('[{"closes":false,"number":5}]', prompt, key)
+        for name in ("default", "outline", "deliver"):
+            self.assertNotIn("applies.details", step(procedure(name), "start")["returns"], name)
 
     def test_the_plan_and_revise_prompts_carry_the_routed_set_of_the_files_the_issue_names(self):
         run, _ = self.refused(replies=REFUSED_REPLIES)
@@ -85,12 +85,12 @@ class PlanFactsTest(unittest.TestCase):
         deliver = procedure("deliver")
 
         self.assertEqual(step(deliver, "start")["returns"],
-                         ["applies.details", "preflight.merged_refs", "preflight.branch", "preflight.worktree_path"])
+                         ["preflight.merged_refs", "preflight.branch", "preflight.worktree_path"])
         self.assertEqual(step(deliver, "plan-preflight")["in"],
                          ["run.repo_root", "run.issue", "start.branch", "start.worktree_path", "run.holder"])
         for key in PLAN_STEPS:
             planned = step(deliver, key)
-            self.assertEqual(planned["in"][-4:], APPENDED, key)
+            self.assertEqual(planned["in"][-len(APPENDED):], APPENDED, key)
             self.assertNotIn("plan-preflight.merged_refs", planned["in"], key)
             self.assertEqual(planned["role"], "planner", key)
             self.assertLessEqual(set(planned), PLAN_MEMBERS, key)

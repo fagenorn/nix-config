@@ -18,6 +18,8 @@ Slow calls (#2473, `request_timing`): a manager route (`MANAGER_WRITES`: brief, 
 ask, withdraw-question, notice, notices, withdraw-notice, live-fault, permit, permission-prompt, picture and recap) records, for the one request, the
 seconds its endpoint method waited for `_ingest`, the seconds it held it, and the seconds the caller check (`_owner_peer`) took.
 When the whole request took over 2 s it writes one stderr line `console: slow_request <path> wait=<s> held=<s> peer=<s>`.
+The seconds are read from the service's `request_clock` (default `time.monotonic`, injected like `clock` and `monotonic`),
+which `do_POST` hands to `request_timing.begin` and `_owner_peer` measures with, so a test steps the clock it passes.
 `_publish(cause=...)` counts each page rebuild and its seconds in an in-memory tally per cause (`write` by default, the poll
 step's own name for a poll step, `hook` for a hook, `permit` for a judged permit), lost on restart, and a rebuild over 1 s
 writes `console: slow_rebuild <cause> <s>`. Neither line is persisted.
@@ -2463,7 +2465,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         console = self.server.console
         reader = console.peer_reader
         holders = None
-        asked = time.monotonic()
+        asked = console.request_clock()
         if reader is not None and console.peer_slots.acquire(blocking=False):
             try:
                 holders = reader(self.client_address[:2], self.server.server_address[:2])
@@ -2471,7 +2473,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 holders = None
             finally:
                 console.peer_slots.release()
-        request_timing.add_peer(time.monotonic() - asked)
+        request_timing.add_peer(console.request_clock() - asked)
         found = peer.refusal(holders, self.server.console.owner_uid)
         if found is None:
             self._peer_admitted = True
@@ -2541,7 +2543,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self.connection.settimeout(MANAGER_IDLE_SECONDS)
 
     def do_POST(self):
-        request_timing.begin()
+        request_timing.begin(self.server.console.request_clock)
         self._kept = False
         try:
             self._post()
@@ -4870,6 +4872,7 @@ class ConsoleService(ActionPermit):
                  criterion_path: Callable[..., None] = answer.answer_criterion,
                  write_sleep: Callable[[float], object] | None = None,
                  monotonic: Callable[[], float] = time.monotonic,
+                 request_clock: Callable[[], float] = time.monotonic,
                  look_reader: Callable[[str, int], tuple[str, str | None]] = answer.look_head,
                  look_recorder: Callable[[str, int, int, str, str, Sequence[tuple[str | None, str]]], int] = answer.record_look,
                  look_ender: Callable[[str, int, int], None] = answer.end_look,
@@ -5161,6 +5164,7 @@ class ConsoleService(ActionPermit):
         self._stop = threading.Event()
         self._write_sleep = self._stop.wait if write_sleep is None else write_sleep
         self._monotonic = monotonic
+        self.request_clock = request_clock
         self._look_reader = look_reader
         self._look_recorder = look_recorder
         self._look_ender = look_ender

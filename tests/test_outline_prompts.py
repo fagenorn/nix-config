@@ -91,8 +91,12 @@ class OutlinePromptTest(unittest.TestCase):
         reply = json.loads((PROCEDURES / "outline-slice.reply.json").read_text("utf-8"))
         direct = json.loads((PROCEDURES / "direct-implement.reply.json").read_text("utf-8"))
         self.assertEqual(reply["properties"]["holds"], {"type": "string"})
-        self.assertEqual(reply["required"], [*direct["required"], "holds"])
-        self.assertEqual({k: v for k, v in reply["properties"].items() if k != "holds"}, direct["properties"])
+        # a slice never answers whether the issue still applies: no `obsolete_facts` and no `no-longer-applies` outcome
+        asked = [m for m in direct["required"] if m != "obsolete_facts"]
+        self.assertEqual(reply["required"], [*asked, "holds"])
+        shared = {k: v for k, v in direct["properties"].items() if k != "obsolete_facts"}
+        shared["status"] = {"enum": [s for s in direct["properties"]["status"]["enum"] if s != "no-longer-applies"]}
+        self.assertEqual({k: v for k, v in reply["properties"].items() if k != "holds"}, shared)
         step = {s["id"]: s for s in json.loads((PROCEDURES / "outline-slice.json").read_text("utf-8"))["steps"]}
         self.assertEqual(step["build"]["reply"], "outline-slice.reply.json")
         self.assertIn("slice.commits", step["build"]["in"])

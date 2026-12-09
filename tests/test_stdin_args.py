@@ -59,7 +59,7 @@ class StdinArgsTest(unittest.TestCase):
 
         with mock.patch.object(issue_setup.forge_api, "run_gh", gh):
             note = self.same_as_argv(issue_setup.main, ["note", "--repo", "o/n", "--issue", "7"],
-                                     [("--evidence", NOTES)])
+                                     [("--obsolete-facts", NOTES)])
         self.assertEqual({"verdict": "posted", "comment_id": 41}, json.loads(note))
         self.assertEqual([f"body={NOTES}"] * 2, posted)
 
@@ -83,7 +83,7 @@ class StdinArgsTest(unittest.TestCase):
         self.assertEqual([[{"id": "AC1", "text": NOTES}]] * 2, seen)
 
     def test_a_word_that_starts_with_two_dashes_is_read_as_the_value_of_its_flag(self):
-        for word in ("--head=abc", "--", "--evidence", "-x", ""):
+        for word in ("--head=abc", "--", "--obsolete-facts", "-x", ""):
             with self.subTest(word=word):
                 posted: list[str] = []
 
@@ -93,7 +93,7 @@ class StdinArgsTest(unittest.TestCase):
 
                 with mock.patch.object(issue_setup.forge_api, "run_gh", gh):
                     status, out = call(issue_setup.main, ["note", "--repo", "o/n", "--issue", "7", "--stdin-args"],
-                                       pairs(("--evidence", word)))
+                                       pairs(("--obsolete-facts", word)))
                 self.assertEqual((0, {"verdict": "posted", "comment_id": 41}), (status, json.loads(out)))
                 self.assertEqual([f"body={word}"], posted)
 
