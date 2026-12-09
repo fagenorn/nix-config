@@ -495,8 +495,7 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     # The call is heavy: it holds one of the host's build slots, or uses the inherited one, and is refused with
     # `NoBuildSlot`, not waited for, when every slot is held. That comes before its first change: the clearing of
     # another call's checkouts and the merge of the integration branch (ADR-delivery-042).
-    with build_slot.hold(build_slot.declared(), on_wait=lambda: None, on_waited=lambda: None, wait_limit=0,
-                         holder="fail-proof"):
+    with build_slot.hold(build_slot.declared(), on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
         return _prove(snapshot, integration_branch, head, run_dir, branch, documents)
 
 

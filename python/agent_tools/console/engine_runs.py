@@ -290,10 +290,8 @@ def project_lines(states: Iterable[RunState], now_ms: int | None,
 @dataclass(frozen=True)
 class SprintEngine:
     """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
-    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, `running`, the `(issue,
-    words, began)` of each such run, one that waits for a build slot before its first step included (its words are the
-    wait's, `began` the time `run.json` gives, None when it gives none), and `moving_issues`, the issues whose shown
-    run reads `moving`."""
+    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, and `moving_issues`, the
+    issues whose shown run reads `moving`."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
@@ -303,11 +301,6 @@ class SprintEngine:
     stages: tuple[tuple[int, str, str], ...] = ()
     stopped: bool = False
     moving_issues: tuple[int, ...] = ()
-    running: tuple[tuple[int, str, str | None], ...] = ()
-
-    def running_view(self) -> list[dict]:
-        """`running` as the published sprint entry carries it."""
-        return [{"issue": issue, "stage_text": words, "started_at": began} for issue, words, began in self.running]
 
     @property
     def moves(self) -> bool:
@@ -361,7 +354,6 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
     see P9. A stopped run of an issue in `closed` (the tracker reads it closed) is no stop and shows nowhere,
     but its sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
-    running: list[tuple[int, str, str | None]] = []
     building: set[int] = set()
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
@@ -373,10 +365,8 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         if kind == "stopped" and state.issue in closed:
             continue
         shown.add(state.issue)
-        if kind in ("moving", "waiting"):
-            running.append((state.issue, stage_text(state) or wait_text(state), state.began))
-            if state.stage is not None:
-                stages.append((state.issue, state.stage, stage_text(state)))
+        if kind in ("moving", "waiting") and state.stage is not None:
+            stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
         if kind == "moving":
             building.add(state.issue)
@@ -387,8 +377,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                 limits.append(state.wait["until"])  # type: ignore[index]
     return SprintEngine(moving, frozenset(waits), frozenset(sessions), frozenset(shown),
                         min(limits, key=lambda until: parse_rfc3339_utc(until), default=None),
-                        tuple(sorted(stages)), stopped, tuple(sorted(building)),
-                        tuple(sorted(running, key=lambda run: (run[0], run[2] or ""))))
+                        tuple(sorted(stages)), stopped, tuple(sorted(building)))
 
 
 @dataclass(frozen=True)

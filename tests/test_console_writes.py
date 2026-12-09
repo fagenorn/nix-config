@@ -572,7 +572,7 @@ class GoalRouteTest(Case):
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "turn_to": None, "sign": "moving", "faults_text": None, "lane": None,
             "stated_at": at, "started_by": None,
             "age_text": "goal set just now", "manager_text": "managers are not available on this host yet",
-            "manager_state": "unavailable", "manager_until": None, "manager_profile": None, "running": [], "retry": False, "move": False, "room": False,
+            "manager_state": "unavailable", "manager_until": None, "retry": False, "move": False, "room": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "now_titled": False, "legend": None,
             "finished_text": None, "next_text": None, "done_text": None, "report_groups": None,

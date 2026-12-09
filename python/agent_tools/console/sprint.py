@@ -14,7 +14,6 @@
     sprint reply [--sprint <id>] [--secret-file <path>] --message <id> --reply-file <path | -> [--port N]
     sprint picture [--sprint <id>] [--secret-file <path>] --file <path> [--port N]
     sprint status [--sprint <id>] [--secret-file <path>] [--port N]
-    sprint limits [--sprint <id>] [--port N]
     sprint permit [--landed | --prompt] [--sprint <id>] [--secret-file <path>] [--port N]
     sprint contract
 
@@ -214,7 +213,7 @@ member of the closing report: the console decides, in one place.
 refused notices request is the command's refusal and no message is read), then sends `POST /api/inbox` with
 `{"sprint_id", "secret", "confirms": true}`, no `Origin`. It prints, in this order, the console's answer as one line of
 JSON, `{"messages": [{"id", "kind", "version", "text", "at"}, ...]}` (the unread messages of the sprint, in id
-order), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
+order; an entry a former read already returned also carries `"repeat"`, the number of those reads, #2496), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
 line and then one line each, and nothing when there are none), then a last line `sprint: <n> messages, end of inbox`
 (n may be 0), so the JSON line stays line 1. An entry from a listed colleague who started the sprint also carries the
 optional `"by"` login; a message without `by` is the owner's, and one with `by` is never the owner's
@@ -227,7 +226,10 @@ writes all of its output to stdout and flushes it, and only then, when n is abov
 `{"sprint_id", "secret", "through": <the last printed id>, "covers": [<every printed id>]}`. A `BrokenPipeError` or other `OSError` while writing or flushing
 confirms nothing: it writes `sprint: inbox output was cut; nothing confirmed` to stderr, points stdout at the null device so the
 interpreter's exit flush cannot raise, and exits 1; the next `sprint inbox` returns the messages again. A refused confirmation
-writes its refusal to stderr and exits 1, and the messages come back at the next read. Exit 0 otherwise.
+writes its refusal to stderr and exits 1, and the messages come back at the next read. A console from before #2462 refuses the
+fetch itself with 400 `bad inbox` (it does not know `confirms`): the command then writes the one line `OLD_CONSOLE_TEXT` (the console
+still runs the version before the confirm step, nothing was read, run `sprint inbox` again after it restarts) to stderr and exits 1
+having sent no other request, so the console still holds every message unread (#2496). Exit 0 otherwise.
 
 `sprint recap` reads the secret the same way and sends `POST /api/recap` with `{"sprint_id",
 "secret"}`, no `Origin`. It prints the console's answer as one line of JSON, `{"sprint_id", "goal",
@@ -314,15 +316,6 @@ session, sprint id or secret, a console that is unreachable or answers other tha
 not `{"prompt", "state", "mac"}` and any other null `prompt`. It prints exactly one line, always exit 0. The allow carries no rule,
 so the deny rules and the `PreToolUse` hooks keep judging the call.
 
-`sprint limits` (#2479) sends `GET /api/state` (the view the page draws, which needs no secret) and reads the host's build
-and check slot files, and prints plain lines (`agent_tools.console.limits` says which and in what order): the manager's
-account and the share of its weekly allowance left, every other account with room, the sprint's age, each running
-delivery's issue and age, each build slot and check slot (and the short lane's) taken, free or unreadable with the command
-and repository holding it, the check queue in order, and last `console answered in <n> ms`, how long the console took to answer the call (measured
-around the request). It reads only the published copy and the slot files, never takes the console's ingest lock and
-writes nothing, so it answers while the console is busy writing. A sprint the view does not list is
-`sprint: refused: the console's state does not list this sprint` and exit 1.
-
 `sprint contract` prints the manager's contract, the document `manager-contract.md` packaged
 beside this module, to stdout exactly as packaged and exit 0. It takes no sprint id, secret or
 port, reads no environment and sends no request; the console's launch prompt tells the manager to
@@ -379,14 +372,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import (card_parts, limits, manager, own_reads, permit, project_question_hook,
+from agent_tools.console import (card_parts, manager, own_reads, permit, project_question_hook,
                                  prompt_card, service, sprints)
-from agent_tools.delivery import verify_slot
-from agent_tools.hosts import build_slot
 from agent_tools.console.console import port_number
 
 TIMEOUT_SECONDS = 10
-UNLISTED = "sprint: refused: the console's state does not list this sprint"
 PICTURE_ID = re.compile(r"[0-9a-f]{64}")
 REPORT_HELP = """the report's members, all required:
   status:      one line, at most 500 characters; it names no issue number (no # and a digit)
@@ -506,7 +496,6 @@ def build_parser() -> argparse.ArgumentParser:
                        ("reply", "answer one of the owner's messages"),
                        ("picture", "send one PNG picture to the console"),
                        ("permit", "judge one Bash command of the manager's session (a hook)"),
-                       ("limits", "print the limits the manager works under and who holds the host's slots"),
                        ("status", "print the owner's answer to the sprint's brief")):
         epilog = {"report": REPORT_HELP, "close": CLOSING_HELP}.get(name)
         each = commands.add_parser(
@@ -517,10 +506,9 @@ def build_parser() -> argparse.ArgumentParser:
                           help=f"the sprint id (default: ${manager.ID_ENV})")
         each.add_argument("--port", type=port_number, default=service.DEFAULT_PORT,
                           help="the console's loopback port (default: %(default)s)")
-        if name != "limits":
-            each.add_argument("--secret-file", type=Path, default=None,
-                              help="the file holding the sprint's secret "
-                                   f"(default: ${manager.SECRET_ENV})")
+        each.add_argument("--secret-file", type=Path, default=None,
+                          help="the file holding the sprint's secret "
+                               f"(default: ${manager.SECRET_ENV})")
         if name != "status":
             if name in ("brief", "report", "ask"):
                 flag, what = (("--round-file", "round") if name == "ask"
@@ -1282,6 +1270,9 @@ def with_block(line: str, block: str) -> str:
 
 
 CUT_TEXT = "sprint: inbox output was cut; nothing confirmed"
+OLD_CONSOLE_TEXT = ("sprint: the console still runs the version before the confirm step, so nothing was read; "
+                    "run `sprint inbox` again after the console restarts")
+OLD_CONSOLE_REFUSAL = "sprint: refused 400: bad inbox"
 
 
 def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
@@ -1289,7 +1280,14 @@ def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
     secret = resolve_secret(args)
     block = read_notice_block(args.port, sprint, secret)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "confirms": True}).encode()
-    line = ask(args.port, "POST", service.INBOX_PATH, body)
+    try:
+        line = ask(args.port, "POST", service.INBOX_PATH, body)
+    except Refused as error:
+        # Only a console from before #2462 answers its own well-formed confirming fetch with 400 `bad inbox`; it
+        # would mark the messages read at an unconfirmed fetch, so the command sends nothing more (#2496).
+        if str(error) == OLD_CONSOLE_REFUSAL:
+            raise Refused(OLD_CONSOLE_TEXT) from error
+        raise
     try:
         messages = json.loads(line)["messages"]
         ids = [message["id"] for message in messages]
@@ -1351,28 +1349,6 @@ def send_reply(args: argparse.Namespace, sprint: str) -> str:
                        "reply": reply}).encode()
     ask(args.port, "POST", service.MESSAGE_REPLY_PATH, body)
     return f"sprint: reply to message {args.message} sent"
-
-
-def now() -> float:
-    """The clock `sprint limits` reads the sprint's and the deliveries' ages against (a seam for tests)."""
-    return time.time()
-
-
-def read_limits(args: argparse.Namespace, sprint: str) -> str:
-    """The lines of `limits.limits_lines` and the console's answer time; the console's published view only."""
-    started = time.monotonic()
-    text = ask(args.port, "GET", service.STATE_PATH)
-    took = round((time.monotonic() - started) * 1000)
-    try:
-        view = json.loads(text)
-        lines = limits.limits_lines(
-            view, sprint, now(), Path(os.environ.get(build_slot.DIR_ENV) or build_slot.DEFAULT_SLOT_DIR),
-            verify_slot.slot_dir(), limits.declared_counts())
-    except (ValueError, KeyError, TypeError, AttributeError) as error:
-        raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
-    if lines is None:
-        raise Refused(UNLISTED)
-    return "\n".join([*lines, f"console answered in {took} ms"])
 
 
 def check_header_secret(secret: str) -> None:
@@ -1448,8 +1424,6 @@ def main(argv: list[str] | None = None) -> int:
             line = send_reply(args, sprint)
         elif args.command == "picture":
             line = send_picture(args, sprint)
-        elif args.command == "limits":
-            line = read_limits(args, sprint)
         else:
             line = read_status(args, sprint)
     except Unreadable as error:

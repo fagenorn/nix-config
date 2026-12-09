@@ -18,6 +18,7 @@ from agent_tools.console import console, deliveries, engine_runs, guest, inbox, 
 from agent_tools.console.engine_runs import NO_ENGINE, EngineRuns, SprintEngine
 from agent_tools.delivery import engine, engine_ledger, procedure_check
 from agent_tools.delivery.engine_ledger import RunState
+from agent_tools.hosts import build_slot
 
 from . import console_test_support as support
 from . import test_console_page as page
@@ -27,7 +28,6 @@ TIER = "fast"
 
 FIXTURES = Path(__file__).parent / "fixtures/console/engine-runs"
 HOLDER = {"pid": 4242, "started": "2026-11-21T16:00:00Z"}
-RUN_BEGAN = "2026-11-21T16:00:00Z"  # the `started` of the run.json `make_run` writes
 RUN_ID = "41-20261121T160000Z-ab12"
 START_MS = int(datetime(2026, 11, 21, 16, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
 LAST_AT = "2026-11-21T16:00:01Z"
@@ -306,28 +306,19 @@ class SprintEngineTest(unittest.TestCase):
     def test_a_moving_run_of_the_sprints_issue_moves_it_and_names_its_sessions(self):
         self.assertEqual(self.read("sprint-moving.jsonl", LIVE), SprintEngine(
             moving=True, waits=frozenset(), sessions=frozenset({"eng-s1"}), issues=frozenset({41}),
-            stages=((41, "building", "building"),), moving_issues=(41,),
-            running=((41, "building", RUN_BEGAN),)))
+            stages=((41, "building", "building"),), moving_issues=(41,)))
 
     def test_a_waiting_run_gives_its_wait_kind_and_does_not_read_moving(self):
         self.assertEqual(self.read("sprint-checks.jsonl", LIVE), SprintEngine(
             moving=False, waits=frozenset({"checks"}), sessions=frozenset({"eng-s1"}),
-            issues=frozenset({41}), stages=((41, "building", "building"),),
-            running=((41, "building", RUN_BEGAN),)))
+            issues=frozenset({41}), stages=((41, "building", "building"),)))
 
     def test_a_delivery_queued_for_a_build_slot_before_its_first_step_is_a_waiting_sprint_engine(self):
         state = poll_state("sprint-host-build-queued.jsonl", LIVE)
         self.assertEqual(engine_runs.line_text(state), "waiting for a free build slot on this host")
         self.assertEqual(self.read("sprint-host-build-queued.jsonl", LIVE), SprintEngine(
-            moving=False, waits=frozenset({"host-build"}), issues=frozenset({41}),
-            running=((41, "waiting for a free build slot on this host", RUN_BEGAN),)))
+            moving=False, waits=frozenset({"host-build"}), issues=frozenset({41})))
         self.assertIsNone(self.read("sprint-host-build-queued.jsonl", DEAD).later)
-
-    def test_a_continued_runs_age_is_the_time_run_json_gives_not_the_time_its_lock_was_retaken(self):
-        retaken = {"pid": 4242, "started": "2026-11-21T19:30:00Z"}
-        state = poll_state("sprint-moving.jsonl", LIVE, holder=retaken)
-        found = engine_runs.sprint_engine([state], "acme/app", {41}, None)
-        self.assertEqual(found.running, ((41, "building", RUN_BEGAN),))
 
     def test_a_gone_engine_moves_nothing_but_keeps_its_sessions_and_issue(self):
         self.assertEqual(self.read("sprint-moving.jsonl", DEAD), SprintEngine(
@@ -575,12 +566,24 @@ class StatusParityTest(unittest.TestCase):
                     if held:
                         self.addCleanup(os.close, engine_ledger.take_run_lock(run_dir, "2026-11-21T16:00:00Z"))
                     out = io.StringIO()
-                    with mock.patch.dict(os.environ, {"HOME": tmp}), contextlib.redirect_stdout(out):
+                    slots = Path(tmp) / "build-slots"
+                    environ = {"HOME": tmp, build_slot.DIR_ENV: str(slots)}
+                    with mock.patch.dict(os.environ, environ), contextlib.redirect_stdout(out):
                         self.assertEqual(engine.main(["status", "41"]), 0)
                     state = EngineRuns(root).poll().states[0]
                     printed = json.loads(out.getvalue())
                     self.assertEqual(printed.pop("strays"), [])
+                    wait = printed["wait"]
+                    if wait is not None and wait["wait"] == "host-build":
+                        self.assertIsNone(wait.pop("place"))  # the slot directory does not exist
+                        seconds = wait.pop("seconds")
+                        self.assertIsInstance(seconds, (int, float))
+                        self.assertGreaterEqual(seconds, 0)
+                    elif wait is not None:
+                        self.assertNotIn("place", wait)
+                        self.assertNotIn("seconds", wait)
                     self.assertEqual(state.as_json(), printed)
+                    self.assertFalse(slots.exists())
                     self.assertIs(state.engine_alive, label == "alive")
 
 

@@ -914,8 +914,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                 build_held.enter_context(build_slot.hold(
                     None if declaration is None else build_slot.count(declaration),
                     on_wait=lambda: _say(BUILD_WAITING_LINE.format(count=build_slot.count(declaration))),
-                    on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live,
-                    holder=command, repository=group))
+                    on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live))
                 remaining = None if wait_limit is None else max(0.0, wait_limit - (time.monotonic() - begin))
         except (build_slot.NoBuildSlot, build_slot.WaitStopped) as error:
             acquired = True

@@ -865,7 +865,6 @@ class RunState:
     sessions: tuple[str, ...] = field(default=(), hash=False)
     answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
     starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
-    began: str | None = None  # the time `run.json` says the run began, which a continue never moves; not in `as_json`
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
@@ -981,9 +980,10 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     return RunState(run=run["run"], project=run["project"], issue=run["issue"],  # type: ignore[arg-type]
                     stage=stage, step=step, wait=wait, stop=stop, done=done,
                     last_event=last_event, process=process, alive=running,
-                    steps=tuple(entries.values()), engine=engine, engine_alive=engine_running, fanout=fanout,
+                    steps=tuple(entries.values()), engine=engine,
+                    engine_alive=engine_running, fanout=fanout,
                     sessions=tuple(sessions), answer_unread=answer_unread,
-                    starter=run.get(STARTER_MEMBER), began=run.get("started"))  # type: ignore[arg-type]
+                    starter=run.get(STARTER_MEMBER))  # type: ignore[arg-type]
 
 
 def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:

@@ -3010,7 +3010,7 @@ class SprintViewTest(unittest.TestCase):
             "now_until": None, "now_reason": None, "stated_until": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "turn_to": None, "sign": "moving", "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
-            "manager_state": "none", "manager_until": None, "manager_profile": None, "running": [], "retry": True, "move": False, "room": False,
+            "manager_state": "none", "manager_until": None, "retry": True, "move": False, "room": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
             "checks": [], "waits": [], "live_faults": [], "now_titled": False, "legend": None,
