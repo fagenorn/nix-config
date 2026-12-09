@@ -400,14 +400,33 @@ class TableScopeTest(unittest.TestCase):
     def test_a_changed_command_row_is_the_one_row_matched_and_triggers_no_build(self):
         head = edited(NIX_BASE, '"delivery.engine"', '"delivery.engine_two"')
         change = row_change("lib/agent-tools.nix", NIX_BASE, head)
-        self.assertEqual((change.names, change.structural, change.whole), (("engine",), False, ()))
+        self.assertEqual((change.names, change.structural, change.whole), (("engine",), True, ()))
         texts = {**self.TEXTS, "tests/test_zeta.py": 'run("engine")\n'}
         members = [*self.MEMBERS, "tests/test_engine_x.py"]
         result = selection(["lib/agent-tools.nix"], members, reader(texts), build_globs=["*.nix"],
                            tables=[change])
-        self.assertEqual(result["selected"], ["tests/test_zeta.py", "tests/test_engine_x.py"])
+        self.assertEqual(result["selected"],
+                         ["tests/test_gamma.py", "tests/test_zeta.py", "tests/test_engine_x.py"])
         self.assertEqual((result["full"], result["full_because"]), (False, []))
         self.assertEqual(result["matched"], ["lib/agent-tools.nix: engine"])
+
+    def test_a_changed_row_value_selects_every_member_that_reads_the_command_table(self):
+        base = edited(NIX_BASE, '    "engine"', '    "zz-probe" = "delivery.probe";\n    "engine"')
+        head = edited(base, '"delivery.probe"', '"delivery.probe_two"')
+        change = row_change("lib/agent-tools.nix", base, head)
+        self.assertEqual((change.names, change.structural, change.whole), (("zz-probe",), True, ()))
+        reader_member = "tests/test_" + "engine_commands.py"  # not spelled whole: this file would then name that path
+        members = [reader_member, "tests/test_named.py", "tests/test_unrelated.py"]
+        real = (REPO_ROOT / reader_member).read_text(encoding="utf-8")
+        self.assertIn("lib/agent-tools.nix", real)
+        self.assertNotIn("zz-probe", real)
+        texts = {reader_member: real, "tests/test_named.py": "run('zz-probe')\n",
+                 "tests/test_unrelated.py": "import json\n"}
+        result = selection(["lib/agent-tools.nix"], members, reader(texts), build_globs=["*.nix"],
+                           tables=[change])
+        self.assertEqual(result["selected"], [reader_member, "tests/test_named.py"])
+        self.assertEqual((result["full"], result["full_because"]), (False, []))
+        self.assertNotIn("whole_because", result)
 
     def test_an_added_row_selects_the_members_that_read_the_table(self):
         head = edited(NIX_BASE, '    "engine"', '    "closing" = "delivery.closing";\n    "engine"')

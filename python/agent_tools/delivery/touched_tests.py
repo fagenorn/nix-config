@@ -82,7 +82,7 @@ it, found through the justfile's call graph taken to its closure: a recipe calls
 header after the colon names it, when a body line (backslash continuations joined) runs `just` or
 `just_executable()` and names it, or when it uses a variable whose value, through the variables
 that value names, runs just and names it. `matched` states each caller as `<path>: <caller>
-(calls <changed>)`. A recipe or row added or removed
+(calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
 also selects the members whose text holds the table's path, the readers of the table. The
 suite recipe is the exception: a member added to its list (the others unmoved) selects only the
 added members. The whole tier is selected, as `whole_because` with the reason, when a justfile
@@ -687,7 +687,7 @@ def row_change(path: str, base: str | None, head: str | None) -> TableChange:
         return TableChange(path, whole=(f"{path}: a part outside the commands table changed",))
     names = [n for n in [*after[0], *(n for n in before[0] if n not in after[0])]
              if before[0].get(n) != after[0].get(n)]
-    return TableChange(path, tuple(names), set(before[0]) != set(after[0]))
+    return TableChange(path, tuple(names), bool(names))
 
 
 def _names(name: str, text: str, member: str) -> bool:
@@ -698,7 +698,7 @@ def _names(name: str, text: str, member: str) -> bool:
 
 def table_members(change: TableChange, members: Sequence[str],
                   read: Callable[[str], str]) -> set[str]:
-    """The members using a changed recipe or row, the table's readers when one was added or removed, and the added suite members."""
+    """The members using a changed recipe or row, the table's readers when a recipe was added or removed or a row changed, and the added suite members."""
     picked: set[str] = set()
     for member in members:
         text = read(member)
