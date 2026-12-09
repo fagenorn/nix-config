@@ -875,12 +875,12 @@ it is counted in the part "<n> waiting, not on you" (#2401), the part that count
 sprint there (`turns.count_line` with `elsewhere`), because it waits on its colleague. A colleague view's `turns` counts it as it counts every owner-turn sprint, because the view does not know its reader; the page
 then rewrites the line by whom each row waits on: "<n> waits on you" for the rows that wait on the reader (`turn_to` is the reader's login), and every other owner-turn row, the owner's with no
 `turn_to` and another colleague's with theirs, in "<n> waiting, not on you" with the rows already counted there; no visible row is counted nowhere. A host-slot wait, CI, the land lock and an idle sprint are all moving. A manager's quota wait the console moves itself (`MOVING_TO_ROOM_TEXT`) is moving too, `turn_text` "moving to another account" and `sign` `moving`, never paused: `paused` is only for a sprint someone paused (#2418).
-`sign` (#2399, `sprint_sign`) is what the row's icon shows, null for an ended sprint: `paused` for a paused turn, and for a moving turn
-that a stated pause or stated wait is labelling (a moving run keeps the label, not the sign); else `moving` when work moves, that is the
-manager session works now, `SprintEngine.moving_issues` is not empty, or a delivery of its sessions (`sprint_delivery_moves`) moved within
-`QUIET_AFTER_MS`; else it follows the turn: `owner`, `lead`, or for a moving turn whose ball is `nobody`, `nobody`, else `moving`. The turn,
-`turn_text` and the tone keep their words, so a card with work moving beside it still reads "waits on you" and draws the play icon; the page
-draws the pause icon only for `paused`, `owner` and `lead` (`turnLook`).
+`sign` (#2399, #2452) is what the row's icon shows, null for an ended sprint: the `sign` of the same `turns.READINGS` row that gives the
+`turn_text`, which `sprint_entry` copies from the `Turn`, so the words and the icon agree for every reading and work that moves beside
+a reading changes neither: `moving` for "moving on its own" and "moving to another account", `nobody` for "may be stuck", `owner` for
+"waits on you" and "waits on <login>", `lead` for "waits on the lead", and `paused` for "<n> card(s) open", "paused" and "paused until".
+A working manager session, a moving run or a delivery that moved lately no longer changes the sign, and a stated pause beside a moving
+run, which reads "moving on its own", signs `moving`; the page draws the play icon only for `moving` (`SIGN_BALLS`).
 `turns` (#1806) is null with no running sprint; else over the running sprints of every project entry, quiet groups included,
 `text` is the count line (`turns.count_line`: the sprints by turn in rank order, an empty turn left out, "1 waits on you",
 "2 wait on you", "1 on the lead", "4 moving on their own", "<n> moving to another account" (#2418: the moving sprints whose `turn_text` is "moving to another account", the console moving the manager itself, counted apart right after the moving part), "<n> may be stuck" (#2270: the moving sprints whose `turn_text` is "may be stuck", counted apart right after the moving part, which counts only the rest and is left out when none is left), "<n> waiting, not on you" (#2401: the paused sprints whose `turn_text` counts open cards, counted apart right before the paused part, which counts only the sprints someone paused), "1 paused until", "<n> paused, the first until" when several are
@@ -1068,8 +1068,6 @@ from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
 from agent_tools.console.suite_time import SuiteTime, wire as suite_time_wire
 from agent_tools.console.turns import (
-    MOVING as TURN_MOVING,
-    PAUSED as TURN_PAUSED,
     RULE_LATER,
     RULE_MOVED,
     RULE_OTHER,
@@ -2110,22 +2108,6 @@ def sprint_progress(sprint: SprintState, activity: ActivityFold, deliveries: Map
     return max(worked, default=None), max(moved, default=None)
 
 
-def sprint_sign(turn: str | None, ball: str | None, held: bool, moves: bool) -> str | None:
-    """The row's sign (#2399), which the page draws its icon from: `paused` for a paused turn, or for a moving turn that a
-    stated pause or wait (`held`) labels; else `moving` when work moves (`moves`: the manager session works, a run moves or
-    a delivery of its sessions moved within `QUIET_AFTER_MS`); else the turn: `owner`, `lead`, and for a moving turn `nobody`
-    when nobody holds the ball, else `moving`. None once the sprint has ended."""
-    if turn is None:
-        return None
-    if turn == TURN_PAUSED or (turn == TURN_MOVING and held):
-        return TURN_PAUSED
-    if moves:
-        return TURN_MOVING
-    if turn == TURN_MOVING:
-        return BALL_NOBODY if ball == BALL_NOBODY else TURN_MOVING
-    return turn
-
-
 def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
                 listed: Collection[str], waits: WaitSignals = NO_WAITS,
                 failed_start: bool = False, deaf: bool = False,
@@ -2565,7 +2547,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
-                  unmoved: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS, delivered_ms: int | None = None) -> dict:
+                  unmoved: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2659,9 +2641,6 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     moved = self_moved and rule == RULE_QUOTA
     turn = sprint_turn(None if ended is not None else RULE_LATER if limit else RULE_MOVED if moved else rule,
                        ball, until, theirs, waiting)
-    sign = (None if ended is not None else TURN_MOVING if moved else
-            sprint_sign(turn.turn, ball, hold is not None, manager_working or bool(engine.moving_issues)
-                        or (delivered_ms is not None and now_ms is not None and now_ms - delivered_ms < QUIET_AFTER_MS)))
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
@@ -2684,7 +2663,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                       else engine.later_until if now_text == engine.later else None),
         "now_reason": report.wait_reason if stated else None,
         "stated_until": stated_until,
-        "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "turn_to": turn.to, "sign": sign,
+        "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "turn_to": turn.to, "sign": turn.sign,
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
         "lane": lane,
         "stated_at": state.stated_at,
@@ -2779,8 +2758,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    held_away: Collection[tuple[str, str]] = (),
                    working_managers: Collection[str] = (), room: Collection[str] = (),
                    unmoved: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
-                   progress: Mapping[str, tuple[int | None, int | None]] | None = None,
-                   delivered: Mapping[str, int | None] | None = None) -> dict:
+                   progress: Mapping[str, tuple[int | None, int | None]] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2811,8 +2789,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
                               room=s.sprint_id in room, unmoved=s.sprint_id in unmoved,
-                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS),
-                              delivered_ms=(delivered or {}).get(s.sprint_id))
+                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS))
                 for s in group]
 
     return {
@@ -3298,8 +3275,6 @@ def derive_view(
                     key=lambda s: (s.stalled_at, s.sprint_id))
     progress = {s.sprint_id: sprint_progress(s, activity, deliveries or {}, engine_states, engine_events or {}, now_ms)
                 for group in drafted.values() for s in group if s.no_progress_at is not None}
-    delivered = {s.sprint_id: max(sprint_delivery_moves(s, deliveries or {}), default=None)
-                 for group in drafted.values() for s in group}
     unprogressed = sorted((s for group in drafted.values() for s in group
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
                            and not waits_on_reset(s, started_quota(s, capacity), now_ms)),
@@ -3471,7 +3446,7 @@ def derive_view(
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id), lane_of=sprint_lanes,
                               held_away=held_away, working_managers=working_managers, colleague_of=colleague_of,
-                              progress=progress, delivered=delivered)
+                              progress=progress)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
