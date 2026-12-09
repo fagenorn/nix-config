@@ -170,7 +170,7 @@ A continued run whose procedure copy declares a `format` the engine does not rea
 entered step (`deliver` when it entered none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
 run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does
 not parse as a JSON object is refused as before, with nothing written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new
-root run's first event but the `run_started` trial record is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
+root run's first event after its `run_started` trial record is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
 way, unless it entered its landing; the leftover rule ends every run of its family and its claim is released first (anything but `released` or `not_held` is a `Refused`,
 nothing written).
 
