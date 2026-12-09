@@ -9,10 +9,12 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -1325,6 +1327,46 @@ class RecapTest(Case):
             "recap", "--sprint", sid, "--port", svc.address[1]))
         self.assertEqual((got.returncode, got.stdout, got.stderr), (2, "", (
             "sprint: no secret: pass --secret-file or set CONSOLE_SPRINT_SECRET\n")))
+
+
+class OldConsoleInboxTest(unittest.TestCase):
+    def test_inbox_against_a_console_without_the_confirm_step_prints_one_line_and_reads_nothing(self):
+        requests = []
+
+        class OldConsole(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                requests.append((self.path, json.loads(body)))
+                if self.path == service.NOTICES_PATH:
+                    status, answer = 200, b'{"notices":[],"overlaps":[]}'
+                elif self.path == service.INBOX_PATH and "confirms" in json.loads(body):
+                    status, answer = 400, b"bad inbox"
+                else:
+                    status, answer = 200, b'{"messages":[{"id":3}]}'
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer((service.HOST, 0), OldConsole)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            out, err = StringIO(), StringIO()
+            with mock.patch.dict(os.environ, {manager.ID_ENV: "a" * 16, manager.SECRET_ENV: "s"}), \
+                    redirect_stdout(out), redirect_stderr(err):
+                code = sprint.main(["inbox", "--port", str(server.server_address[1])])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        self.assertEqual((code, out.getvalue(), err.getvalue()), (1, "", sprint.OLD_CONSOLE_TEXT + "\n"))
+        self.assertEqual(len(sprint.OLD_CONSOLE_TEXT.splitlines()), 1)
+        self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.INBOX_PATH])
+        self.assertEqual(requests[1][1]["confirms"], True)
 
 
 class ManagerContractTest(unittest.TestCase):
