@@ -521,6 +521,14 @@ class ForgeCommandTest(unittest.TestCase):
         self.assertEqual([c["body"] for c in self.forge.stored()], ["Already fixed at main."])
         self.assertEqual(report["comment_id"], self.forge.stored()[0]["id"])
 
+    def test_note_accepts_evidence_as_the_old_spelling_of_obsolete_facts_and_posts_the_same_note(self):
+        for flag in ("--obsolete-facts", "--evidence"):
+            with self.subTest(flag):
+                self.forge.comment_store(SLUG, 7, labels=[])
+                code, report = run_setup(self.env, "note", "--repo", SLUG, "--issue", "7", flag, "Already fixed at main.")
+                self.assertEqual((code, report["verdict"]), (0, "posted"), report)
+                self.assertEqual([c["body"] for c in self.forge.stored()], ["Already fixed at main."])
+
     def write_plan(self, tree=None, **files):
         """A worktree (`tree`, else a fixed one) holding `.superpowers/plans/issue-7/<name>` for each `name=text`."""
         tree = tree or self.world.tmp / "plan-worktree"
@@ -1006,6 +1014,16 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(report["outline"], "TEXT")
         self.assertEqual(report["digest"], "d")
         self.assertIn("fixture/one.txt", report["diff"])
+
+    def test_outline_slice_output_still_satisfies_the_inputs_of_a_build_step_stored_before_2478(self):
+        self.store_note()
+        code, report = self.command("outline-slice", *self.holder_issue(), "--repo-root", str(self.root), "--item", "2")
+        self.assertEqual(code, 0, report)
+        stored = ["slice.worktree_path", "slice.branch", "slice.integration_branch", "slice.slice", "slice.outline",
+                  "slice.details", "slice.merged_refs", "slice.routed", "slice.route_detail", "slice.reads",
+                  "slice.diff", "slice.commits", "slice.fail_proof"]  # the `build` step's `in` in the old outline-slice.json
+        self.assertEqual([path for path in stored if path.partition(".")[2] not in report], [])
+        self.assertEqual(report["details"], "")
 
     def test_outline_slice_of_a_stacked_run_reads_only_the_work_beyond_what_it_holds_of_its_blocker(self):
         self.store_note()

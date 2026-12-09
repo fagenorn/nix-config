@@ -189,6 +189,13 @@ class FirstAgentGoneTest(unittest.TestCase):
         (plan,) = [s for s in procedure["steps"] if s["id"] == "plan"]
         self.assertEqual(plan["nonblank"], {"no-longer-applies": ["obsolete_facts"]})
 
+    def test_every_shipped_agent_step_that_maps_no_longer_applies_refuses_blank_facts(self):
+        for name in GONE:
+            for item in load(PROCEDURES, name)["steps"]:
+                if item["kind"] == "agent" and "no-longer-applies" in item.get("on", {}):
+                    with self.subTest(f"{name}.{item['id']}"):
+                        self.assertEqual(item.get("nonblank"), {"no-longer-applies": ["obsolete_facts"]})
+
 
 if __name__ == "__main__":
     unittest.main()
