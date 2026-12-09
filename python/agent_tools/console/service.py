@@ -9212,7 +9212,8 @@ class ConsoleService(ActionPermit):
 
         The row's `profile` and every other scanned profile are read in parallel, each full listing (stopped sessions
         included) through `_listing_shows` on a worker of its own, and all of them are waited for within one
-        `PRESENCE_BOUND_SECONDS`, never one bound each (#2528). The profile picked is the first in that order
+        `PRESENCE_BOUND_SECONDS`, never one bound each (#2528); they are taken in that order and the wait ends at the
+        first that shows the session, so a profile that answers at once never waits on a slower one. The profile picked is the first in that order
         (the row's own, then the others by name) whose listing shows the session: the wake is bare `(None, None, <that
         profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`). None
         does: the record was removed, so the wake passes the sprint's name and settings file again, `(path, None,
@@ -9230,22 +9231,21 @@ class ConsoleService(ActionPermit):
         try:
             futures = {candidate: pool.submit(self._listing_shows, candidate, cwd, session_id)
                        for candidate in candidates}
-            concurrent.futures.wait(futures.values(), timeout=PRESENCE_BOUND_SECONDS)
+            deadline = time.monotonic() + PRESENCE_BOUND_SECONDS
+            failed = None
+            for candidate in candidates:
+                try:
+                    shown, why = futures[candidate].result(timeout=max(0.0, deadline - time.monotonic()))
+                except (concurrent.futures.TimeoutError, concurrent.futures.CancelledError):
+                    shown, why = None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s"
+                if shown is None:
+                    failed = failed or why
+                elif shown:
+                    with self._ingest:
+                        self._shown_under[session_id] = candidate
+                    return None, None, candidate
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-        failed = None
-        for candidate in candidates:
-            future = futures[candidate]
-            if not future.done() or future.cancelled():
-                shown, why = None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s"
-            else:
-                shown, why = future.result()
-            if shown is None:
-                failed = failed or why
-            elif shown:
-                with self._ingest:
-                    self._shown_under[session_id] = candidate
-                return None, None, candidate
         if failed is not None:
             return None, failed, profile
         return str(manager.settings_path(self._sprint_secrets, sprint_id)), None, profile
@@ -11531,7 +11531,7 @@ class ConsoleService(ActionPermit):
         the row's own and the one that last showed it (`_shown_under`, also set by the wake check), so a live manager is never
         marked gone because the profile that shows it was unreadable; each such listing with no late result to fall back on is also a
         console fault kept in memory per `(profile, root)` with its account label (a colleague's account by that name, never the
-        profile), removed when the listing reads or its profile leaves the scanned ones, and the view is published when that set changes (#2528); a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
+        profile), removed when the listing reads, its profile leaves the scanned ones or no manager is left on its root to read it for, and the view is published when that set changes (#2528); a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
         reads twice again. The row is written only if the session is still folded as it was read.
         """
         if self._full_listing is None:
@@ -11549,7 +11549,10 @@ class ConsoleService(ActionPermit):
                     self._sprints[sprint_id].manager.profile)
                    for sprint_id, session_id in presence.due(self._sprints, self._sessions, self._absences, now)
                    if self._sprints[sprint_id].project_id in self._states]
-            if self._drop_listing_faults(profiles):
+            watched = {self._states[self._sprints[sprint_id].project_id].root
+                       for sprint_id, _ in presence.due(self._sprints, self._sessions, {}, now)
+                       if self._sprints[sprint_id].project_id in self._states}
+            if self._drop_listing_faults(profiles, watched):
                 self._publish()
         if not due or not profiles:
             return
@@ -11592,9 +11595,13 @@ class ConsoleService(ActionPermit):
             if rows:
                 self._apply(self.log.append(rows), cause="read_presence")
 
-    def _drop_listing_faults(self, profiles: list[str]) -> bool:
-        """Under the ingest lock: drop the listing faults of a profile no longer scanned (#2528); True when one was dropped."""
-        kept = {key: label for key, label in self._listing_faults.items() if key[0] in profiles}
+    def _drop_listing_faults(self, profiles: list[str], watched: Collection[str]) -> bool:
+        """Under the ingest lock: drop the listing faults of a profile no longer scanned and of a root no manager is left to watch (#2528).
+
+        `watched` is the roots of the sprints `presence.due` would name if none had been read lately (started manager, known
+        session, not working): a fault on any other root is one no later read can clear. True when one was dropped.
+        """
+        kept = {key: label for key, label in self._listing_faults.items() if key[0] in profiles and key[1] in watched}
         changed = kept != self._listing_faults
         self._listing_faults = kept
         return changed

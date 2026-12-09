@@ -2,11 +2,13 @@
 
 Run: just agent-workflow-tests
 """
+import dataclasses
 import json
 import io
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from unittest import mock
 
@@ -140,6 +142,27 @@ class GoneManagerServiceTest(ReviveCase):
         with svc._ingest:  # a profile that leaves the scanned profiles drops its faults
             svc._profiles = svc._profiles - {"home"}
         self.now[0] = T0 + 5 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(texts(), [])
+
+    def test_a_listing_fault_clears_when_no_manager_is_left_to_watch_that_root(self):
+        def full_listing(profile, cwd):
+            if profile == "home":
+                raise nudge.ListingUnreadable("not signed in")
+            return ["s-1"]
+
+        svc, _ = self.presence_world(full_listing)
+
+        def texts():
+            return [fault["text"] for fault in json.loads(svc.view_bytes)["console_faults"]]
+
+        self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(len(texts()), 1)
+
+        with svc._ingest:  # the manager is working: no pass asks for that listing any more
+            svc._sessions["s-1"] = dataclasses.replace(svc._sessions["s-1"], state="working")
+        self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
         svc.read_presence()
         self.assertEqual(texts(), [])
 
@@ -345,6 +368,23 @@ class GoneManagerServiceTest(ReviveCase):
         release.set()
         self.assertEqual((settings, profile), (None, "work"))  # a listing not back in time is unreadable: bare under the row's profile
         self.assertIn("did not return within", why)
+
+    def test_the_wake_check_does_not_wait_on_other_profiles_once_the_row_profile_shows_the_session(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def full_listing(profile, cwd):
+            if profile == "home":
+                release.wait(10)  # another profile whose listing hangs
+            return ["s-1"] if profile == "work" else []
+
+        svc, sid = self.presence_world(full_listing)
+        started = time.monotonic()
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 5.0):
+            found = svc._wake_found(sid, "s-1", "work", "/srv/p01")
+        release.set()
+        self.assertEqual(found, (None, None, "work"))
+        self.assertLess(time.monotonic() - started, 2.0)
 
     def test_a_listing_read_a_moment_ago_is_not_read_again(self):
         asked = []

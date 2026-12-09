@@ -4373,3 +4373,13 @@ class ConsoleFaultsViewTest(unittest.TestCase):
         self.assertEqual(derive_view([state("p00", 1)], sprints=sprints,
                                      console_faults=reversed(faults))["console_faults"], view["console_faults"])
         self.assertEqual(view["statement"], plain["statement"])
+
+    def test_the_same_account_unreadable_on_two_roots_is_one_line(self):
+        faults = [{"kind": "listing_unreadable", "account": "colleague-a", "root": "/srv/p01"},
+                  {"kind": "listing_unreadable", "account": "colleague-a", "root": "/srv/p02"},
+                  {"kind": "listing_unreadable", "account": "a colleague's account", "root": "/srv/p01"},
+                  {"kind": "listing_unreadable", "account": "a colleague's account", "root": "/srv/p03"}]
+        texts = [fault["text"] for fault in derive_view([state("p00", 1)], console_faults=faults)["console_faults"]]
+        self.assertEqual(len(texts), 2)
+        self.assertEqual(len(set(texts)), 2)
+

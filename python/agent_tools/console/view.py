@@ -3193,13 +3193,16 @@ def named_sentence(one: str, many: str, titles: Iterable[str]) -> str:
 
 
 def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, SprintState]) -> list[dict]:
-    """The `console_faults` member: one `{"kind", "text"}` per fault, listing faults first (by account, root), then copy faults (by sprint id)."""
+    """The `console_faults` member: one `{"kind", "text"}` per fault, listing faults first (by account, root), then copy faults (by sprint id); a listing fault whose text is already shown is not shown again."""
     faults = list(faults)
     listing = sorted((f for f in faults if f["kind"] == "listing_unreadable"),
                      key=lambda f: (f["account"], f["root"]))
     copies = sorted((f for f in faults if f["kind"] == "copy_standing"), key=lambda f: f["sprint_id"])
-    entries = [{"kind": "listing_unreadable", "text": CONSOLE_FAULT_LISTING_TEXT.format(account=f["account"])}
-               for f in listing]
+    entries = []
+    for fault in listing:
+        text = CONSOLE_FAULT_LISTING_TEXT.format(account=fault["account"])
+        if not any(entry["text"] == text for entry in entries):  # one account on two roots, or two colleagues, reads once
+            entries.append({"kind": "listing_unreadable", "text": text})
     for fault in copies:
         sprint = sprints.get(fault["sprint_id"])
         title = goal_title(sprint.goal) if sprint is not None else fault["short_id"]
