@@ -520,6 +520,15 @@ class TableScopeTest(unittest.TestCase):
         "a parameter default that names a variable that runs just": (
             "runner := quote(just_executable()) + ' target'\n\ntarget:\n  echo one\n\n"
             "caller arg=runner:\n  {{arg}}\n", ("caller", "parameter default", "runner")),
+        "a variable that adds a runner variable to a recipe name held in another variable": (
+            "runner := quote(just_executable())\nwhich := 'target'\ncall := runner + ' ' + which\n\n"
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+        "a variable that adds a runner variable to a value read at run time": (
+            "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+        "a parameter default naming a variable that adds a runner variable to an unresolved value": (
+            "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
+            "target:\n  echo one\n\ncaller arg=call:\n  {{arg}}\n", ("caller", "parameter default", "call")),
         "a later just on a line whose first just names a recipe": (
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
             "  r=target\n  just lint && just \"$r\"\n", ("caller", "another line")),
@@ -548,11 +557,40 @@ class TableScopeTest(unittest.TestCase):
                 self.assertEqual(result["selected"], members)
                 self.assertEqual(result["whole_because"], list(change.whole))
 
+    def test_a_runner_variable_that_reads_a_recipe_name_at_run_time_selects_the_whole_tier_and_one_that_only_copies_a_runner_stays_narrow(self):
+        resolved = {
+            "a runner variable that names a recipe held in the environment": (
+                "call := quote(just_executable()) + ' ' + env_var('RECIPE')\n\n"
+                "target:\n  echo one\n\ncaller:\n  {{call}}\n"),
+        }
+        narrow = {
+            "a copy of a runner variable": (
+                "runner := quote(just_executable())\nj := runner\n\n"
+                "target:\n  echo one\n\nother:\n  echo two\n\ncaller:\n  {{j}} target\n"),
+            "a runner variable with flags added": (
+                "runner := quote(just_executable())\nj := runner + ' --justfile ' + quote(justfile())\n\n"
+                "target:\n  echo one\n\nother:\n  echo two\n\ncaller:\n  {{j}} target\n"),
+        }
+        for name, justfile in resolved.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+                self.assertEqual(len(change.whole), 1)
+                for word in ("caller", "call", "cannot be resolved"):
+                    self.assertIn(word, change.whole[0])
+        for name, justfile in narrow.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo two", "echo three"))
+                self.assertEqual((change.names, change.whole, change.callers), (("other",), (), ()))
+
     def test_a_variable_that_names_a_runner_variable_and_a_recipe_is_followed_to_that_recipe(self):
         justfile = ("runner := quote(just_executable())\ncall := runner + ' target'\n\n"
                     "target:\n  echo one\n\ncaller:\n  {{call}}\n")
         change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
         self.assertEqual((change.names, change.whole, change.callers), (("target",), (), (("caller", "target"),)))
+        members = ["tests/test_caller.py", "tests/test_other.py"]
+        texts = {"tests/test_caller.py": "x = 'caller'\n", "tests/test_other.py": "import json\n"}
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual((result["selected"], result["full"]), (["tests/test_caller.py"], False))
 
     def test_a_changed_alias_selects_the_whole_tier_and_says_it_is_an_alias(self):
         justfile = "alias t := target\n\ntarget:\n  echo one\n\nother:\n  echo two\n"
