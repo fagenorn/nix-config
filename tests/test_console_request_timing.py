@@ -363,6 +363,60 @@ class RequestTimingTest(Case):
             self.drawn(svc)
         self.assertIn(HEADS_UP["text"], json.dumps(support.published_view(svc)))
 
+    def test_writes_arriving_during_one_rebuild_cause_one_further_rebuild_that_shows_them_all(self):
+        support.write_registry(self.registry, support.entries(2))
+        mono, waits = [0.0], []
+        svc = self.start(rebuild_dispatch=None, rebuild_interval=1.0, monotonic=lambda: mono[0],
+                         rebuild_wait=waits.append, session_poll_seconds=3600)
+        sid, secret = self.started(svc)
+        self.drawn(svc)
+        self.assertIsNone(svc._rebuild_thread.join(5))  # the setup's passes are over
+        mono[0] += 10.0
+        waits.clear()
+        entered, release = threading.Event(), threading.Event()
+        held = []  # `_ingest.locked()` as each derive starts
+        real_derive = service.derive_view
+
+        def seam(**kwargs):
+            held.append(svc._ingest.locked())
+            entered.set()
+            self.assertTrue(release.wait(5), "the held pass was never released")
+            return real_derive(**kwargs)
+
+        def seen(text):
+            return text in json.dumps(support.published_view(svc))
+
+        self.addCleanup(release.set)  # a pass held in the seam never outlives the test
+        before = sum(count for count, _ in svc._rebuild_tally.values())
+        writes = [{**HEADS_UP, "text": f"queued note {number}"} for number in range(3)]  # the sprint holds at most five open notices
+        with mock.patch.object(service, "derive_view", seam):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "the note that starts the held pass"})
+            self.assertTrue(entered.wait(5), "no rebuild ran")
+            first_started = mono[0]
+            mono[0] += 0.25
+            for note in writes:
+                svc.post_notice(sid, secret, note)
+            svc.ingest_hook(support.hook_body("session start", session_id="hooked-ses"), received_ms=HOOK_MS)
+            self.assertEqual(waits, [])
+            first = svc._rebuild_thread
+            release.set()
+            self.assertIsNone(first.join(5))  # the thread ends once no stale mark is left
+            self.assertFalse(first.is_alive())
+            self.assertEqual(waits, [1.0 - (mono[0] - first_started)])
+            self.assertEqual(sum(count for count, _ in svc._rebuild_tally.values()) - before, 2)
+            self.assertEqual(held, [False] * len(held))
+            self.assertEqual(svc._drawn, svc._marked)
+            for note in writes:
+                self.assertTrue(seen(note["text"]), note)
+            self.assertTrue(seen("hooked-ses"))
+            mono[0] += 5.0
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note after a quiet spell"})
+            last = svc._rebuild_thread
+            self.assertIsNone(last.join(5))
+            self.assertEqual(len(waits), 1)
+            self.assertEqual(sum(count for count, _ in svc._rebuild_tally.values()) - before, 3)
+            self.assertTrue(seen("a note after a quiet spell"))
+
     def drawn(self, svc):
         """Wait until the published view covers every write marked so far."""
         with svc._published:
