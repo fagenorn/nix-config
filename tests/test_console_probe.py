@@ -262,6 +262,16 @@ class DueTest(unittest.TestCase):
         self.assertEqual((probe.PROBE_SECONDS, probe.PROBE_FIRST_SECONDS, probe.PROBE_TIMEOUT,
                           probe.PROBE_MEMORY), (600, 30, 120, 256))
 
+    def test_next_due_is_the_time_a_profile_becomes_due(self):
+        """Catches the advertised next read drifting from the scheduler: each profile is due at `next_due`, not a second before."""
+        t = 1794000000.0
+        for last_started in ({}, {"a": t + 30}):
+            at = probe.next_due("a", last_started, t, t)
+            with self.subTest(last_started=last_started):
+                self.assertEqual(probe.due_profiles({"a"}, set(), last_started, t, at), ["a"])
+                self.assertEqual(probe.due_profiles({"a"}, set(), last_started, t, at - 1), [])
+        self.assertEqual(probe.next_due("a", {"a": t}, t, t + 700), t + 700)
+
 
 if __name__ == "__main__":
     unittest.main()
