@@ -22,8 +22,13 @@ empty, the sprint neither stopped, stopping, closing nor done; an approved brief
 `waiting` is above 0 on an open sprint), `LIMIT_STOP` (`limit_stopped`: the manager stopped on its usage
 limit) or `RUN_ENDED` (`ended_run_ms` is after `last_listed_ms`: a run of the sprint ended after the manager
 was last listed), else `None`. `has_work` alone stays what the idle nudge reads: a sprint that waits on
-the owner is never nudged to go on. `limit_stopped` and `ended_run_ms` are `False` and `None` until the
-service reads them.
+the owner is never nudged to go on. `limit_stopped` is the service's reading of a usage-limit stop and `ended_run_ms` the latest ending of a run of
+the sprint's issues (`run_endings`, #2445).
+
+`run_endings(events, known)` adds to `known` (project id, issue number) -> milliseconds the latest `delivery.gone`
+(each issue of its payload, the row's project or the payload's) and `engine_run.ended` (its `issue`, the row's project)
+row of `events`, at the row's time. The service keeps it and reads, for a sprint, the latest over the issues of its
+report (`view.sprint_issue_numbers`) as `ended_run_ms`.
 
 `next_step(state, waiting, last_listed_ms, now_ms, can_wake, out=False, room_elsewhere=False, limit_stopped=False,
 ended_run_ms=None, asked=False)` returns `sprints.WAKE`,
@@ -36,7 +41,8 @@ ended_run_ms=None, asked=False)` returns `sprints.WAKE`,
    first launch that failed or waits is the owner's retry, not a bring-back.
 3. `cause(...)` is `None` (#2445, ADR-console-124): no cause, no step.
 4. The report states a wait whose time `now_ms` has not reached (`sprints.stated_hold` is a
-   `WAIT_UNTIL` hold), the cause is neither `MESSAGE` nor `RUN_ENDED` and not (`out` and
+   `WAIT_UNTIL` hold), the cause is not `MESSAGE`, no run of the sprint ended after the manager was last listed
+   (`ended_run_ms` after `last_listed_ms`, whatever the cause: a sprint with work included) and not (`out` and
    `room_elsewhere`): `None`, so nothing wakes, replaces or stalls a manager that said it waits;
    out with room elsewhere the quota move of rule 8 goes on, and a stated pause holds nothing here.
    An unread message or an ended run passes the wait.
@@ -83,6 +89,7 @@ joined by newlines. No line holds `The goal: `, which the prompt's goal parsing 
 from collections.abc import Collection, Iterable, Sequence
 
 from agent_tools.console import deliveries, engine_runs, sprints, view
+from agent_tools.console.sessions import at_ms as sessions_at_ms
 from agent_tools.console.sprints import SprintState
 from agent_tools.delivery.engine_ledger import RunState
 
@@ -102,6 +109,24 @@ MESSAGE = "message"
 CARD = "card"
 LIMIT_STOP = "limit"
 RUN_ENDED = "run_ended"
+
+
+def run_endings(events: Iterable, known: dict[tuple[str, int], int] | None = None) -> dict[tuple[str, int], int]:
+    found = dict(known or {})
+    for event in events:
+        payload = event.payload
+        if not isinstance(payload, dict) or event.kind not in (deliveries.DELIVERY_GONE, engine_runs.ENGINE_RUN_ENDED):
+            continue
+        project = event.project if isinstance(event.project, str) else payload.get("project")
+        moment = sessions_at_ms(event.at)
+        rows = payload.get("issues") if event.kind == deliveries.DELIVERY_GONE else [payload]
+        if not isinstance(project, str) or moment is None or not isinstance(rows, list):
+            continue
+        for row in rows:
+            issue = row.get("issue") if isinstance(row, dict) else None
+            if isinstance(issue, int) and not isinstance(issue, bool):
+                found[(project, issue)] = max(moment, found.get((project, issue), moment))
+    return found
 
 
 def has_work(state: SprintState, waiting: int) -> bool:
@@ -149,8 +174,9 @@ def next_step(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int
     hold = sprints.stated_hold(state, now_ms)
     why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)
     asked = asked and askable(state, waiting)
+    ended = ended_run_ms is not None and ended_run_ms > last_listed_ms
     return _step(state, last_listed_ms, now_ms, can_wake, out, room_elsewhere,
-                 hold is not None and hold[0] == sprints.WAIT_UNTIL and why not in (MESSAGE, RUN_ENDED), why, asked)
+                 hold is not None and hold[0] == sprints.WAIT_UNTIL and why != MESSAGE and not ended, why, asked)
 
 
 def quota_move(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,

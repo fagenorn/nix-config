@@ -5,8 +5,10 @@ Run: just agent-workflow-tests
 import json
 import os
 from datetime import datetime, timezone
+from unittest import mock
 
-from agent_tools.console import capacity, nudge, presence, sprints
+from agent_tools.console import capacity, engine_runs, nudge, presence, sprints
+from agent_tools.delivery.engine_ledger import RunState
 
 from . import console_test_support as support
 from .test_console_idle_service import IdleCase
@@ -132,6 +134,31 @@ class GoneManagerServiceTest(ReviveCase):
             self.assertEqual(str(caught.exception), capacity.NO_ROOM_REFUSAL)
         self.drain()
         self.assertEqual((self.nudges, self.rows("sprint.continued")), ([], []))
+
+
+    def test_a_run_that_ends_while_the_manager_is_gone_brings_it_back_through_its_stated_wait(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        wait = datetime.fromtimestamp(T0 + 3600, timezone.utc).isoformat()
+        svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": wait, "wait_reason": "the daily workflow"})
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.tick(svc, 300)  # gone over two minutes, the stated wait stands: nothing is sent
+        self.assertEqual((self.revives(), self.rows("manager.woken")), ([], []))
+        self.nudges.clear()
+
+        ended = RunState(
+            run="12-20270115T075000Z-ab12", project="owner/p01", issue=12, stage="landed", step=None, wait=None,
+            stop=None, done=True, last_event=datetime.fromtimestamp(T0 + 290, timezone.utc).isoformat(),
+            process=None, alive=False, engine_alive=False)
+        svc._engine = mock.Mock(poll=lambda: engine_runs.EnginePoll((ended,), ()))
+        self.now[0] = T0 + 301
+        svc.poll_engine_runs()  # the one call that appends the row; no revive() poll runs
+        self.drain()
+        self.assertEqual([row["issue"] for row in self.rows("engine_run.ended")], [12])
+        self.assertEqual(self.revives(), [nudge.Nudge(
+            sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
+        self.assertEqual(len(self.rows("manager.woken")), 1)
 
 
 class LimitStopServiceTest(IdleCase):
