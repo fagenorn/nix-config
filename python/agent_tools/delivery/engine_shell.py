@@ -1373,9 +1373,8 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
             _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
                     account=os.environ.get("CLAUDE_ACCOUNT") or "console")
         launched, reading, stopped, no_reply = _launch_until_answered(
-            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system), scope.stop,
-            defer=member, resumed=resumed, answered=answered, worktree=w is not None,
-            rule=(step.get("nonblank"), step["outcome_from"]))
+            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"]), scope.stop,
+            defer=member, resumed=resumed, answered=answered, worktree=w is not None)
     if stopped is not None:
         return stopped
     wall = launched.wall_seconds if launched.timed_out or reading.wall_seconds is None else reading.wall_seconds
@@ -1398,8 +1397,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         reason = engine_session.diagnostic(launched.stderr)
         raise Fault(f"step {name} gave no structured reply, exit {launched.exit_code}"
                     + (f": {reason}" if reason else ""))
-    problem = (engine_reply.reply_problem(schema, reply)
-               or engine_session.blank_problem(reply, step.get("nonblank"), step["outcome_from"]))
+    problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"])
     if problem is None and engine_reply.cites_rules(reply):
         blanked = engine_reply.without_unknown_rules(reply, rule_reader.known_ids(
             agent_platform.standards_dir(), Path(root) / rule_reader.PROJECT_STANDARDS))
@@ -1417,10 +1415,9 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
 
 def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
-        launch_of: tuple[engine_session.Role, Mapping, Path], stop: Callable[[], bool],
+        launch_of: tuple[engine_session.Role, Mapping, Path, Mapping | None, str], stop: Callable[[], bool],  # + the step's `nonblank`, `outcome_from`
         defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
         worktree: bool = False,  # the step names one: each process_started records the session's directory as cwd
-        rule: tuple[Mapping | None, str] = (None, ""),  # the step's `nonblank` and `outcome_from`
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
     """Launch the session, again with `--resume` after a usage limit, a first API error (once, after
     `API_RETRY_SECONDS`), a first miss (`REASK_PROMPT`) or a first denial (`denial_prompt`), once each; return the
@@ -1428,7 +1425,7 @@ def _launch_until_answered(
     `quota-wait` stop (wait open; unrecorded with `defer`) and whether the outcome is `no-reply`. With `resumed` a
     miss on the first launch is `no-reply`, a denial on it is asked again only if the visit has not (`asked_calls`)."""
     name, visit, session = visit_of
-    role, schema, system = launch_of
+    role, schema, system, *rule = launch_of
     attempt, limited, waiting, released, retried, no_reply = (
         1 if resumed is None else resumed.attempt), set(), False, False, False, False
     replay = None if resumed is None else resumed.answered

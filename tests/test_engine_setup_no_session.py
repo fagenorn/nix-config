@@ -9,10 +9,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import sys
 import unittest
 from unittest import mock
 
 from agent_tools.delivery import engine_commands, engine_core, engine_shell
+from tests.engine_step_coverage import StepCoverage
 from tests.guard_policy_world import REPO_ROOT
 from tests.engine_route_walk import BRANCH, PREFLIGHT, preflighted, reported
 from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, load
@@ -22,6 +24,17 @@ from tests.test_engine_session import (
 )
 
 TIER = "integration"
+
+GONE = ("default", "deliver", "direct", "outline")
+STEPS = StepCoverage(PROCEDURES, GONE, only=tuple(f"{name}.gone-note" for name in GONE))
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], FirstAgentGoneTest)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], FirstAgentGoneTest)
 
 GONE_REPLY = {"type": "object",
               "properties": {"status": {"enum": ["done-work", "no-longer-applies"]},
@@ -104,6 +117,13 @@ FACTS = "src/greet.py:4 already returns the greeting; fixed by commit abc1234."
 
 
 class FirstAgentGoneTest(unittest.TestCase):
+    def run(self, result=None):
+        STEPS.select(self.id())  # the runner runs only the tests it selected: select on the coverage of this module
+        return super().run(result)
+
+    def judged(self, name: str, replay: engine_core.Replay) -> None:
+        self.addCleanup(lambda: STEPS.record({(name, t.step) for t in replay.transitions}))
+
     def test_the_direct_lane_implementer_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
         procedure = load(PROCEDURES, "direct")
         gone = {"status": "no-longer-applies", "obsolete_facts": FACTS}
@@ -115,6 +135,7 @@ class FirstAgentGoneTest(unittest.TestCase):
                          ("gone-note", "issue-setup", "note"))
         self.assertIn(("implement.obsolete_facts", FACTS), replay.action.args)
         replay = engine_core.replay(procedure, inputs, events + reported("gone-note", "posted", {"verdict": "posted"}))
+        self.judged("direct", replay)
         self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "preflight"))
         walked = {t.step for t in replay.transitions}
         self.assertEqual(walked & {"prove", "lite-group", "lite-publish", "lite-checks", "implemented"}, set())
@@ -138,6 +159,7 @@ class FirstAgentGoneTest(unittest.TestCase):
                 self.assertIn(("outline.obsolete_facts", FACTS), replay.action.args)
                 replay = engine_core.replay(procedure, inputs,
                                             events + reported("gone-note", "posted", {"verdict": "posted"}))
+                self.judged(name, replay)
                 self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "criteria"))
                 walked = {t.step for t in replay.transitions}
                 self.assertEqual(walked & {"outline-mapped", "outline-proven", "outline-tested", "outline-read",
@@ -160,6 +182,7 @@ class FirstAgentGoneTest(unittest.TestCase):
                          ("gone-note", "issue-setup", "note"))
         self.assertIn(("plan.obsolete_facts", FACTS), replay.action.args)
         replay = engine_core.replay(procedure, inputs, events + reported("gone-note", "posted", {"verdict": "posted"}))
+        self.judged("deliver", replay)
         self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "start"))
         walked = {t.step for t in replay.transitions}
         self.assertEqual(walked & {"plan-tested", "plan-review", "build", "lite-group", "checks"}, set())
