@@ -82,8 +82,10 @@ class MessageRouteTest(Case):
         return support.post_page(svc.address, path, headers,
                                  json.dumps(body).encode() if isinstance(body, dict) else body)
 
-    def inbox(self, svc, sid, secret, **headers):
-        return self.post(svc, INBOX, {"sprint_id": sid, "secret": secret}, {**JSON, **headers})
+    def inbox(self, svc, sid, secret, confirms=True, **headers):
+        """The fetch `sprint inbox` makes (#2462, #2496): it says `confirms`; only an old reader's case passes False."""
+        return self.post(svc, INBOX, {"sprint_id": sid, "secret": secret, "confirms": confirms},
+                         {**JSON, **headers})
 
     def confirm(self, svc, sid, secret, through, covers=None, **headers):
         body = {"sprint_id": sid, "secret": secret, "through": through}
@@ -128,6 +130,7 @@ class MessageRouteTest(Case):
         self.assertEqual([row for row in support.log_rows(self.store) if row[2] == "sprint.read"], [])
         again = json.loads(self.inbox(svc, sid, self.secret(sid))[2])
         self.assertEqual(again, {"messages": [{**m, "repeat": 1} for m in answer["messages"]]})
+        self.assertEqual([row for row in support.log_rows(self.store) if row[2] == "sprint.read"], [])
         self.assertEqual(self.confirm(svc, sid, self.secret(sid), ids[-1])[0], 200)
         reads = [row for row in support.log_rows(self.store) if row[2] == "sprint.read"]
         self.assertEqual(len(reads), 1)
@@ -145,7 +148,7 @@ class MessageRouteTest(Case):
         ids = [m["id"] for m in json.loads(self.inbox(svc, sid, secret)[2])["messages"]]
         self.assertEqual((reads(), len(fetched())), ([], 1))
         self.assertEqual(fetched()[0], {"sprint_id": sid, "through": ids[-1], "covers": ids,
-                                        "confirms": False})
+                                        "confirms": True})
         self.assertEqual(len(sprints.unread(self.sprint_state(svc, sid))), 3)
         never = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1] + 1))
         self.assertEqual((never[0], never[2]), (409, b"this message was not sent to the manager\n"))
