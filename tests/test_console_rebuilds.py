@@ -3,6 +3,7 @@
 Run: just agent-workflow-tests
 """
 import json
+import os
 import time
 import unittest
 from unittest import mock
@@ -18,6 +19,13 @@ MINUTE = 60
 HOOK_MS = 1_794_000_000_000
 IDLE_STEPS = ("poll_sessions", "poll_deliveries", "poll_engine_runs")
 CAUSES = (*IDLE_STEPS, "hook", "clock")
+RESET = 4_000_000_000
+
+
+def reading(utilization):
+    return json.dumps({"http_status": 200, "status": "allowed", "reset": RESET, "binding": "7d", "claim": "seven_day",
+                       "account": "acc-1", "session_id": "ses-1",
+                       "windows": {"7d": {"status": "allowed", "utilization": utilization, "reset": RESET}}}).encode()
 
 
 def rebuilt(svc):
@@ -51,6 +59,31 @@ class IdleRebuildTest(Case):
         self.assertEqual(svc.version, version + 1)
         svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
         self.assertEqual(rebuilt(svc)["hook"], after["hook"] + 1)  # a hook that changes a session still rebuilds
+
+    def test_a_repeated_account_reading_does_not_rebuild_and_a_changed_one_does(self):
+        support.write_registry(self.registry, support.entries(2))
+        work = self.store.parents[2] / "accounts/profiles/work"
+        support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
+                              cwd=str(self.store.parents[2]), status="busy")
+        (work / ".credentials.json").write_text("cred-secret")
+        svc = self.start(session_dirs=[work / "sessions"], profile_dirs=[work], session_poll_seconds=3600)
+        self.assertEqual(len(svc.ingest_reading(reading(0.42))), 1)
+        self.assertEqual(support.published_view(svc)["capacity"]["profiles"][0]["week_left"], 58)
+        held = svc._capacity.readings["work"]
+        version, marked, writes = svc.version, svc._marked, rebuilt_writes(svc)
+        self.assertEqual(len(svc.ingest_reading(reading(0.42))), 1)  # stored and folded, not drawn again
+        self.assertGreater(svc._capacity.readings["work"].seq, held.seq)
+        self.assertEqual((svc.version, svc._marked, rebuilt_writes(svc)), (version, marked, writes))
+        self.assertEqual(svc._drawn, svc._marked)
+        svc.ingest_reading(reading(0.43))
+        self.assertEqual((svc._marked, rebuilt_writes(svc)), (marked + 1, writes + 1))
+        self.assertEqual(svc._drawn, svc._marked)
+        self.assertGreater(svc.version, version)
+        self.assertEqual(support.published_view(svc)["capacity"]["profiles"][0]["week_left"], 57)
+
+
+def rebuilt_writes(svc):
+    return svc._rebuild_tally.get("write", [0, 0.0])[0]
 
 
 if __name__ == "__main__":
