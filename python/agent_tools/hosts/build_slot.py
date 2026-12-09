@@ -8,14 +8,18 @@ host, `$BUILD_SLOT_DIR` when set (a seam for tests) else `DEFAULT_SLOT_DIR`, mad
 never removed, hold nothing and are opened as `verify_queue.open_shared` does (no link followed, one regular file, no
 `O_CREAT` on an existing file).
 
-`hold` takes a slot for a block and exports `AGENT_BUILD_SLOT=<file>:<descriptor>` to its descendants while it holds.
+`take` takes a slot for a block and yields it (a `Slot`: file and descriptor), the inherited slot when the environment
+names one, or None when no bound is declared. It never writes to `os.environ`, so threads of one process each take a slot of
+their own, and the caller passes the slot to the one process that needs it. `hold` is `take` plus the export: it sets
+`AGENT_BUILD_SLOT=<file>:<descriptor>` for its descendants while it holds, for a caller that is one process
+(`verify-slot`, `fail-proof`).
 The lock belongs to the open file description, so every process that inherits the descriptor (a spawn passes it with
 `pass_fds=fds()`) shares it: the slot frees only when the holder and every descendant that kept it have ended, and a
 killed holder's surviving work keeps its slot. A process counts as already holding a slot (`inherited`) only when the
 descriptor the variable names, in its own table, is that very file and still carries the lock, so a nested start never
 takes a second slot or waits on its parent, and nothing readable in the files or the environment lets another process
 skip admission: a same-valued variable in a process that never inherited the descriptor names a descriptor of its own,
-which cannot hold a lock another process has. With every slot taken `hold` calls `on_wait` once, polls every
+which cannot hold a lock another process has. With every slot taken `take` calls `on_wait` once, polls every
 `POLL_SECONDS`, and calls `on_waited` once when the wait ends, by a slot or by any exception (a signal's exit included); when `wait_limit` seconds pass first it raises
 `NoBuildSlot`, and a `stop` that comes true raises `WaitStopped`.
 
@@ -413,21 +417,36 @@ def waiting_after(events: Sequence[Mapping], last: Mapping | None) -> bool:
     return newest is not last and newest["event"] == "wait_started"
 
 
-@contextlib.contextmanager
-def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
-         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
-         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[None]:
-    """Hold one of the host's `count` build slots for the block, waiting in line for a free one.
+@dataclass(frozen=True)
+class Slot:
+    """A build slot a caller has: its file, its open descriptor, and whether it was inherited (`AGENT_BUILD_SLOT`
+    named it) rather than taken. A taken slot's descriptor closes when `take`'s block ends."""
 
-    Yields at once when `count` is None or the environment names a descriptor that holds a slot. Waiters are granted
-    slots in arrival order (`join`, `try_admit`, `leave`), a `live` one first. `key` names the waiter in the line
-    (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
+    path: Path
+    descriptor: int
+    inherited: bool
+
+
+@contextlib.contextmanager
+def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
+         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
+         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[Slot | None]:
+    """Take one of the host's `count` build slots for the block, waiting in line for a free one, and yield it.
+
+    Yields None at once when `count` is None (no bound), and the inherited `Slot` (`inherited` true) at once when the
+    environment names a descriptor that holds a slot. It never writes to `os.environ`, so threads of one process each
+    take a slot of their own. Waiters are granted slots in arrival order (`join`, `try_admit`, `leave`), a `live` one
+    first. `key` names the waiter in the line (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
     tries once and leaves), and `WaitStopped` when `stop()` is true on a poll while no slot came. `on_waited` is called
     once on every way out of a wait that `on_wait` began (the slot taken, or any exception, a `SystemExit` from a signal
     handler included), before the ticket is removed. With `exit_on_sigterm`, a SIGTERM that comes while the wait lasts is a
     `SystemExit(143)` (the handler is put back as the wait ends), so the wait's end is reported and the ticket removed."""
-    if count is None or inherited(os.environ):
-        yield
+    if count is None:
+        yield None
+        return
+    if inherited(os.environ):
+        name, number = os.environ[ENV].rsplit(":", 1)
+        yield Slot(Path(name), int(number), True)
         return
     directory = slot_dir()
     deadline = None if wait_limit is None else time.monotonic() + wait_limit
@@ -472,19 +491,62 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         if waiting is not None:
             leave(waiting)
     path, descriptor = taken
-    previous = os.environ.get(ENV)
     try:
-        os.environ[ENV] = f"{path}:{descriptor}"
         if waited:
             _restore_sigterm(previous_term)
             on_waited()
-        yield
+        yield Slot(path, descriptor, False)
     finally:
-        if previous is None:
-            os.environ.pop(ENV, None)
-        else:
-            os.environ[ENV] = previous
         os.close(descriptor)
+
+
+@contextlib.contextmanager
+def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
+         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
+         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[None]:
+    """`take` a slot for the block and export `AGENT_BUILD_SLOT=<file>:<descriptor>` to the process's descendants while
+    it is held (the value it found is put back as the block ends). Yields at once when `count` is None or the
+    environment already names a slot. The arguments, the waiting and the exceptions are `take`'s."""
+    with take(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, stop=stop, live=live, key=key,
+              exit_on_sigterm=exit_on_sigterm) as slot:
+        if slot is None or slot.inherited:
+            yield
+            return
+        previous = os.environ.get(ENV)
+        os.environ[ENV] = f"{slot.path}:{slot.descriptor}"
+        try:
+            yield
+        finally:
+            if previous is None:
+                os.environ.pop(ENV, None)
+            else:
+                os.environ[ENV] = previous
+
+
+@contextlib.contextmanager
+def heavy(is_heavy: bool, *, key: str, stop: Callable[[], bool], ending: Callable[[], bool], stopped: Callable[[], BaseException],
+          on_wait: Callable[[], None], on_waited: Callable[[], None]) -> Iterator[Slot | None]:
+    """`take` the host's slot for the block of a heavy step (ADR-delivery-042): None when `is_heavy` is false or the host
+    declares no bound. A `stop` or the caller's `ending` ends the wait: an ending is the `SystemExit(143)` of a SIGTERM,
+    a stop is `stopped()` raised. The wait is reported through `on_wait` and `on_waited`, and queued under `key`."""
+    try:
+        with take(declared() if is_heavy else None, on_wait=on_wait, on_waited=on_waited, key=key, exit_on_sigterm=True,
+                  stop=lambda: stop() or ending()) as slot:
+            yield slot
+    except WaitStopped:
+        if ending():
+            raise SystemExit(128 + signal.SIGTERM) from None
+        raise stopped() from None
+
+
+def with_slot(environ: Mapping[str, str], slot: Slot | None) -> dict[str, str]:
+    """A copy of `environ` that names `slot` as the held slot (`AGENT_BUILD_SLOT=<file>:<descriptor>`), or no slot when
+    None: an inherited value is stripped, so a process holds only the slot its caller passed it (with `pass_fds`)."""
+    env = {key: value for key, value in environ.items() if key != ENV}
+    if slot is not None:
+        env[ENV] = f"{slot.path}:{slot.descriptor}"
+        env.update(DOTNET_ENV)
+    return env
 
 
 def dotnet_off(environ: Mapping[str, str]) -> dict[str, str]:
