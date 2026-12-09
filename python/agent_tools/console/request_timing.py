@@ -1,16 +1,17 @@
 """What one manager request waited for, held and spent on its caller check (#2473).
 
 A request handler thread serves one request at a time, so one record per thread is the request's.
-`begin` resets it at the start of a request, `timed` takes a lock and adds the wait for it and the
-time held to it, `add_peer` adds the caller-check time, and `end` returns the record and clears it.
-Outside a request (no `begin`) `timed` is a plain acquisition and records nothing. Nothing is
-persisted: the record lives in memory for the length of one request.
+`begin(clock)` resets it at the start of a request and keeps the clock on it, `timed` takes a lock and adds
+the wait for it and the time held to it, `add_peer` adds the caller-check time, and `end` returns the
+record and clears it. The clock is the service's `request_clock` (default `time.monotonic`), so a test
+steps it and no request is slow in real seconds; `timed` and `end` read the record's clock, never the
+real one. Outside a request (no `begin`) `timed` is a plain acquisition that records nothing and reads no
+clock. Nothing is persisted: the record lives in memory for the length of one request.
 """
 import contextlib
 import dataclasses
 import threading
-import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 SLOW_REQUEST_SECONDS = 2.0
 SLOW_REBUILD_SECONDS = 1.0
@@ -20,15 +21,16 @@ _local = threading.local()
 
 @dataclasses.dataclass
 class Record:
+    clock: Callable[[], float]
     started: float
     wait: float = 0.0
     held: float = 0.0
     peer: float = 0.0
 
 
-def begin() -> None:
-    """Start the current thread's record for a new request, dropping any earlier one."""
-    _local.record = Record(time.monotonic())
+def begin(clock: Callable[[], float]) -> None:
+    """Start the current thread's record for a new request, dropping any earlier one; it reads `clock`."""
+    _local.record = Record(clock, clock())
 
 
 def end() -> tuple[Record, float] | None:
@@ -37,7 +39,7 @@ def end() -> tuple[Record, float] | None:
     _local.record = None
     if record is None:
         return None
-    return record, time.monotonic() - record.started
+    return record, record.clock() - record.started
 
 
 def add_peer(seconds: float) -> None:
@@ -49,18 +51,21 @@ def add_peer(seconds: float) -> None:
 @contextlib.contextmanager
 def timed(lock) -> Iterator[None]:
     """Hold `lock` for the block, adding the wait and the hold to the current request's record."""
-    asked = time.monotonic()
+    record = getattr(_local, "record", None)
+    if record is None:
+        with lock:
+            yield
+        return
+    asked = record.clock()
     lock.acquire()
-    got = time.monotonic()
+    got = record.clock()
     try:
         yield
     finally:
-        let_go = time.monotonic()
+        let_go = record.clock()
         lock.release()
-        record = getattr(_local, "record", None)
-        if record is not None:
-            record.wait += got - asked
-            record.held += let_go - got
+        record.wait += got - asked
+        record.held += let_go - got
 
 
 def slow_request_line(path: str, record: Record) -> str:
