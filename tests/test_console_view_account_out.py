@@ -114,6 +114,20 @@ class AccountOutOwnerTest(unittest.TestCase):
         self.assertEqual(entry(waiting)["now_text"], KNOWN)
         self.assertEqual([i for i in waiting["inbox"]["open"] if i["reason"] == "progress"], [])
 
+    def test_a_guest_reads_a_listed_manager_on_another_account_than_its_record_as_the_owner_does(self):
+        """The record says `work` (room) and the listed session runs under `home` (out): the guest's row waits as the owner's (issue 2539)."""
+        capacity = out("home")
+        capacity["profiles"].append({"profile": "work", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0})
+        listed = dataclasses.replace(session("s-1", "idle", name=NAME), profile="home")
+        inputs = {"states": [state("p00", 1)], "sprints": {A: self.marked}, "capacity": capacity,
+                  "sessions": [listed], "now_ms": T0_MS + 5 * MIN}
+        owner = entry(derive_view(**inputs))
+        guest_row = entry(derive_view(**guest.scoped(inputs, frozenset({"p00"}))))
+        self.assertEqual(owner["now_text"], KNOWN)
+        self.assertEqual((guest_row["now_text"], guest_row["now_until"], guest_row["ball"]),
+                         (owner["now_text"], owner["now_until"], owner["ball"]))
+
 
 class AccountOutMessageTest(unittest.TestCase):
     WAITING = "waiting for the manager's return"

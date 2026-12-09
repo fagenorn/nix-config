@@ -226,7 +226,7 @@ class AccountOutServiceTest(IdleCase):
                 self.poll(svc, 300)
                 self.assertIs(self.entry(svc, sid)["room"], True)
                 self.assertEqual(self.cards(svc), [])
-        with self.subTest("with a stopper, a manager that still works is moved once idle and the row says so, no card"):
+        with self.subTest("with a stopper, a manager that still works is not moved and the row reads the reset, no card"):
             self.setUp()
             svc, sid = self.listed_out()
             self.append(svc, [("manager.no_progress", "owner/p01", {"sprint_id": sid, "goal": GOAL, "status": None})])
@@ -265,6 +265,31 @@ class AccountOutServiceTest(IdleCase):
             self.poll(svc, 500)
         self.assertEqual(len(self.stops), 1)
         self.assertEqual(len(reserved), 1)
+
+    def test_a_manager_name_carried_by_an_idle_and_a_working_session_is_not_moved_nor_offered_a_move(self):
+        reserved = []
+
+        class Counted(service._ListedMoveReservation):
+            def __init__(self, *args, **kwargs):
+                reserved.append(args)
+                super().__init__(*args, **kwargs)
+
+        svc, sid = self.listed_out()
+        self.seen_row(svc, sid, state="idle")  # the lowest id is idle ...
+        self.seen_row(svc, sid, session_id="s-2", state="working")  # ... another of the name works (issue 2539)
+        with svc._ingest:
+            svc._move_cancelled.add(sid)
+        with mock.patch.object(service, "_ListedMoveReservation", Counted):
+            for seconds in (200, 300, 400):
+                self.poll(svc, seconds)
+                with svc._ingest:
+                    self.assertFalse(svc._listed_move_due(svc._sprints[sid], seconds * 1000, cancelled=True))
+                self.assertNotIn(sid, svc._move_notes)
+                with self.assertRaises(sprints.Refused):
+                    svc.retry_manager("owner/p01", sid)
+                self.assertEqual(self.cards(svc), [])
+                self.assertNotIn("moving", self.entry(svc, sid)["now_text"])
+        self.assertEqual((reserved, self.stops), ([], []))
 
     def test_an_idle_manager_listed_under_an_account_with_room_is_not_moved_and_shows_no_account_wait(self):
         reserved = []

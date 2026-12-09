@@ -2619,8 +2619,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     deaf = any(m.held and m.session_id in manager_ids for m in own)
     reset_wait = waits_on_reset(state, quota, now_ms)
     # A manager listed as working is never moved nor drawn as moving (issue 2539): the row reads the reset.
-    manager_working = manager_known_working or listed_working(sessions) or any(
-        s.state == WORKING and s.session_id in manager_ids for s in sessions)
+    manager_working = manager_known_working or listed_working(sessions)
     if manager_working and move is not None and move.offer:
         move = None
     # Another account has room and the console moves this manager itself (#2418): the row says so, not the reset.

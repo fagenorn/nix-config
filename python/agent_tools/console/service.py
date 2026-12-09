@@ -1877,7 +1877,7 @@ cancelled and `_move_target` finds an account with room, `revive()` reserves a `
 (a `_TakeoverReservation` that remembers the sessions it stopped). Its job reads the conclusive listing, and just before the stop checks again under the lock that the
 move still holds, that no listed or folded session of the name works (a fresh busy reading, as
 `_working_now` judges it, or a folded state other than idle or limit releases the reservation) and that
-every listed one is on the profile the manager runs under (`_manager_profile`: its listed session's, the record's only when none is known, issue 2539; else the move is cancelled). It then stops
+every listed one is on the profile the manager runs under (`_manager_profile`: that of its folded session, not of this listing, the record's only when none is known, issue 2539; else the move is cancelled). It then stops
 every listed session carrying the manager's name through `_stop_one`, off the lock, and reads the
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
@@ -8508,7 +8508,7 @@ class ConsoleService(ActionPermit):
                 and project_for(s.repo, self._states) == sprint.project_id)
 
     def _manager_profile(self, sprint: sprints.SprintState) -> str | None:
-        """The account the sprint's manager runs under (issue 2539, `manager.live_profile`): its lowest-id unended listed
+        """The account the sprint's manager runs under (issue 2539, `manager.live_profile`): its lowest-id unended folded
         session's known profile, else the `manager.started` row's, None with no manager."""
         return manager.live_profile(sprint, self._manager_sessions(sprint))
 
@@ -10011,9 +10011,8 @@ class ConsoleService(ActionPermit):
         is working is not moved, offered no Move and left to the reset's row (issue 2539): only a later idle reading
         makes the move due.
         """
-        working = self._manager_session(sprint)
         return (self._launcher is not None and self._stopper is not None
-                and (working is None or working.state != sessions.WORKING)
+                and not manager.listed_working(self._manager_sessions(sprint))
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
