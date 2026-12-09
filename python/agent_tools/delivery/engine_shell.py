@@ -983,16 +983,18 @@ def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
     None when no process holds the lock or the run ended (`stop_reached` or `run_done`). A stop in `WALKED_ON` (`engine-updated`, `engine-fault`) is no end while a process holds the
-    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting."""
+    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting.
+    A holder that `started` after the run's last `stop_reached` is a continue in progress (it may wait for a host build slot, whose
+    wait is no decisive event, so the earlier stop still looks like the end): its request is written, and the wait's stop ends it (issue 2492)."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
         last = engine_ledger.last_decisive(events) or {}
-        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and (
-                last["stop"] not in procedure_terms.WALKED_ON  # an `engine-fault` the holder began before is its own exit
-                or (last["stop"] == procedure_terms.ENGINE_FAULT and holder["started"] <= last["at"]))):
+        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and holder["started"] <= last["at"] and (
+                last["stop"] not in procedure_terms.WALKED_ON  # the holder that reached the stop is still exiting
+                or last["stop"] == procedure_terms.ENGINE_FAULT)):  # an `engine-fault` the holder began before is its own exit
             return None
         engine_stop.write_request(run_dir, holder)
         return holder

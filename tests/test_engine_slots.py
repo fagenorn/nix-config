@@ -21,7 +21,7 @@ import time
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_shell, engine_slots
+from agent_tools.delivery import engine_ledger, engine_shell, engine_slots
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import agent_step, copy_roles, one_step, write_procedures
 
@@ -466,6 +466,56 @@ class HostBuildSlotsTest(unittest.TestCase):
                  if e["event"] in ("wait_started", "wait_ended", "stop_reached")]
         self.assertEqual(names, [("wait_started", "host-build"), ("wait_ended", "host-build"),
                                  ("stop_reached", "stopped-by-request")])
+
+    def test_engine_stop_ends_a_continued_delivery_that_waits_for_a_build_slot(self) -> None:
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        slots = project.tmp / "build-slots"
+        project.env["BUILD_SLOT_DIR"] = str(slots)
+        project.declare({**ONE_SLOT, "build_slots": 1})
+        procedures = project.procedures([step("a", "standin-block", "done")])
+        deliver_argv, deliver_options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        stop_argv, stop_options = project.command("stop", "1512")
+
+        def stopped(process: subprocess.Popen) -> None:
+            asked = subprocess.run(stop_argv, capture_output=True, timeout=30, **stop_options)
+            self.assertEqual(asked.returncode, 0, asked.stderr)
+            self.assertTrue(json.loads(asked.stdout)["requested"], asked.stdout)
+            stdout, stderr = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 3, stderr)
+            self.assertEqual(json.loads(stdout)["end"], "stopped-by-request")
+
+        # The run reaches a stop while it holds the slot, which it frees by ending.
+        first = subprocess.Popen(deliver_argv, **deliver_options)
+        self.addCleanup(first.communicate)
+        self.addCleanup(first.kill)
+        wait_for(self, lambda: any(e["event"] == "process_started" for run in project.runs()
+                                   for e in project.events(run)), "the run never started its step process")
+        stopped(first)
+
+        ready = project.tmp / "ready"
+        holder = subprocess.Popen(
+            [sys.executable, str(BUILD_HOLDER), "1", str(ready)],
+            env={**os.environ, "BUILD_SLOT_DIR": str(slots), "PYTHONPATH": str(REPO_ROOT / "python")})
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        wait_for(self, ready.exists, "the holder never took the build slot")
+        (run,) = project.runs()
+        # The ledger and the lock name seconds: the continue starts after the second of the stop, as a later continue does.
+        stop_at = [e for e in project.events(run) if e["event"] == "stop_reached"][-1]["at"]
+        wait_for(self, lambda: engine_ledger.now() > stop_at, "the clock never passed the second of the stop", 5)
+        second = subprocess.Popen(deliver_argv, **deliver_options)
+        self.addCleanup(second.communicate)
+        self.addCleanup(second.kill)
+        wait_for(self, lambda: any(e["event"] == "wait_started" for e in project.events(run)),
+                 "the continued delivery never waited for a build slot")
+        stopped(second)
+
+        names = [(e["event"], e.get("wait") or e.get("stop")) for e in project.events(run)
+                 if e["event"] in ("wait_started", "wait_ended", "stop_reached")]
+        self.assertEqual(names, [("stop_reached", "stopped-by-request"), ("wait_started", "host-build"),
+                                 ("wait_ended", "host-build"), ("stop_reached", "stopped-by-request")])
 
 
 class HoldTest(unittest.TestCase):

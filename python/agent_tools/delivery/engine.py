@@ -116,7 +116,8 @@ are exit 2 with nothing written (`engine_shell` is the contract).
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
 one line of compact sorted-key JSON. The running `engine deliver` ends its current step's process group and exits 3 at
-`stopped-by-request`:
+`stopped-by-request`; a run continued while it waits for a build slot of the host (its lock holder started after the
+run's last stop) is stopped too: the wait ends, records `wait_ended` and the run stops at `stopped-by-request`:
 
 - exit 0: `{"detail", "issue", "process": {"pid", "started"}, "requested": true, "run"}`;
 - exit 1: `{"detail", "issue", "process": null, "requested": false, "run": <newest run or null>}`,
