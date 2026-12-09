@@ -319,7 +319,8 @@ class TouchedRecipeTest(unittest.TestCase):
             done = subprocess.run(
                 [JUST, "--justfile", str(JUSTFILE), "--working-directory", str(work), "test-touched"],
                 cwd=work, capture_output=True, text=True, timeout=300, check=False,
-                env={"PATH": path, "HOME": str(work), **git_env, **(env or {})})
+                env={"PATH": path, "HOME": str(work), "BUILD_SLOT_DIR": str(work / "build-slots"), **git_env,
+                     **(env or {})})
             seen = {p.stem: p.read_text(encoding="utf-8") for p in (work / "seen").glob("*.txt")}
             builds = work / "dotnet-builds.txt"
             count = len(builds.read_text().splitlines()) if builds.exists() else 0

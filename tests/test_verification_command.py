@@ -122,7 +122,7 @@ class TestEntryPointTest(JustCase):
         stub_just(tmp / "bin")
         log = tmp / "log"
         env = child_env(PATH=f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
-                        STUB_LOG=str(log), STUB_FAIL=fail)
+                        STUB_LOG=str(log), STUB_FAIL=fail, BUILD_SLOT_DIR=str(tmp / "build-slots"))  # `test` runs in a build slot
         result = self.run_just(["--justfile", str(REPO_ROOT / "justfile"), "test"], tmp, env)
         return result, read_stub_log(log)
 
@@ -403,8 +403,9 @@ class RecipeTest(JustCase):
             self.assertEqual(dump[name]["dependencies"], [], name)
             self.assertEqual(
                 lines[lines.index(f"{name}:") + 1],
-                f'  PYTHONPATH="{{{{agent_tools_path}}}}" '
-                f"python3 -m agent_tools.delivery.verification_command {name}")
+                # `test` runs in a build slot (ADR-delivery-042); `lint` builds nothing and takes none.
+                (f'  PYTHONPATH="{{{{agent_tools_path}}}}" ' if name == "lint" else "  {{build_slot}} ")
+                + f"python3 -m agent_tools.delivery.verification_command {name}")
             self.assertEqual(len(dump[name]["body"]), 1, name)
 
 

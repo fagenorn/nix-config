@@ -8,7 +8,7 @@ hostname := `hostname | cut -d "." -f 1`
 [macos]
 build target_host=hostname flags="":
   @echo "Building nix-darwin config..." >&2
-  nix --extra-experimental-features 'nix-command flakes'  build ".#darwinConfigurations.{{target_host}}.system" {{flags}}
+  {{build_slot}} nix --extra-experimental-features 'nix-command flakes'  build ".#darwinConfigurations.{{target_host}}.system" {{flags}}
 
 # Build the nix-darwin config with the --show-trace flag set
 [macos]
@@ -60,7 +60,7 @@ register-runners target_host=hostname:
 [linux]
 build target_host=hostname flags="":
   @echo "Building NixOS config for {{target_host}}..." >&2
-  nixos-rebuild build --flake .#{{target_host}} {{flags}}
+  {{build_slot}} nixos-rebuild build --flake .#{{target_host}} {{flags}}
 
 # Build the NixOS config with the --show-trace flag set
 [linux]
@@ -125,7 +125,7 @@ lint:
 
 # Run the build then the agent workflow suite (verification command `test`), naming each failing member.
 test:
-  PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.verification_command test
+  {{build_slot}} python3 -m agent_tools.delivery.verification_command test
 
 # Run the named test files, classes (`file.py::Class`) and methods (`file.py::Class.method`) in parallel through the suite runner and name each failed file (the `test-files` command); `--changed-since REF` first adds the test cases the working tree changed since REF (a method, a class, or a whole file with its reason printed on a `suite-runner: whole` line); the runner's own default sets the parallelism. It runs its whole body in one of the host's build slots and then inside one of its verify slots (ADR-delivery-042), and there are two bounded waits, the build slot and then the verify slot, of at most 600 s each (ADR-delivery-014 D9): when none comes free it exits 75 with that slot's no-slot line and nothing ran, and the caller runs the identical call again (same files, same order, same directory), which takes back the verify queue's reserved place (ADR-delivery-022). The recipe does not retry.
 [positional-arguments]
@@ -137,18 +137,18 @@ test-files +files:
 _test-files +files:
   {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" || exit 1; member_cmd={{quote(dotnet_build)}}; platform="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform')"; if [ -z "$platform" ]; then if {{dotnet_build}} >/dev/null; then exit 1; fi; echo "test-files: the .NET build failed, so the platform package did not build: the verify slot comes from the source tree" >&2; member_cmd=false; fi; slot() { if [ -n "$platform" ]; then "$platform/bin/verify-slot" "$@"; else python3 -m agent_tools.delivery.verify_slot "$@"; fi; }; export AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" SUITE_RUNNER_MEMBER_ENV="{{dotnet_member_env}}$member_cmd"; slot run --wait-limit 600 -- python3 -m agent_tools.delivery.suite_runner "$@"
 
-# The nix-config adapter of the fail proof (`fail-proof prove`, issue 2139): run each test case of the test files named after BASE, the base sha the engine passes, that changed since BASE (every case of a new file) as a member of its own, and write each case's name, verdict and seconds to `.test-proof/results.json` (gitignored; each run replaces it) in the common results form. The row of each case the change neither adds nor edits carries "untouched": true, so only an added or edited case that passes without the change stops the run (ADR-delivery-039). The engine runs it in its throwaway checkout, first with the change and then with the change's non-test part removed on a second, clean checkout, and names the same test paths both times: only those paths are read (`--proof-base`), so no other changed path and no suite judge adds a member and both runs select the same cases. A file that gains only module-level names (an import alias, a constant, a helper class) is measured as its added or edited cases plus the tests that reach an added name, not whole (ADR-delivery-039); any other module-level change keeps the whole file. It calls the suite runner straight from this tree's python, builds nothing from the checkout's flake, and takes no verify slot (a slot comes from a platform build of that flake). `AGENT_PLATFORM_TOOLS`, when the engine's environment has it, reaches the tests through the contract's `env` entry.
+# The nix-config adapter of the fail proof (`fail-proof prove`, issue 2139): run each test case of the test files named after BASE, the base sha the engine passes, that changed since BASE (every case of a new file) as a member of its own, and write each case's name, verdict and seconds to `.test-proof/results.json` (gitignored; each run replaces it) in the common results form. The row of each case the change neither adds nor edits carries "untouched": true, so only an added or edited case that passes without the change stops the run (ADR-delivery-039). The engine runs it in its throwaway checkout, first with the change and then with the change's non-test part removed on a second, clean checkout, and names the same test paths both times: only those paths are read (`--proof-base`), so no other changed path and no suite judge adds a member and both runs select the same cases. A file that gains only module-level names (an import alias, a constant, a helper class) is measured as its added or edited cases plus the tests that reach an added name, not whole (ADR-delivery-039); any other module-level change keeps the whole file. It calls the suite runner straight from this tree's python, builds nothing from the checkout's flake, and takes no verify slot (a slot comes from a platform build of that flake). It runs in a build slot (ADR-delivery-042), inherited under fail-proof, which holds one, so it takes no second. `AGENT_PLATFORM_TOOLS`, when the engine's environment has it, reaches the tests through the contract's `env` entry.
 [positional-arguments]
 test-proof base +files:
-  base="$1"; shift; WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner --proof-base "$base" --results .test-proof/results.json -- "$@"
+  base="$1"; shift; WORKFLOW_POLICY_SURFACE=source {{build_slot}} python3 -m agent_tools.delivery.suite_runner --proof-base "$base" --results .test-proof/results.json -- "$@"
 
-# Run the members this branch touches (all on a build input) but the ones `python/agent_tools/delivery/online_only.json` lists (the `test-touched` command).
+# Run the members this branch touches (all on a build input) but the ones `python/agent_tools/delivery/online_only.json` lists (the `test-touched` command) It runs its whole body in one of the host's build slots (ADR-delivery-042), and the `just build` and .NET build it starts inherit it.
 test-touched:
-  tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.touched_tests --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-only-file python/agent_tools/delivery/online_only.json --member-env "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/claims-parity/forge-claim.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
+  {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="$path" python3 -m agent_tools.delivery.touched_tests "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} --base origin/main --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-only-file python/agent_tools/delivery/online_only.json --member-env "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/claims-parity/forge-claim.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
 
 # Run Conformance over every rule as the required CI check does (the conformance command).
 conformance:
-  nix shell {{quote(justfile_directory() + "#agent-platform")}} --command conformance run --purpose ci --lint-times
+  {{build_slot}} nix shell {{quote(justfile_directory() + "#agent-platform")}} --command conformance run --purpose ci --lint-times
 
 # Print the two variables the lifecycle guard's test reads, from the built ./result (`test-touched` builds first).
 claude-guard-test-env:
@@ -171,7 +171,7 @@ claude-guard-test-env:
 # A `!` entry is a real exception, one place for all of them: the files that need a built system (agent-installed-skill-tests runs most of them, test-touched runs the guard's test with the built settings, lib/omlx-check.nix runs the oMLX one) and the nightly ones (engine-cut-sweep, dotnet-analyzer-probe).
 # Verify durable workflow lifecycle and skill contracts, the host declaration's suite_jobs, else min(8, CPUs - 2), test files at a time, longest first (SUITE_RUNNER_JOBS or --jobs N sets the cap; --jobs 1 runs them serially with live output). The suite gets the platform package's pinned tools.
 agent-workflow-tests *args:
-  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \
+  {{dotnet_env}}; {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" PYTHONPATH="$path" python3 -m agent_tools.delivery.suite_runner "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} {{args}} \
     'tests/test_*.py' \
     'home/common/agent-skills/tests/test_*.py' \
     home/common/agent-skills/evals/tests/test-run-eval-tree.sh \
@@ -207,7 +207,7 @@ agent-tools-dotnet-path:
 
 # Build this tree's agent-tools-dotnet package and print its `agent-tools` executable. A failed build shows nix's error and exits non-zero.
 agent-tools-dotnet-build:
-  @out="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-tools-dotnet')" && test -n "$out" && printf '%s/bin/agent-tools\n' "$out"
+  @out="$({{build_slot}} nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-tools-dotnet')" && test -n "$out" && printf '%s/bin/agent-tools\n' "$out"
 
 # Validate every explicit pipeline dispatch and print the representative trace.
 agent-model-matrix:
