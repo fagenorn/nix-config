@@ -179,7 +179,8 @@ class GuestHeldChecksTest(unittest.TestCase):
         self.assertEqual([full(n) for n in named(alice, "sub")], ["1 thing waits on you"])
 
     def test_a_sprint_row_whose_check_is_a_card_member_waits_on_you_like_a_single_check(self) -> None:
-        sprint = {**REPORTED, "steer": True, "turn": "owner", "turn_text": "waits on you"}
+        sprint = {**REPORTED, "steer": True, "turn": "owner", "turn_text": "waits on you",
+                  "sign": "owner"}
         mine = member("owner/p00#12/1", issue=12, steer=True, to=COLLEAGUE)
         # The card as the view builds it: no `issue`, no `sprint_id`.
         held = {**guest_card(mine, accept_all={"members": "d1", "count": 1})}
@@ -197,7 +198,8 @@ class GuestHeldChecksTest(unittest.TestCase):
         self.assertEqual(balls[1], balls[0])
 
     def test_a_sprint_row_whose_only_check_came_to_the_owner_waits_on_the_owner_though_the_starter_may_steer_it(self) -> None:
-        sprint = {**REPORTED, "steer": True, "turn": "owner", "turn_text": "waits on you"}
+        sprint = {**REPORTED, "steer": True, "turn": "owner", "turn_text": "waits on you",
+                  "sign": "owner"}
         handed = member("owner/p00#12/1", issue=12, steer=True, to=None)  # three days gone: the owner's now
         held = guest_card(handed, accept_all=None, waits_on_you=False, waits_on_owner=True)
         view = with_sprints([sprint])

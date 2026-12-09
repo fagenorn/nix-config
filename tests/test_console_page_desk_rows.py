@@ -24,7 +24,7 @@ THRESHOLD = "2026-11-12T04:30:00+00:00"
 def row(sprint_id, turn, turn_text, now_text, **fields):
     """A reported sprint with everything the old block drew (grid, legend, ages, checks, messages), and its turn."""
     return {**REPORTED, "sprint_id": sprint_id * 16, "title": "Sprint " + sprint_id, "turn": turn,
-            "turn_text": turn_text, "turn_until": None, "now_text": now_text, "faults_text": None,
+            "turn_text": turn_text, "sign": turn, "turn_until": None, "now_text": now_text, "faults_text": None,
             "ball": "owner" if turn == "owner" else "manager", "ball_text": "waiting on you" if turn == "owner" else "x",
             "legend": [{"group": "landed", "text": "3 done"}, {"group": "delivery", "text": "2 in work"}],
             "started_by": "anis", "status_at": utc(60000), "messages": [
@@ -37,7 +37,7 @@ SEVEN = (
     row("a", "owner", "waits on you", "waiting for your answer: which host?"),
     row("b", "lead", "waits on the lead", "the merge was refused: the checks failed"),
     row("c", "moving", "moving on its own", "two slices are building"),
-    row("d", "moving", "may be stuck", "nothing is running; may be stuck", ball="nobody", ball_text="nothing running"),
+    row("d", "moving", "may be stuck", "nothing is running; may be stuck", ball="nobody", ball_text="nothing running", sign="nobody"),
     row("e", "moving", "moving on its own", "waiting for its turn to merge"),
     row("f", "paused", "paused until", "waiting until", turn_until=THRESHOLD, now_until=THRESHOLD),
     row("g", "paused", "paused", "paused: the lead paused it", faults_text="2 problems users are hitting"),
@@ -143,7 +143,7 @@ class PageDeskRowsTest(unittest.TestCase):
 
     def test_rows_follow_whose_turn_under_one_count_line(self) -> None:
         by = {s["title"][-1]: s for s in SEVEN}
-        by["g"] = {**by["g"], "turn": "moving", "turn_text": "moving on its own", "now_text": "starting up",
+        by["g"] = {**by["g"], "turn": "moving", "turn_text": "moving on its own", "sign": "moving", "now_text": "starting up",
                    "faults_text": None}
         ids = {n: by[n]["sprint_id"] for n in by}
         turns = {"text": "1 waits on you, 1 on the lead, 3 moving on their own, 1 may be stuck, 1 paused until",

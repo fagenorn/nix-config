@@ -385,7 +385,7 @@ class SharingPanelTest(unittest.TestCase):
 GUEST = service.GUEST_PAGE
 SCOPED = guest.scrub(consoleview.derive_view(**guest.scoped(guest_inputs(), frozenset({"owner/p01"}))))
 OWNER_SPRINT = {**SPRINT, "stoppable": True, "retry": True, "ball": "owner",
-                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you",
+                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you", "sign": "owner",
                 "now_text": "waiting for your answer: Which store?"}
 OWNER_BASE = consoleview.derive_view(**guest_inputs())
 OWNER_FRAME = {
@@ -1085,7 +1085,7 @@ class GuestSteerPageTest(unittest.TestCase):
         mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
                 "started_by": COLLEAGUE}
         moving = {**OWNER_SPRINT, "sprint_id": "b" * 16, "title": "Moving", "steer": False,
-                  "turn": "moving", "turn_text": "moving on its own"}
+                  "turn": "moving", "turn_text": "moving on its own", "sign": "moving"}
         asked = question(0, "Which store?", ["sqlite", "files"], "files", project_id="owner/p01",
                          sprint_id="a" * 16, steer=True, started_by=COLLEAGUE)
         frame = owner_frame_with([mine, moving], inbox={"open": [asked], "answered": []})

@@ -4382,7 +4382,7 @@ SPRINT = {
     "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
     "manager_state": "none", "manager_until": None, "retry": False, "sessions": [],
     "ball": "manager", "ball_text": "manager working", "now_text": "two slices are building",
-    "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None,
+    "turn": "moving", "turn_text": "moving on its own", "sign": "moving", "turn_until": None, "faults_text": None,
     "ended_at": None, "closing": None,
 }
 
@@ -5894,7 +5894,8 @@ class PageSprintReportTest(unittest.TestCase):
 
     def test_a_reported_sprint_line_reads_state_progress_status_and_age(self) -> None:
         quiet = {**REPORTED, "state": "quiet", "state_text": "quiet for 16 min — may be stuck",
-                 "ball": "nobody", "ball_text": "nothing running, may be stuck", "turn_text": "may be stuck"}
+                 "ball": "nobody", "ball_text": "nothing running, may be stuck", "turn_text": "may be stuck",
+                 "sign": "nobody"}
         snap, stuck = render([
             {"start": {"focused": False, "clock": NOW_MS}},
             {"frame": with_sprints([REPORTED])}, {"snapshot": True},
@@ -6170,7 +6171,7 @@ class PageSprintBlockTest(unittest.TestCase):
                 "cwd": "/srv/p00", "deliveries": []}
         stuck = running_sprint(
             "a", state="on_track", state_text="on track", ball="nobody",
-            ball_text="nothing running, may be stuck", turn_text="may be stuck", sessions=[idle])
+            ball_text="nothing running, may be stuck", turn_text="may be stuck", sign="nobody", sessions=[idle])
         (snap,) = render([START, {"frame": with_sprints([stuck])}, {"snapshot": True}])
         (block,) = sprint_lines(snap)
         shown = visible_text(block)
@@ -6182,10 +6183,10 @@ class PageSprintBlockTest(unittest.TestCase):
 
     def test_only_the_owner_ball_is_peach(self) -> None:
         sprints = [
-            running_sprint("a", ball="manager", turn="moving", turn_text="moving on its own"),
-            running_sprint("b", ball="owner", turn="owner", turn_text="waits on you"),
-            running_sprint("c", ball="nobody", turn="moving", turn_text="may be stuck"),
-            running_sprint("d", ball="owner", turn="lead", turn_text="waits on the lead"),
+            running_sprint("a", ball="manager", turn="moving", turn_text="moving on its own", sign="moving"),
+            running_sprint("b", ball="owner", turn="owner", turn_text="waits on you", sign="owner"),
+            running_sprint("c", ball="nobody", turn="moving", turn_text="may be stuck", sign="nobody"),
+            running_sprint("d", ball="owner", turn="lead", turn_text="waits on the lead", sign="lead"),
         ]
         (snap,) = render([START, {"frame": with_sprints(sprints)}, {"snapshot": True}])
         tones = []
@@ -6678,17 +6679,18 @@ class PageSprintGlanceTest(unittest.TestCase):
 
     def test_only_an_owner_ball_reads_as_needs_you(self) -> None:
         cases = [
-            ("moving", "manager", "moving on its own", "sic-play", "st-go"),
-            ("owner", "owner", "waits on you", "sic-pause", "needs"),
-            ("moving", "nobody", "may be stuck", "sic-dashed", "st-wait"),
-            ("lead", "waiting", "waits on the lead", "sic-pause", "st-dim"),
-            ("paused", "paused", "paused", "sic-pause", "st-dim"),
+            ("moving", "manager", "moving", "moving on its own", "sic-play", "st-go"),
+            ("owner", "owner", "owner", "waits on you", "sic-pause", "needs"),
+            ("moving", "nobody", "nobody", "may be stuck", "sic-dashed", "st-wait"),
+            ("lead", "waiting", "lead", "waits on the lead", "sic-pause", "st-dim"),
+            ("paused", "paused", "paused", "paused", "sic-pause", "st-dim"),
         ]
         steps = [START]
-        for turn, ball, words, _, _ in cases:
-            steps += [{"frame": with_sprints([{**REPORTED, "turn": turn, "turn_text": words, "ball": ball}])},
+        for turn, ball, sign, words, _, _ in cases:
+            steps += [{"frame": with_sprints([{**REPORTED, "turn": turn, "turn_text": words, "ball": ball,
+                                               "sign": sign}])},
                       {"snapshot": True}]
-        for (turn, ball, words, icon_class, tone), snap in zip(cases, render(steps)):
+        for (turn, ball, _, words, icon_class, tone), snap in zip(cases, render(steps)):
             with self.subTest(turn=turn, ball=ball):
                 (line,) = sprint_lines(snap)
                 (said,) = [n for n in top(line) if has_class(n, "sprint-ball")]
@@ -6702,6 +6704,69 @@ class PageSprintGlanceTest(unittest.TestCase):
                     self.assertFalse(has_class(mark, "sic-play"))
                 self.assertTrue(has_class(mark, tone))
                 self.assertIs(has_class(mark, "needs"), turn == "owner")
+
+    def test_every_reading_draws_one_icon_that_agrees_with_its_words(self) -> None:
+        from agent_tools.console import guest
+        from .test_console_sprint_engine import LIVE, engine_state
+        from .test_console_view import NAME, idle_session, moving, out, session
+        from .test_console_view_turns import (
+            BASE, LOGIN, NOW, OPEN_QUESTION, PAUSED, REFUSED, STATED, asked_at)
+
+        run = engine_state("sprint-moving.jsonl", LIVE)
+        working = session("s1", "working", name=NAME)
+        # The icon each set of words names, written out by hand: play only for the moving readings, dashed for may be
+        # stuck, the pause for every other reading.
+        icon_named = {
+            "moving on its own": "sic-play", "moving to another account": "sic-play", "may be stuck": "sic-dashed",
+            "waits on you": "sic-pause", "waits on " + LOGIN: "sic-pause", "waits on the lead": "sic-pause",
+            "1 card open": "sic-pause", "paused": "sic-pause", "paused until": "sic-pause",
+        }
+        card_wait = dataclasses.replace(STATED, report=dataclasses.replace(
+            STATED.report, wait_reason="the daily verification workflow"))
+        readings = (
+            (BASE, {"movement": moving(locks=((4, NOW - MIN),))}),
+            (BASE, {}),
+            (BASE, {"capacity": out(), "room": [BASE.sprint_id]}),
+            (BASE, {"records": OPEN_QUESTION}),
+            (asked_at(BASE, NOW - 86_400_000), {}),
+            (REFUSED, {}),
+            (card_wait, {"records": OPEN_QUESTION}),
+            (PAUSED, {}),
+            (STATED, {}),
+        )
+        beside = ({"sessions": [idle_session]}, {"sessions": [working]},
+                  {"sessions": [idle_session], "engine_runs": [run]})
+        frames = [view_entry(view_line(sprint_state, NOW, **{**extra, **more}))
+                  for sprint_state, extra in readings for more in beside]
+        frames.append(next(s for e in guest.mark_steer(
+            view_line(asked_at(BASE, NOW - 86_400_000), NOW, sessions=[idle_session]), LOGIN, frozenset())["entries"]
+            for s in e["sprints"]))
+        steps = [START]
+        for frame in frames:
+            steps += [{"frame": with_sprints([frame])}, {"snapshot": True}]
+        drawn = render(steps)[:len(frames)]
+        seen = set()
+        for frame, snap in zip(frames, drawn):
+            with self.subTest(frame["turn_text"], now=frame["now_text"]):
+                (line,) = sprint_lines(snap)
+                (said,) = [n for n in top(line) if has_class(n, "sprint-ball")]
+                (mark,) = [n for n in top(line) if has_class(n, "sic")]
+                seen.add(frame["turn_text"])
+                # A pause with an end time draws the time after its words.
+                words = full(said) if frame["turn_until"] is None else full(said).removesuffix(
+                    full([n for n in nodes(said) if n["tag"] == "time"][0])).rstrip()
+                self.assertEqual(words, frame["turn_text"])
+                self.assertEqual([c for c in ("sic-play", "sic-dashed", "sic-pause") if has_class(mark, c)],
+                                 [icon_named[frame["turn_text"]]])
+        self.assertEqual(seen, set(icon_named), "every reading a row can show was drawn")
+        with self.subTest("a working manager, a stated pause and a run building"):
+            reported_row = frames[readings.index((PAUSED, {})) * len(beside) + 2]
+            self.assertTrue(reported_row["now_text"].startswith("Building 1 issue"), reported_row["now_text"])
+            self.assertEqual((reported_row["turn_text"], reported_row["sign"]), ("moving on its own", "moving"))
+        with self.subTest("a frame with no sign"):
+            signless = {k: v for k, v in frames[0].items() if k != "sign"}
+            with self.assertRaisesRegex(AssertionError, "unknown sprint sign"):
+                render([START, {"frame": with_sprints([signless])}, {"snapshot": True}])
 
     def test_a_manager_session_reads_as_words_until_the_detail_opens(self) -> None:
         name = "owner/p00 sprint " + "a" * 16
@@ -6749,7 +6814,8 @@ class PageSprintGlanceTest(unittest.TestCase):
     def test_the_turn_decides_the_look_and_the_ball_only_tells_a_stuck_sprint_from_a_moving_one(self) -> None:
         for turn, ball, tone in (("owner", "bogus", "needs"), ("lead", None, "st-dim"), ("paused", "nobody", "st-dim"),
                                  ("moving", "bogus", "st-go"), ("moving", "nobody", "st-wait")):
-            sprint = {**REPORTED, "turn": turn, "turn_text": "label", "ball": ball}
+            sign = turn if turn != "moving" else "nobody" if ball == "nobody" else "moving"
+            sprint = {**REPORTED, "turn": turn, "turn_text": "label", "ball": ball, "sign": sign}
             with self.subTest(turn=turn, ball=ball):
                 (snap,) = render([START, {"frame": with_sprints([sprint])}, {"snapshot": True}])
                 (line,) = sprint_lines(snap)
