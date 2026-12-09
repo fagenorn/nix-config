@@ -791,6 +791,36 @@ class ToyProcedureTest(unittest.TestCase):
         self.assertEqual((code, err), (0, ""))
         self.assertEqual(out, SHIPPED_OK)
 
+    def test_every_shipped_step_that_runs_a_heavy_command_is_marked_and_the_check_refuses_it_unmarked(self):
+        heavy = {tuple(pair) for pair in procedure_terms.HEAVY_COMMANDS}
+        marked: list[tuple[str, str]] = []
+        for path in sorted(PROCEDURES.glob("*.json")):
+            if path.name.endswith(".reply.json") or path.name == "command_verdicts.json":
+                continue
+            for item in load(PROCEDURES, path.stem)["steps"]:
+                runs_heavy = item["kind"] == "command" and (item["command"], item.get("subcommand")) in heavy
+                self.assertEqual(item.get("heavy") is True, runs_heavy, (path.stem, item["id"]))
+                if runs_heavy:
+                    marked.append((path.stem, item["id"]))
+        self.assertIn(("verify", "checks"), marked)
+
+        def unmark(verify: dict) -> None:
+            del step(verify, "checks")["heavy"]
+
+        def mark_an_agent(verify: dict) -> None:
+            agent = next(item for item in verify["steps"] if item["kind"] == "agent")
+            agent["heavy"] = True
+            self.agent_id = agent["id"]
+
+        code, out = check(str(broken_copy(editing("verify", unmark))))
+        self.assertEqual(code, 1)
+        self.assertEqual([(r["procedure"], r["step"], r["defect"]) for r in json.loads(out)["refusals"]],
+                         [("verify", "checks", "invalid_field")])
+        code, out = check(str(broken_copy(editing("verify", mark_an_agent))))
+        self.assertEqual(code, 1)
+        self.assertEqual([(r["procedure"], r["step"], r["defect"]) for r in json.loads(out)["refusals"]],
+                         [("verify", self.agent_id, "invalid_field")])
+
     def test_a_run_saved_before_the_review_spent_edge_still_validates(self):
         def saved_before_issue_1954(verify: dict) -> None:
             round_step = step(verify, "round")
