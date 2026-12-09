@@ -981,8 +981,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     return RunState(run=run["run"], project=run["project"], issue=run["issue"],  # type: ignore[arg-type]
                     stage=stage, step=step, wait=wait, stop=stop, done=done,
                     last_event=last_event, process=process, alive=running,
-                    steps=tuple(entries.values()), engine=engine,
-                    engine_alive=engine_running, fanout=fanout,
+                    steps=tuple(entries.values()), engine=engine, engine_alive=engine_running, fanout=fanout,
                     sessions=tuple(sessions), answer_unread=answer_unread,
                     starter=run.get(STARTER_MEMBER), began=run.get("started"))  # type: ignore[arg-type]
 
