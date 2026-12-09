@@ -3,7 +3,7 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the seventy-seven screens the sprint block, the finished list, the message life, the
+- `STATES` names the seventy-eight screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
@@ -78,6 +78,11 @@ Contract:
   (`LOOK_REFUSED_CARD`: the picked option, the words kept, the send enabled and the card's own refusal); on a console without the refusal
   the card sends, which is the before picture, and nothing is read; `accounts-panel` is the accounts panel opened over
   two signed-in profiles, `work-main` and `work-spare`, each with one capacity reading;
+  `accounts-reads` (#2466) is the accounts panel opened over three signed-in profiles with no reading, on a console given a
+  stand-in prober and probe dispatch (`ACCOUNTS_READS_PROFILES`, `read_accounts`): one probe is held in flight (its job kept, never run,
+  so `close()` has nothing to wait on), one prober raises `ProbeFailed('timed_out')` and one profile is listed only after the round, so its first probe has
+  yet to start; all three are signed in, so the rows read "being read now", the timed-out phrase with the next try and "not read yet" with its time; a base console without the
+  rows' `read` member draws "no reading yet" for all three, the before picture;
   `ask-box` is `owner/web`'s Ask box opened over one answered question (its answer, Read and Ran
   lines) and one question still working, each its own thread, the Questions fold and both
   threads opened when the page has them; a page with no `ASK_OPEN` button is the desk without
@@ -293,7 +298,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from agent_tools.console import account_add, answer, approve, capacity, contract_draft, deliveries, event_log, manager, pictures, register, sessions, signin, view
+from agent_tools.console import account_add, answer, approve, capacity, contract_draft, deliveries, event_log, manager, pictures, probe, register, sessions, signin, view
 from agent_tools.console.activation import Activation
 from agent_tools.console.answer import FORGE_DOWN
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
@@ -322,6 +327,9 @@ ACTIVATION_OPEN_STATE = "activation-cards-open"
 # The two merges the activation-cards state's questions ask to switch on, and the revision this host runs: the first is its ancestor.
 ACTIVATION_MERGES = ("1258125812581258125812581258125812581258", "3690369036903690369036903690369036903690")
 ACTIVATION_REVISION = "1258125812581258125812581258125812581258"
+ACCOUNTS_READS_STATE = "accounts-reads"
+# The three profiles of that state, in the order they sort: the one whose prober raises, the one whose probe is held in flight and the one listed after the round, never probed.
+ACCOUNTS_READS_PROFILES = ("work-failed", "work-held", "work-idle")
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
@@ -329,7 +337,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, "spend-page", "notices-fold",
           "notice-post-open", "live-fault", STOPPED_RUNS_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
-          "look-failed", "look-words-refused", "accounts-panel", "ask-box", "questions-closed", "questions-open",
+          "look-failed", "look-words-refused", "accounts-panel", ACCOUNTS_READS_STATE, "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
           "register-draft", "register-reconcile-apply", "register-reconcile-draft", "adoption-merge", "adoption-moved", "adoption-failed", "sharing-panel",
           "sharing-off", "sharing-unreadable", "sharing-reached", "guest-page", "guest-steer", "owner-actors",
@@ -692,6 +700,7 @@ class Fixture:
     titled: bool = False
     stopping: bool = False  # the stand-in tracker reads the issues of the stopped runs
     engine_runs: Path | None = None  # the engine runs root the service reads, where a state writes run ledgers
+    reading: bool = False  # the service gets a stand-in prober and probe dispatch, and one probe round runs (`read_accounts`)
 
 
 @dataclass(frozen=True)
@@ -2621,6 +2630,9 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, look=True)
     elif state == ACTION_STATE:
         seed_action_questions(seed, web, api)
+    elif state == ACCOUNTS_READS_STATE:
+        for name in ACCOUNTS_READS_PROFILES:
+            seed.log.append([signin.entry(name, signin.Status("signed_in", None))])
     elif state == "accounts-panel":
         seed.account("work-main", 0.4)
         seed.account("work-spare", 0.9)
@@ -2727,7 +2739,7 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             "session_id": DESK_OUTSIDE, "cwd": web_root, "repo": web_root,
             "state": "working", "name": "importer run"})
         return running, ended
-    elif state not in ("nothing-running", STOPPED_RUNS_STATE, alert_shot.STATE, *ACTIVATION_PATHS):
+    elif state not in ("nothing-running", ACCOUNTS_READS_STATE, STOPPED_RUNS_STATE, alert_shot.STATE, *ACTIVATION_PATHS):
         raise ValueError(f"unknown state {state!r}")
     return ()
 
@@ -2869,15 +2881,16 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE),
-        stopping=state == STOPPED_RUNS_STATE,
+        stopping=state == STOPPED_RUNS_STATE, reading=state == ACCOUNTS_READS_STATE,
         engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
     colleague_identity = None
-    if state in ("accounts-panel", "guest-page", "guest-steer", "owner-actors", "owner-accounts"):
-        colleague = ("colleague-1",) if state != "accounts-panel" else ()
-        for name in ("work-main", "work-spare", *colleague):
+    if state in ("accounts-panel", ACCOUNTS_READS_STATE, "guest-page", "guest-steer", "owner-actors", "owner-accounts"):
+        colleague = ("colleague-1",) if state not in ("accounts-panel", ACCOUNTS_READS_STATE) else ()
+        named = ACCOUNTS_READS_PROFILES[:2] if state == ACCOUNTS_READS_STATE else ("work-main", "work-spare")
+        for name in (*named, *colleague):
             (accounts / "profiles" / name).mkdir(parents=True, exist_ok=True)
         if colleague:
             # Stamped before marked, as a stamp moves the birth time the mark reads; his pool row has a token only then.
@@ -3043,6 +3056,23 @@ def _tailnet_kwargs(guest_dir: Path | None, readable: bool, service: list) -> di
     return kwargs
 
 
+def _read_stand_in(one: probe.Probe) -> None:
+    """The stand-in prober of `accounts-reads`: the failing profile's read times out."""
+    if one.profile == ACCOUNTS_READS_PROFILES[0]:
+        raise probe.ProbeFailed("timed_out")
+
+
+def read_accounts(service: ConsoleService, fixture: Fixture, jobs: list, ticks: list, now_s: float) -> None:
+    """Run one probe round of `accounts-reads` at the reading: the failing profile's job runs, the held one's is kept un-run, and the third profile is listed only after the round, so its first probe has yet to start."""
+    ticks[0] = now_s
+    started = service.probe_round()
+    for one, job in zip(started, jobs):
+        if one.profile != ACCOUNTS_READS_PROFILES[1]:
+            job()
+    (fixture.accounts / "profiles" / ACCOUNTS_READS_PROFILES[2]).mkdir()
+    service.poll_sessions()
+
+
 def start_service(fixture: Fixture, now_s: float, launches: list | None = None, *,
                   guest_dir: Path | None = None, tailnet_readable: bool = True,
                   telegram: str | None = None) -> ConsoleService:
@@ -3062,6 +3092,13 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
     if fixture.adopting:
         forge["forge"] = _AdoptionForge(_seeded_head(fixture), refuses=fixture.refusing)
     bound: list = []
+    jobs: list = []
+    ticks = [now_s - 90]
+    reading = ({"prober": _read_stand_in, "probe_dispatch": jobs.append, "probe_tick_seconds": 3600}
+               if fixture.reading else {})
+    clock = shot_clock.service_clocks(now_s)
+    if fixture.reading:  # the service starts a minute and a half before the reading, so every profile is due its first read
+        clock["clock"] = lambda: ticks[0]
     service = ConsoleService(
         fixture.store, fixture.registry, port=0, session_dirs=lambda: [fixture.config / "sessions"],
         profile_dirs=lambda: sorted((fixture.accounts / "profiles").glob("*")), token_path=fixture.token, sprint_secrets=fixture.secrets,
@@ -3076,9 +3113,11 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         **({} if telegram is None else alert_shot.service_kwargs(ConsoleService, fixture.root, telegram)),
         **({"engine_runs_root": fixture.engine_runs} if fixture.engine_runs is not None
            and "engine_runs_root" in inspect.signature(ConsoleService).parameters else {}),
-        **forge, **shot_clock.service_clocks(now_s))
+        **forge, **reading, **clock)
     bound.append(service)
     service.start()
+    if fixture.reading:
+        read_accounts(service, fixture, jobs, ticks, now_s)
     if guest_dir is not None and "status_reader" in inspect.signature(ConsoleService).parameters:
         service.poll_serve()
     service.poll_spend()
@@ -3500,7 +3539,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             if state == "goal-over":
                 page.fill("textarea.goal-text", "x" * GOAL_OVER_CHARS)
                 page.wait_for_selector(".goal-hint:not(:empty)")
-        if state == "accounts-panel":
+        if state in ("accounts-panel", ACCOUNTS_READS_STATE):
             page.click("#capacity")
             page.wait_for_selector("#accounts:not([hidden])")
         if state in SHARING_PANELS and page.query_selector("#sharing-open") is not None:
