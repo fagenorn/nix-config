@@ -641,8 +641,8 @@ class DuplicateAccountCapacityTest(unittest.TestCase):
                    "spare": SignIn("unknown", None, "t", False, "x@example.invalid", 0)}
         shown = capacity_view(["home", "spare", "work"], state, T, signins)
         by = by_name(shown)
-        self.assertEqual(list(by["work"])[-7:], ["signin", "excluded", "pinned", "account",
-                                                 "same_account_as", "duplicate_of", "owner"])
+        self.assertEqual(list(by["work"])[-8:], ["signin", "excluded", "pinned", "account",
+                                                 "same_account_as", "duplicate_of", "owner", "read"])
         self.assertEqual(by["work"]["account"], "w@example.invalid")
         self.assertEqual(by["spare"]["account"], "x@example.invalid")
         self.assertIsNone(by["home"]["account"])
@@ -769,12 +769,66 @@ class OwnerCapacityTest(unittest.TestCase):
         second = capacity_view(["colleague-1", "work"], CapacityState({}, {}), T)
         self.assertEqual([e["owner"] for e in first["profiles"]], ["a@example.invalid", None])
         self.assertEqual([e["owner"] for e in second["profiles"]], [None, None])
-        self.assertEqual(list(first["profiles"][0])[-1], "owner")
+        self.assertEqual(list(first["profiles"][0])[-2:], ["owner", "read"])
         self.assertEqual(
             [{k: v for k, v in e.items() if k != "owner"} for e in first["profiles"]],
             [{k: v for k, v in e.items() if k != "owner"} for e in second["profiles"]])
         for key in ("tight", "all_out", "resumes_at", "no_reading"):
             self.assertEqual(first[key], second[key])
+
+
+class ReadAttemptCapacityTest(unittest.TestCase):
+    """What an entry with no reading says about its latest allowance read (issue 2466, ADR-console-006)."""
+
+    def test_a_signed_in_entry_with_no_reading_carries_its_read_attempt(self):
+        profiles = ["done", "failed", "idle", "out", "run", "shared-b", "shared-a"]
+        state = CapacityState({"done": open_reading_of("done"), "shared-a": open_reading_of("shared-a")}, {})
+        signins = {name: S(None) for name in profiles}
+        signins["out"] = SignIn("signed_out", None, "t")
+        signins["shared-a"] = S("s@example.invalid")
+        signins["shared-b"] = S("s@example.invalid")
+        reads = {
+            "done": capacity.ReadAttempt(False, False, None, T + 600),
+            "failed": capacity.ReadAttempt(False, True, "timed_out", T + 600),
+            "idle": capacity.ReadAttempt(False, False, None, T + 30),
+            "out": capacity.ReadAttempt(True, False, None, None),
+            "run": capacity.ReadAttempt(True, True, "exited", T + 600),
+            "shared-b": capacity.ReadAttempt(False, False, None, T + 30),
+        }
+        shown = by_name(capacity_view(profiles, state, T, signins, reads=reads))
+        self.assertEqual(shown["failed"]["read"], {"state": "failed", "kind": "timed_out", "next_at": iso(T + 600)})
+        self.assertEqual(shown["idle"]["read"], {"state": "not_run", "kind": None, "next_at": iso(T + 30)})
+        self.assertEqual(shown["run"]["read"], {"state": "running", "kind": None, "next_at": None})
+        self.assertIsNone(shown["done"]["read"])
+        self.assertIsNone(shown["out"]["read"])
+        self.assertEqual(shown["shared-b"]["state"], "ok")
+        self.assertIsNone(shown["shared-b"]["read"])
+        self.assertEqual(list(shown["run"])[-2:], ["owner", "read"])
+        plain = capacity_view(profiles, state, T, signins)
+        self.assertEqual({e["read"] for e in plain["profiles"]}, {None})
+        shown_view = capacity_view(profiles, state, T, signins, reads=reads)
+        for key in ("tight", "all_out", "resumes_at", "no_reading"):
+            self.assertEqual(shown_view[key], plain[key])
+        words = shown_view["words"]
+        self.assertEqual(words["read_running"], "being read now")
+        self.assertEqual(words["read_failed_timed_out"], "the read timed out")
+        self.assertEqual(words["read_failed"], "the read failed")
+        self.assertEqual(words["read_next"], "the next try is at")
+        self.assertEqual(words["read_not_run"], "not read yet; the next read is at")
+        self.assertEqual(capacity.EMPTY["words"], words)
+
+    def test_a_failure_of_no_known_kind_reads_failed_without_a_kind(self):
+        reads = {"work": capacity.ReadAttempt(False, True, "OSError", T + 5)}
+        shown = capacity_view(["work"], CapacityState({}, {}), T, {"work": S(None)}, reads=reads)
+        self.assertEqual(shown["profiles"][0]["read"], {"state": "failed", "kind": None, "next_at": iso(T + 5)})
+
+
+    def test_a_read_that_could_not_start_is_named_missing_so_no_view_word_spells_stalled(self):
+        reads = {"work": capacity.ReadAttempt(False, True, "not_installed", T + 5)}
+        shown = capacity_view(["work"], CapacityState({}, {}), T, {"work": S(None)}, reads=reads)
+        self.assertEqual(shown["profiles"][0]["read"], {"state": "failed", "kind": "missing", "next_at": iso(T + 5)})
+        self.assertIn("read_failed_missing", shown["words"])
+        self.assertNotIn("stalled", json.dumps(shown).replace("not_run", ""))
 
 
 class PinCapacityTest(unittest.TestCase):
@@ -785,7 +839,7 @@ class PinCapacityTest(unittest.TestCase):
         self.assertEqual({e["profile"]: e["pinned"] for e in marked["profiles"]},
                          {"home": True, "work": False})
         self.assertEqual({e["pinned"] for e in plain["profiles"]}, {False})
-        self.assertEqual(list(marked["profiles"][0])[-7:-4], ["signin", "excluded", "pinned"])
+        self.assertEqual(list(marked["profiles"][0])[-8:-5], ["signin", "excluded", "pinned"])
         for key in ("tight", "all_out", "resumes_at", "no_reading"):
             self.assertEqual(marked[key], plain[key])
         self.assertEqual(
@@ -807,7 +861,7 @@ class ExclusionCapacityTest(unittest.TestCase):
         for name in ("home", "work"):
             without = {k: v for k, v in by_marked[name].items() if k != "excluded"}
             self.assertEqual(without, {k: v for k, v in by_plain[name].items() if k != "excluded"})
-        self.assertEqual(list(by_marked["work"])[-7:-5], ["signin", "excluded"])
+        self.assertEqual(list(by_marked["work"])[-8:-6], ["signin", "excluded"])
 
     def test_an_excluded_profile_never_gives_room(self):
         out = CapacityState({"work": open_reading(), "spare": refused_reading(T + 100, "spare")}, {})
@@ -840,6 +894,14 @@ class CapacityWordsTest(unittest.TestCase):
         "need_many": "{n} accounts need signing in",
         "pool_out_until": "No account has allowance left until",
         "pool_out_unknown": "No account has allowance left; when one comes back is unknown.",
+        "read_running": "being read now",
+        "read_failed": "the read failed",
+        "read_failed_missing": "the read could not start: the program is missing",
+        "read_failed_timed_out": "the read timed out",
+        "read_failed_unavailable": "the read could not run",
+        "read_failed_exited": "the read ended with an error",
+        "read_next": "the next try is at",
+        "read_not_run": "not read yet; the next read is at",
     }
 
     def test_the_table_holds_the_issues_phrases(self):
@@ -855,6 +917,9 @@ class CapacityWordsTest(unittest.TestCase):
         from agent_tools.console import guest
         self.assertEqual(guest.pool_view(capacity.EMPTY, {})["words"], self.WORDS)
 
+    # Guard, not a test of new behaviour: a capacity view already owned its own
+    # copy of the table before issue 2466. This pins that the per-account read
+    # outcome the view now carries keeps that property.
     def test_a_view_owns_its_copy_of_the_table(self):
         capacity_view([], CapacityState({}, {}), T)["words"]["account"] = "changed"
         self.assertEqual(capacity.EMPTY["words"]["account"], "account")

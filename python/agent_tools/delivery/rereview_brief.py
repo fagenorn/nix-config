@@ -21,6 +21,8 @@ names one, and the `diff` and `detail` begin with `REVIEWED_RANGE` instead; the 
   filled: " then each `<finding>: <restates>` joined by "; ". The causes, named in the order mark or start, end, notes:
   - no recorded `began_from`, a start that names no commit and no `reviewed_head` that names one: the missing head is named (`MARK`, restating
     `UNMARKED`) in place of a start entry, and the end's comparison with `began_from` is skipped;
+  - an end that is the live head's short sha filled out with zeros (at least 7 digits, then only zeros) names the live
+    head the engine read, and the result carries that head; a zero-filled prefix of any other commit names no commit;
   - a start or an end that names no commit: it resolves only when it is a string of 40 lowercase hex digits that
     `git rev-parse --verify --quiet <value>^{commit}` prints back (a short sha or an invented tail never resolves); the
     value is shown cut to its first 80 characters, or as `a blank value` when it is not a non-blank string;
@@ -64,6 +66,7 @@ REVIEWED_RANGE = ("No head was recorded before the fix (its route's mark step di
 GIT_SECONDS = 60
 SHA = re.compile(r"[0-9a-f]{40}")
 SHOWN = 80
+ABBREVIATION = 7
 PLACEHOLDER_WORDS = frozenset({"placeholder", "tbd", "todo", "fixme", "xxx", "n/a", "...", "…"})
 TEMPLATE = re.compile(r"<[^<>]*>|\{\{[^{}]*\}\}")
 
@@ -105,6 +108,16 @@ def _resolve(worktree: str, value: object) -> str | None:
     if not isinstance(value, str) or not SHA.fullmatch(value):
         return None
     return value if _rev(worktree, f"{value}^{{commit}}") == value else None
+
+
+def abbreviates(value: object, live: str) -> bool:
+    """Whether `value` is 40 lowercase hex digits that are the branch's live head cut to a prefix of at least
+    `ABBREVIATION` digits and filled out with zeros: the short sha an agent that has only that in view types (issue
+    2470). It only recognises the live head the engine read; no value is padded or truncated into a revision."""
+    if not isinstance(value, str) or not SHA.fullmatch(value):
+        return False
+    shared = next((i for i, (a, b) in enumerate(zip(value, live)) if a != b), min(len(value), len(live)))
+    return shared >= ABBREVIATION and set(value[shared:]) <= {"0"}  # the head's own zeros belong to the prefix
 
 
 def _live(worktree: str, branch: str) -> str:
@@ -156,6 +169,8 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
         raise Unreadable(f"the head the fix began from ({_shown(began_from)}) names no commit in {worktree!r}")
 
     end = _resolve(worktree, commit)
+    if end is None and abbreviates(commit, live):
+        end = live
     named: list[dict] = []
     if began is None:
         named.append({"finding": MARK, "restates": UNMARKED})

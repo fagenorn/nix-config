@@ -3499,6 +3499,19 @@ function outWords(p, cls, words) {
   if (p.out_until === null || p.out_until === undefined) return phrase("span", cls, words.out_unknown);
   return phrase("span", cls, words.out_until + " ", timeEl("weekday", p.out_until, ""));
 }
+// How the latest allowance read of an account with no reading stands (issue 2466): the view's own words, plus the time in the browser's zone.
+// A row without `read` says what it always said.
+function readWords(read, words, cls) {
+  if (read === null || typeof read !== "object") return el("span", cls, "no reading yet");
+  const next = typeof read.next_at === "string" && Number.isFinite(Date.parse(read.next_at)) ? read.next_at : null;
+  if (read.state === "running") return el("span", cls, words.read_running);
+  if (read.state === "failed") {
+    const why = words["read_failed_" + read.kind] !== undefined ? words["read_failed_" + read.kind] : words.read_failed;
+    return next === null ? el("span", cls, why) : phrase("span", cls, why + " " + words.read_next + " ", timeEl("weekday", next, ""));
+  }
+  if (read.state === "not_run" && next !== null) return phrase("span", cls, words.read_not_run + " ", timeEl("weekday", next, ""));
+  return el("span", cls, "no reading yet");
+}
 function lapsedReset(p) {
   const stamp = p.state === "out" ? p.out_until : p.next_reset;
   if (stamp === null || stamp === undefined) return false;
@@ -3627,7 +3640,7 @@ function accountRow(shown, view) {
   const detail = el("p", "acct-detail");
   const out = p.state === "out";
   if (signedOut(p)) detail.appendChild(el("span", "acct-week", view.capacity.words.signed_out));
-  else if (p.state === "unknown") detail.appendChild(el("span", "acct-week", "no reading yet"));
+  else if (p.state === "unknown") detail.appendChild(readWords(p.read, view.capacity.words, "acct-week"));
   else if (out || p.state === "reset") {
     detail.appendChild(out ? outWords(p, "acct-week", view.capacity.words) : el("span", "acct-week", "reset, not yet used"));
     if (known(p.week_left)) detail.appendChild(el("span", "acct-week-left", p.week_left + "% of the week left"));
@@ -7534,7 +7547,7 @@ function renderPool(view) {
       if (row.in_use !== true) item.appendChild(el("span", "pool-status", "not in use"));
       else if (row.state === "out") item.appendChild(outWords(row, "pool-status", pool.words));
       else if (row.state === "reset") item.appendChild(el("span", "pool-status", "reset, not yet used"));
-      else if (row.state === "unknown") item.appendChild(el("span", "pool-status", "no reading yet"));
+      else if (row.state === "unknown") item.appendChild(readWords(row.read, pool.words, "pool-status"));
       if (row.state !== "unknown") {
         item.appendChild(poolWindow("pool-week", row.week_left, "week", row.week_reset));
         item.appendChild(poolWindow("pool-session", row.five_hour_left, "session", row.five_hour_reset));
