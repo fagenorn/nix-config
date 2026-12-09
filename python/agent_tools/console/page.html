@@ -920,12 +920,12 @@ function ballLook(sprint) {
   if (look === undefined) throw new Error("unknown sprint ball " + JSON.stringify(sprint.ball));
   return guestDoor && look.tone === "needs" ? { ...look, tone: "st-wait" } : look;
 }
-// The row's icon comes from its sign (#2399), not from its turn: the play icon for work that moves, even beside a card that waits on the owner, the pause icon only for a pause, the owner's wait and the lead's, dashed when nobody holds the ball. The turn label and its tone stay on the turn.
+// The row's icon follows the reading's sign (#2399, #2452), which the view takes from the one table its words come from: the play icon only for the moving readings, dashed for may be stuck, the pause icon for every other reading. A frame with no sign is refused. The turn label and its tone stay on the turn.
 const SIGN_BALLS = { moving: "manager", paused: "paused", owner: "owner", lead: "waiting", nobody: "nobody" };
 const TURN_BALLS = { owner: "owner", lead: "waiting", paused: "paused" };
 function turnLook(sprint) {
   const turnBall = TURN_BALLS[sprint.turn] || (sprint.ball === "nobody" ? "nobody" : "manager");
-  const sign = sprint.sign === undefined ? turnBall : SIGN_BALLS[sprint.sign];
+  const sign = SIGN_BALLS[sprint.sign];
   if (sign === undefined) throw new Error("unknown sprint sign " + JSON.stringify(sprint.sign));
   return { ...ballLook({ ball: sign }), tone: ballLook({ ball: turnBall }).tone };
 }
@@ -1940,7 +1940,8 @@ function accountOutCard(item) {
   card.appendChild(el("p", "q", item.headline));
   partLines(card, item.card_parts, item.steps_missing === true);
   if (typeof item.until === "string") card.appendChild(phrase("p", "meta", "resets ", timeEl("weekday", item.until, "until")));
-  const step = ACCOUNT_OUT_STEPS[item.action];
+  // The `wait` action (#2445, no account has room): its steps are the card's text, there is no button to press.
+  const step = item.action === "wait" ? undefined : ACCOUNT_OUT_STEPS[item.action];
   if (step === undefined) return card;
   const state = stallPosts.get("account-out\n" + item.sprint_id);
   const button = actionButton("account-out-step btn-primary", step[0],

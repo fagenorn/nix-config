@@ -230,11 +230,27 @@ def git(root, *args):
                           timeout=60, check=True, env=env).stdout.strip()
 
 
-def snapshot(root):
-    run = {"argv": ["sh", "-c", RUN, "proof"], "cwd": str(root), "env": ["PYTHONPATH", "WORKFLOW_POLICY_SURFACE"]}
+def snapshot(root, argv=None):
+    run = {"argv": argv or ["sh", "-c", RUN, "proof"], "cwd": str(root), "env": ["PYTHONPATH", "WORKFLOW_POLICY_SURFACE"]}
     declared = {"paths": ["tests/*"], "run": "prove", "results": {"file": ".test-proof/results.json"}}
     return {"project": {"root": str(root), "id": "example/fixture"},
             "bindings": {"commands": {"prove": run}, "workflow": {"tests": declared}}}
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DOTNET_BASE = "import unittest\n\n\nclass Tool(unittest.TestCase):\n    def test_old(self):\n        self.assertTrue(True)\n"
+DOTNET_WORK = DOTNET_BASE.replace("import unittest\n", "import os\nimport unittest\n\nimport feature\n") + (
+    "\n    def test_tool_and_change(self):\n"
+    "        with open(SEEN, \"a\", encoding=\"utf-8\") as seen:  # shows the tool reached the test in the run without the change too\n"
+    "            seen.write(str(os.environ.get(\"AGENT_TOOLS_DOTNET\")) + \"\\n\")\n"
+    "        self.assertEqual(os.environ.get(\"AGENT_TOOLS_DOTNET\"), \"fixture-tool\")\n"
+    "        self.assertEqual(feature.feature(), 2)\n")
+PLAIN_WORK = ("import os\nimport unittest\n\nimport feature\n\n\nclass Plain(unittest.TestCase):\n"
+              "    def test_without_the_tool(self):\n"
+              "        self.assertNotIn(\"AGENT_TOOLS_DOTNET\", os.environ)\n"
+              "        self.assertEqual(feature.feature(), 2)\n")
+DOTNET_NAME = "tests/test_thing_on_dotnet.py::Tool.test_tool_and_change"
+PLAIN_NAME = "tests/test_plain.py::Plain.test_without_the_tool"
 
 
 class FailProofCasesTests(unittest.TestCase):
@@ -262,11 +278,11 @@ class FailProofCasesTests(unittest.TestCase):
         git(self.root, "commit", "-q", "-m", message)
         return git(self.root, "rev-parse", "HEAD")
 
-    def prove(self, expect=0, documents=None):
+    def prove(self, expect=0, documents=None, argv=None):
         out = io.StringIO()
         environment = {"PYTHONPATH": os.pathsep.join([str(PYTHON), "src"]), "WORKFLOW_POLICY_SURFACE": "source"}
         extra = [] if documents is None else ["--documents", json.dumps(documents)]
-        with mock.patch.object(fail_proof.resolve_project, "resolve", return_value=snapshot(self.root)), \
+        with mock.patch.object(fail_proof.resolve_project, "resolve", return_value=snapshot(self.root, argv)), \
                 mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(out):
             code = fail_proof.main(["prove", "--repo-root", str(self.root), "--integration-branch", "main",
                                     "--head", self.head, "--run-dir", str(self.run_dir), *extra])
@@ -407,6 +423,50 @@ class FailProofCasesTests(unittest.TestCase):
         self.assertEqual([named["finding"] for named in result["named"]], [KEPT_NAMES[0]], result)
         rows = {row["name"]: row for row in result["tests"]}
         self.assertEqual(rows[KEPT_NAMES[1]]["documents"], "B2", result)
+
+    def dotnet_change(self):
+        """A change whose edited `_on_dotnet` test and ordinary test both need the change, in a repository holding this
+        repository's own justfile, whose `test-proof` recipe is the proof's command (issue 2526)."""
+        self.write("justfile", (REPO_ROOT / "justfile").read_text(encoding="utf-8"))
+        self.write("src/feature.py", FEATURE_BASE)
+        self.write("tests/test_thing_on_dotnet.py", DOTNET_BASE)
+        self.commit("tip")
+        git(self.root, "checkout", "-q", "-b", "issue")
+        self.write("src/feature.py", FEATURE_WORK)
+        self.write("tests/test_thing_on_dotnet.py", DOTNET_WORK.replace("SEEN", repr(str(self.root.parent / "tool-seen"))))
+        self.write("tests/test_plain.py", PLAIN_WORK)
+        self.head = self.commit("change")
+
+    def stub_recipe(self, build):
+        """The argv of the real `test-proof` recipe with only the command that builds the .NET tool a stub (`build`, a
+        shell body that logs its call), set over the recipe's variable, so no Nix build runs."""
+        script = self.root.parent / "build-tool.sh"
+        script.write_text(f"#!/bin/sh\necho call >> {self.root.parent / 'build-calls'}\n{build}\n", encoding="utf-8")
+        script.chmod(0o755)
+        return ["just", "--set", "dotnet_build", str(script),
+                "--set", "agent_tools_path", f"{PYTHON}{os.pathsep}src", "test-proof"]
+
+    def test_a_changed_on_dotnet_test_is_measured_with_the_tool_in_both_checkouts_and_an_ordinary_one_without_it(self):
+        self.dotnet_change()
+
+        result = self.prove(argv=self.stub_recipe("echo fixture-tool"))
+
+        self.assertEqual((result["verdict"], result["passing"]), ("proved", []), result)
+        self.assertEqual(sorted(row["name"] for row in result["tests"]), sorted([DOTNET_NAME, PLAIN_NAME]), result)
+        self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
+        self.assertEqual((self.root.parent / "build-calls").read_text().split(), ["call", "call"])
+        self.assertEqual((self.root.parent / "tool-seen").read_text().split(), ["fixture-tool", "fixture-tool"])
+
+    def test_with_the_tool_unavailable_each_on_dotnet_test_is_not_measured_naming_the_tool_and_none_fails(self):
+        self.dotnet_change()
+
+        result = self.prove(argv=self.stub_recipe("exit 1"))
+
+        self.assertEqual((result["verdict"], result["measured"], result["passing"]), ("proved", True, []), result)
+        self.assertEqual([row["name"] for row in result["tests"]], [PLAIN_NAME], result)
+        self.assertEqual(result["unmeasured"], [DOTNET_NAME], result)
+        self.assertIn(DOTNET_NAME, result["reason"])
+        self.assertIn("AGENT_TOOLS_DOTNET is unavailable", result["reason"])
 
 
 if __name__ == "__main__":

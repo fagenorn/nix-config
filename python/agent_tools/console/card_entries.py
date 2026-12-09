@@ -36,6 +36,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 
 from agent_tools.console import answer as owner_answer
+from agent_tools.console import card_parts
 from agent_tools.console.sprints import (
     MAX_OPTION_CHARS, NOTICE_OWNER, OVERLAP_UNSETTLED, Notice, Question, SprintState, claim_overlaps, cut,
     open_notices, project_notices)
@@ -48,6 +49,20 @@ HELD_MIXED_SENTENCE = "Answer a GitHub card on GitHub through its link, and {tit
 HELD_MIXED_SENTENCE_MANY = "Answer a GitHub card on GitHub through its link, and {n} sprints held, each in its own sprint below."
 ACCOUNT_OUT_SENTENCE = "Optional: {title}'s card has a step that gets it going sooner; otherwise it resumes by itself."
 ACCOUNT_OUT_SENTENCE_MANY = "Optional: each of {n} sprints has a card with a step that gets it going sooner; otherwise each resumes by itself."
+NO_ROOM_ACTION = "wait"
+NO_ROOM_HEADLINE = "{title}: the manager is stopped until its account resets"
+NO_ROOM_HEADLINE_UNKNOWN = "{title}: the manager is stopped, and the reset time is unknown"
+NO_ROOM_MESSAGE_TEXT = "waiting: no account has room until the manager's account resets"
+NO_ROOM_PARTS = {
+    "what": "The manager of {title} is stopped on its account's allowance, and no other account has room to run it",
+    "why": "Optional: nothing here needs an answer from you, and the step below only gets the sprint going sooner",
+    "steps": ("Sign in or add an account with room, and the console moves the manager to it; "
+              "or wait for the reset, and the manager goes on by itself"),
+    "after": {
+        True: "If you do nothing, the manager is brought back when its account resets, at the time shown",
+        False: "If you do nothing, the manager is brought back when its account resets, which is not known yet",
+    },
+}
 NOTICE_KIND_TEXT = {"claim": "Files in use", "heads-up": "Heads-up", "hand-off": "Hand-off"}
 NOTICE_UNTIL_TEXT = "until {until}"
 NOTICE_OWNER_TEXT = "for you"
@@ -57,6 +72,19 @@ NOTICE_YOU_TEXT = "You"
 OVERLAP_UNSETTLED_TEXT = ("{first} and {second} both fix a fault users meet now in production in {files}; "
                           "the rule could not decide which lands first")
 
+
+
+def no_room_headline(title: str, until: str | None) -> str:
+    """The headline of a no-room card (#2445): the manager is stopped until the reset, or the reset is unknown."""
+    return (NO_ROOM_HEADLINE if until is not None else NO_ROOM_HEADLINE_UNKNOWN).format(title=title)
+
+
+def no_room_parts(title: str, until: str | None) -> dict:
+    """The card parts of a no-room card (#2445), in `card_parts.PARTS` order; `until` is None when the reset is unknown."""
+    given = {"what": NO_ROOM_PARTS["what"].format(title=title), "why": NO_ROOM_PARTS["why"],
+             "steps": NO_ROOM_PARTS["steps"], "after": NO_ROOM_PARTS["after"][until is not None]}
+    return {"card_parts": [{"part": part, "text": card_parts.LABELS[part] + given[part]} for part in card_parts.PARTS],
+            "steps_missing": False}
 
 
 def look_entry(question: Question) -> dict | None:

@@ -160,6 +160,37 @@ class AccountOutMessageTest(unittest.TestCase):
         self.assertEqual((held["state"], held["state_until"]), ("sent", None))
 
 
+class AccountOutNoRoomTest(unittest.TestCase):
+    """The no-room form (#2445, ADR-console-124): the manager is stopped and no account has room to move it to."""
+    sprint = dataclasses.replace(with_manager(started(A)), messages=(Message(9, "text", T0, None, "hi"),))
+    NOW = T0_MS + 6 * MIN
+
+    def test_with_no_account_with_room_one_card_says_the_manager_is_stopped_until_the_reset_and_the_message_waits_for_it(self):
+        shown = line(self.sprint, self.NOW, capacity=out(), no_room=[A])
+        (card,) = [i for i in shown["inbox"]["open"] if i["reason"] == "account_out"]
+        self.assertEqual((card["key"], card["action"], card["until"], card["sprint_id"]), (f"account-out/{A}", "wait", U, A))
+        self.assertIn("stopped until", card["headline"])
+        self.assertIn("reset", card["headline"])
+        parts = {p["part"]: p["text"] for p in card["card_parts"]}
+        self.assertIn("sign in or add an account with room", parts["steps"].lower())
+        self.assertIn("wait for the reset", parts["steps"])
+        self.assertEqual(card["steps_missing"], False)
+        self.assertEqual((shown["statement"]["inbox_items"], shown["statement"]["headline"]),
+                         (0, "Nothing needs you; 1 optional step"))
+        message = entry(shown)["messages"][0]
+        self.assertEqual((message["state"], message["state_until"], message["action_text"]), ("waiting", U, None))
+        self.assertIn("no account has room", message["state_text"])
+        self.assertNotIn("not picked up", message["state_text"])
+
+    def test_with_no_known_reset_the_card_says_so_and_a_sprint_not_in_no_room_gets_no_wait_card(self):
+        shown = line(self.sprint, self.NOW, capacity=out_until(None), no_room=[A])
+        (card,) = [i for i in shown["inbox"]["open"] if i["reason"] == "account_out"]
+        self.assertEqual((card["action"], card["until"]), ("wait", None))
+        self.assertIn("reset time is unknown", card["headline"])
+        plain = line(self.sprint, self.NOW, capacity=out())
+        self.assertEqual([i for i in plain["inbox"]["open"] if i["reason"] == "account_out"], [])
+
+
 class OptionalHeadlineTest(unittest.TestCase):
     def test_optional_steps_are_counted_apart_and_never_raise_the_needs_you_headline(self):
         for args, expected in (((0, False, False, 1, 0, 2), "Nothing needs you; 2 optional steps"),

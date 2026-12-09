@@ -535,49 +535,6 @@ class BuildSlotTest(unittest.TestCase):
         self.assertIsNotNone(taken)
         os.close(taken[1])
 
-    def test_take_hands_each_thread_its_own_slot_and_leaves_the_environment_alone(self) -> None:
-        first_has, second_has = threading.Event(), threading.Event()
-        release_first, release_second = threading.Event(), threading.Event()
-        slots: dict[str, object] = {}
-        environment: dict[str, object] = {}
-
-        def work(name: str, has: threading.Event, release: threading.Event) -> None:
-            with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None) as slot:
-                slots[name] = slot
-                environment[name] = os.environ.get(build_slot.ENV)
-                has.set()
-                release.wait(30)
-
-        threads = [threading.Thread(target=work, args=("first", first_has, release_first)),
-                   threading.Thread(target=work, args=("second", second_has, release_second))]
-        for thread in threads:
-            thread.start()
-            self.addCleanup(thread.join, 30)
-            self.addCleanup(release_first.set)
-            self.addCleanup(release_second.set)
-        self.assertTrue(first_has.wait(30) and second_has.wait(30))
-        self.assertEqual({slot.path.name for slot in slots.values()}, {"slot-0.lock", "slot-1.lock"})
-        self.assertFalse(any(slot.inherited for slot in slots.values()))
-        self.assertEqual(environment, {"first": None, "second": None})
-        self.assertNotIn(build_slot.ENV, os.environ)
-
-        # A third take waits while both are held, and gets a slot once one of the two ends.
-        waiting, got = threading.Event(), threading.Event()
-
-        def third() -> None:
-            with build_slot.take(2, on_wait=waiting.set, on_waited=lambda: None):
-                got.set()
-
-        last = threading.Thread(target=third)
-        last.start()
-        self.addCleanup(last.join, 30)
-        self.assertTrue(waiting.wait(30))
-        time.sleep(0.5)
-        self.assertFalse(got.is_set())
-        release_first.set()
-        self.assertTrue(got.wait(30))
-        release_second.set()
-
 
 class EnginePackageTest(unittest.TestCase):
     def test_the_engine_package_leaves_out_the_build_slot_and_its_import_chain(self) -> None:

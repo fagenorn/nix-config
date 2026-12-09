@@ -43,6 +43,12 @@ ones (the first starts before the window) and one about four hours wide, whose "
 (it never fits the opened lane's longer words). Its shot
 opens the first sprint's row. `desk-lanes` is left as it was.
 
+`desk-paused-delivery` (#2452) is one running sprint on `owner/web` ("Keep the importer fast") whose manager session (`PAUSED_MANAGER`, named by the launched short id of its
+`manager.started` row) reads working in two `session.seen` rows and whose report states a pause ("paused") for one delivery (issue 21), while a second issue (31) has an engine
+run moving under `fixture.engine_runs` (`PAUSED_DELIVERY_RUNS`, one `step_entered` row and a held lock). The sprint's row reads "moving on its own" and "Building 1 issue", and
+it draws the play icon: the branch's picture. A base console reads the same rows and draws the pause icon beside the same words: the before picture. The shot is the desk page
+at 1440 and 390 px with the row closed, as its icon is on the row's head.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
@@ -67,6 +73,9 @@ SPEND_PAGE_STATE = "spend-page"
 DESK_LANES_STATE = "desk-lanes"
 DESK_BUSY_IDLE_STATE = "desk-busy-idle"
 DESK_LANE_PAUSES_STATE = "desk-lane-pauses"
+DESK_PAUSED_DELIVERY_STATE = "desk-paused-delivery"
+PAUSED_DELIVERY_TITLE = "Keep the importer fast"
+PAUSED_MANAGER = "5a1b2c3d-0000-4000-8000-0000000000b2"
 DESK_BUSY_TITLE = "Keep the importer fast"
 DESK_IDLE_TITLE = "Try a new cache"
 BUSY_MANAGER = "5a1b2c3d-0000-4000-8000-0000000000b1"
@@ -312,6 +321,10 @@ BUSY_IDLE_RUNS = {31: [(10, _BUILD), (8, _STOP)], 32: [(9, _BUILD), (7, _STOP)],
                   51: [(9, _BUILD), (5, _STOP)]}
 
 
+# The `desk-paused-delivery` run, by issue, in hours before now: issue 31's build is under way (no stop, no wait), so it moves.
+PAUSED_DELIVERY_RUNS = {31: [(0.2, _BUILD)]}
+
+
 _WAIT = {"event": "wait_started", "wait": "usage-limit"}
 _WAIT_END = {"event": "wait_ended", "wait": "usage-limit"}
 # The `desk-lane-pauses` runs, by issue, in hours before now. `("ahead", h)` is `h` hours from now, a negative `h` a deadline already past: sprint A's
@@ -404,3 +417,15 @@ def seed_desk_busy_idle(seed: _Seed, web: str, web_root: str) -> None:
     seed.put(10 * MINUTE, "delivery.seen", web, {
         "session_id": BUSY_MANAGER, "run_id": "wf_busy", "moved_ms": int((seed.now_s - 10 * MINUTE) * 1000),
         "issues": [{"issue": 31, "stage": "building", "task": None, "tasks": None, "locking": False}]})
+
+
+def seed_desk_paused_delivery(seed: _Seed, web: str, web_root: str) -> None:
+    """The one sprint: a report that states a pause for issue 21 beside issue 31, whose ledger `write_lane_runs` writes from
+    `PAUSED_DELIVERY_RUNS`, and a manager session read working."""
+    sid, _ = seed.sprint(web, PAUSED_DELIVERY_TITLE, started=3 * HOUR, report=30 * MINUTE,
+                         report_extra={"paused": "the lead paused issue 21 for a release"},
+                         issues=[{"issue": 21, "stage": "building"}, {"issue": 31, "stage": "building"}],
+                         short_id=PAUSED_MANAGER[:8])
+    for ago in (2 * HOUR, 5 * MINUTE):
+        seed.put(ago, "session.seen", web, {"session_id": PAUSED_MANAGER, "cwd": web_root, "repo": web_root,
+                                            "state": "working", "name": manager.session_name(web, sid)})
