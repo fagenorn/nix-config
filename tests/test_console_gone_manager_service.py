@@ -490,7 +490,7 @@ class GoneManagerServiceTest(ReviveCase):
             if sent.route == "revive":
                 raise self.nudger_error
 
-        svc = self.begin(nudger=nudger, stopper=stopper, full_listing=lambda profile, cwd: ["s-1"])
+        svc = self.svc = self.begin(nudger=nudger, stopper=stopper, full_listing=lambda profile, cwd: ["s-1"])
         sid = self.on_track(svc)
         self.tick(svc, 0)
         self.gone(svc)
@@ -521,6 +521,32 @@ class GoneManagerServiceTest(ReviveCase):
                                           "not stopped: No job matching 'ffff9999'")
         self.assertIn(f"console: wake_copy_started {sid} ffff9999 not stopped: No job matching 'ffff9999'",
                       self.stderr.getvalue().splitlines())
+
+    def test_a_copy_that_cannot_be_stopped_is_tried_twice_and_is_a_console_fault_naming_the_sprint(self):
+        stops, failing = [], [2]  # how many more calls fail
+
+        def stopper(session_id, profile):
+            stops.append((session_id, profile))
+            if failing[0]:
+                failing[0] -= 1
+                raise manager.StopFailed("No job matching 'ffff9999'")
+
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            sid, woken = self.copy_wake(stopper)
+            self.assertEqual(stops, [("ffff9999", "work")] * 2)  # tried twice
+            self.assertIn("not stopped: No job matching 'ffff9999'", woken["reason"])
+            (fault,) = json.loads(self.svc.view_bytes)["console_faults"]
+            self.assertEqual(fault["kind"], "copy_standing")
+            self.assertIn(GOAL, fault["text"])
+            self.assertIn("second manager", fault["text"])
+
+            del stops[:]  # a later wake whose copy fails once and is then stopped: stopped, and no fault
+            failing[0] = 1
+            self.tick(self.svc, 600)
+            self.assertEqual(len(stops), 2)
+            self.assertEqual(self.rows("manager.woken")[-1]["reason"],
+                             "the wake started a copy of the session (ffff9999) and was stopped")
+            self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
 
     def second_sprint(self, svc, unlisted=True):
         """A second sprint on track whose manager session s-2 the full listing has dropped (unless `unlisted` is false), with a wait stated an hour ahead."""

@@ -1729,7 +1729,7 @@ profile's full listing shows, stopped ones included, then each other scanned pro
 record was removed and the client would otherwise resume it under another name without its settings.
 A listing that raises is a bare wake whose row carries `"listing_failed": <reason>` (a
 `nudge.ListingUnreadable`'s text, else `<Type>: <message>`) and one stderr line `console:
-listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile, prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
+listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile (a stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS`; a copy still standing is a console fault in memory per sprint that names it in the view, removed by a later wake that starts no copy or stops its copy, or when the sprint is no longer open, #2528), prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
 `_refresh_settings` writes the sprint's settings file again with `manager.write_settings` from the stored
 secret (ADR-console-021), so a sprint started before that decision gets the isolation and permission members;
 the refresh writes the mode `permission.read` chooses for the sprint's project, read again off the lock
@@ -2401,6 +2401,7 @@ MANAGER_IDLE_SECONDS = 5.0  # how long a manager connection kept open after a 20
 SESSION_THREAD = "console-session-poll"
 PRESENCE_THREAD = "console-presence-poll"
 PRESENCE_BOUND_SECONDS = 10.0  # the longest a presence pass waits for its listings (#2445)
+COPY_STOP_RETRY_SECONDS = 2.0  # the wait before a copy a wake started is stopped once more (#2528)
 PRESENCE_CACHE_MS = 30_000  # a listing of a profile and root is read again no sooner than this (#2445)
 TRACKER_SECONDS = 120.0
 TRACKER_THREAD = "console-tracker-poll"
@@ -5049,6 +5050,7 @@ class ConsoleService(ActionPermit):
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
         self._presence_late: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}  # in memory, never written (#2528)
+        self._copy_faults: dict[str, dict[str, str]] = {}  # sprint id -> {sprint_id, short_id, profile} of a copy that could not be stopped; in memory (#2528)
         self._listing_faults: dict[tuple[str, str], str] = {}  # (profile, root) of an unreadable listing -> its account label; in memory (#2528)
         listed = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
@@ -5587,7 +5589,8 @@ class ConsoleService(ActionPermit):
             moves=self._move_notes, room=self._room, no_room=self._no_room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
             console_faults=[{"kind": "listing_unreadable", "account": label, "root": root}
-                            for (_, root), label in self._listing_faults.items()],
+                            for (_, root), label in self._listing_faults.items()]
+            + [{"kind": "copy_standing", **fault} for fault in self._copy_faults.values()],
             owner_view=True)
         return inputs
 
@@ -6648,6 +6651,8 @@ class ConsoleService(ActionPermit):
             with self._client_run(sent.profile):
                 self._nudger(sent)
             self._held_said.pop(sent.sprint_id, None)
+            if sent.route in (nudge.WAKE, nudge.REVIVE, nudge.RETRY_WAKE):  # a wake that started no copy (#2528)
+                self._clear_copy_fault(sent.sprint_id)
         except _ProfileRemoving as error:
             raise nudge.NudgeFailed(str(error)) from None
         except nudge.CopyStarted as copy:
@@ -6658,16 +6663,37 @@ class ConsoleService(ActionPermit):
 
         The line is `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>`; the raised `NudgeFailed`
         carries the same words, so the `manager.woken` row records a wake that failed, not one that went.
+        A stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS` waited on `_stop`; if that stops the copy the
+        outcome is `stopped`. If not, the outcome is `not stopped: <why>` and the service keeps a copy fault for the sprint
+        (`{sprint_id, short_id, profile}`, in memory) and publishes; a later wake of the sprint that starts no copy or stops its
+        copy, or the sprint leaving the open sprints, removes it (#2528).
         """
         try:
             if self._stopper is None:
                 raise manager.StopFailed("no stopper")
-            self._stop_one(copy.short_id, sent.profile)
+            try:
+                self._stop_one(copy.short_id, sent.profile)
+            except Exception:
+                if self._stop.wait(COPY_STOP_RETRY_SECONDS):
+                    raise
+                self._stop_one(copy.short_id, sent.profile)
             outcome = "stopped"
+            self._clear_copy_fault(sent.sprint_id)
         except Exception as error:
             outcome = f"not stopped: {error}"
+            with self._ingest:
+                if sent.sprint_id in self._sprints:
+                    self._copy_faults[sent.sprint_id] = {
+                        "sprint_id": sent.sprint_id, "short_id": copy.short_id, "profile": sent.profile}
+                    self._publish()
         print(f"console: wake_copy_started {sent.sprint_id} {copy.short_id} {outcome}", file=sys.stderr)
         raise nudge.NudgeFailed(f"{copy} and was {outcome}") from None
+
+    def _clear_copy_fault(self, sprint_id: str) -> None:
+        """Off the ingest lock: remove the sprint's copy fault, if it has one, and publish (#2528)."""
+        with self._ingest:
+            if self._copy_faults.pop(sprint_id, None) is not None:
+                self._publish()
 
     def _stop_one(self, session_id: str, profile: str) -> None:
         """The stopper's call under the session's profile; `StopFailed` while that profile is being removed."""
@@ -11877,6 +11903,7 @@ class ConsoleService(ActionPermit):
         self._moved = idle.last_moved(appended, self._moved)
         self._worked = self._pruned_activity(worked_activity.fold(appended, self._worked))
         self._sprints = sprints.sprint_states(appended, self._sprints)
+        self._copy_faults = {key: fault for key, fault in self._copy_faults.items() if key in self._sprints}  # the sprint is still open (#2528)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
         self._reads = _Reads(self._sprints, self._owner_notices)
