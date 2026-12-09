@@ -6,7 +6,9 @@ The justfile's recipes that build or test run through it, so an agent step's bui
 engine heavy step's does. `run` takes one of the host's declared `build_slots` through `build_slot.hold` (in arrival
 order), runs `ARGV` with this process's stdin, stdout, stderr, working directory and environment plus the exported
 `AGENT_BUILD_SLOT`, passes the slot's descriptor on (`pass_fds`), and returns the command's exit code. The slot frees when
-the command and every descendant that kept the descriptor have ended. The command's stdout is never written to here:
+the command and every descendant that kept the descriptor have ended. The command runs with the .NET compiler server and
+MSBuild node reuse off (`DOTNET_ENV`), so a .NET build leaves no server holding the slot's descriptor once it returns
+(leftover VBCSCompiler servers held slots four times on 9 Dec). The command's stdout is never written to here:
 `agent-tools-dotnet-build`'s is captured as a path.
 
 While every slot is taken it prints `WAITING_LINE` once on stderr. When none comes free within `--wait-limit` it prints
@@ -19,6 +21,7 @@ Nothing is kept between runs: the queue ticket and arrival files exist only duri
 from __future__ import annotations
 
 import argparse
+import os
 import signal
 import subprocess
 import sys
@@ -32,6 +35,9 @@ NO_SLOT_EXIT = 75
 USAGE_EXIT = 2
 CANNOT_START_EXIT = 127
 _WAIT_SIGNALS = (signal.SIGINT, signal.SIGHUP)
+# No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive the build and keep
+# the slot's descriptor, and with it the slot.
+DOTNET_ENV = {"UseSharedCompilation": "false", "MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0"}
 
 
 def _say(line: str) -> None:
@@ -61,7 +67,7 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
     try:
         with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True):
             try:
-                code = subprocess.run(argv, pass_fds=build_slot.fds()).returncode
+                code = subprocess.run(argv, pass_fds=build_slot.fds(), env={**os.environ, **DOTNET_ENV}).returncode
             except OSError as error:
                 _say(f"build-slot: cannot start {argv[0]}: {error}")
                 return CANNOT_START_EXIT

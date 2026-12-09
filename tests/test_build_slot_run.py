@@ -25,6 +25,17 @@ from agent_tools.hosts import build_slot
 open(sys.argv[1], "w").write(str(build_slot.inherited(os.environ)))
 print("probe-output")
 """
+# A stand-in for `dotnet build`: it leaves a server that keeps the slot's descriptor, as VBCSCompiler does, unless the
+# compiler server and node reuse are off.
+DOTNET_BUILD = """
+import os, subprocess, sys
+from agent_tools.hosts import build_slot
+if (os.environ.get("UseSharedCompilation"), os.environ.get("MSBUILDDISABLENODEREUSE")) != ("false", "1"):
+    server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], pass_fds=build_slot.fds(),
+                              start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL)
+    open(sys.argv[1], "w").write(str(server.pid))
+"""
 
 
 class BuildSlotRunTest(unittest.TestCase):
@@ -103,6 +114,22 @@ class BuildSlotRunTest(unittest.TestCase):
         with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0) as slot:
             self.assertIsNotNone(slot)  # the slot is free again
         self.assertEqual([p.name for p in self.slots.glob("ticket-*")] + [p.name for p in self.slots.glob("arriving-*")], [])
+
+    def test_a_dotnet_build_in_a_slot_leaves_no_process_holding_it_once_it_returns(self) -> None:
+        server_pid = self.tmp / "server-pid"
+        self.addCleanup(lambda: server_pid.exists() and os.kill(int(server_pid.read_text()), 9))
+        env = {**self.env(self.home("agent", build_slots=1)), "UseSharedCompilation": "true"}  # the caller's own value
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
+             sys.executable, "-c", DOTNET_BUILD, str(server_pid)],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        try:
+            with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                pass
+        except build_slot.NoBuildSlot:
+            self.fail("a process the build left behind still holds the slot")
+        self.assertFalse(server_pid.exists(), "the build started a compiler server")
 
 
 if __name__ == "__main__":
