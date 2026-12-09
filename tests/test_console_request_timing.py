@@ -2,9 +2,11 @@
 
 Run: just agent-workflow-tests
 """
+import ast
 import contextlib
 import io
 import json
+import pathlib
 import re
 import threading
 import time
@@ -23,8 +25,6 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 TIER = "fast"  # a local service on a free port and its sqlite log
 WAITED = 2.5  # the seconds a held request's clock moves on while it waits; over the 2 s threshold
 CALLER_CHECK = 0.25  # the seconds the peer reader stand-in takes; exact in binary
-REBUILD_SECONDS = 3.0
-ANSWER_SECONDS = 1.0
 SLOW_LINE = re.compile(
     r"^console: slow_request (?P<path>\S+) wait=(?P<wait>[0-9.]+) held=(?P<held>[0-9.]+) "
     r"peer=(?P<peer>[0-9.]+)$", re.MULTILINE)
@@ -96,6 +96,30 @@ class RequestTimingTest(Case):
         self.assertIs(svc.request_clock, time.monotonic)
         stand_in = lambda: 0.0  # noqa: E731 -- a clock nothing reads
         self.assertIs(self.start(request_clock=stand_in).request_clock, stand_in)
+
+    def test_this_file_never_sleeps_or_waits_real_seconds_to_make_a_request_slow(self):
+        tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        clock_reads = {"sleep", "monotonic", "time", "perf_counter"}
+
+        def asserted(call):
+            above = parents.get(call)
+            return (isinstance(above, ast.Call) and isinstance(above.func, ast.Attribute)
+                    and above.func.attr.startswith("assert"))
+
+        found = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "time":
+                found.append(f"line {node.lineno}: from time import")
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            func = node.func
+            if (isinstance(func.value, ast.Name) and func.value.id == "time"
+                    and func.attr in clock_reads):
+                found.append(f"line {node.lineno}: time.{func.attr}()")
+            elif func.attr in ("wait", "join") and (node.args or node.keywords) and not asserted(node):
+                found.append(f"line {node.lineno}: .{func.attr}() with a timeout not under an assert")
+        self.assertEqual(found, [])
 
     def started(self, svc):
         sid = svc.state_goal("owner/p01", GOAL_TEXT)
@@ -205,12 +229,16 @@ class RequestTimingTest(Case):
         for message in svc.read_inbox(sid, secret, confirms=True):  # the brief's approval is unread until it is read
             svc.confirm_read(sid, secret, message["id"])
         body = json.dumps({"sprint_id": sid, "secret": secret}).encode()
-        rebuilding, stop = threading.Event(), threading.Event()
+        rebuilding, answered, stop = threading.Event(), threading.Event(), threading.Event()
+        derived = threading.Event()  # set once the patched derive has returned
 
-        def slow(**_):
+        def slow(**kwargs):
             rebuilding.set()
-            time.sleep(REBUILD_SECONDS)
-            return real_derive(**_)
+            answered.wait()  # the rebuild lasts until the three reads have been answered
+            try:
+                return real_derive(**kwargs)
+            finally:
+                derived.set()
 
         def publish():
             while not stop.is_set():
@@ -225,15 +253,17 @@ class RequestTimingTest(Case):
                 self.assertTrue(rebuilding.wait(5))
                 answers = {}
                 for path in (service.RECAP_PATH, service.NOTICES_PATH, service.INBOX_PATH):
-                    asked = time.monotonic()
                     status, _, answer = support.post_page(svc.address, path, JSON, body)
-                    answers[path] = (status, json.loads(answer), time.monotonic() - asked)
+                    # answered with the rebuild still inside `_ingest` and its derive not yet returned
+                    answers[path] = (status, json.loads(answer), svc._ingest.locked(), derived.is_set())
             finally:
                 stop.set()
+                answered.set()
                 publisher.join()
-        for path, (status, _, seconds) in answers.items():
+        for path, (status, _, locked, returned) in answers.items():
             self.assertEqual(status, 200, path)
-            self.assertLess(seconds, ANSWER_SECONDS, path)
+            self.assertTrue(locked, path)
+            self.assertFalse(returned, path)
         self.assertEqual(answers[service.RECAP_PATH][1]["sprint_id"], sid)
         self.assertEqual(answers[service.RECAP_PATH][1]["unread"], 0)
         self.assertEqual([entry["id"] for entry in answers[service.NOTICES_PATH][1]["notices"]],
