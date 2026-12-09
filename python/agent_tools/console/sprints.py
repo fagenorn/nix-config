@@ -2311,8 +2311,7 @@ def pending_looks(state: SprintState) -> tuple[Question, ...]:
 
 
 def unreachable(state: SprintState) -> bool:
-    return state.failed_nudges >= UNREACHABLE_AFTER or any(
-        m.unconfirmed_nudges >= UNCONFIRMED_NUDGE_LIMIT and m.lost_at is None for m in unread(state))
+    return state.failed_nudges >= UNREACHABLE_AFTER or any(m.unconfirmed_nudges >= UNCONFIRMED_NUDGE_LIMIT and m.lost_at is None for m in unread(state))
 
 
 def unread_step(state: SprintState, now_ms: int) -> str | None:
@@ -2900,8 +2899,7 @@ def notice_block(entries: Iterable[Mapping], sprint_id: str, now_ms: int) -> str
 def inbox_entry(message: Message) -> dict:
     entry = {"id": message.message_id, "kind": message.kind, "version": message.version,
              "text": message.text, "at": message.at}
-    entry.update({k: v for k, v in (("by", message.by), ("check", message.check),
-                                    ("repeat", message.fetches or None)) if v is not None})
+    entry.update({k: v for k, v in (("by", message.by), ("check", message.check), ("repeat", message.fetches or None)) if v is not None})
     if message.lost_at is not None:
         entry["earlier_turn_ended"] = True
     if message.kind == MESSAGE_ANSWER:
@@ -3076,8 +3074,7 @@ def _landed_claims(state: SprintState, at: str) -> SprintState:
 
 
 def _nudged_message(message: Message, at: str, route: object) -> Message:
-    unconfirmed = message.unconfirmed_nudges + (message.fetched_at is not None and message.read_at is None)
-    message = replace(message, delivered_at=message.delivered_at or at, unconfirmed_nudges=unconfirmed)
+    message = replace(message, delivered_at=message.delivered_at or at, unconfirmed_nudges=message.unconfirmed_nudges + (message.fetched_at is not None and message.read_at is None))
     if route == "relay":
         if message.relays >= 2:
             return message
