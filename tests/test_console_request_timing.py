@@ -344,12 +344,20 @@ class RequestTimingTest(Case):
         self.addCleanup(release.set)  # a rebuild held in the seam never outlives the test
         with (contextlib.redirect_stderr(errors), mock.patch.object(service, "derive_view", slow),
               mock.patch.object(request_timing, "end", recording)):
-            for number in range(15):
+            def reading_write(number):
                 reading = {**READING, "windows": {"7d": {**READING["windows"]["7d"], "utilization": number / 100}}}
                 svc.ingest_reading(json.dumps(reading).encode())
-                if number == 0:
-                    self.assertTrue(entered.wait(5), "no rebuild ran")
-                svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS + number)
+
+            reading_write(0)
+            self.assertTrue(entered.wait(5), "no rebuild ran")
+            queued = [threading.Thread(target=reading_write, args=(number,)) for number in range(1, 15)]
+            queued += [threading.Thread(target=svc.ingest_hook, args=(support.hook_body("session start"),),
+                                        kwargs={"received_ms": HOOK_MS + number}) for number in range(16)]
+            for thread in queued:  # thirty writes contend for `_ingest` while the rebuild is held
+                thread.start()
+            for thread in queued:
+                self.assertIsNone(thread.join(5))
+                self.assertFalse(thread.is_alive(), "a write waited for the held rebuild")
             body = {"sprint_id": sid, "secret": secret}
             for path, extra in ((service.NOTICE_PATH, {"notice": HEADS_UP}),
                                 (service.MESSAGE_REPLY_PATH, {"message": text, "reply": "kept the schema"}),
@@ -370,7 +378,8 @@ class RequestTimingTest(Case):
                          rebuild_wait=waits.append, session_poll_seconds=3600)
         sid, secret = self.started(svc)
         self.drawn(svc)
-        self.assertIsNone(svc._rebuild_thread.join(5))  # the setup's passes are over
+        self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertFalse(svc._rebuild_thread.is_alive())  # the setup's passes are over
         mono[0] += 10.0
         waits.clear()
         entered, release = threading.Event(), threading.Event()
@@ -413,9 +422,75 @@ class RequestTimingTest(Case):
             svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note after a quiet spell"})
             last = svc._rebuild_thread
             self.assertIsNone(last.join(5))
+            self.assertFalse(last.is_alive())
             self.assertEqual(len(waits), 1)
             self.assertEqual(sum(count for count, _ in svc._rebuild_tally.values()) - before, 3)
             self.assertTrue(seen("a note after a quiet spell"))
+
+    def test_a_pass_that_fails_after_its_plan_leaves_the_cancel_unwaiting_and_the_view_stale_for_a_retry(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(rebuild_dispatch=None, session_poll_seconds=3600)
+        sid, secret = self.started(svc)
+        self.drawn(svc)
+        self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertFalse(svc._rebuild_thread.is_alive())
+        real_derive, died = service.derive_view, []
+
+        def failing(**kwargs):
+            raise OSError("derive failed")
+
+        errors = io.StringIO()
+        with (contextlib.redirect_stderr(errors), mock.patch.object(threading, "excepthook", died.append),
+              mock.patch.object(service, "derive_view", failing)):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note whose pass fails"})
+            self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertFalse(svc._rebuild_thread.is_alive())
+        self.assertEqual([type(found.exc_value) for found in died], [OSError])
+        self.assertGreaterEqual(svc._drawn, svc._marked)  # nothing waits on a pass that is gone
+        self.assertFalse(svc._rebuilding)
+        self.assertIsNone(svc._stale)  # no mark hands the failing thread another pass
+        self.assertIsNotNone(svc._failed_guests)  # the next mark retries
+        cancelled = []
+
+        def cancel():
+            try:
+                svc.cancel_registration("owner/p00")
+            except Exception as error:  # a refusal is an answer; hanging is the fault
+                cancelled.append(error)
+
+        canceller = threading.Thread(target=cancel, daemon=True)
+        canceller.start()
+        self.assertIsNone(canceller.join(5))
+        self.assertFalse(canceller.is_alive(), "the cancel waited for a pass that failed")
+        with mock.patch.object(service, "derive_view", real_derive):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note after the failure"})
+            self.drawn(svc)
+            self.assertIsNone(svc._rebuild_thread.join(5))
+        view = json.dumps(support.published_view(svc))
+        self.assertIn("a note whose pass fails", view)
+        self.assertIn("a note after the failure", view)
+
+    def test_a_rebuild_thread_that_cannot_start_runs_the_pass_on_the_writer(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(rebuild_dispatch=None, session_poll_seconds=3600)
+        sid, secret = self.started(svc)
+        self.drawn(svc)
+        self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertFalse(svc._rebuild_thread.is_alive())
+        real_thread = threading.Thread
+
+        class Unstartable:
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        def factory(*args, **kwargs):
+            return Unstartable() if kwargs.get("name") == service.REBUILD_THREAD else real_thread(*args, **kwargs)
+
+        with mock.patch.object(threading, "Thread", factory):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note with no thread to rebuild it"})
+        self.assertIn("a note with no thread to rebuild it", json.dumps(support.published_view(svc)))
+        self.assertEqual(svc._drawn, svc._marked)
+        self.assertFalse(svc._rebuilding)
 
     def drawn(self, svc):
         """Wait until the published view covers every write marked so far."""

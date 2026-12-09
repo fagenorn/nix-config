@@ -5278,6 +5278,7 @@ class ConsoleService(ActionPermit):
         # What a write marks and a pass clears, all set under `_ingest` and lost on restart (ADR-console-125).
         self._stale: list | None = None  # [first cause, guests, forced] since the last plan
         self._rebuilding = False  # a pass is pending or running
+        self._failed_guests: bool | None = None  # a pass failed after its plan: the guests it was to derive, carried into the next mark
         self._marked = 0  # the writes that marked the view stale so far
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
@@ -5667,6 +5668,8 @@ class ConsoleService(ActionPermit):
             return
         self._marked += 1
         forced = cause == "clock"
+        if self._failed_guests is not None:  # the next mark retries a failed pass, forced, with its guests
+            guests, forced, self._failed_guests = guests or self._failed_guests, True, None
         if self._stale is None:
             self._stale = [cause, guests, forced]
         else:
@@ -5686,9 +5689,13 @@ class ConsoleService(ActionPermit):
         with self._rebuild_start:
             # Started and listed under the lock `close` takes after the stop, so it joins every thread started.
             if not self._stop.is_set():
-                worker.start()
-                self._rebuild_thread = worker
-                return
+                try:
+                    worker.start()
+                except RuntimeError:
+                    pass  # no thread to start: the pass runs here, as `close` stops its servers without one
+                else:
+                    self._rebuild_thread = worker
+                    return
         job()
 
     def _wait_for_interval(self) -> None:
@@ -5726,7 +5733,7 @@ class ConsoleService(ActionPermit):
         (`clock` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
         `console: slow_rebuild <cause> <seconds>`.
         """
-        started = None
+        started = covered = None
         try:
             with self._ingest:
                 first, guests, forced = self._stale
@@ -5752,6 +5759,10 @@ class ConsoleService(ActionPermit):
                 _, owner, members = pickle.loads(plan.key)
                 derived = self._derive(owner, members, guests)
             self._publish_derived(plan, derived, tailnet, epoch, guests, covered)
+        except BaseException:
+            if covered is not None:
+                self._abandon_pass(guests, covered)
+            raise
         finally:
             if started is not None:
                 seconds = time.monotonic() - started
@@ -5760,6 +5771,20 @@ class ConsoleService(ActionPermit):
                 tally[1] += seconds
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _abandon_pass(self, guests: bool, covered: int) -> None:
+        """A pass that failed after its plan counts its writes drawn, so nothing waits on it, and has the next mark retry it.
+
+        The view stays the last published one; the next write, hook or poll round marks it stale again, forced and
+        with the guests the failed pass was to derive. It is not marked here, since a mark would hand a new pass to
+        the thread that is failing and a persistent error would retry without end. The registration cancel, which
+        waits for `_drawn`, answers from the view instead of waiting for a pass that is gone.
+        """
+        with self._ingest:
+            self._failed_guests = guests or bool(self._failed_guests)
+        with self._published:
+            self._drawn = max(self._drawn, covered)
+            self._published.notify_all()
 
     def _keep_numbers(self, plan: "_RebuildPlan") -> None:
         """Keep the plan's account numbers and write them when they differ from the last written; `_ingest` held.
@@ -7297,7 +7322,7 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             target = self._marked
         with self._published:
-            self._published.wait_for(lambda: self._drawn >= target)
+            self._published.wait_for(lambda: self._drawn >= target or self._closing)
         with self._ingest:
             latest = self._cancellable(root)
             failed = self._failed_applies(root)
