@@ -32,7 +32,8 @@ from agent_tools.delivery.touched_tests import (
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
-    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths)
+    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, recipe_change,
+    row_change)
 
 TIER = "integration"  # TouchedTestsTest builds a git repository
 
@@ -208,6 +209,221 @@ class CoverTableTest(unittest.TestCase):
 
     def test_no_table_selects_as_before(self):
         self.assertEqual(select(["procs/land-x.json"], self.MEMBERS, reader({})), [])
+
+
+JUST_BASE = r"""set shell := ["bash", "-c"]
+tools := "x"
+
+# build it
+build:
+  echo build
+
+[macos]
+switch:
+  echo mac
+
+[linux]
+switch:
+  echo linux
+
+lint:
+  echo lint
+
+agent-workflow-tests *args:
+  runner {{args}} \
+    tests/test_alpha.py \
+    tests/test_beta.py
+"""
+NIX_BASE = """{ pkgs, revision }:
+let
+  # shared comment
+  python = pkgs.python3;
+  commands = {
+    "adr-number" = "delivery.adr_number";
+    "engine" = "delivery.engine";
+  };
+  other = 1;
+in
+package
+"""
+
+
+def edited(text, old, new):
+    assert old in text, old
+    return text.replace(old, new, 1)
+
+
+class TableScopeTest(unittest.TestCase):
+    """What a diff of the justfile or the command table changes, and the selection it gets."""
+    MEMBERS = ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_gamma.py",
+               "tests/test_lint_rules.py", "tests/test_zeta.py"]
+    TEXTS = {
+        "tests/test_alpha.py": 'RECIPE = "just build"\n',
+        "tests/test_beta.py": 'PATH = "justfile"\n',
+        "tests/test_gamma.py": 'ROWS = "lib/agent-tools.nix"\nuses = "adr-number"\n',
+        "tests/test_zeta.py": "import json\n",
+    }
+
+    def chosen(self, changed, *tables):
+        return selection(changed, self.MEMBERS, reader(self.TEXTS), build_globs=["*.nix"],
+                         tables=list(tables))
+
+    def test_a_changed_recipe_body_is_the_one_recipe_matched(self):
+        head = edited(JUST_BASE, "echo build", "echo build again")
+        change = recipe_change("justfile", JUST_BASE, head)
+        self.assertEqual((change.names, change.structural, change.whole),
+                         (("build",), False, ()))
+        result = self.chosen(["justfile"], change)
+        self.assertEqual(result["selected"], ["tests/test_alpha.py"])
+        self.assertEqual((result["full"], result["full_because"]), (False, []))
+        self.assertEqual(result["matched"], ["justfile: build"])
+        self.assertNotIn("whole_because", result)
+
+    def test_a_recipe_defined_per_platform_is_one_recipe(self):
+        head = edited(JUST_BASE, "echo linux", "echo linux two")
+        self.assertEqual(recipe_change("justfile", JUST_BASE, head).names, ("switch",))
+
+    def test_an_added_recipe_selects_its_users_and_the_members_that_read_the_table(self):
+        head = JUST_BASE.replace("\nlint:", "\nnew-thing:\n  echo new\n\nlint:")
+        change = recipe_change("justfile", JUST_BASE, head)
+        self.assertEqual((change.names, change.structural), (("new-thing",), True))
+        texts = {**self.TEXTS, "tests/test_zeta.py": "ran = 'new-thing'\n"}
+        result = selection(["justfile"], self.MEMBERS, reader(texts), tables=[change])
+        self.assertEqual(result["selected"], ["tests/test_beta.py", "tests/test_zeta.py"])
+        self.assertFalse(result["full"])
+
+    def test_a_removed_recipe_selects_the_members_that_still_name_it(self):
+        head = JUST_BASE.replace("# build it\nbuild:\n  echo build\n\n", "")
+        change = recipe_change("justfile", JUST_BASE, head)
+        self.assertEqual((change.names, change.structural), (("build",), True))
+
+    def test_a_changed_shared_part_of_the_justfile_selects_the_whole_tier(self):
+        for old, new in [('tools := "x"', 'tools := "y"'), ('set shell := ["bash", "-c"]', "")]:
+            with self.subTest(old=old):
+                change = recipe_change("justfile", JUST_BASE, edited(JUST_BASE, old, new))
+                result = self.chosen(["justfile"], change)
+                self.assertEqual(result["selected"], self.MEMBERS)
+                self.assertEqual(result["whole_because"],
+                                 ["justfile: a shared part changed (a variable, an import or a setting)"])
+                self.assertEqual((result["full"], result["full_because"]), (True, []))
+                self.assertNotIn("matched", result)
+
+    def test_a_comment_or_blank_line_outside_a_recipe_changes_nothing(self):
+        head = "# a new header\n\n" + JUST_BASE
+        self.assertEqual(recipe_change("justfile", JUST_BASE, head),
+                         recipe_change("justfile", JUST_BASE, JUST_BASE))
+
+    def test_the_suite_list_changes_only_by_addition_select_the_added_members(self):
+        head = edited(JUST_BASE, "tests/test_beta.py", "tests/test_beta.py \\\n    tests/test_new.py")
+        change = recipe_change("justfile", JUST_BASE, head)
+        self.assertEqual((change.whole, change.added_members), ((), ("tests/test_new.py",)))
+        members = [*self.MEMBERS, "tests/test_new.py"]
+        result = selection(["justfile"], members, reader(self.TEXTS), tables=[change])
+        self.assertEqual(result["selected"], ["tests/test_new.py"])
+        self.assertEqual(result["matched"],
+                         ["justfile: agent-workflow-tests (adds tests/test_new.py)"])
+
+    def test_quoted_glob_and_exception_entries_compare_as_the_members_they_name(self):
+        quoted = JUST_BASE.replace("    tests/test_alpha.py \\\n    tests/test_beta.py\n",
+                                   "    'tests/test_*.py' \\\n    '!tests/test_beta.py'\n")
+        tree = ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_new.py", "other/test_x.py"]
+        members = ["tests/test_alpha.py", "tests/test_new.py"]
+        for name, entry, added, whole in (
+            ("quoted glob", "    'other/test_*.py' \\\n", ("other/test_x.py",), False),
+            ("quoted path", "    'docs/extra_test.py' \\\n", ("docs/extra_test.py",), False),
+            ("exception", "    '!tests/test_new.py' \\\n", (), True),
+        ):
+            with self.subTest(change=name):
+                head = edited(quoted, "    '!tests/test_beta.py'",
+                              f"{entry}    '!tests/test_beta.py'")
+                change = recipe_change("justfile", quoted, head, [*tree, "docs/extra_test.py"])
+                self.assertEqual((bool(change.whole), change.added_members), (whole, added))
+        head = edited(quoted, "    'tests/test_*.py' \\\n",
+                      "    'tests/test_*.py' \\\n    'other/test_*.py' \\\n")
+        change = recipe_change("justfile", quoted, head, tree)
+        result = selection(["justfile"], [*members, "other/test_x.py"], reader({}), tables=[change])
+        self.assertEqual(result["selected"], ["other/test_x.py"])
+
+    def test_a_removed_or_reordered_suite_member_or_runner_change_selects_the_whole_tier(self):
+        for name, head in {
+            "removed": edited(JUST_BASE, " \\\n    tests/test_beta.py", ""),
+            "reordered": edited(edited(JUST_BASE, "tests/test_alpha.py", "tests/test_beta.py"),
+                                "\n    tests/test_beta.py\n", "\n    tests/test_alpha.py\n"),
+            "runner": edited(JUST_BASE, "runner {{args}}", "runner --jobs 1 {{args}}"),
+        }.items():
+            with self.subTest(change=name):
+                change = recipe_change("justfile", JUST_BASE, head)
+                self.assertEqual(len(change.whole), 1)
+                self.assertIn("suite", change.whole[0])
+                self.assertEqual(self.chosen(["justfile"], change)["selected"], self.MEMBERS)
+
+    def test_a_changed_command_row_is_the_one_row_matched_and_triggers_no_build(self):
+        head = edited(NIX_BASE, '"delivery.engine"', '"delivery.engine_two"')
+        change = row_change("lib/agent-tools.nix", NIX_BASE, head)
+        self.assertEqual((change.names, change.structural, change.whole), (("engine",), False, ()))
+        texts = {**self.TEXTS, "tests/test_zeta.py": 'run("engine")\n'}
+        members = [*self.MEMBERS, "tests/test_engine_x.py"]
+        result = selection(["lib/agent-tools.nix"], members, reader(texts), build_globs=["*.nix"],
+                           tables=[change])
+        self.assertEqual(result["selected"], ["tests/test_zeta.py", "tests/test_engine_x.py"])
+        self.assertEqual((result["full"], result["full_because"]), (False, []))
+        self.assertEqual(result["matched"], ["lib/agent-tools.nix: engine"])
+
+    def test_an_added_row_selects_the_members_that_read_the_table(self):
+        head = edited(NIX_BASE, '    "engine"', '    "closing" = "delivery.closing";\n    "engine"')
+        change = row_change("lib/agent-tools.nix", NIX_BASE, head)
+        self.assertEqual((change.names, change.structural), (("closing",), True))
+        result = self.chosen(["lib/agent-tools.nix"], change)
+        self.assertEqual(result["selected"], ["tests/test_gamma.py"])
+        self.assertEqual((result["full"], result["full_because"]), (False, []))
+
+    def test_a_changed_shared_part_of_the_nix_file_builds_and_selects_the_whole_tier(self):
+        for old, new in [("python3", "python313"), ("other = 1", "other = 2")]:
+            with self.subTest(old=old):
+                change = row_change("lib/agent-tools.nix", NIX_BASE, edited(NIX_BASE, old, new))
+                result = self.chosen(["lib/agent-tools.nix"], change)
+                self.assertEqual(result["selected"], self.MEMBERS)
+                self.assertEqual(result["full_because"], ["lib/agent-tools.nix"])
+                self.assertEqual(result["whole_because"],
+                                 ["lib/agent-tools.nix: a part outside the commands table changed"])
+
+    def test_a_row_edit_beside_a_shared_edit_still_selects_the_whole_tier(self):
+        head = edited(edited(NIX_BASE, "python3", "python313"), '"delivery.engine"', '"delivery.x"')
+        change = row_change("lib/agent-tools.nix", NIX_BASE, head)
+        self.assertEqual(self.chosen(["lib/agent-tools.nix"], change)["selected"], self.MEMBERS)
+
+    def test_a_nix_comment_only_change_keeps_the_ordinary_rules(self):
+        head = edited(NIX_BASE, "# shared comment", "# another comment")
+        change = row_change("lib/agent-tools.nix", NIX_BASE, head)
+        result = self.chosen(["lib/agent-tools.nix"], change)
+        self.assertEqual((result["full"], result["full_because"]),
+                         (True, ["lib/agent-tools.nix"]))
+        self.assertNotIn("whole_because", result)
+
+    def test_a_nix_file_with_no_commands_table_selects_the_whole_tier(self):
+        change = row_change("lib/agent-tools.nix", NIX_BASE, "{ }\n")
+        self.assertEqual(change.whole,
+                         ("lib/agent-tools.nix: no commands table to compare",))
+
+    def test_a_table_file_added_or_deleted_selects_the_whole_tier(self):
+        self.assertEqual(recipe_change("justfile", None, JUST_BASE).whole,
+                         ("justfile: the file was added or deleted",))
+        self.assertEqual(row_change("lib/agent-tools.nix", NIX_BASE, None).whole,
+                         ("lib/agent-tools.nix: the file was added or deleted",))
+
+    def test_a_table_beside_another_changed_path_keeps_that_paths_selection(self):
+        head = edited(JUST_BASE, "echo build", "echo build again")
+        change = recipe_change("justfile", JUST_BASE, head)
+        result = self.chosen(["justfile", "tests/test_zeta.py"], change)
+        self.assertEqual(result["selected"], ["tests/test_alpha.py", "tests/test_zeta.py"])
+
+    def test_the_real_files_parse_to_their_known_recipes_and_rows(self):
+        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        bumped = justfile.replace("\nlint:\n", "\nlint:\n  @true\n", 1)
+        self.assertEqual(recipe_change("justfile", justfile, bumped).names, ("lint",))
+        nix = (REPO_ROOT / "lib/agent-tools.nix").read_text(encoding="utf-8")
+        bumped = nix.replace('"closing" = "delivery.closing";', '"closing" = "delivery.closing_x";')
+        self.assertEqual(row_change("lib/agent-tools.nix", nix, bumped).names, ("closing",))
 
 
 class BuildTriggerTest(unittest.TestCase):
@@ -396,6 +612,61 @@ class TouchedTestsTest(FixtureRepoCase):
                           "dotnet_tests": True,
                           "pairs": {"a.py": ["tests/test_a.py", "tests/test_b.py"]},
                           "source_roots": ["python", "lib"], "suite_file": "justfile"})
+
+    def table_world(self, justfile, nix):
+        """A base commit holding the fixture tables and a head commit holding `justfile` and `nix`."""
+        suite = ("agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                 "    tests/test_alpha.py \\\n    tests/test_beta.py\n")
+        self.write("justfile", "tools := 1\n\nbuild:\n  echo b\n\nlint:\n  echo l\n\n" + suite)
+        self.write("lib/agent-tools.nix", NIX_BASE)
+        self.write("tests/test_alpha.py", "RECIPE = 'build'\n")
+        self.write("tests/test_beta.py", "import json\n")
+        self.commit("tables")
+        self.write("justfile", justfile + "\n" + suite)
+        self.write("lib/agent-tools.nix", nix)
+        self.commit("edit")
+        self.calls.clear()
+
+    def table_flags(self):
+        return ("--base", "HEAD~1", "--recipes", "justfile", "--rows", "lib/agent-tools.nix",
+                "--build-command", "just build", "--build-when", "*.nix")
+
+    def test_a_recipe_and_row_change_runs_the_matched_members_without_a_build(self):
+        self.table_world("tools := 1\n\nbuild:\n  echo b2\n\nlint:\n  echo l\n",
+                         edited(NIX_BASE, '"delivery.engine"', '"delivery.engine2"'))
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, err = self.run_main(*self.table_flags())
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
+        self.assertIn("test-touched: matched justfile: build; lib/agent-tools.nix: engine", err)
+        self.assertNotIn("building with", err)
+        selected = json.loads(out.read_text())
+        self.assertEqual((selected["matched"], selected["full"], selected["selected"]),
+                         (["justfile: build", "lib/agent-tools.nix: engine"], False,
+                          ["tests/test_alpha.py"]))
+        self.assertEqual(code, 0)
+
+    def test_a_shared_change_runs_the_whole_tier_and_says_why(self):
+        self.table_world("tools := 2\n\nbuild:\n  echo b\n\nlint:\n  echo l\n", NIX_BASE)
+        code, _, err = self.run_main(*self.table_flags())
+        self.assertEqual([argv for argv, _ in self.calls],
+                         [[*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"]])
+        self.assertIn("test-touched: running the whole tier: justfile: a shared part changed "
+                      "(a variable, an import or a setting)", err)
+        self.assertEqual(code, 0)
+
+    def test_a_shared_nix_change_builds_before_the_whole_tier(self):
+        self.table_world("tools := 1\n\nbuild:\n  echo b\n\nlint:\n  echo l\n",
+                         edited(NIX_BASE, "other = 1", "other = 2"))
+        self.run_main(*self.table_flags())
+        self.assertEqual([argv for argv, _ in self.calls],
+                         [["just", "build"], [*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"]])
+
+    def test_a_table_flag_without_a_changed_table_changes_nothing(self):
+        code, _, err = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                     "--recipes", "justfile", "--rows", "lib/agent-tools.nix")
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_alpha.py"], self.root)])
+        self.assertNotIn("matched", err)
 
     def test_the_suite_file_flag_reads_the_members_from_that_file(self):
         self.write("suite.just", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
@@ -1576,6 +1847,12 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--source-root python", self.recipe)
         self.assertTrue((REPO_ROOT / guard).is_file())
         self.assertTrue((REPO_ROOT / table).is_file())
+
+    def test_the_recipe_scopes_a_justfile_or_command_row_change_to_what_it_uses(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        self.assertIn("justfile", [words[i + 1] for i, w in enumerate(words) if w == "--recipes"])
+        self.assertIn("lib/agent-tools.nix",
+                      [words[i + 1] for i, w in enumerate(words) if w == "--rows"])
 
     def test_the_recipe_builds_the_host_when_a_build_input_changes(self):
         self.assertIn("--build-command 'just build'", self.recipe)
