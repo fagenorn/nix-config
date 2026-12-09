@@ -891,10 +891,10 @@ message_reply_refused <sprint_id> secret refused` and 403 `secret refused`, any 
 inbox_failed <Type>: <message>` or `console: message_reply_failed <Type>: <message>` and 500
 `inbox failed` or `message reply failed`. A read is two steps (#2462, ADR-console-119).
 `read_inbox(sprint_id, secret, confirms)`, under the lock, is `_manager_sprint` (`NOT_OPEN`, then
-`SecretRefused`), then `sprints.unread`; when that is not empty it appends exactly one
+`SecretRefused`), then `sprints.unread` (never a replied message, #2496); when that is not empty it appends exactly one
 `sprint.fetched` row `{"sprint_id", "through": <last id>, "covers": [<ids>], "confirms": <bool>}`
 in the same locked section and answers 200 `application/json` `{"messages": [...]}` of
-`sprints.inbox_entry` dicts in id order, as `json.dumps(answer, sort_keys=True, separators=(",",
+`sprints.inbox_entry` dicts in id order (built before this fetch's row: one returned before carries `"repeat"`, the count of earlier fetches), as `json.dumps(answer, sort_keys=True, separators=(",",
 ":"))`. It appends no `sprint.read`: the message stays unread, so a reply that never reached the
 manager, a timeout or a console stop between the two steps leaves it to the next fetch, whole.
 A fetch with `confirms` false or absent (a reader built before #2462, which never confirms) is also a second,
@@ -908,8 +908,8 @@ second read confirms them and the unconfirmed-read nudge stops; the fold treats 
 the reason, 500 `inbox confirm failed`, each with a stderr line like the inbox route's) calls
 `confirm_read(sprint_id, secret, through, ids)`: under the lock, `_manager_sprint`, then
 `Refused(NOT_SENT)` unless `through` and every id of `covers` (`ids`, the ids the reader printed, which
-the `sprint inbox` command always sends) is a message of the sprint with `fetched_at` set (a fetch is
-judged from the logged `sprint.fetched` rows, so a restart does not lose it), then exactly one
+the `sprint inbox` command always sends) is a message of the sprint with `fetches` of 1 or more (judged from the logged `sprint.fetched`
+rows, so a restart does not lose it, and a confirmation keeps it, so a repeated one answers `{"covers":[]}`, #2496), then exactly one
 `sprint.read` row `{"sprint_id", "through", "covers": [<ids>]}` over the fetched, unread messages
 named by `ids`, or up to `through` when the request has none, and 200 `{"covers": [<ids>]}`; a repeated confirmation appends nothing and answers
 `{"covers":[]}`. `answer_message(sprint_id, secret,
@@ -1670,7 +1670,7 @@ Unread after a relay (#1379, ADR-console-016): a sprint `renudge()` did not rese
 asked `sprints.unread_step(sprint, now)`. `RELAY_AGAIN` reserves it and dispatches the ordinary message
 nudge (so a manager listed meanwhile gets a relay and a gone one a wake), and it is also the step of a message fetched
 and never confirmed (#2462, ADR-console-119): `UNREAD_AGAIN_MS` after the fetch, with no nudge since, one nudge per
-unconfirmed fetch, the `unreachable` and recent-failure guards still applying; `WAKE_UNREAD` reserves it and
+unconfirmed fetch, the `unreachable` and recent-failure guards still applying (at `UNCONFIRMED_NUDGE_LIMIT` (2) `ok` nudges of an unconfirmed message the sprint is `unreachable` until it is read or replied, #2496); `WAKE_UNREAD` reserves it and
 dispatches `_dispatch_unread_wake` after the lock. `_unread_wake` decides the step again under the lock
 (a sprint no longer nudgeable, a project gone, no `manager_session` or another step drops the
 reservation with no row), reads the running listing off the lock and, for a listed manager, goes on only
@@ -10011,7 +10011,7 @@ class ConsoleService(ActionPermit):
         `ids` is what the reader got whole; without it every fetched, unread message up to `through` is named."""
         with self._ingest:
             sprint = self._manager_sprint(sprint_id, secret)
-            sent = {message.message_id for message in sprint.messages if message.fetched_at is not None}
+            sent = {message.message_id for message in sprint.messages if message.fetches >= 1}
             if not {through, *(ids or ())} <= sent:
                 raise sprints.Refused(sprints.NOT_SENT)
             covers = [message.message_id for message in sprints.unread(sprint)
