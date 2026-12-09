@@ -17,7 +17,7 @@ CHECKS = ROOT / "home/common/verify-pending/checks"
 
 WHOLE = (
     "agent-workflow-tests-wall", "bypass-proof-managers", "cleanup-fix-checks", "console-look-answered",
-    "console-manager-permission", "dotnet-job-wall", "dotnet-store-reuse-wall", "engine-applies-in-bound",
+    "console-manager-permission", "dotnet-job-wall", "dotnet-store-reuse-wall",
     "engine-deliver-past-setup", "engine-direct-past-implement", "land-queue-ci-runs", "land-queue-syncs",
     "live-fault-first-use", "lock-bump-merged", "omlx-memory-census-day", "omlx-memory-verify-day",
     "omlx-reactive-restart-day", "proof-run-green",

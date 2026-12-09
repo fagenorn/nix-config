@@ -65,7 +65,7 @@ def inputs_of(holder: str) -> dict:
 
 
 def opened(name: str, worktree: str) -> list[tuple]:
-    start = ("start", "done", ended("done", details="d", merged_refs=[], branch="issue-7-the-change", worktree_path=worktree))
+    start = ("start", "done", ended("done", merged_refs=[], branch="issue-7-the-change", worktree_path=worktree))
     issue = ("issue", "read", {"body": BODY, "marked": False, "lane_paths": {}})
     return [start, issue] if name == "deliver" else [("criteria", "clear"), start, issue]
 

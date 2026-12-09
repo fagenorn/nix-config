@@ -180,7 +180,7 @@ class DirectProcedureTest(unittest.TestCase):
     def test_the_plan_reply_schema_takes_a_blocked_reply_with_empty_members_and_requires_the_task_numbers(self):
         schema = json.loads((PROCEDURES / "plan.reply.json").read_text(encoding="utf-8"))
         blocked = {"status": "blocked", "evidence": "", "tasks": [], "task_numbers": [], "declines": [],
-                   "notes": "Which option?"}
+                   "notes": "Which option?", "obsolete_facts": ""}
         self.assertIsNone(engine_reply.reply_problem(schema, blocked))
         self.assertIsNotNone(engine_reply.reply_problem(schema, {k: v for k, v in blocked.items()
                                                                  if k != "task_numbers"}))
@@ -649,7 +649,7 @@ REVIEWERS_RUN_NO_SUITES = ("Read the diff, the named tests and the evidence the 
                            "suites or the project's checks, which verify runs; run one named test only when a "
                            "finding depends on it.")
 # Reviewer steps that grade a hold, a regrade, a setup check or a toy fixture, not a change: out of this rule's scope.
-OTHER_REVIEWS = ("close-measures.md", "hold-draft.md", "hold-regrade.md", "setup-applies.md", "toy-review.md", "toy-review-lite.md")
+OTHER_REVIEWS = ("close-measures.md", "hold-draft.md", "hold-regrade.md", "toy-review.md", "toy-review-lite.md")
 
 
 def review_prompts() -> list[str]:
