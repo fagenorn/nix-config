@@ -87,7 +87,7 @@ class LostTurnServiceTest(Case):
         self.queued.run_next()
         self.nudges.clear()
         self.now[0] += 10
-        (first,) = svc.read_inbox(sid, self.secret(sid))
+        (first,) = support.read_whole(svc, sid, self.secret(sid))
         self.assertNotIn("earlier_turn_ended", first)
         message_id = first["id"]
 
@@ -113,7 +113,7 @@ class LostTurnServiceTest(Case):
                               "ok": True})
             self.assertNotIn(sid, svc._nudging)
             self.now[0] += 1
-            (again,) = svc.read_inbox(sid, self.secret(sid))
+            (again,) = support.read_whole(svc, sid, self.secret(sid))
             self.assertEqual((again["id"], again["text"], again["earlier_turn_ended"]),
                              (message_id, TEXT, True))
         self.assertEqual(len(self.retries()), sprints.RETRY_LIMIT)
@@ -132,7 +132,7 @@ class LostTurnServiceTest(Case):
         svc.send_message("owner/p01", sid, TEXT)
         self.queued.run_next()
         self.now[0] += 10
-        (first,) = svc.read_inbox(sid, self.secret(sid))
+        (first,) = support.read_whole(svc, sid, self.secret(sid))
         self.now[0] += 10
         self.hook(svc, "StopFailure", error="server_error")
         return first["id"]
@@ -177,7 +177,7 @@ class LostTurnServiceTest(Case):
         svc.send_message("owner/p01", sid, TEXT)
         self.queued.run_next()
         self.now[0] += 10
-        svc.read_inbox(sid, self.secret(sid))
+        support.read_whole(svc, sid, self.secret(sid))
         self.now[0] += 10
         appends, append = [], svc.log.append
         svc.log.append = lambda rows: (appends.append([row[0] for row in rows]), append(rows))[1]
@@ -225,7 +225,7 @@ class LostTurnServiceTest(Case):
         while self.queued.jobs:
             self.queued.run_next()
         self.now[0] += 10
-        svc.read_inbox(sid, self.secret(sid))
+        support.read_whole(svc, sid, self.secret(sid))
         self.now[0] += 10
         self.hook(svc, "Stop")
         self.nudges.clear()
@@ -238,7 +238,7 @@ class LostTurnServiceTest(Case):
         while self.queued.jobs:
             self.queued.run_next()
         self.now[0] += 10
-        (entry,) = svc.read_inbox(sid, self.secret(sid))
+        (entry,) = support.read_whole(svc, sid, self.secret(sid))
         return entry["id"]
 
     def test_a_report_a_question_round_or_a_notice_sent_earlier_in_the_turn_ends_the_claim_too(self):
