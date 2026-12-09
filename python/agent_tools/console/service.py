@@ -1723,13 +1723,13 @@ held.
 The WAKE route (#949) first asks the `full_listing`
 seam (`nudge.full_lister_for(sys.platform)`, called `full_listing(profile, cwd)` with the manager row's
 profile and the project's root; None means every wake is bare and no read is made) which sessions the
-profile's full listing shows, stopped ones included: `_wake_settings` gives `Nudge.settings` None
+profile's full listing shows, stopped ones included, then each other scanned profile's until one does (`_wake_found`: the wake goes out under the profile that showed the session, #2445): `_wake_found` gives the wake's settings and profile from that scan, while `_wake_settings` (a launch's resume) reads only the launch's own profile, so a launch under another account than the one holding the record carries its name and settings: `Nudge.settings` None
 (bare: no `--name`, no `--settings`) for a session the listing shows, and the sprint's settings file
 (`manager.settings_path` in the sprint secrets directory) for one it does not show, because its
 record was removed and the client would otherwise resume it under another name without its settings.
 A listing that raises is a bare wake whose row carries `"listing_failed": <reason>` (a
 `nudge.ListingUnreadable`'s text, else `<Type>: <message>`) and one stderr line `console:
-listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. Before every wake or revive, bare or not,
+listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile, prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
 `_refresh_settings` writes the sprint's settings file again with `manager.write_settings` from the stored
 secret (ADR-console-021), so a sprint started before that decision gets the isolation and permission members;
 the refresh writes the mode `permission.read` chooses for the sprint's project, read again off the lock
@@ -1794,12 +1794,40 @@ are never called with the ingest lock held. A sign-out or removal of a colleague
 a started manager on it through the stopper directly and relaunches it under a `_MoveReservation`, which
 `_prepared_launch` treats as a takeover that passes the `STARTED` refusal.
 
-Bring-back (#893, ADR-console-017): a sprint's manager that is gone while the sprint has work is woken
-or replaced. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
+Presence (#2445, ADR-console-123): a registry file with a live process id does not say the client still lists the session, so a removed
+manager session showed idle. `read_presence()`, the step of `_presence_loop` (a thread of its own, not `_poll_loop`) (a failure is `console: presence_poll_failed
+<Type>: <message>`, printed by `_presence_loop`), returns at once without a `full_listing` seam. For each open sprint `presence.due` names (a started manager with a known
+`manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
+profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
+(`_presence_listings`), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds, and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
+absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
+so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
+`_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
+jobs never take the stale file for a manager. `_gone(sprint, now)` is `presence.is_gone`: a started manager, not listed, whose session is held
+as unlisted or that no session carried for `revive.GONE_AFTER_MS`; `_manager_state` and the view's `gone_sprints` read it, so the sprint says
+`gone` with Retry (`sprints.manager_status`), never `started` or an idle session.
+
+Held lines (#2445): `_unreachable_reason(sprint_id)` names why a sprint cannot be nudged (launching, stopping, stopped, closing, no started
+manager, its account out until the reset, its manager gone) and `_say_held` prints `console: nudge_held|wake_held <sprint_id> <reason>` for a message,
+a re-nudge, a retry of a lost turn, a Continue or a dropped wake the console holds back, once per change of reason (`_held_said`, in memory, cleared by
+a send that goes through); no line carries the owner's text or the secret.
+
+Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manager that is gone while the sprint has a cause (`revive.cause`:
+work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` and `_quota_target` read the same cause, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run (`_ended_run_ms`: the latest `delivery.gone` or `engine_run.ended` row of the sprint's project for an issue of its report, `revive.run_endings`, kept in `_run_ended`; it counts when it is after the manager was last listed, and it passes a stated wait) is woken
+or replaced. `send_message` to a sprint whose started manager is not listed and reads as gone, or whose account is out, calls `_revive_one(sprint_id)`
+(`_manager_away`): the same decision as `revive()` for that sprint, so its wake or takeover is reserved and dispatched at once, and the message takes the
+usual nudge only when that decision is no step yet. The owner's own ask (#2445): `retry_manager` on a sprint whose manager `_manager_state` reads `gone` with Retry,
+and `continue_sprint` on one (the no-progress mark is not needed), append `sprint.continued` (Continue) and reserve the bring-back now through `_ask_revive`
+(`_reserve_revive` with `asked`, kept in `_asked` while the reservation stands): `revive.next_step`'s `asked` skips the cause rule, a stated wait
+and `GONE_AFTER_MS`, and keeps the stall and limit checks and the room check, so with the manager's account out and no account with room both refuse with
+`capacity.NO_ROOM_REFUSAL`, and neither raises `HAS_MANAGER` or `NOT_STUCK` for such a manager; a stopped, stopping, closing or done sprint is not asked for
+(`revive.askable`: Retry then keeps `HAS_MANAGER`, Continue `NOT_STUCK`). The takeover of an asked bring-back is a `_TakeoverReservation`, which `_prepared_launch` lets
+pass the `STARTED` refusal as a move does. `_fold` notes (`_note_ended`) each sprint whose gone manager such a row concerns, and `poll_deliveries` and `poll_engine_runs`, once the ingest lock is free, run `_revive_one` for it (`_revive_ended`), so the bring-back passes the stated wait at once and not at the wait's time. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
 revive_failed <Type>: <message>`) and returning at once without a launcher, runs under the ingest lock
 over each open sprint: a manager listed (`_manager_listed`) sets `_last_listed[sprint_id]` to now and
 the sprint is skipped, as is a sprint reserved for a launch or a nudge. `_revive_step(sprint, now)` is
-the one decision, `revive.next_step` over the sprint, `view.sprint_waiting` of its project's open
+the one decision (`_reserve_revive`, which `_revive_one` runs for one sprint), `revive.next_step` over the sprint, `view.sprint_waiting` of its project's open
 inbox records (`_waiting`), the time the manager was last listed (in memory, starting at the service's
 construction, so a restarted console waits two minutes first), `now`, whether there is a nudger and
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
@@ -1862,7 +1890,10 @@ out reading after it, stays.
 `revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
 account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
 published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
-`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no work): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
+`revive()` also keeps in `_no_room` (#2445, ADR-console-124) the open sprints whose manager waits on its account's reset with no account to move it to (`_move_target` None)
+and is stopped (gone, or `_limit_stopped`) with a cause (`_stopped_without_room`): recomputed every poll from the live capacity view and the fold, published when it
+changes, so a restart loses nothing; the view reads it as `no_room`: one `wait` account-out card for each such sprint, and its unread messages read `waiting` for the reset.
+`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no cause: `revive.cause`): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
@@ -2109,6 +2140,7 @@ import traceback
 import types
 import uuid
 import collections
+import concurrent.futures
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
@@ -2118,7 +2150,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2166,6 +2198,8 @@ def _reduced(questions: list[dict]) -> list[tuple[str, list[str]]]:
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 27184
+NUDGE_HELD = "nudge_held"  # the stderr line of a nudge held back (#2445)
+WAKE_HELD = "wake_held"
 PEER_LOOKUPS = 8  # concurrent holder lookups on the owner port (#1294)
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
        "connect-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'none'; "
@@ -2365,6 +2399,9 @@ ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUE
 SESSION_POLL_SECONDS = 5.0
 MANAGER_IDLE_SECONDS = 5.0  # how long a manager connection kept open after a 200 waits for its next call
 SESSION_THREAD = "console-session-poll"
+PRESENCE_THREAD = "console-presence-poll"
+PRESENCE_BOUND_SECONDS = 10.0  # the longest a presence pass waits for its listings (#2445)
+PRESENCE_CACHE_MS = 30_000  # a listing of a profile and root is read again no sooner than this (#2445)
 TRACKER_SECONDS = 120.0
 TRACKER_THREAD = "console-tracker-poll"
 ACTIVATION_SECONDS = 60.0
@@ -5005,17 +5042,26 @@ class ConsoleService(ActionPermit):
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
         self._room: frozenset[str] = frozenset()
+        self._no_room: frozenset[str] = frozenset()
         self._unmoved: frozenset[str] = frozenset()
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
-        self._listing = (
+        self._absences: dict[str, presence.Absence] = {}
+        self._shown_under: dict[str, str] = {}  # the profile whose full listing last showed a session (#2445)
+        self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
+        self._presence_reading: set[tuple[str, str]] = set()
+        listed = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
-        self._conclusive_listing = (
+        conclusive = (
             (lambda: sessions.read_session_registry(self._session_dirs(), strict=True))
             if listing is None else listing)
+        self._listing = lambda: self._without_unlisted(listed())
+        self._conclusive_listing = lambda: self._without_unlisted(conclusive())
         self._nudging: set[str] = set()
         self._nudge_again: set[str] = set()
+        self._held_said: dict[str, str] = {}
+        self._asked: set[str] = set()
         self._notice_due: dict[str, int] = {}
         self._launcher = launcher
         self._dispatch = self._on_new_thread if dispatch is None else dispatch
@@ -5083,6 +5129,8 @@ class ConsoleService(ActionPermit):
         self._finished: set[Path] = set()  # journals whose final record a poll handled (`deliveries.ended_unseen`)
         self._delivery_floor_ms = int(clock() * 1000)
         self._engine_ended: frozenset[str] = frozenset()
+        self._run_ended: dict[tuple[str, int], int] = {}
+        self._ended_noted: set[str] = set()
         self._unreadable: set[str] = set()
         self._engine = None if engine_runs_root is None else engine_runs.EngineRuns(engine_runs_root)
         self._engine_states: tuple = ()
@@ -5090,6 +5138,7 @@ class ConsoleService(ActionPermit):
         self._engine_roots: Mapping[str, tuple] = {}  # the same polls' root-run events by shown run id
         self._engine_earlier: tuple = ()  # the latest poll's older root runs of each issue (engine_runs P15)
         self._session_poller: threading.Thread | None = None
+        self._presence_poller: threading.Thread | None = None
         self._tracker = tracker
         self._tracker_seconds = tracker_seconds
         self._adoption_seconds = adoption_seconds
@@ -5250,6 +5299,7 @@ class ConsoleService(ActionPermit):
             self._derive_digest(events)
             self._deliveries = deliveries.delivery_states(events)
             self._engine_ended = engine_runs.ended_runs(events)
+            self._run_ended = revive.run_endings(events)
             self._moved = idle.last_moved(events)
             self._worked = self._pruned_activity(worked_activity.fold(events))
             self._sprints = sprints.sprint_states(events)
@@ -5536,7 +5586,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, room=self._room, unmoved=self._unmoved, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            moves=self._move_notes, room=self._room, no_room=self._no_room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
             owner_view=True)
         return inputs
@@ -6633,8 +6683,27 @@ class ConsoleService(ActionPermit):
         try:
             with self._client_run(sent.profile):
                 self._nudger(sent)
+            self._held_said.pop(sent.sprint_id, None)
         except _ProfileRemoving as error:
             raise nudge.NudgeFailed(str(error)) from None
+        except nudge.CopyStarted as copy:
+            self._stop_copy(sent, copy)
+
+    def _stop_copy(self, sent: nudge.Nudge, copy: nudge.CopyStarted) -> None:
+        """Off the ingest lock: stop the copy `sent`'s wake started, print the fault and raise it as the wake's reason (#2445).
+
+        The line is `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>`; the raised `NudgeFailed`
+        carries the same words, so the `manager.woken` row records a wake that failed, not one that went.
+        """
+        try:
+            if self._stopper is None:
+                raise manager.StopFailed("no stopper")
+            self._stop_one(copy.short_id, sent.profile)
+            outcome = "stopped"
+        except Exception as error:
+            outcome = f"not stopped: {error}"
+        print(f"console: wake_copy_started {sent.sprint_id} {copy.short_id} {outcome}", file=sys.stderr)
+        raise nudge.NudgeFailed(f"{copy} and was {outcome}") from None
 
     def _stop_one(self, session_id: str, profile: str) -> None:
         """The stopper's call under the session's profile; `StopFailed` while that profile is being removed."""
@@ -8337,6 +8406,7 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: end the reservation `token` names; a later attempt's stays."""
         if token is not None and self._launching.get(sprint_id) is token:
             del self._launching[sprint_id]
+            self._asked.discard(sprint_id)
 
     def _manager_session(self, sprint: sprints.SprintState) -> sessions.SessionState | None:
         """The folded session a listed manager is: the lowest session id carrying its name, or None."""
@@ -8405,9 +8475,35 @@ class ConsoleService(ActionPermit):
         sprint = self._sprints.get(sprint_id)
         return sprint is None or self._quota_wait(sprint) is not None
 
+    def _without_unlisted(self, listing: Mapping[str, sessions.Observation]
+                          ) -> Mapping[str, sessions.Observation]:
+        """`listing` without each session the log holds as unlisted (#2445) whose reading is not newer than that row."""
+        held = self._sessions
+        return {sid: seen for sid, seen in listing.items()
+                if (held.get(sid) is None or held[sid].unlisted_ms is None
+                    or (seen.updated_ms is not None and seen.updated_ms > held[sid].unlisted_ms))}
+
+    def _gone(self, sprint: sprints.SprintState, now: int) -> bool:
+        """Under the ingest lock: whether the sprint's started manager reads as gone (`presence.is_gone`, #2445).
+
+        Only a sprint the owner may ask a manager for (`revive.askable`) has one gone, so the row never offers a Retry that
+        the ask would refuse; and only the session the sprint holds as its manager (`manager_session`) counts as unlisted,
+        never an older session of the same name that a takeover replaced.
+        """
+        held = self._sessions.get(sprint.manager_session) if sprint.manager_session is not None else None
+        return (revive.askable(sprint, self._waiting(sprint)) and presence.is_gone(
+            sprint, self._manager_listed(sprint), held is not None and held.unlisted_ms is not None,
+            self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now, revive.GONE_AFTER_MS))
+
+    def _gone_sprints(self) -> frozenset[str]:
+        """Under the ingest lock: the open sprints whose manager reads as gone, for the view."""
+        now = int(self._clock() * 1000)
+        return frozenset(sprint_id for sprint_id, sprint in self._sprints.items() if self._gone(sprint, now))
+
     def _manager_state(self, sprint: sprints.SprintState) -> tuple[str, str | None, bool]:
+        now = int(self._clock() * 1000)
         return sprints.manager_status(
-            sprint, self._manager_listed(sprint), int(self._clock() * 1000), True)
+            sprint, self._manager_listed(sprint), now, True, self._gone(sprint, now))
 
     def start_manager(self, sprint_id: str) -> None:
         """Reserve the sprint's launch and run it in this thread; nothing when it cannot be reserved."""
@@ -8436,9 +8532,17 @@ class ConsoleService(ActionPermit):
                 raise sprints.Refused(sprints.NOT_OPEN)
             if sprint_id in self._launching or sprint_id in self._nudging:
                 raise sprints.Refused(sprints.LAUNCHING)
+            asked = None
             state, _, retry = self._manager_state(sprint)
             offered = self._move_notes.get(sprint_id)
-            if not retry and offered is not None and offered.offer:
+            if state == sprints.GONE and retry:
+                if not revive.askable(sprint, self._waiting(sprint)):
+                    raise sprints.Refused(sprints.HAS_MANAGER)
+                step = self._ask_revive(sprint, by)
+                if step is None:
+                    return
+                asked = step
+            elif not retry and offered is not None and offered.offer:
                 target = self._move_target(sprint)
                 if target is None:
                     raise sprints.Refused(capacity.NO_ROOM_REFUSAL)
@@ -8454,7 +8558,31 @@ class ConsoleService(ActionPermit):
                     else sprints.TOO_SOON)
             else:
                 self._launching[sprint_id] = _RetryReservation(_by(by))
-        self._dispatch_launch(sprint_id)
+        if asked is not None:
+            self._dispatch_revive(asked, sprint_id)
+        else:
+            self._dispatch_launch(sprint_id)
+
+    def _ask_revive(self, sprint: sprints.SprintState, by: "guest.GuestActor | None") -> str | None:
+        """Under the ingest lock: the owner's Continue or Retry on a gone manager reserves its bring-back now (#2445, ADR-console-124).
+
+        The decision is `_reserve_revive` with `asked`: it skips the cause rule and the wait of `GONE_AFTER_MS` and
+        keeps the stall, the limit and the room checks. Returns `WAKE`, `TAKEOVER`, or None when the decision is
+        the stall (its row is appended) or no step; refuses with `capacity.NO_ROOM_REFUSAL` when the manager's account
+        is out and no account has room to take it over, and drops the owner's cancelled-move mark, as asking a move does.
+        """
+        sprint_id = sprint.sprint_id
+        self._ask_room(sprint)
+        self._move_cancelled.discard(sprint_id)
+        step = self._reserve_revive(sprint, int(self._clock() * 1000), asked=True)
+        if step == sprints.TAKEOVER and by is not None:
+            self._launching[sprint_id].by = _by(by)
+        return step
+
+    def _ask_room(self, sprint: sprints.SprintState) -> None:
+        """Under the ingest lock: refuse an asked bring-back of a manager whose account is out while no account has room (#2445)."""
+        if self._quota_wait(sprint) is not None and not self._room_elsewhere(sprint):
+            raise sprints.Refused(capacity.NO_ROOM_REFUSAL)
 
     def _launch_reserved(self, sprint_id: str) -> None:
         """Start the reserved sprint's manager and record the outcome; the reservation ends here."""
@@ -8674,6 +8802,7 @@ class ConsoleService(ActionPermit):
         secret = launch.env[manager.SECRET_ENV]
         with self._ingest:
             self._settled[launch.sprint_id] = int(self._clock() * 1000)
+            asked = launch.sprint_id in self._asked
             self._release(launch.sprint_id, token)
             if launch.sprint_id not in self._sprints:
                 self._drop_sprint_files(launch.sprint_id)
@@ -8684,7 +8813,8 @@ class ConsoleService(ActionPermit):
                      if launch.takeover else {})
             if reason is None:
                 quota_move = isinstance(token, _TakeoverReservation) and token.target is not None
-                if isinstance(token, _ListedMoveReservation):
+                if isinstance(token, _ListedMoveReservation) or (asked and quota_move):
+                    # the owner's Continue or Retry on a gone manager whose account is out moves it (#2445)
                     marks["moved"] = True
                 if quota_move:
                     self._quota_held.discard(launch.sprint_id)
@@ -8911,10 +9041,75 @@ class ConsoleService(ActionPermit):
             appended = self.log.append([(SPRINT_MESSAGED, project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal, "text": text, **_by(by)})])
             self._apply(appended)
-            reserved = self._reserve_nudge(sprint_id)
+            away = self._manager_away(sprint_id)
+            reserved = not away and self._reserve_nudge(sprint_id)
+        revived = away and self._revive_one(sprint_id)
+        if not reserved and not revived:
+            with self._ingest:
+                self._say_held(NUDGE_HELD, sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
         return appended[-1].seq
+
+    def _manager_away(self, sprint_id: str) -> bool:
+        """Under the ingest lock: whether the sprint's manager is not listed and reads as gone or its account is out (#2445).
+
+        A message to such a manager is the bring-back's business (`_revive_one`) as the poll's `revive()` would
+        decide it, not a nudge that only relays to a session nobody lists.
+        """
+        sprint = self._sprints.get(sprint_id)
+        return (sprint is not None and self._launcher is not None and not self._manager_listed(sprint)
+                and (self._quota_wait(sprint) is not None
+                     or self._gone(sprint, int(self._clock() * 1000))))
+
+    def _reserve_revive(self, sprint: sprints.SprintState, now: int, asked: bool = False) -> str | None:
+        """Under the ingest lock: decide the sprint's bring-back and reserve it; `WAKE`, `TAKEOVER` or None (`STALL` appends its row, no job).
+
+        The one decision `revive()` makes for each sprint whose manager is not listed and `_revive_one`
+        makes for one: a sprint already reserved for a launch or a nudge is skipped. `asked` is the owner's
+        Continue or Retry (#2445): the reservation then carries the mark `_revive_step` reads while it stands.
+        """
+        sprint_id = sprint.sprint_id
+        if sprint_id in self._launching or sprint_id in self._nudging:
+            return None
+        self._asked.discard(sprint_id)
+        step = self._revive_step(sprint, now, asked)
+        if asked and step in (sprints.WAKE, sprints.TAKEOVER):
+            self._asked.add(sprint_id)
+        if step == revive.STALL:
+            self._apply(self.log.append([(MANAGER_STALLED, sprint.project_id, {
+                "sprint_id": sprint_id, "goal": sprint.goal,
+                "reason": revive.stall_reason(sprint)})]))
+        elif step == sprints.WAKE:
+            self._nudging.add(sprint_id)
+            return step
+        elif step == sprints.TAKEOVER:
+            self._launching[sprint_id] = self._takeover_reservation(sprint, now)
+            return step
+        return None
+
+    def _revive_one(self, sprint_id: str) -> bool:
+        """The decision of `revive()` for one sprint now (#2445): its wake or takeover is reserved and dispatched at once; whether one was."""
+        with self._ingest:
+            sprint = self._sprints.get(sprint_id)
+            if (sprint is None or self._launcher is None or self._stop.is_set()
+                    or self._manager_listed(sprint)):
+                return False
+            step = self._reserve_revive(sprint, int(self._clock() * 1000))
+        if step is None:
+            return False
+        self._dispatch_revive(step, sprint_id)
+        return True
+
+    def _dispatch_revive(self, step: str, sprint_id: str) -> None:
+        """Hand a reserved wake or takeover to the dispatcher; one that cannot start is reported, never raised."""
+        try:
+            if step == sprints.WAKE:
+                self._dispatch_wake(sprint_id)
+            else:
+                self._dispatch_launch(sprint_id)
+        except Exception as error:
+            print(f"console: revive_failed {type(error).__name__}: {error}", file=sys.stderr)
 
     def _reachable(self, sprint_id: str) -> sprints.SprintState | None:
         """Under the ingest lock: the open sprint when its manager can be nudged, unread or not.
@@ -8932,6 +9127,46 @@ class ConsoleService(ActionPermit):
                 or self._quota_wait(sprint) is not None):
             return None
         return sprint
+
+    def _unreachable_reason(self, sprint_id: str) -> str | None:
+        """Under the ingest lock: why the open sprint cannot be nudged, None when it can or is not open (#2445).
+
+        The reasons, in the order `_reachable` tests them, then a manager that reads as gone: launching,
+        stopping, stopped, closing, no started manager, its account out until the reset. No reason carries the
+        owner's text or the sprint's secret.
+        """
+        sprint = self._sprints.get(sprint_id)
+        if sprint is None:
+            return None
+        if sprint_id in self._launching:
+            return "its manager is launching"
+        if sprint_id in self._stopping:
+            return "its manager is stopping"
+        if sprint.stopped_at is not None:
+            return "its manager is stopped"
+        if sprint.closing is not None and sprint.stop_at is None:
+            return "the sprint is closing"
+        if sprint.manager is None or sprint.manager.state != sprints.STARTED:
+            return "it has no started manager"
+        wait = self._quota_wait(sprint)
+        if wait is not None:
+            return ("its account is out until " + wait.until if wait.until is not None
+                    else "its account is out and no reset time is known")
+        if self._gone(sprint, int(self._clock() * 1000)):
+            return "its manager is gone"
+        return None
+
+    def _say_held(self, kind: str, sprint_id: str) -> None:
+        """Under the ingest lock: print `console: <kind> <sprint_id> <reason>` once per change of the sprint's reason (#2445).
+
+        `kind` is `NUDGE_HELD` or `WAKE_HELD`; `_held_said` keeps the last reason printed for each sprint
+        and a send that goes through (`_send_nudge`) clears it, so the poll does not repeat a line.
+        """
+        reason = self._unreachable_reason(sprint_id)
+        if reason is None or self._held_said.get(sprint_id) == reason:
+            return
+        self._held_said[sprint_id] = reason
+        print(f"console: {kind} {sprint_id} {reason}", file=sys.stderr)
 
     def _nudgeable(self, sprint_id: str) -> tuple[sprints.SprintState, tuple[sprints.Message, ...]] | None:
         """Under the ingest lock: the reachable sprint and its unread messages when there are any."""
@@ -8965,27 +9200,59 @@ class ConsoleService(ActionPermit):
 
     def _wake_settings(self, sprint_id: str, session_id: str, profile: str,
                        cwd: str) -> tuple[str | None, str | None]:
-        """Off the ingest lock: the settings path a wake of `session_id` must carry, and why it is unknown.
+        """Off the ingest lock: the settings path a launch or wake under `profile` of `session_id` must carry, and why it is unknown.
 
-        The profile's full listing (stopped sessions included) shows the session: the wake is bare
-        `(None, None)`. It does not: the record was removed, so the wake passes the sprint's name and
-        settings file again, `(path, None)`. No seam, or a listing that cannot be read, is a bare wake
-        (a copy is the worse failure); an unreadable one also returns its reason.
+        Only `profile`'s own full listing (stopped sessions included) answers: it shows the session, so the launch is bare
+        `(None, None)`; it does not (the record was removed, or another account holds it), so it passes the sprint's name and
+        settings file again, `(path, None)`. No seam, or a listing that cannot be read, is a bare launch (a copy is the worse
+        failure); an unreadable one also returns its reason.
         """
         if self._full_listing is None:
             return None, None
+        shown, failed = self._listing_shows(profile, cwd, session_id)
+        if shown is None:
+            return None, failed
+        if shown:
+            return None, None
+        return str(manager.settings_path(self._sprint_secrets, sprint_id)), None
+
+    def _listing_shows(self, profile: str, cwd: str, session_id: str) -> tuple[bool | None, str | None]:
+        """Off the ingest lock: whether `profile`'s full listing shows `session_id`; None and why when it cannot be read."""
         try:
             with self._client_run(profile):
-                shown = self._full_listing(profile, cwd)
-        except _ProfileRemoving as error:
-            return None, str(error)
-        except nudge.ListingUnreadable as error:
+                return session_id in self._full_listing(profile, cwd), None
+        except (_ProfileRemoving, nudge.ListingUnreadable) as error:
             return None, str(error)
         except Exception as error:
             return None, f"{type(error).__name__}: {error}"
-        if session_id in shown:
-            return None, None
-        return str(manager.settings_path(self._sprint_secrets, sprint_id)), None
+
+    def _wake_found(self, sprint_id: str, session_id: str, profile: str,
+                    cwd: str) -> tuple[str | None, str | None, str]:
+        """Off the ingest lock: `(settings, why unknown, profile)` for a wake of `session_id`: the profile it is found under (#2445).
+
+        The row's `profile` is read first, then every other scanned profile until one full listing (stopped
+        sessions included) shows the session: the wake is bare `(None, None, <that profile>)` under it, and that
+        profile is kept as the one that last showed the session (`_shown_under`). None does: the
+        record was removed, so the wake passes the sprint's name and settings file again, `(path, None, profile)`. No seam,
+        or a profile whose listing cannot be read while none shows the session, is a bare wake under `profile` (a copy is
+        the worse failure) with the first reason.
+        """
+        if self._full_listing is None:
+            return None, None, profile
+        with self._ingest:
+            others = sorted(self._profiles - self._removing - {profile})
+        failed = None
+        for candidate in [profile, *others]:
+            shown, why = self._listing_shows(candidate, cwd, session_id)
+            if shown is None:
+                failed = failed or why
+            elif shown:
+                with self._ingest:
+                    self._shown_under[session_id] = candidate
+                return None, None, candidate
+        if failed is not None:
+            return None, failed, profile
+        return str(manager.settings_path(self._sprint_secrets, sprint_id)), None, profile
 
     def _read_permission(self, project_id: str, root: str) -> permission.Permission:
         """Off the ingest lock: the mode the project's manager runs in; a reader that raises is `FALLBACK`."""
@@ -9089,9 +9356,9 @@ class ConsoleService(ActionPermit):
         """
         route, reason, listing_failed, written = None, None, None, None
         try:
-            observed, settings = self._listed(name), None
+            observed, settings, wake_profile = self._listed(name), None, profile
             if not observed and known is not None:
-                settings, listing_failed = self._wake_settings(sprint_id, known, profile, cwd)
+                settings, listing_failed, wake_profile = self._wake_found(sprint_id, known, profile, cwd)
                 observed = self._listed(name)  # the full listing is slow: the manager may be running now
             listed = [o.session_id for o in observed]
             with self._ingest:
@@ -9107,7 +9374,7 @@ class ConsoleService(ActionPermit):
             elif known is not None:
                 route = wake_route
                 written = self._refresh_settings(sprint_id, cwd)
-                self._send_nudge(nudge.Nudge(sprint_id, route, name, known, profile, cwd, settings))
+                self._send_nudge(nudge.Nudge(sprint_id, route, name, known, wake_profile, cwd, settings))
             else:
                 reason = nudge.UNKNOWN_SESSION
         except Exception as error:
@@ -9277,6 +9544,8 @@ class ConsoleService(ActionPermit):
                     noticed.append(sprint_id)
             for sprint_id, sprint in self._sprints.items():
                 found = self._nudgeable(sprint_id)
+                if found is None and sprints.unread(sprint) and self._reachable(sprint_id) is None:
+                    self._say_held(NUDGE_HELD, sprint_id)
                 if (found is None or sprint_id in self._nudging
                         or sprints.unreachable(sprint)):
                     continue
@@ -9324,6 +9593,7 @@ class ConsoleService(ActionPermit):
         """Off the ingest lock: end a wake that sent and recorded nothing, still dispatching a message that arrived meanwhile."""
         with self._ingest:
             self._nudging.discard(sprint_id)
+            self._say_held(WAKE_HELD, sprint_id)
             again, follow = self._wake_follow(sprint_id, heard)
         self._dispatch_follow(sprint_id, again, follow)
 
@@ -9354,6 +9624,7 @@ class ConsoleService(ActionPermit):
             if (sprint is None or project is None or sprint.manager_session is None
                     or sprints.unread_step(sprint, int(self._clock() * 1000)) != sprints.WAKE_UNREAD):
                 self._nudging.discard(sprint_id)
+                self._say_held(WAKE_HELD, sprint_id)
                 again, follow = self._wake_follow(sprint_id, heard)
             else:
                 again = follow = None
@@ -9394,7 +9665,7 @@ class ConsoleService(ActionPermit):
                 if reason is None and self._listed_ids(name):
                     reason = sprints.STILL_RUNNING_TEXT
             if reason is None:
-                settings, listing_failed = self._wake_settings(sprint_id, known, profile, cwd)
+                settings, listing_failed, wake_profile = self._wake_found(sprint_id, known, profile, cwd)
                 with self._ingest:
                     held = self._held_for_quota(sprint_id)
                 if held:
@@ -9409,7 +9680,7 @@ class ConsoleService(ActionPermit):
                     self._wake_dropped(sprint_id, heard)
                     return
                 self._send_nudge(nudge.Nudge(
-                    sprint_id, nudge.WAKE, name, known, profile, cwd, settings))
+                    sprint_id, nudge.WAKE, name, known, wake_profile, cwd, settings))
         except Exception as error:
             reason = (str(error) if isinstance(error, nudge.NudgeFailed)
                       else f"{type(error).__name__}: {error}")
@@ -9549,14 +9820,35 @@ class ConsoleService(ActionPermit):
                 self._apply(self.log.append([(MANAGER_STOPPED, project_id, {
                     "sprint_id": sprint_id})]))
 
-    def _revive_step(self, sprint: sprints.SprintState, now: int) -> str | None:
-        """Under the ingest lock: the one bring-back decision for the sprint at `now` (milliseconds)."""
+    def _revive_step(self, sprint: sprints.SprintState, now: int, asked: bool = False) -> str | None:
+        """Under the ingest lock: the one bring-back decision for the sprint at `now` (milliseconds).
+
+        `asked` (or a reservation the owner's Continue or Retry holds, `_asked`, #2445) is `revive.next_step`'s.
+        """
+        sprint_id = sprint.sprint_id
+        asked = asked or (sprint_id in self._asked and (sprint_id in self._nudging or sprint_id in self._launching))
         out = self._quota_wait(sprint) is not None
         return revive.next_step(
             sprint, self._waiting(sprint),
             self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now,
             self._nudger is not None, out,
-            out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint))
+            out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint),
+            self._limit_stopped(sprint), self._ended_run_ms(sprint), asked=asked)
+
+    def _limit_stopped(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the sprint's manager session stopped on a usage limit, either window (#2445).
+
+        The folded state is `sessions.LIMIT`, a StopFailure with error `rate_limit`, whichever window the
+        capacity reading names; it is the `limit_stopped` input of `revive.cause`.
+        """
+        session = self._sessions.get(sprint.manager_session) if sprint.manager_session else None
+        session = session or self._manager_session(sprint)
+        return session is not None and session.state == sessions.LIMIT
+
+    def _revive_cause(self, sprint: sprints.SprintState) -> str | None:
+        """Under the ingest lock: `revive.cause` of the sprint, the reason its manager is needed (#2445), None when none."""
+        return revive.cause(sprint, self._waiting(sprint), self._limit_stopped(sprint), self._ended_run_ms(sprint),
+                            self._last_listed.get(sprint.sprint_id, self._revive_since_ms))
 
     def _room_elsewhere(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether a takeover would land on another account with room (#1278).
@@ -9577,7 +9869,8 @@ class ConsoleService(ActionPermit):
                 and revive.quota_move(sprint, self._waiting(sprint),
                                       self._last_listed.get(sprint.sprint_id,
                                                             self._revive_since_ms),
-                                      now, self._nudger is not None)):
+                                      now, self._nudger is not None, self._limit_stopped(sprint),
+                                      self._ended_run_ms(sprint))):
             return self._move_target(sprint)
         return None
 
@@ -9599,7 +9892,8 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether a listed manager of the sprint waits on quota and may be moved (#1378).
 
         Everything the move needs but the session's own state: a launcher and a stopper, a started
-        manager on an open sprint that is not stalled, work to do, fewer than `revive.LIMIT` counted
+        manager on an open sprint that is not stalled, a cause for its manager (`revive.cause`: work, an unread
+        message, an open card or a usage-limit stop, #2445), fewer than `revive.LIMIT` counted
         revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
         does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
         is moved as an unmarked one is, and `_record_launch` records it continued.
@@ -9608,7 +9902,7 @@ class ConsoleService(ActionPermit):
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
-                and revive.has_work(sprint, self._waiting(sprint))
+                and self._revive_cause(sprint) is not None
                 and revive.counted(sprint, now) < revive.LIMIT
                 and self._quota_wait(sprint) is not None
                 and (cancelled or sprint.sprint_id not in self._move_cancelled))
@@ -9791,6 +10085,17 @@ class ConsoleService(ActionPermit):
                 self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
                     "sprint_id": sprint_id, "goal": sprint.goal})]))
 
+    def _stopped_without_room(self, sprint: sprints.SprintState, now: int) -> bool:
+        """Under the ingest lock: whether the sprint's manager is stopped on an out account with no account to move it to (#2445).
+
+        The caller has read that the manager waits on its account's reset (`_awaits_reset`) and that `_move_target`
+        finds no account with room. The manager is stopped when it is gone (`_gone`) or stopped on its usage limit
+        (`_limit_stopped`), the sprint is not stalled and has a cause for its manager (`revive.cause`).
+        """
+        return (sprint.manager is not None and sprint.manager.state == sprints.STARTED and sprint.stalled is None
+                and (self._limit_stopped(sprint) or self._gone(sprint, now))
+                and self._revive_cause(sprint) is not None)
+
     def revive(self) -> None:
         """Bring back each manager that is gone while its sprint has work (#893)."""
         if self._launcher is None:
@@ -9807,12 +10112,16 @@ class ConsoleService(ActionPermit):
             self._continue_at_reset()
             notes = {}
             room = set()
+            no_room = set()
             unmoved = set()
             for sprint_id, sprint in list(self._sprints.items()):
-                if self._awaits_reset(sprint) and self._move_target(sprint) is not None:
-                    room.add(sprint_id)
-                    if self._manager_listed(sprint) and not self._listed_move_due(sprint, now, cancelled=True):
-                        unmoved.add(sprint_id)  # a listed manager moves only through `_listed_move_due`: no card promises a move
+                if self._awaits_reset(sprint):
+                    if self._move_target(sprint) is not None:
+                        room.add(sprint_id)
+                        if self._manager_listed(sprint) and not self._listed_move_due(sprint, now, cancelled=True):
+                            unmoved.add(sprint_id)  # a listed manager moves only through `_listed_move_due`: no card promises a move
+                    elif self._stopped_without_room(sprint, now):
+                        no_room.add(sprint_id)
                 if (note := self._move_note(sprint, now)) is not None:
                     notes[sprint_id] = note
                 if self._manager_listed(sprint):
@@ -9827,28 +10136,15 @@ class ConsoleService(ActionPermit):
                     continue
                 if sprint_id in self._launching or sprint_id in self._nudging:
                     continue
-                step = self._revive_step(sprint, now)
-                if step == revive.STALL:
-                    self._apply(self.log.append([(MANAGER_STALLED, sprint.project_id, {
-                        "sprint_id": sprint_id, "goal": sprint.goal,
-                        "reason": revive.stall_reason(sprint)})]))
-                elif step == sprints.WAKE:
-                    self._nudging.add(sprint_id)
+                step = self._reserve_revive(sprint, now)
+                if step is not None:
                     jobs.append((step, sprint_id))
-                elif step == sprints.TAKEOVER:
-                    self._launching[sprint_id] = self._takeover_reservation(sprint, now)
-                    jobs.append((step, sprint_id))
-            if notes != self._move_notes or room != self._room or unmoved != self._unmoved:
+            if notes != self._move_notes or room != self._room or unmoved != self._unmoved or no_room != self._no_room:
                 self._move_notes, self._room, self._unmoved = notes, frozenset(room), frozenset(unmoved)
+                self._no_room = frozenset(no_room)
                 self._publish()
         for step, sprint_id in jobs:
-            try:
-                if step == sprints.WAKE:
-                    self._dispatch_wake(sprint_id)
-                else:
-                    self._dispatch_launch(sprint_id)
-            except Exception as error:
-                print(f"console: revive_failed {type(error).__name__}: {error}", file=sys.stderr)
+            self._dispatch_revive(step, sprint_id)
 
     def _dispatch_wake(self, sprint_id: str) -> None:
         """Hand a reserved sprint's wake to the dispatcher; one that cannot start is a failed wake."""
@@ -9901,6 +10197,7 @@ class ConsoleService(ActionPermit):
             project = None if sprint is None else self._states.get(sprint.project_id)
             if sprint is None or project is None:
                 self._nudging.discard(sprint_id)
+                self._say_held(WAKE_HELD, sprint_id)
                 return
             name = manager.session_name(sprint.project_id, sprint_id)
             session_id, profile, root = sprint.manager_session, sprint.manager.profile, project.root
@@ -9912,19 +10209,21 @@ class ConsoleService(ActionPermit):
                     self._last_listed[sprint_id] = int(self._clock() * 1000)
                     self._nudging.discard(sprint_id)
                 return
-            settings, listing_failed = self._wake_settings(sprint_id, session_id, profile, root)
+            settings, listing_failed, wake_profile = self._wake_found(sprint_id, session_id, profile, root)
             with self._ingest:
                 if self._wake_due(sprint_id) is None:
                     self._nudging.discard(sprint_id)
+                    self._say_held(WAKE_HELD, sprint_id)
                     return
             written = self._refresh_settings(sprint_id, root)
             self._send_nudge(nudge.Nudge(
-                sprint_id, nudge.REVIVE, name, session_id, profile, root, settings))
+                sprint_id, nudge.REVIVE, name, session_id, wake_profile, root, settings))
         except Exception as error:
             reason = (str(error) if isinstance(error, nudge.NudgeFailed)
                       else f"{type(error).__name__}: {error}")
         with self._ingest:
             self._nudging.discard(sprint_id)
+            self._asked.discard(sprint_id)
             self._settled[sprint_id] = int(self._clock() * 1000)
             sprint = self._sprints.get(sprint_id)
             back = (reason is None and sprint is not None
@@ -10012,8 +10311,11 @@ class ConsoleService(ActionPermit):
             now = int(self._clock() * 1000)
             for sprint_id in list(self._sprints):
                 sprint = self._reachable(sprint_id)
-                if (sprint is None or sprint_id in self._nudging
-                        or sprints.retry_step(sprint, now) != sprints.RETRY):
+                if sprint is None:
+                    if sprints.retry_step(self._sprints[sprint_id], now) == sprints.RETRY:
+                        self._say_held(NUDGE_HELD, sprint_id)
+                    continue
+                if sprint_id in self._nudging or sprints.retry_step(sprint, now) != sprints.RETRY:
                     continue
                 self._nudging.add(sprint_id)
                 jobs.append(sprint_id)
@@ -10092,15 +10394,29 @@ class ConsoleService(ActionPermit):
             sprint = self._sprints.get(sprint_id)
             if sprint is None or sprint.project_id != project_id:
                 raise sprints.Refused(sprints.NOT_OPEN)
-            if sprint.no_progress_at is None:
+            gone = (self._launcher is not None and sprint_id not in self._launching
+                    and sprint_id not in self._nudging and revive.askable(sprint, self._waiting(sprint))
+                    and self._manager_state(sprint)[0::2] == (sprints.GONE, True))
+            if sprint.no_progress_at is None and not gone:
                 raise sprints.Refused(sprints.NOT_STUCK)
+            step = None
+            if gone:
+                self._ask_room(sprint)
             self._apply(self.log.append([(SPRINT_CONTINUED, project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal, **_by(by)})]))
-            reserved = (self._nudger is not None and sprint_id not in self._nudging
-                        and sprint_id not in self._launching and sprint_id not in self._stopping)
+            if gone:
+                step = self._ask_revive(sprint, by)
+                reserved = False
+            else:
+                reserved = (self._nudger is not None and sprint_id not in self._nudging
+                            and sprint_id not in self._launching and sprint_id not in self._stopping)
             if reserved:
                 self._nudging.add(sprint_id)
-        if reserved:
+            if not gone and self._reachable(sprint_id) is None:
+                self._say_held(NUDGE_HELD, sprint_id)
+        if step is not None:
+            self._dispatch_revive(step, sprint_id)
+        elif reserved:
             self._dispatch_idle(sprint_id, forced=True)
 
     def _dispatch_idle(self, sprint_id: str, forced: bool = False) -> None:
@@ -11205,6 +11521,114 @@ class ConsoleService(ActionPermit):
                 found.append(projects)
         return found
 
+    def read_presence(self) -> None:
+        """Append one `session.unlisted` row for each manager session the full listing shows under no profile twice (#2445).
+
+        For each sprint `presence.due` names (started manager, known session, not working, last read at least
+        `PRESENCE_EVERY_MS` ago) the project's `full_listing(profile, root)` is read under every scanned profile,
+        off the ingest lock, in parallel and within `PRESENCE_BOUND_SECONDS`, once per profile and root in a pass
+        and no more than once in `PRESENCE_CACHE_MS` (`_presence_listings`); `_presence_loop` runs it, never the poll loop.
+        A listing that cannot be read is one `console: listing_unreadable` line until a read succeeds, and it hides no manager
+        except one that listing could show: the profiles that must be read for a session (`presence.reading`'s `must_read`) are
+        the row's own and the one that last showed it (`_shown_under`, also set by the wake check), so a live manager is never
+        marked gone because the profile that shows it was unreadable; a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
+        reads twice again. The row is written only if the session is still folded as it was read.
+        """
+        if self._full_listing is None:
+            return
+        with self._ingest:
+            if self._stop.is_set():
+                return
+            now = int(self._clock() * 1000)
+            profiles = sorted(self._profiles - self._removing)
+            for session_id in [sid for sid in self._absences if sid not in self._sessions]:
+                del self._absences[session_id]
+            for session_id in [sid for sid in self._shown_under if sid not in self._sessions]:
+                del self._shown_under[session_id]
+            due = [(sprint_id, session_id, self._states[self._sprints[sprint_id].project_id].root,
+                    self._sprints[sprint_id].manager.profile)
+                   for sprint_id, session_id in presence.due(self._sprints, self._sessions, self._absences, now)
+                   if self._sprints[sprint_id].project_id in self._states]
+        if not due or not profiles:
+            return
+        listed = self._presence_listings(sorted({(profile, root) for _, _, root, _ in due for profile in profiles}), now)
+        with self._ingest:
+            if self._stop.is_set():
+                return
+            now = int(self._clock() * 1000)
+            for (profile, root), (shown, fault) in listed.items():
+                key = f"presence {profile} {root}"
+                if shown is not None:
+                    self._unreadable.discard(key)
+                elif fault is not None:
+                    label = "a colleague's account" if profile in self._account_owners else profile
+                    self._warn_once(key, f"console: listing_unreadable {label} {root} {fault}")
+            rows = []
+            for sprint_id, session_id, root, own in due:
+                sprint, folded = self._sprints.get(sprint_id), self._sessions.get(session_id)
+                if (sprint is None or sprint.manager_session != session_id or folded is None
+                        or folded.state not in sessions.STATES or folded.state == sessions.WORKING):
+                    continue
+                readings = [listed[profile, root][0] for profile in profiles]
+                shown = [profile for profile, reading in zip(profiles, readings)
+                         if reading is not None and session_id in reading]
+                if shown and self._shown_under.get(session_id) not in shown:
+                    self._shown_under[session_id] = shown[0]
+                self._absences[session_id], unlisted = presence.reading(
+                    self._absences, session_id, readings, now,
+                    [profiles.index(profile) for profile in {own, self._shown_under.get(session_id)}
+                     if profile in profiles])
+                if unlisted:
+                    rows.append((sessions.UNLISTED, sprint.project_id, {"session_id": session_id}))
+            if rows:
+                self._apply(self.log.append(rows), cause="read_presence")
+
+    def _presence_listings(self, keys: list[tuple[str, str]], now: int
+                           ) -> dict[tuple[str, str], tuple[frozenset[str] | None, str | None]]:
+        """Off the ingest lock: `(listing, fault)` for each `(profile, root)` of `keys`, the listing None when it was not read (#2445).
+
+        A listing read less than `PRESENCE_CACHE_MS` ago is answered from `_presence_cache`; one still being read by an earlier
+        pass is not read again and answers `(None, None)`; the rest are read in parallel and one not back within
+        `PRESENCE_BOUND_SECONDS` answers `(None, <why>)` while its thread goes on and fills the cache when it ends.
+        """
+        found: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}
+        fresh = []
+        with self._ingest:
+            for key in keys:
+                cached = self._presence_cache.get(key)
+                if cached is not None and now - cached[0] < PRESENCE_CACHE_MS:
+                    found[key] = cached[1:]
+                elif key in self._presence_reading:
+                    found[key] = (None, None)
+                else:
+                    self._presence_reading.add(key)
+                    fresh.append(key)
+        if fresh:
+            pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(fresh), thread_name_prefix=PRESENCE_THREAD)
+            futures = {pool.submit(self._presence_listing, *key): key for key in fresh}
+            done, pending = concurrent.futures.wait(futures, timeout=PRESENCE_BOUND_SECONDS)
+            pool.shutdown(wait=False, cancel_futures=True)
+            for future in done:
+                found[futures[future]] = future.result()
+            for future in pending:
+                found[futures[future]] = (None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
+        return found
+
+    def _presence_listing(self, profile: str, root: str) -> tuple[frozenset[str] | None, str | None]:
+        """Off the ingest lock: one full listing for the presence pass, kept in `_presence_cache`; never raises."""
+        try:
+            with self._client_run(profile):
+                result = (frozenset(self._full_listing(profile, root)), None)
+        except (_ProfileRemoving, nudge.ListingUnreadable) as error:
+            result = (None, str(error))
+        except Exception as error:
+            result = (None, f"{type(error).__name__}: {error}")
+        with self._ingest:
+            self._presence_reading.discard((profile, root))
+            self._presence_cache[profile, root] = (int(self._clock() * 1000), *result)
+        return result
+
     def poll_deliveries(self) -> list[Event]:
         """Append what the run journals of the live sessions show that the log does not, and publish."""
         folded, floor_ms = self._deliveries, int(self._clock() * 1000)
@@ -11280,7 +11704,8 @@ class ConsoleService(ActionPermit):
             if appended:
                 self._fold(appended)
             self._publish(cause="poll_deliveries")
-            return appended
+        self._revive_ended()
+        return appended
 
     def poll_engine_runs(self) -> None:
         """Read the engine runs and publish; nothing is read or logged without a runs root."""
@@ -11303,6 +11728,7 @@ class ConsoleService(ActionPermit):
             reserved = self._post_stops()
         for sprint_id in reserved:
             self._dispatch_nudge(sprint_id)
+        self._revive_ended()
 
     def _post_stops(self) -> list[str]:
         """Under the ingest lock: post one message per awaited stop of a shown run to its sprint's manager.
@@ -11364,6 +11790,44 @@ class ConsoleService(ActionPermit):
                 except Exception as error:
                     print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
 
+    def _presence_loop(self) -> None:
+        """Read presence (#2445) every poll period on a thread of its own, so its listings never hold up a poll, nudge or revive."""
+        while not self._stop.wait(self._session_poll_seconds):
+            try:
+                self.read_presence()
+            except Exception as error:
+                print(f"console: presence_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
+
+    def _note_ended(self, appended: list[Event]) -> None:
+        """Under the ingest lock: keep each run ending of `appended` (`revive.run_endings`) and note the sprints whose gone manager it concerns (#2445).
+
+        A sprint is noted when an issue of its report has a row in `appended` and its started manager reads as gone; the poll
+        that appended the row runs `_revive_ended` for it once the lock is free, so the bring-back does not wait for the next poll.
+        """
+        before = self._run_ended
+        self._run_ended = revive.run_endings(appended, before)
+        if self._run_ended == before:
+            return
+        now = int(self._clock() * 1000)
+        for sprint_id, sprint in self._sprints.items():
+            if (self._ended_run_ms(sprint) != self._ended_run_ms(sprint, before)
+                    and self._gone(sprint, now)):
+                self._ended_noted.add(sprint_id)
+
+    def _ended_run_ms(self, sprint: sprints.SprintState, endings: Mapping[tuple[str, int], int] | None = None) -> int | None:
+        """The latest ending of a run of an issue of the sprint's report (`revive.run_endings`), None when none (#2445)."""
+        endings = self._run_ended if endings is None else endings
+        found = [endings[(sprint.project_id, issue)] for issue in sprint_issue_numbers(sprint)
+                 if (sprint.project_id, issue) in endings]
+        return max(found, default=None)
+
+    def _revive_ended(self) -> None:
+        """Off the ingest lock: bring back each noted sprint whose gone manager a run ending concerns, at once (#2445, ADR-console-124)."""
+        with self._ingest:
+            noted, self._ended_noted = self._ended_noted, set()
+        for sprint_id in sorted(noted):
+            self._revive_one(sprint_id)
+
     def _fold(self, appended: list[Event]) -> None:
         new = digest.moments(appended, self._sessions, self._inbox, self._sprints, self._deliveries)
         self._looked = digest.last_looked(appended, self._looked)
@@ -11411,6 +11875,7 @@ class ConsoleService(ActionPermit):
             self._access = after
         self._moments = digest.keep([*self._moments, *new],
                                     digest.window_start(self._looked, self._now()))
+        self._note_ended(appended)
 
     def retain(self) -> int:
         """One retention pass; when it removed rows, re-fold the digest's baselines and publish.
@@ -12492,6 +12957,9 @@ class ConsoleService(ActionPermit):
         self._session_poller = threading.Thread(
             target=self._poll_loop, name=SESSION_THREAD, daemon=True)
         self._session_poller.start()
+        self._presence_poller = threading.Thread(
+            target=self._presence_loop, name=PRESENCE_THREAD, daemon=True)
+        self._presence_poller.start()
         if self._tracker is not None:
             self._tracker_thread = threading.Thread(
                 target=self._track, name=TRACKER_THREAD, daemon=True)
@@ -12558,7 +13026,7 @@ class ConsoleService(ActionPermit):
         with self._ingest:  # a worker registers under this lock and not once the stop is set
             activate = self._activate_thread
         for thread in (
-            self._watcher, self._session_poller, self._tracker_thread, self._activation_thread, activate,
+            self._watcher, self._session_poller, self._presence_poller, self._tracker_thread, self._activation_thread, activate,
             self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
             self._spend_thread, self._serve_thread, self._probe_thread, self._signin_thread,
             self._trust_start_thread,

@@ -28,6 +28,11 @@ Event kinds (stored in the event log, payloads are JSON objects):
   `session.seen` without `profile` keeps it and one with `profile` sets it.
 - `session.gone` (`GONE`): `{"session_id"}`; the poll writes it when two
   consecutive polls do not find the session.
+- `session.unlisted` (`UNLISTED`, #2445): `{"session_id"}`; the presence reading writes it when the clients' full
+  listing shows the session under no profile twice (`presence.py`). The fold makes a known, unended session
+  `ended` at the row's time (`hook_ms` and `state_ms` are that time) and sets its `unlisted_ms` to it, as a
+  SessionEnd tombstone would, so a registry reading that is not newer cannot bring it back; any later hook or
+  registry reading replaces the state and clears `unlisted_ms`. An unknown or ended session is left alone.
 
 Unknown fields, events, kinds and statuses are ignored; so is an event whose
 payload lacks a required member.
@@ -145,6 +150,7 @@ STATE_TEXT = {
 HOOK = SESSION_HOOK
 SEEN = SESSION_SEEN
 GONE = "session.gone"
+UNLISTED = "session.unlisted"
 PROFILE = SESSION_PROFILE
 DEFAULT_PROFILE = "default"
 
@@ -189,6 +195,7 @@ class SessionState:
     state_ms: int | None = None
     cleared_ms: int | None = None
     turn_ms: int | None = None
+    unlisted_ms: int | None = None
 
 
 def _text(value: object) -> bool:
@@ -477,6 +484,11 @@ def session_states(
         known = result.get(session_id)
         if event.kind == GONE:
             result.pop(session_id, None)
+        elif event.kind == UNLISTED:
+            moment = at_ms(event.at)
+            if known is not None and known.state != ENDED and moment is not None:
+                result[session_id] = replace(known, state=ENDED, last_seq=event.seq, last_at=event.at,
+                                             hook_ms=moment, state_ms=moment, unlisted_ms=moment)
         elif event.kind == HOOK:
             kind, cwd = payload.get("event"), payload.get("cwd")
             if kind not in HOOK_EVENTS or not isinstance(cwd, str) or not _repo_member(payload):

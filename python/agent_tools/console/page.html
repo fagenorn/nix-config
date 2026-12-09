@@ -1940,7 +1940,8 @@ function accountOutCard(item) {
   card.appendChild(el("p", "q", item.headline));
   partLines(card, item.card_parts, item.steps_missing === true);
   if (typeof item.until === "string") card.appendChild(phrase("p", "meta", "resets ", timeEl("weekday", item.until, "until")));
-  const step = ACCOUNT_OUT_STEPS[item.action];
+  // The `wait` action (#2445, no account has room): its steps are the card's text, there is no button to press.
+  const step = item.action === "wait" ? undefined : ACCOUNT_OUT_STEPS[item.action];
   if (step === undefined) return card;
   const state = stallPosts.get("account-out\n" + item.sprint_id);
   const button = actionButton("account-out-step btn-primary", step[0],
