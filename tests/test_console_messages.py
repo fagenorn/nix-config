@@ -10,11 +10,13 @@ import dataclasses
 import pathlib
 import socket
 import threading
+import sys
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 
-from agent_tools.console import manager, nudge, permission, sessions, sprints, write_guard
+from agent_tools.console import capacity, manager, nudge, permission, sessions, sprints, write_guard
 from agent_tools.console.event_log import EventLog
 
 from . import console_test_support as support
@@ -602,6 +604,27 @@ class NudgeServiceTest(MessageRouteTest):
              "route": "relay", "ok": True}))
         self.assertIsNotNone(message.delivered_at)
         self.assertEqual(self.queued.jobs, [])
+
+    def test_a_message_to_an_unreachable_manager_logs_the_sprint_and_the_reason(self):
+        reset = datetime.fromtimestamp(T0 + 3600, timezone.utc).isoformat()
+        svc = self.begin()
+        sid = self.running(svc)
+        with svc._ingest:
+            svc._apply(svc.log.append([(capacity.READING, None, {
+                "profile": "work", "http_status": 429, "status": "rejected", "windows": {
+                    "7d": {"status": "rejected", "utilization": 1.0, "reset": int(T0) + 3600}}})]))
+        with mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            svc.send_message("owner/p01", sid, TEXT)
+            self.drain()
+            (line,) = stderr.getvalue().splitlines()
+            self.assertEqual(line, f"console: nudge_held {sid} its account is out until {reset}")
+            self.assertNotIn(TEXT, line)
+            self.now[0] = T0 + 120
+            svc.renudge()
+            svc.poll_sessions()
+            self.drain()
+            self.assertEqual(stderr.getvalue().splitlines(), [line])
+        self.assertEqual(self.nudges, [])
 
     def test_a_listed_session_is_relayed_to_by_its_lowest_session_id(self):
         svc = self.begin()
