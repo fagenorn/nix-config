@@ -35,7 +35,10 @@ NIX = r"(?<![\w./-])nix(?![\w-])" + NIX_OPTION
 MARKERS = (
     re.compile(NIX + r"\s+build\b"),
     re.compile(r"(?<![\w-])nixos-rebuild\s+build\b"),
-    re.compile(NIX + r"\s+shell\b[^\n]*?(?:\.#|justfile_directory\(\)[^\n]*?#)"),
+    re.compile(NIX + r"\s+(?:shell|run|develop)\b[^\n]*?(?:\.#|justfile_directory\(\)[^\n]*?#)"),
+    re.compile(NIX + r"\s+flake\s+check\b"),
+    re.compile(r"(?<![\w-])nix-build\b"),
+    re.compile(r"(?<![\w-])darwin-rebuild\s+build\b"),
     re.compile(r"\bdotnet\s+(?:build|test)\b"),
     re.compile(r"\bsuite_runner\b"),
     re.compile(r"\btouched_tests\b"),
@@ -166,6 +169,13 @@ class JustfileBuildSlotTest(unittest.TestCase):
                 "nix --extra-experimental-features 'nix-command flakes' build .#x",
                 f"build: runs a build or test outside {WRAP} and is not exempt: nixos-rebuild build --flake .#x",
                 f"plain: runs a build or test outside {WRAP} and is not exempt: nix build .#y"]))
+        with self.subTest(case="a planted unwrapped recipe of each other build form"):
+            forms = {"run": "nix run .#tool", "check": "nix flake check", "legacy": "nix-build release.nix",
+                     "develop": "nix develop .#shell --command true", "darwin": "darwin-rebuild build --flake .#x"}
+            dump = self.planted("".join(f"{name}:\n  {line}\n\n" for name, line in forms.items()))
+            self.assertEqual(check(dump, {}, set())[1],
+                             [f"{name}: runs a build or test outside {WRAP} and is not exempt: {line}"
+                              for name, line in forms.items()])
         with self.subTest(case="a recipe with one wrapped line and one bare build line"):
             dump = self.planted("mixed:\n  {{build_slot}} nix shell .#agent-platform --command true\n  nix build .#heavy\n")
             self.assertEqual(check(dump, {}, set()),
