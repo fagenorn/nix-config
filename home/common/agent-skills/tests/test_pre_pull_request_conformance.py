@@ -80,8 +80,7 @@ class PrePullRequestConformanceTest(ReportAssertions, unittest.TestCase):
         expected = [FLAKE_ARGUMENT if t == ".#agent-platform" else t for t in ci]
         self.assertEqual(len(lines), 1)
         self.assertEqual(ci.count(".#agent-platform"), 1)
-        wrapped = lines[0].removeprefix("{{build_slot}} ")  # the recipe runs in a build slot (ADR-delivery-042)
-        self.assertEqual(shlex.split(wrapped.replace(QUOTED_FLAKE, FLAKE_ARGUMENT)), expected)
+        self.assertEqual(shlex.split(lines[0].replace(QUOTED_FLAKE, FLAKE_ARGUMENT)), expected)
         self.assertEqual(conformance_tail(lines[0]), ["run", "--purpose", "ci", "--lint-times"])
 
     def test_a_checkout_path_with_an_apostrophe_still_reaches_nix_as_one_argument(self):
@@ -93,8 +92,7 @@ class PrePullRequestConformanceTest(ReportAssertions, unittest.TestCase):
                                   capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             rendered = shlex.split(proc.stderr.strip())
-        start = rendered.index("nix")  # the build slot wrapper comes first
-        self.assertEqual(rendered[start:start + 3], ["nix", "shell", f"{checkout.resolve()}#agent-platform"])
+        self.assertEqual(rendered[:3], ["nix", "shell", f"{checkout.resolve()}#agent-platform"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ marker is refused) or swallow an agent command (an entry that is a contract comm
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -50,7 +51,11 @@ EXEMPT = {
     "agent-activated-skill-tests": "nightly tier (docs/standards/testing.md): run by hand on an activated host",
     "engine-cut-reference": "a hand-run rewrite of a committed record",
 }
-WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "conformance", "test", "test-files",
+# A contract command the host declares short (ADR-delivery-024) takes no build slot: its bound of seconds would end it while it
+# waited for one (`just conformance` ran past its 90 s bound waiting on 9 Dec). The host declaration is the source of the list.
+SHORT = {"conformance": "the host declares it short (verify_short_lane of eleven-m5): a short command takes no build slot"}
+HOST_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
+WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "test", "test-files",
            "test-proof", "test-touched"]
 HEADER = re.compile(r"^(@?[A-Za-z_][\w-]*)((?:\s[^:]*)?):(?!=)(.*)$")
 
@@ -87,13 +92,18 @@ def marked(body: str) -> bool:
     return any(marker.search(body) for marker in MARKERS)
 
 
-def check(dump: str, exempt: dict[str, str], contract: set[str]) -> tuple[list[str], list[str]]:
+def check(dump: str, exempt: dict[str, str], contract: set[str],
+          short: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
     """(the marked recipes found wrapped, sorted, a private `_name` as `name`; the problems found)."""
     parts = recipes(dump)
     problems: list[str] = []
     wrapped: list[str] = []
     for name, tail, body in parts:
         if not marked(body):
+            continue
+        if name in short:
+            if WRAP in body:
+                problems.append(f"{name}: declared short (no build slot) but runs under {WRAP}")
             continue
         if name in exempt:
             continue
@@ -113,7 +123,7 @@ def check(dump: str, exempt: dict[str, str], contract: set[str]) -> tuple[list[s
     for name, reason in exempt.items():
         if name not in marked_names:
             problems.append(f"{name}: exempt ({reason}) but runs no build or test")
-        if name in contract:
+        if name in contract and name not in short:
             problems.append(f"{name}: exempt ({reason}) but is a contract command recipe")
     return sorted(wrapped), problems
 
@@ -139,9 +149,15 @@ class JustfileBuildSlotTest(unittest.TestCase):
     def test_every_recipe_that_runs_a_build_or_test_runs_under_the_build_slot(self) -> None:
         contract = contract_recipes()
         with self.subTest(case="the repository's justfile"):
-            wrapped, problems = check(dump_text(REPO_ROOT / "justfile"), EXEMPT, contract)
+            wrapped, problems = check(dump_text(REPO_ROOT / "justfile"), EXEMPT, contract, frozenset(SHORT))
             self.assertEqual(problems, [])
             self.assertEqual(wrapped, WRAPPED)
+        with self.subTest(case="the short list is the host's declared short commands that run a build or test"):
+            lane = json.loads(HOST_DECLARATION.read_text(encoding="utf-8"))["verify_short_lane"]["commands"]
+            declared = {(entry if isinstance(entry, list) else entry["argv"])[1]
+                        for entry in lane["fagenorn/nix-config"]}
+            marked_recipes = {name for name, _, body in recipes(dump_text(REPO_ROOT / "justfile")) if marked(body)}
+            self.assertEqual(set(SHORT), declared & marked_recipes)
         with self.subTest(case="a planted unwrapped nix build recipe"):
             dump = self.planted("[macos]\nbuild:\n  nix --extra-experimental-features 'nix-command flakes' build .#x\n\n"
                                 "[linux]\nbuild:\n  nixos-rebuild build --flake .#x\n\nplain:\n  nix build .#y\n")
@@ -163,10 +179,10 @@ class JustfileBuildSlotTest(unittest.TestCase):
             self.assertEqual(check(dump, {}, set())[1],
                              [f"_body: runs a build or test and a caller runs it outside {WRAP}"])
         with self.subTest(case="a planted exemption of test-touched"):
-            _, problems = check(dump_text(REPO_ROOT / "justfile"), {**EXEMPT, "test-touched": "tried"}, contract)
+            _, problems = check(dump_text(REPO_ROOT / "justfile"), {**EXEMPT, "test-touched": "tried"}, contract, frozenset(SHORT))
             self.assertEqual(problems, ["test-touched: exempt (tried) but is a contract command recipe"])
         with self.subTest(case="an exemption of a recipe that runs no build or test"):
-            _, problems = check(dump_text(REPO_ROOT / "justfile"), {**EXEMPT, "lint": "stale"}, contract)
+            _, problems = check(dump_text(REPO_ROOT / "justfile"), {**EXEMPT, "lint": "stale"}, contract, frozenset(SHORT))
             self.assertIn("lint: exempt (stale) but runs no build or test", problems)
 
 
