@@ -24,7 +24,9 @@ of its profiles, is never listed among the others. A running delivery with no op
 when the host declares a count (an approximation: a nested run that inherited its parent's slot is counted too); one
 with that wait is listed by place, then run, with `build_slot.place` as of the call (`place unknown` when it is in no
 line) and the wait's age. The last line is printed only when a delivery of the sprint waits: the places the sprint's
-deliveries do not take are other waiters on the host. There is no line per slot, no holder's name and no check slot.
+deliveries do not take are other waiters on the host. A declaration that is invalid is one line,
+`build slots: the host declaration is unusable (<why>)`, with no holder and the waiters still listed: it never stops the
+account and age lines. There is no line per slot, no holder's name and no check slot.
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from agent_tools.console import manager
+from agent_tools.delivery import host_admission
 from agent_tools.hosts import build_slot
 
 NO_ACCOUNT = "account: none yet (no manager has started on a profile)"
@@ -115,9 +118,13 @@ def delivery_lines(sprint: Mapping, now: float) -> list[str]:
 
 def build_lines(sprint: Mapping, now: float) -> list[str]:
     """The host's declared build slot count, the sprint's deliveries that hold a slot and those that wait, by place."""
-    count = build_slot.declared()
+    try:
+        count = build_slot.declared()
+        lines = ["build slots: no bound declared" if count is None else f"build slots declared: {count}"]
+    except host_admission.DeclarationError as error:
+        count = None
+        lines = [f"build slots: the host declaration is unusable ({error})"]
     running = sprint.get("running") or []
-    lines = ["build slots: no bound declared" if count is None else f"build slots declared: {count}"]
     waiters = []
     for run in running:
         if run.get("build_wait_since") is not None:

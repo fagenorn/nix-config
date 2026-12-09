@@ -147,6 +147,26 @@ class SprintLimitsTest(ReviveCase):
         ])
         self.assertRegex(answered, r"^console answered in \d+ ms$")
 
+    def test_an_invalid_host_declaration_costs_the_build_lines_only_and_never_a_traceback(self):
+        svc, sid = self.world()
+        declaration = self.tmp / "home" / ".agents/share/host-declaration.json"
+        declaration.write_text(json.dumps({**json.loads(DECLARATION.read_text()), "build_slots": "two"}), encoding="utf-8")
+        *lines, answered = self.limits(svc, sid)
+        self.assertEqual(lines[:6], [
+            "account: work, 60% of its weekly allowance left",
+            "other accounts with room: home (90% left)",
+            "sprint age: 2 h 0 min",
+            "running deliveries: 2",
+            "  issue 12: building, running for 1 h 0 min",
+            "  issue 13: waiting for a free build slot on this host, running for 30 min",
+        ])
+        self.assertRegex(lines[6], r"^build slots: the host declaration is unusable \(.+\)$")
+        self.assertEqual(lines[7:], [
+            "  issue 13 waits at place 1, for 30 min",
+            "a place missing from the sprint's own waiters is another waiter on this host",
+        ])
+        self.assertRegex(answered, r"^console answered in \d+ ms$")
+
 
 class ContractTest(unittest.TestCase):
     def test_the_printed_rule_book_names_sprint_limits_and_what_it_shows(self):
