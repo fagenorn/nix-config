@@ -1,6 +1,7 @@
 """The console's engine run reader: one reading per run from the engine's own fold, read incrementally."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -334,6 +335,14 @@ class SprintEngineTest(unittest.TestCase):
         self.assertEqual(found.running_view(), [{
             "issue": 41, "run": RUN_ID, "started_at": RUN_STARTED_AT,
             "stage_text": "waiting for a free build slot on this host", "build_wait_since": QUEUED_SINCE}])
+
+    def test_a_run_named_otherwise_than_a_run_id_has_an_unknown_start_and_is_still_running(self):
+        for name in ("run-12", "41-20261121T160000Z", "41-20261121T160000Z-ab12-extra", ""):
+            with self.subTest(name=name):
+                state = dataclasses.replace(poll_state("sprint-moving.jsonl", LIVE), run=name)
+                found = engine_runs.sprint_engine([state], "acme/app", {41}, None)
+                self.assertEqual(found.running, ((41, name, None, "building", None),))
+                self.assertEqual(found.running_view()[0]["started_at"], None)
 
     def test_a_gone_engine_moves_nothing_but_keeps_its_sessions_and_issue(self):
         self.assertEqual(self.read("sprint-moving.jsonl", DEAD), SprintEngine(

@@ -1,10 +1,10 @@
 """What `sprint limits` prints (#2479): the limits a manager works under, in plain lines.
 
-It reads the console's published view (`GET /api/state`, the same bytes the page draws) and, for the build lines, the
-host's declared build slot count and each waiting delivery's place, through `build_slot.declared()` and
-`build_slot.place(run)` and nothing else. It takes no lock: the view is read off the console's published copy, so it
-answers while the console holds its ingest lock, and it writes nothing. Nothing here reads a clock: `now` is epoch
-seconds, given.
+It reads the console's published view (`GET /api/state`, the same bytes the page draws) and nothing else: the build
+lines come from each running delivery's `build_wait_since`, the `since` of its open `host-build` wait in the engine's
+ledger, never from the host's build slot directory or declaration (the package layout rule keeps the console off both).
+It takes no lock: the view is read off the console's published copy, so it answers while the console holds its ingest
+lock, and it writes nothing. Nothing here reads a clock: `now` is epoch seconds, given.
 
 The lines, in order:
 
@@ -13,20 +13,15 @@ The lines, in order:
     sprint age: <age>
     running deliveries: <n> | none
       issue <n>: <stage>, running for <age>
-    build slots declared: <n> | build slots: no bound declared
-      issue <n> holds a build slot
-      issue <n> waits at place <k>, for <age>
-    a place missing from the sprint's own waiters is another waiter on this host
+    build slots: <n> of this sprint's deliveries wait for one | build slots: none of this sprint's deliveries waits for one
+      issue <n> is not waiting for a build slot
+      issue <n> waits for a build slot, for <age>
 
 An account has room as `manager.has_room` and the console's choice say (ADR-console-023): a reading that is not out, not
 signed out, not excluded, and not a second profile on an account already counted; the manager's own account, under any
-of its profiles, is never listed among the others. A running delivery with no open `host-build` wait holds a build slot
-when the host declares a count (an approximation: a nested run that inherited its parent's slot is counted too); one
-with that wait is listed by place, then run, with `build_slot.place` as of the call (`place unknown` when it is in no
-line) and the wait's age. The last line is printed only when a delivery of the sprint waits: the places the sprint's
-deliveries do not take are other waiters on the host. A declaration that is invalid is one line,
-`build slots: the host declaration is unusable (<why>)`, with no holder and the waiters still listed: it never stops the
-account and age lines. There is no line per slot, no holder's name and no check slot.
+of its profiles, is never listed among the others. A running delivery with an open `host-build` wait is listed as
+waiting, the longest wait first (then by run), with the wait's age; one without it is listed as not waiting. The lines
+carry no slot count, no place in the line and no holder's name: those are the host's, not the engine ledger's.
 """
 
 from __future__ import annotations
@@ -35,11 +30,8 @@ from collections.abc import Mapping
 from datetime import datetime
 
 from agent_tools.console import manager
-from agent_tools.delivery import host_admission
-from agent_tools.hosts import build_slot
 
 NO_ACCOUNT = "account: none yet (no manager has started on a profile)"
-GAP_LINE = "a place missing from the sprint's own waiters is another waiter on this host"
 
 
 def age_words(seconds: float) -> str:
@@ -117,25 +109,16 @@ def delivery_lines(sprint: Mapping, now: float) -> list[str]:
 
 
 def build_lines(sprint: Mapping, now: float) -> list[str]:
-    """The host's declared build slot count, the sprint's deliveries that hold a slot and those that wait, by place."""
-    try:
-        count = build_slot.declared()
-        lines = ["build slots: no bound declared" if count is None else f"build slots declared: {count}"]
-    except host_admission.DeclarationError as error:
-        count = None
-        lines = [f"build slots: the host declaration is unusable ({error})"]
+    """How many of the sprint's running deliveries wait for a build slot, and each delivery's own state."""
     running = sprint.get("running") or []
-    waiters = []
-    for run in running:
-        if run.get("build_wait_since") is not None:
-            waiters.append((build_slot.place(run["run"]), run))
-        elif count is not None:
-            lines.append(f"  issue {run['issue']} holds a build slot")
-    for place, run in sorted(waiters, key=lambda each: (each[0] is None, each[0] or 0, each[1]["run"])):
-        lines.append(f"  issue {run['issue']} waits at place {'unknown' if place is None else place}, "
-                     f"for {_age(run['build_wait_since'], now)}")
-    if waiters:
-        lines.append(GAP_LINE)
+    waiting = sorted((run for run in running if run.get("build_wait_since") is not None),
+                     key=lambda run: (-(_seconds_since(run["build_wait_since"], now) or 0), run["run"]))
+    lines = [f"build slots: {len(waiting)} of this sprint's deliveries wait for one" if waiting
+             else "build slots: none of this sprint's deliveries waits for one"]
+    lines += [f"  issue {run['issue']} is not waiting for a build slot"
+              for run in running if run.get("build_wait_since") is None]
+    lines += [f"  issue {run['issue']} waits for a build slot, for {_age(run['build_wait_since'], now)}"
+              for run in waiting]
     return lines
 
 

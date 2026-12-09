@@ -4,7 +4,6 @@ Run: just agent-workflow-tests
 """
 import dataclasses
 import json
-import os
 import tempfile
 import threading
 import time
@@ -14,10 +13,9 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import engine_runs, guest, sprint
+from agent_tools.console import engine_runs, guest, limits, sprint
 from agent_tools.console.sprints import Manager
 from agent_tools.delivery.engine_ledger import RunState
-from agent_tools.hosts import build_slot
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_revive_service import T0, ReviveCase
@@ -25,8 +23,6 @@ from .test_console_view import MIN, T0_MS, derive_view, iso, reported, started, 
 
 TIER = "fast"  # the view is derived in memory; the command runs against a local service in a temporary directory
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declaration.json"
 SPRINT_AGE = 2 * 3600  # seconds from the sprint's start to the call
 RUN_STARTED = "2027-01-15T09:00:00Z"  # T0 + 3600 seconds in the fixture's clock (T0 is 2027-01-15T08:00:00Z)
 QUEUED_STARTED = "2027-01-15T09:30:00Z"  # the second delivery's start, and the `at` of its build-slot wait
@@ -69,19 +65,11 @@ class SprintLimitsTest(ReviveCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
-        (home := self.tmp / "home" / ".agents/share").mkdir(parents=True)
-        (home / "host-declaration.json").write_text(
-            json.dumps({**json.loads(DECLARATION.read_text()), "build_slots": 2}), encoding="utf-8")
-        self.build_dir = self.tmp / "build-slots"
-        self.build_dir.mkdir()
-        environment = mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"), build_slot.DIR_ENV: str(self.build_dir)})
-        environment.start()
-        self.addCleanup(environment.stop)
 
     def world(self):
         """A console whose sprint's manager runs on `work` (60 left of the week) beside `home` (90 left), with one running
         delivery of issue 12 (continued, so its lock is newer than the run), one of issue 13 queued for a build slot
-        before its first step, and a ticket for that queued run in the host's build slot directory."""
+        before its first step."""
         runs = self.tmp / "runs"
         runs.mkdir()
         for issue, name, started, event in (
@@ -104,8 +92,6 @@ class SprintLimitsTest(ReviveCase):
         self.readings(svc, lambda profile: self.weekly(0.4 if profile == "work" else 0.1))
         self.now[0] = T0 + SPRINT_AGE
         svc.poll_engine_runs()
-        waiting = build_slot.join(self.build_dir, WAITER_RUN, False)
-        self.addCleanup(build_slot.leave, waiting)
         return svc, sid
 
     def limits(self, svc, sid):
@@ -116,7 +102,7 @@ class SprintLimitsTest(ReviveCase):
         self.assertEqual((code, err.getvalue()), (0, ""))
         return out.getvalue().splitlines()
 
-    def test_limits_prints_the_account_rooms_ages_and_build_slots_while_another_writer_holds_the_ingest_lock(self):
+    def test_limits_prints_the_account_rooms_ages_and_build_waits_while_another_writer_holds_the_ingest_lock(self):
         svc, sid = self.world()
         held, release = threading.Event(), threading.Event()
 
@@ -140,32 +126,30 @@ class SprintLimitsTest(ReviveCase):
             "running deliveries: 2",
             "  issue 12: building, running for 1 h 0 min",
             "  issue 13: waiting for a free build slot on this host, running for 30 min",
-            "build slots declared: 2",
-            "  issue 12 holds a build slot",
-            "  issue 13 waits at place 1, for 30 min",
-            "a place missing from the sprint's own waiters is another waiter on this host",
+            "build slots: 1 of this sprint's deliveries wait for one",
+            "  issue 12 is not waiting for a build slot",
+            "  issue 13 waits for a build slot, for 30 min",
         ])
         self.assertRegex(answered, r"^console answered in \d+ ms$")
 
-    def test_an_invalid_host_declaration_costs_the_build_lines_only_and_never_a_traceback(self):
-        svc, sid = self.world()
-        declaration = self.tmp / "home" / ".agents/share/host-declaration.json"
-        declaration.write_text(json.dumps({**json.loads(DECLARATION.read_text()), "build_slots": "two"}), encoding="utf-8")
-        *lines, answered = self.limits(svc, sid)
-        self.assertEqual(lines[:6], [
-            "account: work, 60% of its weekly allowance left",
-            "other accounts with room: home (90% left)",
-            "sprint age: 2 h 0 min",
-            "running deliveries: 2",
-            "  issue 12: building, running for 1 h 0 min",
-            "  issue 13: waiting for a free build slot on this host, running for 30 min",
-        ])
-        self.assertRegex(lines[6], r"^build slots: the host declaration is unusable \(.+\)$")
-        self.assertEqual(lines[7:], [
-            "  issue 13 waits at place 1, for 30 min",
-            "a place missing from the sprint's own waiters is another waiter on this host",
-        ])
-        self.assertRegex(answered, r"^console answered in \d+ ms$")
+
+class LinesTest(unittest.TestCase):
+    def test_a_delivery_with_no_known_start_is_running_for_an_unknown_time_and_waiters_are_listed_longest_first(self):
+        sprint_entry = {"stated_at": "2027-01-15T08:00:00Z", "running": [
+            {"issue": 7, "run": "r-7", "started_at": None, "stage_text": "building", "build_wait_since": None},
+            {"issue": 8, "run": "8-20270115T093000Z-aa11", "started_at": "2027-01-15T09:30:00Z",
+             "stage_text": "waiting", "build_wait_since": "2027-01-15T09:50:00Z"},
+            {"issue": 9, "run": "9-20270115T093000Z-bb22", "started_at": "2027-01-15T09:30:00Z",
+             "stage_text": "waiting", "build_wait_since": "2027-01-15T09:30:00Z"}]}
+        now = 1800008400  # 2027-01-15T10:20:00Z
+        self.assertEqual(limits.delivery_lines(sprint_entry, now)[2:5], [
+            "  issue 7: building, running for an unknown time",
+            "  issue 8: waiting, running for 50 min", "  issue 9: waiting, running for 50 min"])
+        self.assertEqual(limits.build_lines(sprint_entry, now), [
+            "build slots: 2 of this sprint's deliveries wait for one",
+            "  issue 7 is not waiting for a build slot",
+            "  issue 9 waits for a build slot, for 50 min",
+            "  issue 8 waits for a build slot, for 30 min"])
 
 
 class ContractTest(unittest.TestCase):

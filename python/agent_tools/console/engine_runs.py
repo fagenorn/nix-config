@@ -292,9 +292,9 @@ class SprintEngine:
     """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
     `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, `running`, the `(issue, run
     id, started_at, stage text or wait text, build_wait_since)` of each such run (one waiting in `host-build` before its
-    first step included; `started_at` is the run id's start stamp, which a continue never moves, and `build_wait_since`
-    the `since` of its open `host-build` wait, else None), and `moving_issues`, the issues whose shown run reads
-    `moving`."""
+    first step included; `started_at` is the run id's start stamp, which a continue never moves, None for a name that
+    is no run id, and `build_wait_since` the `since` of its open `host-build` wait, else None), and `moving_issues`,
+    the issues whose shown run reads `moving`."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
@@ -304,7 +304,7 @@ class SprintEngine:
     stages: tuple[tuple[int, str, str], ...] = ()
     stopped: bool = False
     moving_issues: tuple[int, ...] = ()
-    running: tuple[tuple[int, str, str, str, str | None], ...] = ()
+    running: tuple[tuple[int, str, str | None, str, str | None], ...] = ()
 
     def running_view(self) -> list[dict]:
         """`running` as the published sprint entry carries it."""
@@ -356,9 +356,13 @@ def sprint_started(states: Iterable[RunState], project: str, is_manager: Callabl
     return {state.issue for state in states if state.project == project and _started(state, is_manager)}
 
 
-def _run_started_at(run: str) -> str:
-    """The UTC start of a run from its id (`<issue>-<yyyymmddThhmmssZ>-<tag>`), as an RFC 3339 time."""
-    stamp = engine_ledger.RUN_ID_RE.fullmatch(run).group(2)  # type: ignore[union-attr]
+def _run_started_at(run: str) -> str | None:
+    """The UTC start of a run from its id (`<issue>-<yyyymmddThhmmssZ>-<tag>`), as an RFC 3339 time; None for a name
+    that is no run id (an age that cannot be read is unknown, never an error)."""
+    match = engine_ledger.RUN_ID_RE.fullmatch(run)
+    if match is None:
+        return None
+    stamp = match.group(2)
     return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}T{stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}Z"
 
 
@@ -370,7 +374,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
     but its sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     building: set[int] = set()
-    running: list[tuple[int, str, str, str, str | None]] = []
+    running: list[tuple[int, str, str | None, str, str | None]] = []
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue

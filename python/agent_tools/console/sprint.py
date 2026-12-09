@@ -319,12 +319,11 @@ so the deny rules and the `PreToolUse` hooks keep judging the call.
 
 `sprint limits` (#2479) sends `GET /api/state` (the view the page draws, which needs no secret) and prints plain lines
 (`agent_tools.console.limits` says which and in what order): the manager's account and the share of its weekly allowance
-left, every other account with room, the sprint's age, each running delivery's issue, stage and age, the host's declared
-build slot count (or `no bound declared`), the sprint's deliveries that hold a build slot, those that wait with their
-place and wait age, one line saying that a place missing from those is another waiter on the host, and last
-`console answered in <n> ms`, how long the console took to answer the call (measured around the request). It reads the
-console's published copy and, through `build_slot`, the declaration and the line's places, never takes the console's
-ingest lock and writes nothing, so it answers while the console is busy writing. A sprint the view does not list is
+left, every other account with room, the sprint's age, each running delivery's issue, stage and age, which of the
+sprint's deliveries wait for a build slot (with the wait's age, the longest first) and which do not, and last
+`console answered in <n> ms`, how long the console took to answer the call (measured around the request). It reads only
+the console's published copy, never takes the console's ingest lock and writes nothing, so it answers while the
+console is busy writing. A sprint the view does not list is
 `sprint: refused: the console's state does not list this sprint` and exit 1.
 
 `sprint contract` prints the manager's contract, the document `manager-contract.md` packaged

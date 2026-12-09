@@ -652,7 +652,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                                        | "stalled" | "unavailable",
                       "manager_until": "<time>" | null,
                       "manager_profile": "<the profile the manager's latest start named>" | null,
-                      "running": [{"issue": <int>, "run", "started_at": "<ISO time>", "stage_text": "<text>",
+                      "running": [{"issue": <int>, "run", "started_at": "<ISO time>" | null, "stage_text": "<text>",
                                    "build_wait_since": "<time>" | null}, ...],
                       "retry": <bool>, "move": <bool>,
                       "permission_text": "<bypass|auto>: <reason>" | null,
@@ -751,8 +751,8 @@ elapsed). A project with a shown sprint is never quiet and never folded into the
 `manager_profile` and `running` (#2479) are read by `sprint limits` and drawn nowhere, and `guest.scrub` drops both
 (`MANAGER_ONLY_ENTRY`): `manager_profile` is the profile the manager's latest start named, null with none, and `running`
 is `SprintEngine.running_view()`, one entry per shown engine run of the sprint that is moving or waiting, with the run
-id, its start (the run id's stamp), its stage text (the wait's words before a first stage) and, for a run queued for a
-build slot, the `since` of that wait.
+id, its start (the run id's stamp, null for a name that is no run id), its stage text (the wait's words before a first
+stage) and, for a run queued for a build slot, the `since` of that wait.
 
 A shown sprint reads its manager's latest report (`SprintState.report`); with none, `progress`,
 `progress_text`, `status`, `status_at`, `next`, `milestone` and `tracker_url` are null,
