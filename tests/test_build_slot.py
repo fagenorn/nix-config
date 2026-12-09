@@ -303,6 +303,47 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
             pass
 
+    def test_several_slots_freed_at_once_go_to_the_first_waiters_even_when_the_latest_polls_first(self) -> None:
+        directory = build_slot.slot_dir()
+        occupants = [build_slot._take(directory, 3) for _ in range(3)]
+        line = {name: build_slot.join(directory, name, False) for name in ("a", "b", "c")}
+        for waiting in line.values():
+            self.addCleanup(build_slot.leave, waiting)
+        for occupant in occupants:
+            os.close(occupant[1])
+
+        # All three slots are free, yet C is third in line: A and B are served before it.
+        self.assertIsNone(build_slot.try_admit(directory, 3, line["c"]))
+        self.assertIsNone(build_slot.try_admit(directory, 3, line["b"]))
+        taken = [build_slot.try_admit(directory, 3, line[name]) for name in ("a", "b", "c")]
+        self.assertTrue(all(t is not None for t in taken), taken)
+        for _path, descriptor in taken:
+            os.close(descriptor)
+
+    def test_a_taken_queue_lock_is_one_poll_that_finds_no_slot_and_never_a_hang(self) -> None:
+        directory = build_slot.slot_dir()
+        lock = build_slot.verify_queue.lock_queue(directory)
+        self.assertIsNotNone(lock)
+        self.addCleanup(os.close, lock)
+        outcomes: list[object] = []
+
+        def run(**options) -> None:
+            try:
+                with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, **options):
+                    outcomes.append("held")
+            except (build_slot.NoBuildSlot, build_slot.WaitStopped) as error:
+                outcomes.append(type(error))
+
+        for options, expected in (({"wait_limit": 0}, build_slot.NoBuildSlot),
+                                  ({"stop": lambda: True}, build_slot.WaitStopped)):
+            with self.subTest(options=list(options)):
+                outcomes.clear()
+                thread = threading.Thread(target=run, kwargs=options, daemon=True)
+                thread.start()
+                thread.join(5)
+                self.assertEqual(outcomes, [expected])
+        self.assertEqual(list(directory.glob("ticket-*.lock")), [])
+
     def test_the_line_reader_gives_each_waiter_its_place_and_creates_nothing(self) -> None:
         # No slot directory yet: the reader answers None and creates nothing.
         self.assertIsNone(build_slot.place("a"))

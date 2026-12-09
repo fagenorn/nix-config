@@ -536,9 +536,6 @@ class HostBuildSlotsTest(unittest.TestCase):
         self.addCleanup(holder.kill)
         wait_for(self, ready.exists, "the holder never took the build slot")
         (run,) = project.runs()
-        # The ledger and the lock name seconds: the continue starts after the second of the stop, as a later continue does.
-        stop_at = [e for e in project.events(run) if e["event"] == "stop_reached"][-1]["at"]
-        wait_for(self, lambda: engine_ledger.now() > stop_at, "the clock never passed the second of the stop", 5)
         second = subprocess.Popen(deliver_argv, **deliver_options)
         self.addCleanup(second.communicate)
         self.addCleanup(second.kill)
@@ -550,6 +547,24 @@ class HostBuildSlotsTest(unittest.TestCase):
                  if e["event"] in ("wait_started", "wait_ended", "stop_reached")]
         self.assertEqual(names, [("stop_reached", "stopped-by-request"), ("wait_started", "host-build"),
                                  ("wait_ended", "host-build"), ("stop_reached", "stopped-by-request")])
+
+    def test_a_stop_request_reaches_a_holder_that_waits_for_a_build_slot_in_the_second_of_the_stop(self) -> None:
+        # The ledger and the lock name seconds: a continue that waits in the very second of the earlier stop still
+        # shows the open `host-build` wait after it, which is what tells it from the holder that reached the stop.
+        at = "2026-12-08T10:00:00Z"
+        stop = {"at": at, "event": "stop_reached", "step": "a", "stop": "stopped-by-request", "need": "owner-decision"}
+        wait = {"at": at, "event": "wait_started", "wait": "host-build", "until": None}
+        for events, expected in (([stop], None), ([stop, wait], {"pid": os.getpid(), "started": at}),
+                                 ([stop, wait, {"at": at, "event": "wait_ended", "wait": "host-build"}], None)):
+            with self.subTest(events=[e["event"] for e in events]), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "events.jsonl").touch()
+                for event in events:
+                    engine_ledger.append_event(Path(tmp), event)
+                held = engine_ledger.take_run_lock(Path(tmp), at)
+                try:
+                    self.assertEqual(engine_shell.request_stop(Path(tmp)), expected)
+                finally:
+                    os.close(held)
 
 
 class HoldTest(unittest.TestCase):

@@ -191,7 +191,6 @@ import hashlib
 import os
 import secrets
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -539,10 +538,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         _release(held)
         raise
     try:
-        sigterm = _WaitSigterm()
-        with build_slot.hold(build_slot.declared(), on_wait=lambda: (sigterm.exit_on(), _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None)),
-                             on_waited=lambda: (sigterm.restore(), _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT)), stop=lambda: engine_stop.requested(run_dir, holder),
-                             key=run_dir.name):
+        with build_slot.hold(build_slot.declared(), on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
+                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT), stop=lambda: engine_stop.requested(run_dir, holder), key=run_dir.name, exit_on_sigterm=True):
             if moved is not None:
                 return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
             if continued:
@@ -572,27 +569,6 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise Fault(str(error)) from error
     finally:
         _release(held)
-
-
-class _WaitSigterm:
-    """SIGTERM is an exit, as under `engine_session.reaping`, only while the run waits for a build slot, so the wait's
-    end is recorded (`on_waited`) and its ticket removed before the process ends (issue 2492); `restore` puts the old handler back."""
-
-    def __init__(self) -> None:
-        self.previous: object = None
-        self.installed = False
-
-    def exit_on(self) -> None:
-        try:
-            self.previous = signal.signal(signal.SIGTERM, engine_session._terminate)
-            self.installed = True
-        except ValueError:  # not the main thread: no handler can be installed
-            pass
-
-    def restore(self) -> None:
-        if self.installed:
-            self.installed = False
-            signal.signal(signal.SIGTERM, self.previous)
 
 
 def _parked(table: CommandTable, guard: engine_guard.Hook, run_dir: Path, repo: str | None, issue: int,
@@ -1006,18 +982,16 @@ def request_stop(run_dir: Path) -> dict | None:
     """Publish a stop request for the holder of `run_dir`'s lock; its `{"pid", "started"}`, or None.
 
     None when no process holds the lock or the run ended (`stop_reached` or `run_done`). A stop in `WALKED_ON` (`engine-updated`, `engine-fault`) is no end while a process holds the
-    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting.
-    A holder that `started` after the run's last `stop_reached` is a continue in progress (it may wait for a host build slot, whose
-    wait is no decisive event, so the earlier stop still looks like the end): its request is written, and the wait's stop ends it (issue 2492)."""
+    lock: the old engine before its exec or the reloaded one; at `engine-fault` only a holder that `started` after the stop (a retry), never the faulting process exiting."""
     with engine_stop.publication(run_dir):
         holder = lock_holder(run_dir)
         if holder is None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
         last = engine_ledger.last_decisive(events) or {}
-        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and holder["started"] <= last["at"] and (
+        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and not build_slot.waiting_after(events, last) and (
                 last["stop"] not in procedure_terms.WALKED_ON  # the holder that reached the stop is still exiting
-                or last["stop"] == procedure_terms.ENGINE_FAULT)):  # an `engine-fault` the holder began before is its own exit
+                or (last["stop"] == procedure_terms.ENGINE_FAULT and holder["started"] <= last["at"]))):  # an `engine-fault` the holder began before is its own exit
             return None
         engine_stop.write_request(run_dir, holder)
         return holder

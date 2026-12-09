@@ -24,13 +24,11 @@ and whether it lives. It writes nothing and creates no directory:
 - exit 0: the folded state (`engine_ledger.RunState.as_json()` as `read_state` reads it: no end and no held lock is
   `no-record`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
   the live processes with no controlling tty in a worktree the run recorded, empty when there are none or the run's lock
-  has a live holder. An open `host-build` wait (the run waits for a build slot of the host) also carries `place` (its
-  1-based place in the host's build slot line, read from the slot directory by `build_slot.place`, which writes and
-  creates nothing; null when the run is in no line) and `seconds` (how long it has waited: now minus `since`);
+  has a live holder. An open `host-build` wait (for a build slot of the host) also carries `place` (1-based in the slot
+  line, from `build_slot.place`, which creates nothing; null in no line) and `seconds` (now minus `since`);
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
-- exit 2, stdout empty and one stderr line: a usage error, an issue that is not an integer
-  of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
-  an event file the ledger refuses.
+- exit 2, stdout empty and one stderr line: a usage error, an issue that is not an integer of 1 or more, runs of several
+  projects with no `--project`, an unreadable `run.json`, or an event file the ledger refuses.
 
 `engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>] [--batch <dir>]` runs `<dir>/default.json`,
 `<dir>/deliver.json` with `--plan blueprint` or `<dir>/outline.json` with `--plan outline`, the entry procedure a new
@@ -116,12 +114,10 @@ are exit 2 with nothing written (`engine_shell` is the contract).
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
 one line of compact sorted-key JSON. The running `engine deliver` ends its current step's process group and exits 3 at
-`stopped-by-request`; a run continued while it waits for a build slot of the host (its lock holder started after the
-run's last stop) is stopped too: the wait ends, records `wait_ended` and the run stops at `stopped-by-request`:
+`stopped-by-request` (a continued run that waits for a build slot of the host too: the wait ends, records `wait_ended`):
 
 - exit 0: `{"detail", "issue", "process": {"pid", "started"}, "requested": true, "run"}`;
-- exit 1: `{"detail", "issue", "process": null, "requested": false, "run": <newest run or null>}`,
-  no run of the issue is running; nothing is written;
+- exit 1: `{"detail", "issue", "process": null, "requested": false, "run": <newest run or null>}`, no run of the issue is running; nothing is written;
 - exit 2, stdout empty and one stderr line: a usage error, or the ledger errors `status` gives."""
 
 from __future__ import annotations
@@ -131,8 +127,6 @@ import json
 import os
 import shutil
 import sys
-from dataclasses import replace
-from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms
@@ -222,10 +216,7 @@ def _status(issue: int, project: str | None) -> int:
             break
     except (engine_ledger.LedgerError, OSError, KeyError) as error:
         return _usage(str(error))
-    if state.wait is not None and state.wait["wait"] == procedure_terms.BUILD_WAIT:
-        state = replace(state, wait=engine_ledger.wait_view(
-            state.wait, build_slot.place(state.run), datetime.now(timezone.utc)))
-    sys.stdout.write(compact({**state.as_json(), "strays": engine_strays.strays(run_dir)}))
+    sys.stdout.write(compact({**build_slot.wait_view(state).as_json(), "strays": engine_strays.strays(run_dir)}))
     return 0
 
 

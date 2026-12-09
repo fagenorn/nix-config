@@ -26,8 +26,9 @@ under `queue.lock` it takes a numbered `ticket-<12 digits>.lock` (`verify_queue.
 the caller's identity, by default its pid, and its `live` flag) and holds an exclusive `flock` on it while it waits, so a
 ticket whose holder died is no waiter and the next queue read removes it. `try_admit` runs under `queue.lock`: the
 waiters in service order (`verify_queue.service_order`: live first, then ticket number) and the waiter's `place` in it
-decide, and a slot is taken only when that place is within the number of free slots; a free slot with nobody ahead is
-taken at once. `leave` removes the ticket. A live-fault run keeps its priority through the ticket's `live` flag, and
+decide, and only the first waiter takes a slot, when one is free (so several slots freed at once still go in arrival
+order, one poll apart); a free slot with nobody ahead is taken at once. A `queue.lock` another process holds is never
+waited for: `join` and `try_admit` give up that poll, so the limit and the stop are seen even while its holder is suspended. `leave` removes the ticket. A live-fault run keeps its priority through the ticket's `live` flag, and
 every waiter in line also holds `LIVE_MARKER` shared, so an ordinary waiter of an older module of this file, which
 polls the slot files directly, gives a slot it took back rather than pass the line; an older live waiter can still
 take one ahead of it."""
@@ -35,16 +36,24 @@ take one ahead of it."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import fcntl
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import os
 import re
+import signal
 import stat
+import sys
 import time
 from pathlib import Path
-from typing import Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Callable, Iterator, Mapping, Sequence
 
-from agent_tools.delivery import host_admission, verify_history, verify_queue
+from agent_tools.canonical import parse_rfc3339_utc
+from agent_tools.delivery import host_admission, procedure_terms, verify_history, verify_queue
+
+if TYPE_CHECKING:
+    from agent_tools.delivery.engine_ledger import RunState
 
 DEFAULT_SLOT_DIR = "/tmp/agent-build-slots"
 DIR_ENV = "BUILD_SLOT_DIR"
@@ -176,17 +185,15 @@ class Waiting:
 
 
 @contextlib.contextmanager
-def _queue(directory: Path) -> Iterator[None]:
-    """Hold `queue.lock` for the block; the lock is held only for a moment, so a taken lock is retried."""
-    while True:
-        lock = verify_queue.lock_queue(directory)
-        if lock is not None:
-            break
-        time.sleep(QUEUE_RETRY_SECONDS)
+def _queue(directory: Path) -> Iterator[bool]:
+    """Try `queue.lock` for the block: True while it is held, False when another process holds it (never waited for:
+    the caller's own poll comes back, so a stop or a limit is still seen while a holder is suspended)."""
+    lock = verify_queue.lock_queue(directory)
     try:
-        yield
+        yield lock is not None
     finally:
-        os.close(lock)
+        if lock is not None:
+            os.close(lock)
 
 
 def _free(directory: Path, count: int) -> int:
@@ -204,9 +211,13 @@ def _free(directory: Path, count: int) -> int:
     return free
 
 
-def join(directory: Path, key: str, live: bool) -> Waiting:
-    """Join the line behind every waiter already in it: number a ticket under `queue.lock` and register in line."""
-    with _queue(directory):
+def join(directory: Path, key: str, live: bool) -> Waiting | None:
+    """Join the line behind every waiter already in it: number a ticket under `queue.lock` and register in line.
+
+    None while another process holds `queue.lock`: the caller polls again."""
+    with _queue(directory) as locked:
+        if not locked:
+            return None
         while True:
             try:
                 ticket = verify_queue.join(directory, key, live, None, time.time())
@@ -225,16 +236,19 @@ def join(directory: Path, key: str, live: bool) -> Waiting:
 def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int] | None:
     """`(file, descriptor)` of the slot this waiter takes now, else None; a waiter that takes one has left the line.
 
-    Under `queue.lock`: the waiter's place in service order must be within the free slot count, so a waiter never
-    passes one that arrived before it, whatever the order of their polls."""
+    Under `queue.lock`: only the first waiter in service order takes a slot, and only when one is free, so a waiter
+    never passes one that arrived before it, whatever the order of their polls or the number of slots freed at once.
+    None as well while another process holds `queue.lock`."""
     ticket = waiting.ticket
     if ticket is None:
         raise ValueError("this waiter has left the line")
     if waiting.marker is None:
         waiting.marker = _register(directory)
-    with _queue(directory):
+    with _queue(directory) as locked:
+        if not locked:
+            return None
         queue = verify_queue.waiters(directory, ticket, time.time())
-        if verify_queue.place(queue, ticket.seq) > _free(directory, count):
+        if verify_queue.place(queue, ticket.seq) > 1 or not _free(directory, count):
             return None
         taken = _take(directory, count)
         if taken is not None:
@@ -290,10 +304,40 @@ def place(key: str) -> int | None:
     return None
 
 
+def _exit_on_sigterm() -> object:
+    """Make SIGTERM an exit (as the engine's sessions do); the handler it replaced, None where none can be installed."""
+    try:
+        return signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+    except ValueError:  # not the main thread
+        return None
+
+
+def _restore_sigterm(previous: object) -> None:
+    if previous is not None:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def wait_view(state: RunState, now: datetime | None = None) -> RunState:
+    """`state` (a run's `engine_ledger.RunState`) as `engine status` shows it: an open `host-build` wait gains `place`
+    (its 1-based place in the line, None when it is in none) and `seconds` (`now`, by default the clock, minus `since`,
+    never below 0); any other state is returned as it is, and `state` is not changed."""
+    wait = state.wait
+    if wait is None or wait["wait"] != procedure_terms.BUILD_WAIT:
+        return state
+    seconds = ((now or datetime.now(timezone.utc)) - parse_rfc3339_utc(wait["since"])).total_seconds()
+    return dataclasses.replace(state, wait={**wait, "place": place(state.run), "seconds": max(0, seconds)})
+
+
+def waiting_after(events: Sequence[Mapping], last: Mapping | None) -> bool:
+    """True when `events` end in an open `host-build` wait that began after `last`, one of them (the last decisive)."""
+    newest = next((e for e in reversed(events) if e is last or e.get("wait") == procedure_terms.BUILD_WAIT), last)
+    return newest is not last and newest["event"] == "wait_started"
+
+
 @contextlib.contextmanager
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
-         key: str | None = None) -> Iterator[None]:
+         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[None]:
     """Hold one of the host's `count` build slots for the block, waiting in line for a free one.
 
     Yields at once when `count` is None or the environment names a descriptor that holds a slot. Waiters are granted
@@ -301,25 +345,31 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
     tries once and leaves), and `WaitStopped` when `stop()` is true on a poll while no slot came. `on_waited` is called
     once on every way out of a wait that `on_wait` began (the slot taken, or any exception, a `SystemExit` from a signal
-    handler included), before the ticket is removed."""
+    handler included), before the ticket is removed. With `exit_on_sigterm`, a SIGTERM that comes while the wait lasts is a
+    `SystemExit(143)` (the handler is put back as the wait ends), so the wait's end is reported and the ticket removed."""
     if count is None or inherited(os.environ):
         yield
         return
     directory = slot_dir()
     deadline = None if wait_limit is None else time.monotonic() + wait_limit
     waited = False
-    waiting = join(directory, str(os.getpid()) if key is None else key, live)
+    previous_term = None
+    waiting = None
     try:
         while True:
-            taken = try_admit(directory, count, waiting)
+            if waiting is None:
+                waiting = join(directory, str(os.getpid()) if key is None else key, live)
+            taken = None if waiting is None else try_admit(directory, count, waiting)
             if taken is not None:
                 break
             if not waited:
                 waited = True
+                if exit_on_sigterm:
+                    previous_term = _exit_on_sigterm()
                 on_wait()
             if stop is not None and stop():
                 raise WaitStopped("a stop was requested while every build slot was taken")
-            pause = POLL_SECONDS
+            pause = POLL_SECONDS if waiting is not None else QUEUE_RETRY_SECONDS
             if deadline is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -328,15 +378,18 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
             time.sleep(pause)
     except BaseException:  # a stop, the limit, an error or a signal ended the wait: it is reported before the line is left
         if waited:
+            _restore_sigterm(previous_term)
             on_waited()
         raise
     finally:
-        leave(waiting)
+        if waiting is not None:
+            leave(waiting)
     path, descriptor = taken
     previous = os.environ.get(ENV)
     try:
         os.environ[ENV] = f"{path}:{descriptor}"
         if waited:
+            _restore_sigterm(previous_term)
             on_waited()
         yield
     finally:
