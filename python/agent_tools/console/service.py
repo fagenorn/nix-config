@@ -1792,6 +1792,19 @@ are never called with the ingest lock held. A sign-out or removal of a colleague
 a started manager on it through the stopper directly and relaunches it under a `_MoveReservation`, which
 `_prepared_launch` treats as a takeover that passes the `STARTED` refusal.
 
+Presence (#2445, ADR-console-123): a registry file with a live process id does not say the client still lists the session, so a removed
+manager session showed idle. `read_presence()`, a `_poll_loop` step after `poll_sessions` (a failure is `console: presence_poll_failed
+<Type>: <message>`), returns at once without a `full_listing` seam. For each open sprint `presence.due` names (a started manager with a known
+`manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
+profile, off the ingest lock, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
+reads twice again). A profile whose listing cannot be read is no reading; any profile that shows the session resets the count. The second
+absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
+so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
+`_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
+jobs never take the stale file for a manager. `_gone(sprint, now)` is `presence.is_gone`: a started manager, not listed, whose session is held
+as unlisted or that no session carried for `revive.GONE_AFTER_MS`; `_manager_state` and the view's `gone_sprints` read it, so the sprint says
+`gone` with Retry (`sprints.manager_status`), never `started` or an idle session.
+
 Bring-back (#893, ADR-console-017): a sprint's manager that is gone while the sprint has work is woken
 or replaced. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
 revive_failed <Type>: <message>`) and returning at once without a launcher, runs under the ingest lock
@@ -2116,7 +2129,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -5003,12 +5016,15 @@ class ConsoleService(ActionPermit):
         self._unmoved: frozenset[str] = frozenset()
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
-        self._listing = (
+        self._absences: dict[str, presence.Absence] = {}
+        listed = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
-        self._conclusive_listing = (
+        conclusive = (
             (lambda: sessions.read_session_registry(self._session_dirs(), strict=True))
             if listing is None else listing)
+        self._listing = lambda: self._without_unlisted(listed())
+        self._conclusive_listing = lambda: self._without_unlisted(conclusive())
         self._nudging: set[str] = set()
         self._nudge_again: set[str] = set()
         self._notice_due: dict[str, int] = {}
@@ -5528,7 +5544,7 @@ class ConsoleService(ActionPermit):
             pin_launches=self._pin_launches.launched,
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
-            moves=self._move_notes, room=self._room, unmoved=self._unmoved, issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
+            moves=self._move_notes, room=self._room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
             owner_view=True)
         return inputs
@@ -8351,9 +8367,30 @@ class ConsoleService(ActionPermit):
         sprint = self._sprints.get(sprint_id)
         return sprint is None or self._quota_wait(sprint) is not None
 
+    def _without_unlisted(self, listing: Mapping[str, sessions.Observation]
+                          ) -> Mapping[str, sessions.Observation]:
+        """`listing` without each session the log holds as unlisted (#2445) whose reading is not newer than that row."""
+        held = self._sessions
+        return {sid: seen for sid, seen in listing.items()
+                if (held.get(sid) is None or held[sid].unlisted_ms is None
+                    or (seen.updated_ms is not None and seen.updated_ms > held[sid].unlisted_ms))}
+
+    def _gone(self, sprint: sprints.SprintState, now: int) -> bool:
+        """Under the ingest lock: whether the sprint's started manager reads as gone (`presence.is_gone`, #2445)."""
+        return presence.is_gone(
+            sprint, self._manager_listed(sprint),
+            any(s.unlisted_ms is not None for s in self._manager_sessions(sprint, ended=True)),
+            self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now, revive.GONE_AFTER_MS)
+
+    def _gone_sprints(self) -> frozenset[str]:
+        """Under the ingest lock: the open sprints whose manager reads as gone, for the view."""
+        now = int(self._clock() * 1000)
+        return frozenset(sprint_id for sprint_id, sprint in self._sprints.items() if self._gone(sprint, now))
+
     def _manager_state(self, sprint: sprints.SprintState) -> tuple[str, str | None, bool]:
+        now = int(self._clock() * 1000)
         return sprints.manager_status(
-            sprint, self._manager_listed(sprint), int(self._clock() * 1000), True)
+            sprint, self._manager_listed(sprint), now, True, self._gone(sprint, now))
 
     def start_manager(self, sprint_id: str) -> None:
         """Reserve the sprint's launch and run it in this thread; nothing when it cannot be reserved."""
@@ -11151,6 +11188,56 @@ class ConsoleService(ActionPermit):
                 found.append(projects)
         return found
 
+    def read_presence(self) -> None:
+        """Append one `session.unlisted` row for each manager session the full listing shows under no profile twice (#2445).
+
+        For each sprint `presence.due` names (started manager, known session, not working, last read at least
+        `PRESENCE_EVERY_MS` ago) the project's `full_listing(profile, root)` is read under every scanned profile,
+        off the ingest lock. A profile whose listing cannot be read, or no scanned profile, makes no reading;
+        a session any profile shows resets its count. The counts (`_absences`) are in memory: a restart
+        reads twice again. The row is written only if the session is still folded as it was read.
+        """
+        if self._full_listing is None:
+            return
+        with self._ingest:
+            if self._stop.is_set():
+                return
+            now = int(self._clock() * 1000)
+            profiles = sorted(self._profiles - self._removing)
+            for session_id in [sid for sid in self._absences if sid not in self._sessions]:
+                del self._absences[session_id]
+            due = [(sprint_id, session_id, self._states[self._sprints[sprint_id].project_id].root)
+                   for sprint_id, session_id in presence.due(self._sprints, self._sessions, self._absences, now)
+                   if self._sprints[sprint_id].project_id in self._states]
+        if not due or not profiles:
+            return
+        read: dict[str, list[Collection[str] | None]] = {}
+        for _, session_id, root in due:
+            shown: list[Collection[str] | None] = []
+            for profile in profiles:
+                try:
+                    with self._client_run(profile):
+                        shown.append(frozenset(self._full_listing(profile, root)))
+                except Exception:
+                    shown.append(None)
+            read[session_id] = shown
+        with self._ingest:
+            if self._stop.is_set():
+                return
+            now = int(self._clock() * 1000)
+            rows = []
+            for sprint_id, session_id, _ in due:
+                sprint, folded = self._sprints.get(sprint_id), self._sessions.get(session_id)
+                if (sprint is None or sprint.manager_session != session_id or folded is None
+                        or folded.state not in sessions.STATES or folded.state == sessions.WORKING):
+                    continue
+                self._absences[session_id], unlisted = presence.reading(
+                    self._absences, session_id, read[session_id], now)
+                if unlisted:
+                    rows.append((sessions.UNLISTED, sprint.project_id, {"session_id": session_id}))
+            if rows:
+                self._apply(self.log.append(rows), cause="read_presence")
+
     def poll_deliveries(self) -> list[Event]:
         """Append what the run journals of the live sessions show that the log does not, and publish."""
         folded, floor_ms = self._deliveries, int(self._clock() * 1000)
@@ -11299,7 +11386,7 @@ class ConsoleService(ActionPermit):
                 self._publish(cause="clock")
 
     def _poll_loop(self) -> None:
-        polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
+        polls = (("poll_sessions", "session_poll"), ("read_presence", "presence_poll"), ("poll_deliveries", "delivery_poll"),
                  ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
                  ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
                  ("poll_clock", "clock_poll"))

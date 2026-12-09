@@ -648,7 +648,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "now_until": "<time>" | null, "now_reason": "<text>" | null, "stated_until": "<time>" | null,
                       "stated_at", "started_by": "<login>" | null, "age_text",
                       "manager_text": <text> | null,
-                      "manager_state": "none" | "started" | "missing" | "failed" | "waiting"
+                      "manager_state": "none" | "started" | "missing" | "gone" | "failed" | "waiting"
                                        | "stalled" | "unavailable",
                       "manager_until": "<time>" | null,
                       "manager_profile": "<the profile the manager's latest start named>" | null,
@@ -926,7 +926,8 @@ ordered by `(failed_at, sprint_id)`, with `text` `UNSTOPPED_TEXT` over that reas
 reads them from its `pending` argument (default none).
 `manager_state`, `manager_text` and `retry` are all `sprints.manager_status` (its docstring holds
 the rules, so the view and the service's retry agree) over the sprint, whether it has a listed
-session of its own (below) and `now_ms`; `manager_until` is the `until` of a `waiting` manager or the reset of a `started` manager whose profile is out (whose
+session of its own (below), `now_ms` and whether the sprint is in the `gone_sprints` argument of `derive_view` (#2445, the service's
+set of open sprints whose started manager reads as gone, `presence.is_gone`); `manager_until` is the `until` of a `waiting` manager or the reset of a `started` manager whose profile is out (whose
 `manager_text` is then that wait's words, `manager.account_out_text`), else null. A `moves` note (`capacity.MoveNote`) for the sprint replaces `now_text` with its text and makes
 `move` (always present) true when it offers a move: the sprint's manager is out of quota and not moving. `room` (always present, issue 2400) is true when
 the sprint is in the `room` argument of `derive_view` (the service's set of open sprints whose manager's account is out while another account has room), false
@@ -2565,7 +2566,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
-                  unmoved: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS, delivered_ms: int | None = None) -> dict:
+                  unmoved: bool = False, gone: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS, delivered_ms: int | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     report = state.report
@@ -2589,7 +2590,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "total": len(stages),
     }
     progressing = report is not None and closing is None
-    manager_state, manager_text, retry = manager_status(state, bool(sessions), now_ms, managers)
+    manager_state, manager_text, retry = manager_status(state, bool(sessions), now_ms, managers, gone)
     quota = started_quota(state, capacity)
     account_out = quota is not None and manager_state == STARTED
     listed = [s.state for s in sessions]
@@ -2778,7 +2779,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    lane_of: Mapping[str, Mapping] | None = None,
                    held_away: Collection[tuple[str, str]] = (),
                    working_managers: Collection[str] = (), room: Collection[str] = (),
-                   unmoved: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
+                   unmoved: Collection[str] = (), gone: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
                    progress: Mapping[str, tuple[int | None, int | None]] | None = None,
                    delivered: Mapping[str, int | None] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
@@ -2810,7 +2811,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               lane=(lane_of or {}).get(s.sprint_id), held_away=held_away,
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
-                              room=s.sprint_id in room, unmoved=s.sprint_id in unmoved,
+                              room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone,
                               signals=(progress or {}).get(s.sprint_id, NO_SIGNALS),
                               delivered_ms=(delivered or {}).get(s.sprint_id))
                 for s in group]
@@ -3229,7 +3230,7 @@ def derive_view(
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
     engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
-    owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
+    owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -3464,7 +3465,7 @@ def derive_view(
                               notice_post=notice_post[s.project_id], overlaps=overlaps[s.project_id],
                               sprint_waits=sprint_waits, waits=project_waits.get(s.project_id, ()),
                               read=health.get(s.project_id), questions=asks[s.project_id], prompted=prompted,
-                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves, room=room, unmoved=unmoved,
+                              engine_runs=lines.get(s.project_id, ()), engine_states=engine_states, moves=moves, room=room, unmoved=unmoved, gone=gone_sprints,
                               closed_issues=(closed_issues or {}).get(s.project_id, ()),
                               titles=(issue_titles or {}).get(s.project_id, EMPTY),
                               repo=(issue_repos or {}).get(s.project_id),
