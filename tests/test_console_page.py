@@ -4428,7 +4428,9 @@ def goal_fail(snap: dict) -> list:
 
 def signed(sprint: dict) -> dict:
     """The sprint row with the sign its turn gives it, the one the view draws from the readings table: the turn's own
-    name, and `nobody` for a moving turn whose ball is nobody (may be stuck). A row with no turn is left as it is."""
+    name, and `nobody` for a moving turn whose ball is nobody (may be stuck). A row with no turn is left as it is. It
+    replaces any `sign` the row carries, so `with_sprints` always draws the sign the turn gives; a test that wants a
+    sign that disagrees with its turn passes it through `with_signs_as_given`."""
     turn = sprint.get("turn")
     if turn not in ("moving", "owner", "lead", "paused"):
         return sprint
@@ -6746,7 +6748,8 @@ class PageSprintGlanceTest(unittest.TestCase):
             (STATED, {}),
         )
         beside = ({"sessions": [idle_session]}, {"sessions": [working]},
-                  {"sessions": [idle_session], "engine_runs": [run]})
+                  {"sessions": [idle_session], "engine_runs": [run]},
+                  {"sessions": [working], "engine_runs": [run]})
         frames = [view_entry(view_line(sprint_state, NOW, **{**extra, **more}))
                   for sprint_state, extra in readings for more in beside]
         frames.append(next(s for e in guest.mark_steer(
@@ -6771,7 +6774,7 @@ class PageSprintGlanceTest(unittest.TestCase):
                                  [icon_named[frame["turn_text"]]])
         self.assertEqual(seen, set(icon_named), "every reading a row can show was drawn")
         with self.subTest("a working manager, a stated pause and a run building"):
-            reported_row = frames[readings.index((PAUSED, {})) * len(beside) + 2]
+            reported_row = frames[readings.index((PAUSED, {})) * len(beside) + 3]
             self.assertTrue(reported_row["now_text"].startswith("Building 1 issue"), reported_row["now_text"])
             self.assertEqual((reported_row["turn_text"], reported_row["sign"]), ("moving on its own", "moving"))
         with self.subTest("a frame with no sign"):
