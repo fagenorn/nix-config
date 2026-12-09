@@ -1805,6 +1805,11 @@ jobs never take the stale file for a manager. `_gone(sprint, now)` is `presence.
 as unlisted or that no session carried for `revive.GONE_AFTER_MS`; `_manager_state` and the view's `gone_sprints` read it, so the sprint says
 `gone` with Retry (`sprints.manager_status`), never `started` or an idle session.
 
+Held lines (#2445): `_unreachable_reason(sprint_id)` names why a sprint cannot be nudged (launching, stopping, stopped, closing, no started
+manager, its account out until the reset, its manager gone) and `_say_held` prints `console: nudge_held|wake_held <sprint_id> <reason>` for a message,
+a re-nudge, a retry of a lost turn, a Continue or a dropped wake the console holds back, once per change of reason (`_held_said`, in memory, cleared by
+a send that goes through); no line carries the owner's text or the secret.
+
 Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manager that is gone while the sprint has a cause (`revive.cause`:
 work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` and `_quota_target` read the same cause, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run; the last reads no input yet) is woken
 or replaced. `send_message` to a sprint whose started manager is not listed and reads as gone, or whose account is out, calls `_revive_one(sprint_id)`
@@ -2180,6 +2185,8 @@ def _reduced(questions: list[dict]) -> list[tuple[str, list[str]]]:
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 27184
+NUDGE_HELD = "nudge_held"  # the stderr line of a nudge held back (#2445)
+WAKE_HELD = "wake_held"
 PEER_LOOKUPS = 8  # concurrent holder lookups on the owner port (#1294)
 CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
        "connect-src 'self'; img-src data: blob:; base-uri 'none'; form-action 'none'; "
@@ -5030,6 +5037,7 @@ class ConsoleService(ActionPermit):
         self._conclusive_listing = lambda: self._without_unlisted(conclusive())
         self._nudging: set[str] = set()
         self._nudge_again: set[str] = set()
+        self._held_said: dict[str, str] = {}
         self._notice_due: dict[str, int] = {}
         self._launcher = launcher
         self._dispatch = self._on_new_thread if dispatch is None else dispatch
@@ -6608,6 +6616,7 @@ class ConsoleService(ActionPermit):
         try:
             with self._client_run(sent.profile):
                 self._nudger(sent)
+            self._held_said.pop(sent.sprint_id, None)
         except _ProfileRemoving as error:
             raise nudge.NudgeFailed(str(error)) from None
 
@@ -8902,6 +8911,10 @@ class ConsoleService(ActionPermit):
         if away and not self._revive_one(sprint_id):
             with self._ingest:
                 reserved = self._reserve_nudge(sprint_id)
+        if not reserved:
+            with self._ingest:
+                if self._reachable(sprint_id) is None:
+                    self._say_held(NUDGE_HELD, sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
         return appended[-1].seq
@@ -8978,6 +8991,46 @@ class ConsoleService(ActionPermit):
                 or self._quota_wait(sprint) is not None):
             return None
         return sprint
+
+    def _unreachable_reason(self, sprint_id: str) -> str | None:
+        """Under the ingest lock: why the open sprint cannot be nudged, None when it can or is not open (#2445).
+
+        The reasons, in the order `_reachable` tests them, then a manager that reads as gone: launching,
+        stopping, stopped, closing, no started manager, its account out until the reset. No reason carries the
+        owner's text or the sprint's secret.
+        """
+        sprint = self._sprints.get(sprint_id)
+        if sprint is None:
+            return None
+        if sprint_id in self._launching:
+            return "its manager is launching"
+        if sprint_id in self._stopping:
+            return "its manager is stopping"
+        if sprint.stopped_at is not None:
+            return "its manager is stopped"
+        if sprint.closing is not None and sprint.stop_at is None:
+            return "the sprint is closing"
+        if sprint.manager is None or sprint.manager.state != sprints.STARTED:
+            return "it has no started manager"
+        wait = self._quota_wait(sprint)
+        if wait is not None:
+            return ("its account is out until " + wait.until if wait.until is not None
+                    else "its account is out and no reset time is known")
+        if self._gone(sprint, int(self._clock() * 1000)):
+            return "its manager is gone"
+        return None
+
+    def _say_held(self, kind: str, sprint_id: str) -> None:
+        """Under the ingest lock: print `console: <kind> <sprint_id> <reason>` once per change of the sprint's reason (#2445).
+
+        `kind` is `NUDGE_HELD` or `WAKE_HELD`; `_held_said` keeps the last reason printed for each sprint
+        and a send that goes through (`_send_nudge`) clears it, so the poll does not repeat a line.
+        """
+        reason = self._unreachable_reason(sprint_id)
+        if reason is None or self._held_said.get(sprint_id) == reason:
+            return
+        self._held_said[sprint_id] = reason
+        print(f"console: {kind} {sprint_id} {reason}", file=sys.stderr)
 
     def _nudgeable(self, sprint_id: str) -> tuple[sprints.SprintState, tuple[sprints.Message, ...]] | None:
         """Under the ingest lock: the reachable sprint and its unread messages when there are any."""
@@ -9323,6 +9376,8 @@ class ConsoleService(ActionPermit):
                     noticed.append(sprint_id)
             for sprint_id, sprint in self._sprints.items():
                 found = self._nudgeable(sprint_id)
+                if found is None and sprints.unread(sprint) and self._reachable(sprint_id) is None:
+                    self._say_held(NUDGE_HELD, sprint_id)
                 if (found is None or sprint_id in self._nudging
                         or sprints.unreachable(sprint)):
                     continue
@@ -9370,6 +9425,7 @@ class ConsoleService(ActionPermit):
         """Off the ingest lock: end a wake that sent and recorded nothing, still dispatching a message that arrived meanwhile."""
         with self._ingest:
             self._nudging.discard(sprint_id)
+            self._say_held(WAKE_HELD, sprint_id)
             again, follow = self._wake_follow(sprint_id, heard)
         self._dispatch_follow(sprint_id, again, follow)
 
@@ -9400,6 +9456,7 @@ class ConsoleService(ActionPermit):
             if (sprint is None or project is None or sprint.manager_session is None
                     or sprints.unread_step(sprint, int(self._clock() * 1000)) != sprints.WAKE_UNREAD):
                 self._nudging.discard(sprint_id)
+                self._say_held(WAKE_HELD, sprint_id)
                 again, follow = self._wake_follow(sprint_id, heard)
             else:
                 again = follow = None
@@ -9950,6 +10007,7 @@ class ConsoleService(ActionPermit):
             project = None if sprint is None else self._states.get(sprint.project_id)
             if sprint is None or project is None:
                 self._nudging.discard(sprint_id)
+                self._say_held(WAKE_HELD, sprint_id)
                 return
             name = manager.session_name(sprint.project_id, sprint_id)
             session_id, profile, root = sprint.manager_session, sprint.manager.profile, project.root
@@ -9965,6 +10023,7 @@ class ConsoleService(ActionPermit):
             with self._ingest:
                 if self._wake_due(sprint_id) is None:
                     self._nudging.discard(sprint_id)
+                    self._say_held(WAKE_HELD, sprint_id)
                     return
             written = self._refresh_settings(sprint_id, root)
             self._send_nudge(nudge.Nudge(
@@ -10061,8 +10120,11 @@ class ConsoleService(ActionPermit):
             now = int(self._clock() * 1000)
             for sprint_id in list(self._sprints):
                 sprint = self._reachable(sprint_id)
-                if (sprint is None or sprint_id in self._nudging
-                        or sprints.retry_step(sprint, now) != sprints.RETRY):
+                if sprint is None:
+                    if sprints.retry_step(self._sprints[sprint_id], now) == sprints.RETRY:
+                        self._say_held(NUDGE_HELD, sprint_id)
+                    continue
+                if sprint_id in self._nudging or sprints.retry_step(sprint, now) != sprints.RETRY:
                     continue
                 self._nudging.add(sprint_id)
                 jobs.append(sprint_id)
@@ -10149,6 +10211,8 @@ class ConsoleService(ActionPermit):
                         and sprint_id not in self._launching and sprint_id not in self._stopping)
             if reserved:
                 self._nudging.add(sprint_id)
+            if self._reachable(sprint_id) is None:
+                self._say_held(NUDGE_HELD, sprint_id)
         if reserved:
             self._dispatch_idle(sprint_id, forced=True)
 
