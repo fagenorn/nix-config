@@ -232,6 +232,7 @@ from agent_tools.delivery.new_test_judges import added_files, judges, nightly_fi
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import (
     REPORT_ENV, REPORT_VERSION, SUITE_RECIPE, suite_members, write_report)
+from agent_tools.delivery.suite_patterns import expand, path_listing
 
 
 PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
@@ -521,8 +522,20 @@ def _is_subsequence(part: Sequence[str], whole: Sequence[str]) -> bool:
     return all(item in rest for item in part)
 
 
-def recipe_change(path: str, base: str | None, head: str | None) -> TableChange:
-    """The recipes the justfile text change touches; a shared line or the suite's runner line asks for the whole tier."""
+def _member_set(entries: Sequence[str], listing: Sequence[str]) -> set[str] | None:
+    try:
+        return set(expand(entries, path_listing(listing)))
+    except ValueError:
+        return None
+
+
+def recipe_change(path: str, base: str | None, head: str | None,
+                  listing: Sequence[str] = ()) -> TableChange:
+    """The recipes the justfile text change touches; a shared line or the suite's runner line asks for the whole tier.
+
+    The suite's member list is compared as the members its entries name in `listing` (the tree's
+    paths): the entries added must leave every old member in, else the whole tier is selected.
+    """
     if base is None or head is None:
         return TableChange(path, whole=(f"{path}: the file was added or deleted",))
     before, before_shared = parse_recipes(base)
@@ -544,10 +557,14 @@ def recipe_change(path: str, base: str | None, head: str | None) -> TableChange:
             whole.append(f"{path}: the suite recipe {name} changed beyond its member list")
         elif old[2] == new[2]:
             continue
-        elif _is_subsequence(old[2], new[2]) and len(set(new[2])) == len(new[2]):
-            added = tuple(m for m in new[2] if m not in old[2])
-        else:
+        elif not (_is_subsequence(old[2], new[2]) and len(set(new[2])) == len(new[2])):
             whole.append(f"{path}: the suite member list lost or reordered a member")
+        else:
+            was, now = _member_set(old[2], listing), _member_set(new[2], listing)
+            if was is None or now is None or not was <= now:
+                whole.append(f"{path}: the suite member list lost or reordered a member")
+            else:
+                added = tuple(m for m in expand(new[2], path_listing(listing)) if m not in was)
     return TableChange(path, tuple(names), set(before) != set(after), tuple(whole), added)
 
 
@@ -1127,9 +1144,11 @@ def main(argv: Sequence[str] | None = None, *,
 
     members = suite_members(read(args.suite_file), root)
     fork = merge_base(root, base)
-    tables = [change(path, committed(root, fork, path), committed(root, "HEAD", path))
-              for paths, change in ((args.recipes, recipe_change), (args.rows, row_change))
-              for path in paths if path in changed]
+    tree = tree_files(root)
+    tables = [recipe_change(path, committed(root, fork, path), committed(root, "HEAD", path), tree)
+              for path in args.recipes if path in changed]
+    tables += [row_change(path, committed(root, fork, path), committed(root, "HEAD", path))
+               for path in args.rows if path in changed]
     chosen = selection(changed, members, read, source_roots=args.source_root, pairs=pairs,
                        covers=covers, cover_table=cover_table, exact=exact, build_globs=args.build_when,
                        tables=tables,
@@ -1138,7 +1157,7 @@ def main(argv: Sequence[str] | None = None, *,
     if exact_members:  # git quotes a non-ASCII name in the lines above; a member compares by its exact name
         chosen["selected"] = [m for m in members if m in exact_members or m in chosen["selected"]] + [
             t for t in chosen["selected"] if t not in members]
-    chosen["unmatched"] = unmatched_globs(cover_table, tree_files(root)) if cover_table else []
+    chosen["unmatched"] = unmatched_globs(cover_table, tree) if cover_table else []
     if chosen["unmatched"]:
         _say(sys.stderr, "test-touched: no file matches the cover-table glob(s): "
                          + " ".join(chosen["unmatched"]))

@@ -323,6 +323,27 @@ class TableScopeTest(unittest.TestCase):
         self.assertEqual(result["matched"],
                          ["justfile: agent-workflow-tests (adds tests/test_new.py)"])
 
+    def test_quoted_glob_and_exception_entries_compare_as_the_members_they_name(self):
+        quoted = JUST_BASE.replace("    tests/test_alpha.py \\\n    tests/test_beta.py\n",
+                                   "    'tests/test_*.py' \\\n    '!tests/test_beta.py'\n")
+        tree = ["tests/test_alpha.py", "tests/test_beta.py", "tests/test_new.py", "other/test_x.py"]
+        members = ["tests/test_alpha.py", "tests/test_new.py"]
+        for name, entry, added, whole in (
+            ("quoted glob", "    'other/test_*.py' \\\n", ("other/test_x.py",), False),
+            ("quoted path", "    'docs/extra_test.py' \\\n", ("docs/extra_test.py",), False),
+            ("exception", "    '!tests/test_new.py' \\\n", (), True),
+        ):
+            with self.subTest(change=name):
+                head = edited(quoted, "    '!tests/test_beta.py'",
+                              f"{entry}    '!tests/test_beta.py'")
+                change = recipe_change("justfile", quoted, head, [*tree, "docs/extra_test.py"])
+                self.assertEqual((bool(change.whole), change.added_members), (whole, added))
+        head = edited(quoted, "    'tests/test_*.py' \\\n",
+                      "    'tests/test_*.py' \\\n    'other/test_*.py' \\\n")
+        change = recipe_change("justfile", quoted, head, tree)
+        result = selection(["justfile"], [*members, "other/test_x.py"], reader({}), tables=[change])
+        self.assertEqual(result["selected"], ["other/test_x.py"])
+
     def test_a_removed_or_reordered_suite_member_or_runner_change_selects_the_whole_tier(self):
         for name, head in {
             "removed": edited(JUST_BASE, " \\\n    tests/test_beta.py", ""),
