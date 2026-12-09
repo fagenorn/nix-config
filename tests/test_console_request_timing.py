@@ -470,6 +470,136 @@ class RequestTimingTest(Case):
         self.assertIn("a note whose pass fails", view)
         self.assertIn("a note after the failure", view)
 
+    def failing_service(self):
+        """A service whose rebuild thread has ended its setup passes, a stepped monotonic clock and a wait seam.
+
+        `waits` collects the seconds each pass asked to wait out. A test that appends a `(waiting, tick)` pair of
+        events to `hold` has the seam set `waiting` and block until `tick`; otherwise the seam moves the clock on
+        by the wait. Either way the interval is stepped and nothing sleeps.
+        """
+        support.write_registry(self.registry, support.entries(2))
+        mono, waits, hold = [0.0], [], []
+
+        def wait(seconds):
+            waits.append(seconds)
+            if hold:
+                waiting, tick = hold[0]
+                waiting.set()
+                self.assertTrue(tick.wait(5), "the interval was never ticked")
+            else:
+                mono[0] += seconds
+
+        svc = self.start(rebuild_dispatch=None, rebuild_interval=1.0, monotonic=lambda: mono[0],
+                         rebuild_wait=wait, session_poll_seconds=3600)
+        sid, secret = self.started(svc)
+        self.drawn(svc)
+        self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertFalse(svc._rebuild_thread.is_alive())  # the setup's passes are over
+        mono[0] += 10.0
+        waits.clear()
+        return svc, sid, secret, mono, waits, hold
+
+    def test_a_write_landing_while_a_failing_derive_is_held_is_covered_by_a_later_pass_without_a_further_mark(self):
+        svc, sid, secret, mono, waits, _ = self.failing_service()
+        entered, release, died, calls = threading.Event(), threading.Event(), [], []
+        real_derive = service.derive_view
+
+        def seam(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                entered.set()
+                self.assertTrue(release.wait(5), "the held pass was never released")
+                raise OSError("derive failed")
+            return real_derive(**kwargs)
+
+        self.addCleanup(release.set)  # a pass held in the seam never outlives the test
+        errors = io.StringIO()
+        with (contextlib.redirect_stderr(errors), mock.patch.object(threading, "excepthook", died.append),
+              mock.patch.object(service, "derive_view", seam)):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "the note whose pass fails"})
+            self.assertTrue(entered.wait(5), "no rebuild ran")
+            first = svc._rebuild_thread
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "the note that lands during the failing pass"})
+            marked = svc._marked
+            release.set()
+            self.assertIsNone(first.join(5))
+            self.assertFalse(first.is_alive())
+        self.assertEqual(died, [])  # the pass that followed succeeded, so the thread ended cleanly
+        self.assertEqual(svc._marked, marked)  # no further mark
+        self.assertEqual(svc._drawn, svc._marked)
+        self.assertFalse(svc._rebuilding)
+        self.assertEqual(len(waits), 1)  # the leftover pass waited out the interval
+        self.assertEqual(errors.getvalue().count("rebuild_failed OSError"), 1)  # the failed pass is logged once
+        view = json.dumps(support.published_view(svc))
+        self.assertIn("the note whose pass fails", view)
+        self.assertIn("the note that lands during the failing pass", view)
+
+    def test_a_cancel_waiting_on_a_write_that_landed_during_a_failing_derive_returns_within_one_interval(self):
+        svc, sid, secret, mono, waits, hold = self.failing_service()
+        waiting, tick = threading.Event(), threading.Event()
+        hold.append((waiting, tick))
+        self.addCleanup(tick.set)
+        entered, release, died = threading.Event(), threading.Event(), []
+
+        def failing(**kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5), "the held pass was never released")
+            raise OSError("derive failed")
+
+        self.addCleanup(release.set)
+        cancelled, errors = [], io.StringIO()
+
+        def cancel():
+            try:
+                svc.cancel_registration("owner/p00")
+            except Exception as error:  # a refusal is an answer; hanging is the fault
+                cancelled.append(error)
+            else:
+                cancelled.append(None)
+
+        with (contextlib.redirect_stderr(errors), mock.patch.object(threading, "excepthook", died.append),
+              mock.patch.object(service, "derive_view", failing)):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "the note whose pass fails"})
+            self.assertTrue(entered.wait(5), "no rebuild ran")
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "the note that lands during the failing pass"})
+            canceller = threading.Thread(target=cancel, daemon=True)
+            canceller.start()  # its mark is the write that landed, which the held pass does not cover
+            release.set()
+            self.assertTrue(waiting.wait(5), "the failed pass was not followed by another for the leftover write")
+            self.assertEqual(cancelled, [])  # the held pass failed without covering the write; the cancel still waits
+            self.assertEqual(len(waits), 1)
+            self.assertLessEqual(waits[0], 1.0)  # the next pass runs within one interval of the failed one
+            tick.set()
+            self.assertIsNone(canceller.join(5))
+            self.assertFalse(canceller.is_alive(), "the cancel waited for a rebuild that nothing runs")
+            self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertEqual(len(cancelled), 1)  # the cancel answered, from the stored rows
+        self.assertEqual([type(found.exc_value) for found in died], [OSError])  # the last failed pass: no mark left
+        self.assertEqual(errors.getvalue().count("rebuild_failed OSError"), 1)  # the first, logged once
+
+    def test_a_persistent_derive_error_causes_at_most_one_pass_per_interval(self):
+        svc, sid, secret, mono, waits, _ = self.failing_service()
+        starts, died = [], []
+
+        def failing(**kwargs):
+            starts.append(mono[0])
+            if len(starts) < 4:
+                svc._publish()  # a write lands during each of the first three passes
+            raise OSError("derive failed")
+
+        errors = io.StringIO()
+        with (contextlib.redirect_stderr(errors), mock.patch.object(threading, "excepthook", died.append),
+              mock.patch.object(service, "derive_view", failing)):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note whose pass keeps failing"})
+            self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertEqual(len(starts), 4)  # each leftover write got a pass, and the last ran out of marks
+        self.assertEqual([later - earlier >= 1.0 for earlier, later in zip(starts, starts[1:])], [True] * 3)
+        self.assertEqual(len(waits), 3)
+        self.assertEqual(errors.getvalue().count("rebuild_failed OSError"), 3)
+        self.assertEqual([type(found.exc_value) for found in died], [OSError])
+        self.assertEqual(svc._drawn, svc._marked)
+        self.assertFalse(svc._rebuilding)
+
     def test_a_rebuild_thread_that_cannot_start_runs_the_pass_on_the_writer(self):
         support.write_registry(self.registry, support.entries(2))
         svc = self.start(rebuild_dispatch=None, session_poll_seconds=3600)

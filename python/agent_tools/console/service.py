@@ -5710,18 +5710,37 @@ class ConsoleService(ActionPermit):
         self._last_pass_start = self._monotonic()
 
     def _run_passes(self) -> None:
-        """Run passes until no stale mark is left; the end of the last one clears the pending flag (ADR-console-125)."""
+        """Run passes until no stale mark is left; the end of the last one clears the pending flag (ADR-console-125).
+
+        A pass that fails while a write has marked the view stale again hands that mark on: the failure is
+        written once as `console: rebuild_failed <error>` and the next pass follows at the rebuild interval, so
+        a persistent error retries once per interval and never spins, and no waiter is left on a pass nothing
+        runs. A pass that fails with no mark left ends the thread with the error, the next mark retrying it.
+        """
+        done = False  # the pending flag is cleared, under `_ingest`, by the same step that decides to stop
         try:
             while True:
                 self._wait_for_interval()
-                self._rebuild_pass()
+                try:
+                    self._rebuild_pass()
+                except Exception as error:
+                    with self._ingest:
+                        if self._stale is None:
+                            self._rebuilding = False
+                            done = True
+                    if done:
+                        raise
+                    print(f"console: rebuild_failed {type(error).__name__}", file=sys.stderr)
+                    continue
                 with self._ingest:
                     if self._stale is None:
                         self._rebuilding = False
+                        done = True
                         return
         except BaseException:
-            with self._ingest:
-                self._rebuilding = False
+            if not done:
+                with self._ingest:
+                    self._rebuilding = False
             raise
 
     def _rebuild_pass(self) -> None:
@@ -5773,15 +5792,21 @@ class ConsoleService(ActionPermit):
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
 
     def _abandon_pass(self, guests: bool, covered: int) -> None:
-        """A pass that failed after its plan counts its writes drawn, so nothing waits on it, and has the next mark retry it.
+        """A pass that failed after its plan counts its writes drawn, so nothing waits on it, and has the view retried.
 
-        The view stays the last published one; the next write, hook or poll round marks it stale again, forced and
-        with the guests the failed pass was to derive. It is not marked here, since a mark would hand a new pass to
-        the thread that is failing and a persistent error would retry without end. The registration cancel, which
-        waits for `_drawn`, answers from the view instead of waiting for a pass that is gone.
+        The view stays the last published one. A write that marked the view stale during the pass is the retry:
+        its mark takes the guests the failed pass was to derive and is forced, and `_run_passes` runs it at the
+        rebuild interval. With no such mark the next write, hook or poll round retries it the same way; nothing
+        is marked here, since a mark made by the failing thread would retry without end. A waiter for `_drawn`
+        (the registration cancel) is released by the end of the pass that was due to cover its mark, drawn or
+        failed, and answers from the view it has; one whose mark a later pass is due to cover waits for that one.
         """
         with self._ingest:
-            self._failed_guests = guests or bool(self._failed_guests)
+            if self._stale is None:
+                self._failed_guests = guests or bool(self._failed_guests)
+            else:
+                self._stale[1] = self._stale[1] or guests
+                self._stale[2] = True
         with self._published:
             self._drawn = max(self._drawn, covered)
             self._published.notify_all()
