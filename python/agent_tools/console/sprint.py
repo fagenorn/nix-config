@@ -213,7 +213,7 @@ member of the closing report: the console decides, in one place.
 refused notices request is the command's refusal and no message is read), then sends `POST /api/inbox` with
 `{"sprint_id", "secret", "confirms": true}`, no `Origin`. It prints, in this order, the console's answer as one line of
 JSON, `{"messages": [{"id", "kind", "version", "text", "at"}, ...]}` (the unread messages of the sprint, in id
-order), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
+order; an entry a former read already returned also carries `"repeat"`, the number of those reads, #2496), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
 line and then one line each, and nothing when there are none), then a last line `sprint: <n> messages, end of inbox`
 (n may be 0), so the JSON line stays line 1. An entry from a listed colleague who started the sprint also carries the
 optional `"by"` login; a message without `by` is the owner's, and one with `by` is never the owner's
@@ -226,7 +226,10 @@ writes all of its output to stdout and flushes it, and only then, when n is abov
 `{"sprint_id", "secret", "through": <the last printed id>, "covers": [<every printed id>]}`. A `BrokenPipeError` or other `OSError` while writing or flushing
 confirms nothing: it writes `sprint: inbox output was cut; nothing confirmed` to stderr, points stdout at the null device so the
 interpreter's exit flush cannot raise, and exits 1; the next `sprint inbox` returns the messages again. A refused confirmation
-writes its refusal to stderr and exits 1, and the messages come back at the next read. Exit 0 otherwise.
+writes its refusal to stderr and exits 1, and the messages come back at the next read. A console from before #2462 refuses the
+fetch itself with 400 `bad inbox` (it does not know `confirms`): the command then writes the one line `OLD_CONSOLE_TEXT` (the console
+still runs the version before the confirm step, nothing was read, run `sprint inbox` again after it restarts) to stderr and exits 1
+having sent no other request, so the console still holds every message unread (#2496). Exit 0 otherwise.
 
 `sprint recap` reads the secret the same way and sends `POST /api/recap` with `{"sprint_id",
 "secret"}`, no `Origin`. It prints the console's answer as one line of JSON, `{"sprint_id", "goal",
@@ -1268,6 +1271,9 @@ def with_block(line: str, block: str) -> str:
 
 
 CUT_TEXT = "sprint: inbox output was cut; nothing confirmed"
+OLD_CONSOLE_TEXT = ("sprint: the console still runs the version before the confirm step, so nothing was read; "
+                    "run `sprint inbox` again after the console restarts")
+OLD_CONSOLE_REFUSAL = "sprint: refused 400: bad inbox"
 
 
 def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
@@ -1275,7 +1281,14 @@ def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
     secret = resolve_secret(args)
     block = read_notice_block(args.port, sprint, secret)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "confirms": True}).encode()
-    line = ask(args.port, "POST", service.INBOX_PATH, body)
+    try:
+        line = ask(args.port, "POST", service.INBOX_PATH, body)
+    except Refused as error:
+        # Only a console from before #2462 answers its own well-formed confirming fetch with 400 `bad inbox`; it
+        # would mark the messages read at an unconfirmed fetch, so the command sends nothing more (#2496).
+        if str(error) == OLD_CONSOLE_REFUSAL:
+            raise Refused(OLD_CONSOLE_TEXT) from error
+        raise
     try:
         messages = json.loads(line)["messages"]
         ids = [message["id"] for message in messages]
