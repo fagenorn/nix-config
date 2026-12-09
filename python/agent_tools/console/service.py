@@ -8721,6 +8721,7 @@ class ConsoleService(ActionPermit):
         secret = launch.env[manager.SECRET_ENV]
         with self._ingest:
             self._settled[launch.sprint_id] = int(self._clock() * 1000)
+            asked = launch.sprint_id in self._asked
             self._release(launch.sprint_id, token)
             if launch.sprint_id not in self._sprints:
                 self._drop_sprint_files(launch.sprint_id)
@@ -8731,7 +8732,8 @@ class ConsoleService(ActionPermit):
                      if launch.takeover else {})
             if reason is None:
                 quota_move = isinstance(token, _TakeoverReservation) and token.target is not None
-                if isinstance(token, _ListedMoveReservation):
+                if isinstance(token, _ListedMoveReservation) or (asked and quota_move):
+                    # the owner's Continue or Retry on a gone manager whose account is out moves it (#2445)
                     marks["moved"] = True
                 if quota_move:
                     self._quota_held.discard(launch.sprint_id)
