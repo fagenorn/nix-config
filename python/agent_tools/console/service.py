@@ -8403,11 +8403,16 @@ class ConsoleService(ActionPermit):
                     or (seen.updated_ms is not None and seen.updated_ms > held[sid].unlisted_ms))}
 
     def _gone(self, sprint: sprints.SprintState, now: int) -> bool:
-        """Under the ingest lock: whether the sprint's started manager reads as gone (`presence.is_gone`, #2445)."""
-        return presence.is_gone(
-            sprint, self._manager_listed(sprint),
-            any(s.unlisted_ms is not None for s in self._manager_sessions(sprint, ended=True)),
-            self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now, revive.GONE_AFTER_MS)
+        """Under the ingest lock: whether the sprint's started manager reads as gone (`presence.is_gone`, #2445).
+
+        Only a sprint the owner may ask a manager for (`revive.askable`) has one gone, so the row never offers a Retry that
+        the ask would refuse; and only the session the sprint holds as its manager (`manager_session`) counts as unlisted,
+        never an older session of the same name that a takeover replaced.
+        """
+        held = self._sessions.get(sprint.manager_session) if sprint.manager_session is not None else None
+        return (revive.askable(sprint, self._waiting(sprint)) and presence.is_gone(
+            sprint, self._manager_listed(sprint), held is not None and held.unlisted_ms is not None,
+            self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now, revive.GONE_AFTER_MS))
 
     def _gone_sprints(self) -> frozenset[str]:
         """Under the ingest lock: the open sprints whose manager reads as gone, for the view."""

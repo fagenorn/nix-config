@@ -222,6 +222,31 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertIn("no account has room", message["state_text"])
         self.assertEqual(self.nudges, [])
 
+    def test_a_manager_in_its_closing_report_phase_is_not_read_as_gone_so_no_retry_is_offered_it_would_refuse(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        svc.send_report(sid, self.secret(sid), {**REPORT, "phase": "closing"})
+        self.drain()
+        self.gone(svc)
+        self.tick(svc, 300)
+
+        state, _, retry = svc._manager_state(svc._sprints[sid])
+        self.assertEqual((state, retry), ("started", False))
+        self.assertEqual(self.shown(svc)["retry"], False)
+
+    def test_the_replacement_of_a_taken_over_manager_is_not_read_as_gone_while_it_is_not_yet_listed(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.append(svc, [("session.unlisted", "owner/p01", {"session_id": "s-1"})])
+        self.assertEqual(svc._manager_state(svc._sprints[sid])[0], "gone")
+
+        self.now[0] = T0 + 60
+        self.append(svc, [("manager.started", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "profile": "work", "session_name": self.name(sid), "takeover": True})])
+
+        self.assertIsNone(svc._sprints[sid].manager_session)
+        self.assertEqual(svc._manager_state(svc._sprints[sid])[::2], ("started", False))
+
     def test_a_run_that_ends_while_the_manager_is_gone_brings_it_back_through_its_stated_wait(self):
         svc = self.begin()
         sid = self.on_track(svc)
