@@ -23,16 +23,15 @@ is never preempted: a waiter takes a slot only once its holder has ended. Waiter
 `--live` and Queue).
 
 `--build` (issue 2447) makes the run a heavy start: before it joins the verify queue it takes one of the
-host's build slots (`build_slot`, ADR-delivery-042), or uses the one its process inherited from an engine's heavy step or
+host's build slots (`build_slot`, ADR-delivery-042), or uses the one its process inherited from an engine run or
 another holder, and keeps it while the command runs. The wait for a build slot counts against the
 same `--wait-limit` and into the run's history entry and `--report`; when none comes free the run prints `NO_SLOT_LINE`,
 exits 75 and runs nothing, and a signal during the wait ends the run as one during the verify queue does. A command the
 host declares short (ADR-delivery-024) takes no build slot, and a `--live` run is next for one, as for a verify slot
 (ADR-delivery-016). A host that
 declares no `build_slots` has no build bound, so `--build` changes nothing there. A run without `--build`, such as
-a CI runner job, takes no build slot, so a run that holds one while it waits for
-its CI cannot deadlock against that job. The engine's verify step holds a slot as a heavy step, around its own process only, and a nested
-`--build` run inherits that step's slot, not a whole-walk one. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
+a CI runner job or the engine's own verify step, takes no build slot, so a run that holds one while it waits for
+its CI cannot deadlock against that job. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
 
 `--live` (issue 1434) marks a live-fault run, which waits ahead of every ordinary run and
 never stops one in progress. While it waits it holds a shared `flock` on the marker file
