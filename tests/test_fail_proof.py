@@ -893,6 +893,12 @@ class ProveTest(unittest.TestCase):
 
 
 class RunLimitTest(unittest.TestCase):
+    def test_a_set_with_an_on_dotnet_test_gets_the_build_allowance_beyond_the_ceiling_of_its_files(self):
+        # The adapter builds the .NET tool inside the timed run (issue 2526), so a cold build must not eat the tests' time.
+        paths = ["tests/test_a.py", "tests/test_x_on_dotnet.py"]
+        self.assertEqual(fail_proof.run_limit(2, paths), 300 + fail_proof.DOTNET_BUILD_SECONDS)
+        self.assertEqual(fail_proof.run_limit(2, ["tests/test_a.py", "tests/test_b.py"]), 300)
+
     def test_the_limit_is_the_floor_then_grows_per_file_up_to_the_ceiling_and_stops_past_it(self):
         self.assertEqual([fail_proof.run_limit(count) for count in (1, 20, 21, 76, 100)],
                          [300, 300, 315, 1140, 1500])
