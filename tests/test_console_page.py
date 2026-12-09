@@ -7893,6 +7893,28 @@ class AccountsPanelPageTest(unittest.TestCase):
         self.assertEqual(full(mark), "pinned")
         self.assertEqual({n["tag"] for n in nodes(a) if has_class(n, "acct-pin")}, {"button"})
 
+    def test_an_account_with_no_reading_says_how_its_read_stands(self) -> None:
+        failed_at, unread_at = "2026-11-13T09:30:00+00:00", "2026-11-13T10:00:00+00:00"
+        words = dict(console_capacity.CAPACITY_WORDS)
+        shown = {**view([]), "capacity": capacity([
+            profile("run", "unknown", read={"state": "running", "kind": None, "next_at": None}),
+            profile("failed", "unknown", read={"state": "failed", "kind": "timed_out", "next_at": failed_at}),
+            profile("unread", "unknown", read={"state": "not_run", "kind": None, "next_at": unread_at}),
+            profile("plain", "unknown", read=None),
+            profile("bare", "unknown"),
+        ])}
+        run, failed, unread, plain, bare = rows(opened(shown))
+        self.assertEqual(details(run)[0], "being read now")
+        self.assertEqual(details(failed)[0],
+                         words["read_failed_timed_out"] + " " + words["read_next"] + " " + weekday(failed_at))
+        self.assertEqual(details(unread)[0], words["read_not_run"] + " " + weekday(unread_at))
+        for one in (run, failed, unread):
+            self.assertNotIn("no reading yet", full(one))
+        (when,) = [n for n in nodes(failed) if n["tag"] == "time"]
+        self.assertEqual(when["title"], "2026-11-13 09:30")
+        self.assertEqual(details(plain)[0], "no reading yet")
+        self.assertEqual(details(bare)[0], "no reading yet")
+
     def test_the_strip_holds_no_control(self) -> None:
         excluded = {**view([]), "capacity": real_capacity(NOW_S, [
             {"name": "a", "week": .35}, {"name": "b", "week": .7}], excluded=("b",), pinned="a")}
