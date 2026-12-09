@@ -1082,9 +1082,9 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
     before = read_head(table.root) if step["holds"] == "head" else None
     ran = None
     root = run_dir if root is None else root
-    with engine_commands.heavy_slot(step, key=root.name, stop=stop, ending=engine_session.ending,
-                                    on_wait=lambda: _record(root, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
-                                    on_waited=lambda: _record(root, "wait_ended", wait=procedure_terms.BUILD_WAIT)) as slot:
+    with build_slot.heavy(step.get("heavy") is True, key=root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped,
+                          on_wait=lambda: _record(root, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
+                          on_waited=lambda: _record(root, "wait_ended", wait=procedure_terms.BUILD_WAIT)) as slot:
         if action.recheck:
             check = step["check"]
             ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))

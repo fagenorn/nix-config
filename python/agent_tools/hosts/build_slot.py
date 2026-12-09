@@ -517,3 +517,28 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
                 os.environ.pop(ENV, None)
             else:
                 os.environ[ENV] = previous
+
+
+@contextlib.contextmanager
+def heavy(is_heavy: bool, *, key: str, stop: Callable[[], bool], ending: Callable[[], bool], stopped: Callable[[], BaseException],
+          on_wait: Callable[[], None], on_waited: Callable[[], None]) -> Iterator[Slot | None]:
+    """`take` the host's slot for the block of a heavy step (ADR-delivery-042): None when `is_heavy` is false or the host
+    declares no bound. A `stop` or the caller's `ending` ends the wait: an ending is the `SystemExit(143)` of a SIGTERM,
+    a stop is `stopped()` raised. The wait is reported through `on_wait` and `on_waited`, and queued under `key`."""
+    try:
+        with take(declared() if is_heavy else None, on_wait=on_wait, on_waited=on_waited, key=key, exit_on_sigterm=True,
+                  stop=lambda: stop() or ending()) as slot:
+            yield slot
+    except WaitStopped:
+        if ending():
+            raise SystemExit(128 + signal.SIGTERM) from None
+        raise stopped() from None
+
+
+def with_slot(environ: Mapping[str, str], slot: Slot | None) -> dict[str, str]:
+    """A copy of `environ` that names `slot` as the held slot (`AGENT_BUILD_SLOT=<file>:<descriptor>`), or no slot when
+    None: an inherited value is stripped, so a process holds only the slot its caller passed it (with `pass_fds`)."""
+    env = {key: value for key, value in environ.items() if key != ENV}
+    if slot is not None:
+        env[ENV] = f"{slot.path}:{slot.descriptor}"
+    return env
