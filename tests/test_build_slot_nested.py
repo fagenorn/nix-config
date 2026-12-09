@@ -130,8 +130,8 @@ class RecipeRunnerSpawnTest(unittest.TestCase):
 
         def member_env() -> None:
             text = f"*=BUILT={sys.executable} {self.probe}"
-            members, env = suite_member_env.resolve(["a"], text, {}, self.tmp, io.StringIO())
-            self.assertEqual((members, env), (["a"], {"a": {"BUILT": "True"}}))
+            members, env, reason = suite_member_env.resolve(["a"], text, {}, self.tmp, io.StringIO())
+            self.assertEqual((members, env, reason), (["a"], {"a": {"BUILT": "True"}}, ""))
 
         sites = [("verification_command.run", verification, ["True", "True"]),
                  ("touched_tests.default_execute", execute, ["True"]),
