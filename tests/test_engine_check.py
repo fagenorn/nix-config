@@ -1583,7 +1583,7 @@ class ShippedProcedureTest(unittest.TestCase):
             self.assertEqual(step(setup, "preflight")["on"][outcome], "setup")
         self.assertEqual(step(setup, "existing")["on"]["mismatch"], "setup")
         self.assertEqual([step(setup, "existing")["on"][o] for o in ("absent", "adopted", "dirty")], ["acquire"] * 3)
-        for name, first in FIRST_AGENTS.items():  # an issue that no longer applies is answered by the route's first agent
+        for name, first in FIRST_AGENTS.items():  # the route's first agent answers an issue that no longer applies
             procedure = load(PROCEDURES, name)
             self.assertEqual(step(procedure, first)["on"]["no-longer-applies"], "gone-note", name)
             self.assertEqual(step(procedure, "gone-note")["on"],

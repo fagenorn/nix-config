@@ -1,4 +1,4 @@
-"""An issue that no longer applies is answered by the first working agent, never by a session of setup (#2478).
+"""An issue that no longer applies is answered by the first working agent, never by a session of setup.
 
 The engine reply rule `nonblank` (`procedure_check`, `engine_session.reading_problem`) makes an answer whose evidence is
 blank an answer the engine cannot use: asked once more on the same session, then the step's `no-reply`.

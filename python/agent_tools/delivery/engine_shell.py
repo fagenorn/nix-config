@@ -1415,7 +1415,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
 
 def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
-        launch_of: tuple[engine_session.Role, Mapping, Path, Mapping | None, str], stop: Callable[[], bool],  # + the step's `nonblank`, `outcome_from`
+        launch_of: tuple[engine_session.Role, Mapping, Path, Mapping | None, str], stop: Callable[[], bool],
         defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
         worktree: bool = False,  # the step names one: each process_started records the session's directory as cwd
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
