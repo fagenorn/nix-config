@@ -700,9 +700,9 @@ def reaping():
 
 def session_environment(environ: Mapping[str, str]) -> dict[str, str]:
     """The environment of a session: the caller's, without its config dir, the client's bare-mode switch
-    or any repository variable, with the host-settings switch (every session)."""
+    any repository variable or a build slot (`AGENT_BUILD_SLOT`: an agent holds none), with the host-settings switch (every session)."""
     env = {key: value for key, value in environ.items()
-           if key not in ("CLAUDE_CONFIG_DIR", BARE_SWITCH) and key not in REPOSITORY_ENV}
+           if key not in ("CLAUDE_CONFIG_DIR", BARE_SWITCH, build_slot.ENV) and key not in REPOSITORY_ENV}
     env[HOST_SETTINGS_SWITCH] = "required"
     return env
 
@@ -793,7 +793,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
             try:
                 process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           start_new_session=True, pass_fds=build_slot.fds(),
+                                           start_new_session=True,
                                            env=session_environment(os.environ if env is None else env))
             except OSError as error:
                 if deferred:  # no group to end, but the engine was told to stop
