@@ -33,7 +33,7 @@ from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, recipe_change,
-    row_change)
+    row_change, tree_files)
 
 TIER = "integration"  # TouchedTestsTest builds a git repository
 
@@ -464,6 +464,22 @@ class TableScopeTest(unittest.TestCase):
         nix = (REPO_ROOT / "lib/agent-tools.nix").read_text(encoding="utf-8")
         bumped = nix.replace('"closing" = "delivery.closing";', '"closing" = "delivery.closing_x";')
         self.assertEqual(row_change("lib/agent-tools.nix", nix, bumped).names, ("closing",))
+
+    def test_editing_agent_tools_dotnet_path_in_the_real_justfile_selects_the_test_files_recipe_test(self):
+        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        head = edited(justfile, "\nagent-tools-dotnet-path:\n", "\nagent-tools-dotnet-path:\n  @true\n")
+        change = recipe_change("justfile", justfile, head, tree_files(REPO_ROOT))
+        self.assertEqual(change.names, ("agent-tools-dotnet-path",))
+        members = suite_members(justfile, REPO_ROOT)
+
+        def read(path):
+            return (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace")
+
+        result = selection(["justfile"], members, read, tables=[change])
+        self.assertIn("tests/test_test_files_recipe.py", result["selected"])
+        self.assertIn("tests/test_dotnet_tool_checks.py", result["selected"])
+        self.assertIn("justfile: test-files (calls agent-tools-dotnet-path)", result["matched"])
+        self.assertNotIn("whole_because", result)
 
 
 class BuildTriggerTest(unittest.TestCase):
