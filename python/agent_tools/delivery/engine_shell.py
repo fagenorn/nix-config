@@ -836,11 +836,10 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                         and steps[step].get("procedure") in engine_rounds.BUILD_PROCEDURES
                         and engine_rounds.repeated_stop(ledger, action.name, action.need, named, step, answerable))
             return _stop(run_dir, step, action.name, action.need,
-                         f"The {name} procedure stopped at step {step} with "
-                         f"{action.name}, which needs {action.need}."
+                         f"The {name} procedure stopped at step {step} with {action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
                          engine_carry.stop_head(run_dir, procedure, action.name, read_head), repeated, answerable,
-                         engine_rounds.echoed_child(ledger, walk.transitions[-1]))
+                         next((c for _, c in engine_rounds.call_children(ledger, walk.transitions[-1]) if engine_resume.ended(engine_ledger.runs_root() / c) not in (None, engine_resume.DONE)), None))
         empty = isinstance(action, engine_core.RunCall) and action.items == ()  # launches no child: its items are known now
         if ((first or empty) and engine_rounds.unread_standing(run_dir) is not None and not engine_rounds.route_reads(
                 run_dir / "procedure", procedure, action.step, empty)):
@@ -958,8 +957,7 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
     again.update({} if answerable or requested else {"answerable": False})
     _record(run_dir, "stop_reached", step=step, stop=name, need=need,
             **({"named": named} if named and not requested else {}),
-            **({"head": head} if head and not requested else {}),
-            **({"echoes": echoes} if echoes and not requested else {}), **shown, **again)
+            **({"head": head} if head and not requested else {}), **({"echoes": echoes} if echoes and not requested else {}), **shown, **again)
     if requested:
         engine_stop.clear(run_dir)
     return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name, **shown, **again}

@@ -78,7 +78,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_resume, engine_runs
+from agent_tools.delivery import engine_core, engine_ledger, engine_runs
 from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
@@ -367,9 +367,7 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
 
 
 def call_children(ledger: Sequence[Mapping], transition: engine_core.Transition) -> list[tuple[int, str]]:
-    """The `(index, child run id)` of each `call` event of the visit `transition` left, by index."""
-    return sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call"
-                  and (e["step"], e["visit"]) == (transition.step, transition.visit))
+    return sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call" and (e["step"], e["visit"]) == (transition.step, transition.visit))
 
 
 def stop_names(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.Transition) -> list[dict]:
@@ -386,9 +384,8 @@ def stop_names(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core
             if isinstance(held, list) else []
         if found:
             return found
-    children = call_children(ledger, transition)
     found: list[dict] = []
-    for _, child in children:
+    for _, child in call_children(ledger, transition):
         stops = [e for e in engine_ledger.replay(engine_ledger.runs_root() / child / "events.jsonl")
                  if e["event"] == "stop_reached"]
         found += stops[-1].get("named", []) if stops else []
@@ -405,23 +402,13 @@ def stop_look(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.
         held = engine_runs.load(Path(run_dir) / stored).get("look")
         if held is not None:
             return held
-    children = call_children(ledger, transition)
     found = None
-    for _, child in children:
+    for _, child in call_children(ledger, transition):
         stops = [e for e in engine_ledger.replay(engine_ledger.runs_root() / child / "events.jsonl")
                  if e["event"] == "stop_reached"]
         if stops and "look" in stops[-1]:
             found = stops[-1]["look"]
     return found
-
-
-def echoed_child(ledger: Sequence[Mapping], transition: engine_core.Transition) -> str | None:
-    """The run id of the child run whose stop the stop reached by `transition` repeats (issue 2529): for a call step's
-    stop, the first child by `call` index of that visit whose run did not end `done`, the one `call_outcome` takes
-    its end from; None for a stop of the run's own."""
-    children = call_children(ledger, transition)
-    return next((child for _, child in children
-                 if engine_resume.ended(engine_ledger.runs_root() / child) not in (None, engine_resume.DONE)), None)
 
 
 def named_sentence(named: Sequence[Mapping]) -> str:
