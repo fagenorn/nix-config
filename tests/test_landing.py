@@ -1720,6 +1720,16 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer), (0, {"verdict": "committed", "start_head": head, "commit": tip,
                                                 "notes": "n"}))
 
+    def test_a_padded_commit_of_an_answer_fix_reply_is_read_as_the_tip(self):
+        land, worktree, head = self.world()
+        tip = land.commit(worktree, "fix.txt")
+        padded = tip[:9].ljust(40, "0")
+        reply = {"status": "done", "start_head": head, "commit": padded, "tests": ["t"], "notes": "n", "declines": []}
+        status, answer = land.call("fixed", "--holder", self.delivery([("answer-fix", "done", reply)]),
+                                   "--worktree-path", str(worktree), "--head", head)
+        self.assertEqual((status, answer), (0, {"verdict": "committed", "start_head": head, "commit": tip,
+                                                "notes": "n"}))
+
     def test_looked_is_moved_for_a_commit_made_after_publishing_before_any_look_read(self):
         """A CI fix whose review stopped the first look leaves a local commit and no look read: a continue must not
         verify and push it."""
@@ -2236,6 +2246,15 @@ class FixedOneCommitTest(SharedLandingWorld, unittest.TestCase):
         self.assertEqual(self.fixed(land, worktree, head, second), {"verdict": "not-done"})
         self.assertEqual(self.fixed(land, worktree, head, first), {"verdict": "not-done"})
         self.assertEqual(self.fixed(land, worktree, head, "f" * 40), {"verdict": "not-done"})
+
+    def test_a_commit_that_is_the_short_sha_of_the_tip_padded_with_zeros_is_the_tip_the_engine_read(self):
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        first = land.commit(worktree, "one.txt")
+        self.assertEqual(self.fixed(land, worktree, head, first[:9].ljust(40, "0")), {"verdict": "committed"})
+        self.assertEqual(self.fixed(land, worktree, head, head[:9].ljust(40, "0")), {"verdict": "not-done"})
+        self.assertEqual(self.fixed(land, worktree, head, first[:3].ljust(40, "0")), {"verdict": "not-done"})
+        self.assertEqual(self.fixed(land, worktree, head, "0" * 40), {"verdict": "not-done"})
 
     def test_an_unchanged_reply_whose_worktree_tip_moved_is_not_done(self):
         land, worktree = self.shared, self.shared_worktree

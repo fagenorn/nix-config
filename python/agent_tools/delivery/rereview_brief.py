@@ -110,7 +110,7 @@ def _resolve(worktree: str, value: object) -> str | None:
     return value if _rev(worktree, f"{value}^{{commit}}") == value else None
 
 
-def _abbreviates(value: object, live: str) -> bool:
+def abbreviates(value: object, live: str) -> bool:
     """Whether `value` is 40 lowercase hex digits that are the branch's live head cut to a prefix of at least
     `ABBREVIATION` digits and filled out with zeros: the short sha an agent that has only that in view types (issue
     2470). It only recognises the live head the engine read; no value is padded or truncated into a revision."""
@@ -169,7 +169,7 @@ def judge(worktree: str, branch: str, began_from: object, start_head: object, co
         raise Unreadable(f"the head the fix began from ({_shown(began_from)}) names no commit in {worktree!r}")
 
     end = _resolve(worktree, commit)
-    if end is None and _abbreviates(commit, live):
+    if end is None and abbreviates(commit, live):
         end = live
     named: list[dict] = []
     if began is None:
