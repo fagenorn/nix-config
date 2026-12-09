@@ -55,6 +55,16 @@ PROFILE_CHOICE_KEYS = ("entry", "launch")
 # revision's model, so a current model holding one is refused as an unknown key.
 RETIRED_TOP_LEVEL_KEYS = ("corpus_ceiling_bytes", "description_ceiling_bytes")
 RETIRED_PROFILE_KEYS = ("ceiling_bytes", "conditional_ceiling_bytes")
+AGENT_ROLE_DIR = "home/common/claude-code/agents"
+PROCEDURES_DIR = "python/agent_tools/delivery/procedures"
+MANAGER_CONTRACT_PATH = "python/agent_tools/console/manager-contract.md"
+# The engine's agents and the sprint manager read these texts on every run: each profile is the
+# roles whose step prompts it counts (with their role files), or the one fixed file `sprint contract` prints.
+ENGINE_PROFILES = (
+    ("implementer", ("implementer",), ()),
+    ("reviewer", ("reviewer", "reviewer-lite"), ()),
+    ("manager", (), (MANAGER_CONTRACT_PATH,)),
+)
 SKILL_NAME = re.compile(r"[A-Za-z0-9_-]+")
 REGENERATE = "just agent-instruction-load report --base {base} --head {head} --output <path>"
 
@@ -444,6 +454,64 @@ def measure_corpus(snapshot: Snapshot) -> dict[str, int]:
     return {"corpus": total, "descriptions": descriptions}
 
 
+def _step_prompts(snapshot: Snapshot, roles: tuple[str, ...]) -> list[str]:
+    """The prompt paths of the procedure steps launched under any of `roles`."""
+    prompts: set[str] = set()
+    for path in snapshot.list_files(PROCEDURES_DIR):
+        raw = snapshot.read(path)
+        if not path.endswith(".json") or path.endswith(".reply.json") or raw is None:
+            continue
+        try:
+            steps = json.loads(raw.decode("utf-8")).get("steps", [])
+        except (ValueError, AttributeError):
+            continue
+        prompts.update(
+            f"{PROCEDURES_DIR}/{step['prompt']}"
+            for step in steps
+            if isinstance(step, dict) and step.get("kind") == "agent"
+            and step.get("role") in roles and isinstance(step.get("prompt"), str)
+        )
+    return sorted(prompts)
+
+
+def engine_profiles(snapshot: Snapshot) -> list[dict]:
+    """The engine profiles' ids and file paths, listed from `snapshot`'s procedures."""
+    return [
+        {"id": profile_id,
+         "files": [*(f"{AGENT_ROLE_DIR}/{role}.md" for role in roles),
+                   *_step_prompts(snapshot, roles), *fixed]}
+        for profile_id, roles, fixed in ENGINE_PROFILES
+    ]
+
+
+def measure_engine_profile(profile: dict, read: Reader) -> dict:
+    """Each file's size through `read` (an absent file counts zero) and their total."""
+    files = []
+    for path in profile["files"]:
+        raw = read(path)
+        files.append({"path": path, **(_size(raw) if raw is not None else {"bytes": 0, "words": 0}),
+                      "absent": raw is None})
+    return {"id": profile["id"], "files": files,
+            "bytes": sum(f["bytes"] for f in files), "words": sum(f["words"] for f in files)}
+
+
+def compare_engine(profiles: list[dict], read_base: Reader, read_head: Reader) -> list[dict]:
+    """Each engine profile's files and totals at both revisions, and the growth."""
+    report = []
+    for profile in profiles:
+        base = measure_engine_profile(profile, read_base)
+        head = measure_engine_profile(profile, read_head)
+        files = [{"path": b["path"], "base": _side(b), "head": _side(h), "delta": _delta(b, h)}
+                 for b, h in zip(base["files"], head["files"])]
+        report.append({
+            "id": profile["id"], "files": files,
+            "base": {"bytes": base["bytes"], "words": base["words"]},
+            "head": {"bytes": head["bytes"], "words": head["words"]},
+            "delta": _delta(base, head),
+        })
+    return report
+
+
 PREFACE = (
     "Bytes are UTF-8 lengths and words are whitespace-separated tokens; neither is a token "
     "count. A hot member loads on every run of its profile's standard route and a conditional "
@@ -599,6 +667,14 @@ def render_markdown(report: dict) -> str:
              *_sizes(document["base"], document["head"], document["delta"])]
             for document in report["documents"]]
     lines += ["", "## Documents", "", *_table(["Member", "Hosts"], [], rows)]
+    engine = [[profile["id"], *_sizes(profile["base"], profile["head"], profile["delta"]),
+               _code_list([f["path"] for f in profile["files"]])]
+              for profile in report.get("engine_profiles", [])]
+    lines += ["", "## Engine profiles", "",
+              "The texts the delivery engine's agents and the sprint manager read on every run: "
+              "the role files and step prompts by role, and the manager's rule book "
+              "(`sprint contract`). A file absent at a revision counts zero there.", "",
+              *_table(["Profile"], ["Files"], engine)]
     lines += ["", "## Members by profile"]
     for profile in report["profiles"]:
         lines += ["", *_profile_section(profile)]
@@ -621,8 +697,9 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _report(args: argparse.Namespace) -> int:
-    base, read_base = revision_reader(args.root, args.base)
-    head, read_head = revision_reader(args.root, args.head)
+    base, snapshot_base = revision_snapshot(args.root, args.base)
+    head, snapshot_head = revision_snapshot(args.root, args.head)
+    read_base, read_head = snapshot_base.read, snapshot_head.read
     raw = read_head(MODEL_PATH)
     if raw is None:
         raise ValueError(f"no {MODEL_PATH} at {head}")
@@ -634,6 +711,7 @@ def _report(args: argparse.Namespace) -> int:
     if violations:
         raise ValueError(f"invalid model at {head}: " + "; ".join(violations))
     report = compare(model, measure(model, read_base), measure(model, read_head), base, head)
+    report["engine_profiles"] = compare_engine(engine_profiles(snapshot_head), read_base, read_head)
     text = render_json(report) if args.format == "json" else render_markdown(report)
     if args.output is None:
         sys.stdout.buffer.write(text.encode("utf-8"))
