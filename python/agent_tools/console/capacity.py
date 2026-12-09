@@ -665,16 +665,16 @@ def account_ids(readings: CapacityState, signins: Mapping,
 
 
 def room_for_move(view: Mapping, readings: CapacityState, signins: Mapping,
-                  waiting_logins: frozenset[str], sprint: sprints.SprintState,
+                  waiting_logins: frozenset[str], sprint: sprints.SprintState, mine: str | None,
                   choice: object) -> bool:
-    """Whether `choice` is another account with room.
+    """Whether `choice` is another account with room than `mine`, the profile the sprint's manager runs under
+    (`manager.live_profile`, given by the caller, issue 2539).
 
     The reading behind the entry may be an alias's (profiles on one sign-in share the newest),
     so the account ids of the readings of `choice` and its aliases are compared with the
     manager's. A duplicate of any profile is not a move, and a colleague's account kept for a
     waiting sprint of another login is not either (the rule `manager.choose_profile` applies).
     """
-    mine = sprint.manager.profile if sprint.manager else None
     if not isinstance(choice, str) or choice == mine:
         return False
     by_name = {entry["profile"]: entry for entry in view["profiles"]}

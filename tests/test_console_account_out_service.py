@@ -4,8 +4,9 @@ fixtures are those of `test_console_idle_service`.
 Run: just agent-workflow-tests
 """
 import sqlite3
+from unittest import mock
 
-from agent_tools.console import signin, sprints
+from agent_tools.console import service, signin, sprints
 from . import console_test_support as support
 from .test_console_idle_service import RESET, IdleCase
 from .test_console_revive_service import GOAL, T0
@@ -234,6 +235,32 @@ class AccountOutServiceTest(IdleCase):
             self.assertEqual(self.stops, [])
             self.assertEqual(self.cards(svc), [])
             self.assertIn("moving the manager to an account with room", self.entry(svc, sid)["now_text"])
+
+    def test_an_idle_manager_listed_under_an_account_with_room_is_not_moved_and_shows_no_account_wait(self):
+        reserved = []
+
+        class Counted(service._ListedMoveReservation):
+            def __init__(self, *args, **kwargs):
+                reserved.append(args)
+                super().__init__(*args, **kwargs)
+
+        svc, sid = self.listed_out()  # the record says `work`, which is out
+        self.listed["s-1"] = self.observed(sid=sid, profile="home")  # the listed session runs under `home`, which has room
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": "s-1", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "idle", "name": self.name(sid),
+            "profile": "home"})])
+        with mock.patch.object(service, "_ListedMoveReservation", Counted):
+            for seconds in (200, 300, 400, 500):
+                self.poll(svc, seconds)
+                self.assertEqual((self.stops, [c.profile for c in self.launches.calls]), ([], ["work"]))
+                self.assertEqual(self.cards(svc), [])
+                shown = self.entry(svc, sid)
+                self.assertIsNot(shown["room"], True)
+                self.assertNotIn("allowance", " ".join(shown[k] or "" for k in ("manager_text", "now_text", "state_text")))
+                self.assertNotIn("moving", shown["now_text"])
+                self.assertNotIn(sid, svc._move_notes)
+                self.assertNotIn(sid, svc._move_cancelled)
+        self.assertEqual(reserved, [])
 
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()

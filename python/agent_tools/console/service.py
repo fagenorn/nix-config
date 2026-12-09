@@ -1877,7 +1877,7 @@ cancelled and `_move_target` finds an account with room, `revive()` reserves a `
 (a `_TakeoverReservation` that remembers the sessions it stopped). Its job reads the conclusive listing, and just before the stop checks again under the lock that the
 move still holds, that no listed or folded session of the name works (a fresh busy reading, as
 `_working_now` judges it, or a folded state other than idle or limit releases the reservation) and that
-every listed one is on the profile the sprint's record gives (else the move is cancelled). It then stops
+every listed one is on the profile the manager runs under (`_manager_profile`: its listed session's, the record's only when none is known, issue 2539; else the move is cancelled). It then stops
 every listed session carrying the manager's name through `_stop_one`, off the lock, and reads the
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
@@ -7966,7 +7966,7 @@ class ConsoleService(ActionPermit):
         manager is on `profile`, it waits on its account's reset, another account has room for it, and neither a move
         is offered (the card would then name Move). The no-progress mark does not change it (#2418)."""
         sprint = self._sprints.get(sprint_id)
-        if (sprint is None or sprint.manager is None or sprint.manager.profile != profile
+        if (sprint is None or sprint.manager is None or self._manager_profile(sprint) != profile
                 or not self._awaits_reset(sprint) or self._move_target(sprint) is None):
             raise sprints.Refused(account_remove.CARD_STALE)
         note = self._move_note(sprint, int(self._clock() * 1000))
@@ -8507,6 +8507,11 @@ class ConsoleService(ActionPermit):
                 if s.name == name and (ended or s.state != sessions.ENDED) and s.repo is not None
                 and project_for(s.repo, self._states) == sprint.project_id)
 
+    def _manager_profile(self, sprint: sprints.SprintState) -> str | None:
+        """The account the sprint's manager runs under (issue 2539, `manager.live_profile`): its lowest-id unended listed
+        session's known profile, else the `manager.started` row's, None with no manager."""
+        return manager.live_profile(sprint, self._manager_sessions(sprint))
+
     def _manager_listed(self, sprint: sprints.SprintState) -> bool:
         """Whether a listed session of the sprint's project carries the sprint's manager name."""
         return self._manager_session(sprint) is not None
@@ -8535,12 +8540,15 @@ class ConsoleService(ActionPermit):
     def _quota_wait(self, sprint: sprints.SprintState) -> manager.Wait | None:
         """Under the ingest lock: where the sprint's manager waits for quota, None when its account has room.
 
+        The account is the one the manager runs under (`_manager_profile`, issue 2539), the record's only when no
+        session of it is listed with a known profile.
+
         Also keeps the quota mark (`_quota_held`): a started manager with work and an account that is
         out joins it, a sprint without work leaves it.
         """
         wait = manager.quota_wait(
             capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins),
-            sprint.manager.profile if sprint.manager else None)
+            self._manager_profile(sprint))
         if wait is None:
             self._move_cancelled.discard(sprint.sprint_id)
         if wait is not None or sprint.sprint_id in self._quota_held:
@@ -10068,8 +10076,8 @@ class ConsoleService(ActionPermit):
         read) the manager must also be safe to stop: every listed session carrying its name
         shows no fresh busy reading (`_working_now`) and every folded one is idle or at its limit
         (else the reservation is released, the manager works), and every listed one is on the
-        profile the sprint's record gives (else the move is cancelled, the record and the listing
-        disagree).
+        profile the manager runs under (`_manager_profile`, else the move is cancelled, the profile
+        and the listing disagree).
         """
         sprint = self._sprints.get(sprint_id)
         if sprint is None or not self._listed_move_due(sprint, int(self._clock() * 1000)):
@@ -10090,7 +10098,8 @@ class ConsoleService(ActionPermit):
                 or any(s.state not in idle.IDLE_STATES for s in self._manager_sessions(sprint))):
             self._release(sprint_id, token)
             return None
-        if any((o.profile or sessions.DEFAULT_PROFILE) != sprint.manager.profile for o in mine):
+        running = self._manager_profile(sprint)
+        if any((o.profile or sessions.DEFAULT_PROFILE) != running for o in mine):
             self._cancel_move(sprint_id, token)
             return None
         return sprint
@@ -10153,7 +10162,8 @@ class ConsoleService(ActionPermit):
                 and self._pinned == token.pinned
                 and capacity.move_account(view, self._capacity, self._signins, token.target) == token.account
                 and capacity.room_for_move(view, self._capacity, self._signins,
-                                           self._waiting_logins(), sprint, token.target))
+                                           self._waiting_logins(), sprint, self._manager_profile(sprint),
+                                           token.target))
 
     def _awaits_reset(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether the sprint is open, not stopping, and its manager waits on its account's reset
@@ -10167,7 +10177,8 @@ class ConsoleService(ActionPermit):
         choice = manager.choose_profile(view, self._use.last, sprint.started_by,
                                         self._waiting_logins())
         return choice if capacity.room_for_move(view, self._capacity, self._signins,
-                                                self._waiting_logins(), sprint, choice) else None
+                                                self._waiting_logins(), sprint, self._manager_profile(sprint),
+                                                choice) else None
 
     def _continue_at_reset(self) -> None:
         """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
@@ -10180,10 +10191,11 @@ class ConsoleService(ActionPermit):
             if (sprint.no_progress_at is None or sprint.manager is None or sprints.ended_at(sprint) is not None
                     or self._quota_wait(sprint) is not None):
                 continue
-            room = next((e for e in view["profiles"] if e["profile"] == sprint.manager.profile), None)
+            mine = self._manager_profile(sprint)
+            room = next((e for e in view["profiles"] if e["profile"] == mine), None)
             if room is None or room["state"] not in ("ok", "reset") or room["signin"]["state"] == "signed_out":
                 continue
-            through = capacity.account_out_through(view, self._capacity, self._signins, sprint.manager.profile)
+            through = capacity.account_out_through(view, self._capacity, self._signins, mine)
             if through is not None and through >= datetime.fromisoformat(sprint.no_progress_at).timestamp():
                 self._apply(self.log.append([(SPRINT_CONTINUED, sprint.project_id, {
                     "sprint_id": sprint_id, "goal": sprint.goal})]))
