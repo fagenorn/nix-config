@@ -5,10 +5,11 @@ Run: just agent-workflow-tests
 import json
 import os
 
-from agent_tools.console import presence
+from agent_tools.console import nudge, presence
 
 from . import console_test_support as support
-from .test_console_revive_service import ReviveCase, T0
+from .test_console_questions import ROUND
+from .test_console_revive_service import GOAL, ReviveCase, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 TIER = "fast"
@@ -56,3 +57,21 @@ class GoneManagerServiceTest(ReviveCase):
         self.now[0] = T0 + 3 * presence.PRESENCE_EVERY_MS / 1000
         svc.read_presence()
         self.assertEqual(len(self.rows("session.unlisted")), 1)
+
+
+    def test_a_gone_manager_of_a_sprint_waiting_on_the_owner_is_woken_for_an_unread_message(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        svc.ask_questions(sid, self.secret(sid), ROUND)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 300  # no poll runs: only the message can bring the manager back now
+        self.nudges.clear()
+
+        svc.send_message("owner/p01", sid, "please go on")
+        self.drain()
+        self.assertEqual(self.nudges, [nudge.Nudge(
+            sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])
+        (woken,) = self.rows("manager.woken")
+        self.assertEqual((woken["sprint_id"], woken["goal"], woken["ok"]), (sid, GOAL, True))
+        self.assertEqual(self.rows("manager.nudged"), [])

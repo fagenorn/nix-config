@@ -1805,12 +1805,15 @@ jobs never take the stale file for a manager. `_gone(sprint, now)` is `presence.
 as unlisted or that no session carried for `revive.GONE_AFTER_MS`; `_manager_state` and the view's `gone_sprints` read it, so the sprint says
 `gone` with Retry (`sprints.manager_status`), never `started` or an idle session.
 
-Bring-back (#893, ADR-console-017): a sprint's manager that is gone while the sprint has work is woken
-or replaced. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
+Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manager that is gone while the sprint has a cause (`revive.cause`:
+work, an unread message, an open owner card, a usage-limit stop or an ended run; the last two read no input yet) is woken
+or replaced. `send_message` to a sprint whose started manager is not listed and reads as gone, or whose account is out, calls `_revive_one(sprint_id)`
+(`_manager_away`): the same decision as `revive()` for that sprint, so its wake or takeover is reserved and dispatched at once, and the message takes the
+usual nudge only when that decision is no step yet. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
 revive_failed <Type>: <message>`) and returning at once without a launcher, runs under the ingest lock
 over each open sprint: a manager listed (`_manager_listed`) sets `_last_listed[sprint_id]` to now and
 the sprint is skipped, as is a sprint reserved for a launch or a nudge. `_revive_step(sprint, now)` is
-the one decision, `revive.next_step` over the sprint, `view.sprint_waiting` of its project's open
+the one decision (`_reserve_revive`, which `_revive_one` runs for one sprint), `revive.next_step` over the sprint, `view.sprint_waiting` of its project's open
 inbox records (`_waiting`), the time the manager was last listed (in memory, starting at the service's
 construction, so a restarted console waits two minutes first), `now`, whether there is a nudger and
 whether the manager's profile is out of quota (`out`: no wake then, #929; a takeover is unchanged);
@@ -8894,10 +8897,70 @@ class ConsoleService(ActionPermit):
             appended = self.log.append([(SPRINT_MESSAGED, project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal, "text": text, **_by(by)})])
             self._apply(appended)
-            reserved = self._reserve_nudge(sprint_id)
+            away = self._manager_away(sprint_id)
+            reserved = not away and self._reserve_nudge(sprint_id)
+        if away and not self._revive_one(sprint_id):
+            with self._ingest:
+                reserved = self._reserve_nudge(sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
         return appended[-1].seq
+
+    def _manager_away(self, sprint_id: str) -> bool:
+        """Under the ingest lock: whether the sprint's manager is not listed and reads as gone or its account is out (#2445).
+
+        A message to such a manager is the bring-back's business (`_revive_one`) as the poll's `revive()` would
+        decide it, not a nudge that only relays to a session nobody lists.
+        """
+        sprint = self._sprints.get(sprint_id)
+        return (sprint is not None and self._launcher is not None and not self._manager_listed(sprint)
+                and (self._quota_wait(sprint) is not None
+                     or self._gone(sprint, int(self._clock() * 1000))))
+
+    def _reserve_revive(self, sprint: sprints.SprintState, now: int) -> str | None:
+        """Under the ingest lock: decide the sprint's bring-back and reserve it; `WAKE`, `TAKEOVER` or None (`STALL` appends its row, no job).
+
+        The one decision `revive()` makes for each sprint whose manager is not listed and `_revive_one`
+        makes for one: a sprint already reserved for a launch or a nudge is skipped.
+        """
+        sprint_id = sprint.sprint_id
+        if sprint_id in self._launching or sprint_id in self._nudging:
+            return None
+        step = self._revive_step(sprint, now)
+        if step == revive.STALL:
+            self._apply(self.log.append([(MANAGER_STALLED, sprint.project_id, {
+                "sprint_id": sprint_id, "goal": sprint.goal,
+                "reason": revive.stall_reason(sprint)})]))
+        elif step == sprints.WAKE:
+            self._nudging.add(sprint_id)
+            return step
+        elif step == sprints.TAKEOVER:
+            self._launching[sprint_id] = self._takeover_reservation(sprint, now)
+            return step
+        return None
+
+    def _revive_one(self, sprint_id: str) -> bool:
+        """The decision of `revive()` for one sprint now (#2445): its wake or takeover is reserved and dispatched at once; whether one was."""
+        with self._ingest:
+            sprint = self._sprints.get(sprint_id)
+            if (sprint is None or self._launcher is None or self._stop.is_set()
+                    or self._manager_listed(sprint)):
+                return False
+            step = self._reserve_revive(sprint, int(self._clock() * 1000))
+        if step is None:
+            return False
+        self._dispatch_revive(step, sprint_id)
+        return True
+
+    def _dispatch_revive(self, step: str, sprint_id: str) -> None:
+        """Hand a reserved wake or takeover to the dispatcher; one that cannot start is reported, never raised."""
+        try:
+            if step == sprints.WAKE:
+                self._dispatch_wake(sprint_id)
+            else:
+                self._dispatch_launch(sprint_id)
+        except Exception as error:
+            print(f"console: revive_failed {type(error).__name__}: {error}", file=sys.stderr)
 
     def _reachable(self, sprint_id: str) -> sprints.SprintState | None:
         """Under the ingest lock: the open sprint when its manager can be nudged, unread or not.
@@ -9810,28 +9873,14 @@ class ConsoleService(ActionPermit):
                     continue
                 if sprint_id in self._launching or sprint_id in self._nudging:
                     continue
-                step = self._revive_step(sprint, now)
-                if step == revive.STALL:
-                    self._apply(self.log.append([(MANAGER_STALLED, sprint.project_id, {
-                        "sprint_id": sprint_id, "goal": sprint.goal,
-                        "reason": revive.stall_reason(sprint)})]))
-                elif step == sprints.WAKE:
-                    self._nudging.add(sprint_id)
-                    jobs.append((step, sprint_id))
-                elif step == sprints.TAKEOVER:
-                    self._launching[sprint_id] = self._takeover_reservation(sprint, now)
+                step = self._reserve_revive(sprint, now)
+                if step is not None:
                     jobs.append((step, sprint_id))
             if notes != self._move_notes or room != self._room or unmoved != self._unmoved:
                 self._move_notes, self._room, self._unmoved = notes, frozenset(room), frozenset(unmoved)
                 self._publish()
         for step, sprint_id in jobs:
-            try:
-                if step == sprints.WAKE:
-                    self._dispatch_wake(sprint_id)
-                else:
-                    self._dispatch_launch(sprint_id)
-            except Exception as error:
-                print(f"console: revive_failed {type(error).__name__}: {error}", file=sys.stderr)
+            self._dispatch_revive(step, sprint_id)
 
     def _dispatch_wake(self, sprint_id: str) -> None:
         """Hand a reserved sprint's wake to the dispatcher; one that cannot start is a failed wake."""
