@@ -65,6 +65,7 @@ injected lifecycle path included; an unmarked word stays in argv and the guard j
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -75,7 +76,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Callable, Mapping, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import engine_guard, engine_stop, procedure_terms
@@ -361,11 +362,34 @@ def _refused(reason: str, started: float, ended: tuple[int, ...] = ()) -> Ran:
     return Ran("refused", {"reason": reason, "verdict": "refused"}, None, time.monotonic() - started, ended=ended)
 
 
+@contextlib.contextmanager
+def heavy_slot(step: Mapping[str, object], *, key: str, stop: Callable[[], bool], ending: Callable[[], bool],
+               on_wait: Callable[[], None], on_waited: Callable[[], None]) -> Iterator[build_slot.Slot | None]:
+    """The build slot a heavy step's processes run under (ADR-delivery-042), None for any other step or a host with no bound.
+
+    It waits in the line under `key`, reporting the wait through `on_wait` and `on_waited`, and a `stop` or the engine
+    `ending` ends the wait: a stop is `engine_stop.Stopped` at the step, an ending the SIGTERM exit of the engine."""
+    if step.get("heavy") is not True:
+        yield None
+        return
+    try:
+        with build_slot.take(build_slot.declared(), on_wait=on_wait, on_waited=on_waited, key=key, exit_on_sigterm=True,
+                             stop=lambda: stop() or ending()) as slot:
+            yield slot
+    except build_slot.WaitStopped:
+        if ending():
+            raise SystemExit(128 + signal.SIGTERM) from None
+        raise engine_stop.Stopped from None
+
+
 def run(table: CommandTable, command: str, subcommand: str | None,
         args: Sequence[tuple[str, object]], *, guard: engine_guard.Hook | engine_guard.Unavailable,
         on_start: Callable[[int], None], timeout: float | None = None,
-        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset()) -> Ran:
-    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting."""
+        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset(),
+        slot: build_slot.Slot | None = None) -> Ran:
+    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting.
+
+    Only a `slot` (the heavy step's) reaches the process, as `AGENT_BUILD_SLOT` and its descriptor; an inherited value is stripped."""
     started = time.monotonic()
     try:
         invocation = table.invocation(command, subcommand, args, model)
@@ -408,9 +432,11 @@ def run(table: CommandTable, command: str, subcommand: str | None,
                 process = subprocess.Popen(
                     shlex.split(text), cwd=invocation.cwd,
                     stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
-                    env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
+                    env={**{k: v for k, v in os.environ.items() if k != build_slot.ENV},
+                         SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1",
+                         **({} if slot is None else {build_slot.ENV: f"{slot.path}:{slot.descriptor}"})},
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
-                    start_new_session=True, pass_fds=build_slot.fds())
+                    start_new_session=True, pass_fds=() if slot is None else (slot.descriptor,))
                 _live[process.pid] = entry
         except OSError:
             if deferred:  # no group to end, but the engine was told to stop
