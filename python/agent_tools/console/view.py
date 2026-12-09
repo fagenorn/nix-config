@@ -650,7 +650,11 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "manager_text": <text> | null,
                       "manager_state": "none" | "started" | "missing" | "failed" | "waiting"
                                        | "stalled" | "unavailable",
-                      "manager_until": "<time>" | null, "retry": <bool>, "move": <bool>,
+                      "manager_until": "<time>" | null,
+                      "manager_profile": "<the profile the manager's latest start named>" | null,
+                      "running": [{"issue": <int>, "run", "started_at": "<ISO time>" | null, "stage_text": "<text>",
+                                   "build_wait_since": "<time>" | null}, ...],
+                      "retry": <bool>, "move": <bool>,
                       "permission_text": "<bypass|auto>: <reason>" | null,
                       "progress": {"landed", "in_delivery", "queued", "held", "total"} | null,
                       "progress_text": "<text>" | null, "work_text": "<sentence>" | null,
@@ -744,6 +748,11 @@ statement. The word "stalled" is never written: a quiet run is only quiet.
 registered appears nowhere and changes no count, order or statement. `age_text` is
 `age_text(elapsed)`, where `elapsed` is `now_ms` minus the stated time (`None` counts as no time
 elapsed). A project with a shown sprint is never quiet and never folded into the quiet group.
+`manager_profile` and `running` (#2479) are read by `sprint limits` and drawn nowhere, and `guest.scrub` drops both
+(`MANAGER_ONLY_ENTRY`): `manager_profile` is the profile the manager's latest start named, null with none, and `running`
+is `SprintEngine.running_view()`, one entry per shown engine run of the sprint that is moving or waiting, with the run
+id, its start (the run id's stamp, null for a name that is no run id), its stage text (the wait's words before a first
+stage) and, for a run queued for a build slot, the `since` of that wait.
 
 A shown sprint reads its manager's latest report (`SprintState.report`); with none, `progress`,
 `progress_text`, `status`, `status_at`, `next`, `milestone` and `tracker_url` are null,
@@ -2687,6 +2696,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         "permission_text": None if state.permission is None else state.permission.text,
         "manager_until": (None if self_moved and account_out else quota.until if account_out else state.manager.until
                           if manager_state == WAITING and state.manager is not None else None),
+        "manager_profile": None if state.manager is None else state.manager.profile,
+        "running": engine.running_view(),
         "retry": retry, "move": move is not None and move.offer, "room": room,
         "progress": counts if progressing else None,
         "progress_text": work_words.progress_text(counts) if progressing else None,

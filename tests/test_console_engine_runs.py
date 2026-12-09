@@ -1,6 +1,7 @@
 """The console's engine run reader: one reading per run from the engine's own fold, read incrementally."""
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -30,6 +31,8 @@ FIXTURES = Path(__file__).parent / "fixtures/console/engine-runs"
 HOLDER = {"pid": 4242, "started": "2026-11-21T16:00:00Z"}
 RUN_ID = "41-20261121T160000Z-ab12"
 START_MS = int(datetime(2026, 11, 21, 16, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+RUN_STARTED_AT = "2026-11-21T16:00:00Z"  # RUN_ID's start stamp, 20261121T160000Z
+QUEUED_SINCE = "2026-11-12T10:01:00Z"  # the `at` of the wait in sprint-host-build-queued.jsonl
 LAST_AT = "2026-11-21T16:00:01Z"
 LAST_MS = START_MS + 1000
 DAY_MS = 24 * 60 * 60 * 1000
@@ -306,19 +309,40 @@ class SprintEngineTest(unittest.TestCase):
     def test_a_moving_run_of_the_sprints_issue_moves_it_and_names_its_sessions(self):
         self.assertEqual(self.read("sprint-moving.jsonl", LIVE), SprintEngine(
             moving=True, waits=frozenset(), sessions=frozenset({"eng-s1"}), issues=frozenset({41}),
-            stages=((41, "building", "building"),), moving_issues=(41,)))
+            stages=((41, "building", "building"),), moving_issues=(41,),
+            running=((41, RUN_ID, RUN_STARTED_AT, "building", None),)))
 
     def test_a_waiting_run_gives_its_wait_kind_and_does_not_read_moving(self):
         self.assertEqual(self.read("sprint-checks.jsonl", LIVE), SprintEngine(
             moving=False, waits=frozenset({"checks"}), sessions=frozenset({"eng-s1"}),
-            issues=frozenset({41}), stages=((41, "building", "building"),)))
+            issues=frozenset({41}), stages=((41, "building", "building"),),
+            running=((41, RUN_ID, RUN_STARTED_AT, "building", None),)))
 
     def test_a_delivery_queued_for_a_build_slot_before_its_first_step_is_a_waiting_sprint_engine(self):
         state = poll_state("sprint-host-build-queued.jsonl", LIVE)
         self.assertEqual(engine_runs.line_text(state), "waiting for a free build slot on this host")
         self.assertEqual(self.read("sprint-host-build-queued.jsonl", LIVE), SprintEngine(
-            moving=False, waits=frozenset({"host-build"}), issues=frozenset({41})))
+            moving=False, waits=frozenset({"host-build"}), issues=frozenset({41}),
+            running=((41, RUN_ID, RUN_STARTED_AT, "waiting for a free build slot on this host", QUEUED_SINCE),)))
         self.assertIsNone(self.read("sprint-host-build-queued.jsonl", DEAD).later)
+
+    def test_a_continued_run_queued_for_a_build_slot_is_running_with_its_run_ids_start_and_its_wait_since(self):
+        retaken = {"pid": 4242, "started": "2026-11-21T19:30:00Z"}
+        state = poll_state("sprint-host-build-queued.jsonl", LIVE, holder=retaken)
+        found = engine_runs.sprint_engine([state], "acme/app", {41}, None)
+        self.assertEqual(found.running, ((41, RUN_ID, RUN_STARTED_AT,
+                                          "waiting for a free build slot on this host", QUEUED_SINCE),))
+        self.assertEqual(found.running_view(), [{
+            "issue": 41, "run": RUN_ID, "started_at": RUN_STARTED_AT,
+            "stage_text": "waiting for a free build slot on this host", "build_wait_since": QUEUED_SINCE}])
+
+    def test_a_run_named_otherwise_than_a_run_id_has_an_unknown_start_and_is_still_running(self):
+        for name in ("run-12", "41-20261121T160000Z", "41-20261121T160000Z-ab12-extra", ""):
+            with self.subTest(name=name):
+                state = dataclasses.replace(poll_state("sprint-moving.jsonl", LIVE), run=name)
+                found = engine_runs.sprint_engine([state], "acme/app", {41}, None)
+                self.assertEqual(found.running, ((41, name, None, "building", None),))
+                self.assertEqual(found.running_view()[0]["started_at"], None)
 
     def test_a_gone_engine_moves_nothing_but_keeps_its_sessions_and_issue(self):
         self.assertEqual(self.read("sprint-moving.jsonl", DEAD), SprintEngine(
