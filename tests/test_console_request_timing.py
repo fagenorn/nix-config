@@ -622,6 +622,42 @@ class RequestTimingTest(Case):
         self.assertEqual(svc._drawn, svc._marked)
         self.assertFalse(svc._rebuilding)
 
+    def test_a_rebuild_thread_that_cannot_start_and_a_failing_derive_do_not_fail_the_write_that_released_the_lock(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(rebuild_dispatch=None, session_poll_seconds=3600)
+        sid, secret = self.started(svc)
+        self.drawn(svc)
+        self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertFalse(svc._rebuild_thread.is_alive())
+        real_thread = threading.Thread
+
+        class Unstartable:
+            def start(self):
+                raise RuntimeError("can't start new thread")
+
+        def factory(*args, **kwargs):
+            return Unstartable() if kwargs.get("name") == service.REBUILD_THREAD else real_thread(*args, **kwargs)
+
+        def failing(**kwargs):
+            raise OSError("derive failed")
+
+        errors = io.StringIO()
+        with (contextlib.redirect_stderr(errors), mock.patch.object(threading, "Thread", factory),
+              mock.patch.object(service, "derive_view", failing)):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note whose inline pass fails"})  # answers, no raise
+        self.assertEqual(errors.getvalue().count("rebuild_failed OSError"), 1)
+        self.assertFalse(svc._rebuilding)
+        self.assertGreaterEqual(svc._drawn, svc._marked)
+
+    def test_a_service_hands_out_no_request_an_empty_view_while_its_first_pass_is_deferred(self):
+        deferred = []
+        svc = self.start(rebuild_dispatch=deferred.append)
+        self.assertEqual(deferred, [])  # the first view is built before the service answers, not handed to a thread
+        self.assertNotEqual(svc.view_bytes, b"")
+        self.assertGreaterEqual(svc.version, 1)
+        self.assertGreaterEqual(svc._drawn, 1)
+        json.loads(svc.view_bytes)
+
     def drawn(self, svc):
         """Wait until the published view covers every write marked so far."""
         with svc._published:

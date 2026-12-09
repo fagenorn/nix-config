@@ -5280,6 +5280,7 @@ class ConsoleService(ActionPermit):
         # What a write marks and a pass clears, all set under `_ingest` and lost on restart (ADR-console-125).
         self._stale: list | None = None  # [first cause, guests, forced] since the last plan
         self._rebuilding = False  # a pass is pending or running
+        self._starting = True  # `__init__` has not built the first view: no pass is handed to the dispatch seam until it has
         self._failed_guests: bool | None = None  # a pass failed after its plan: the guests it was to derive, carried into the next mark
         self._marked = 0  # the writes that marked the view stale so far
         self._drawn = 0  # the writes the published view covers (set under `_published`)
@@ -5384,6 +5385,7 @@ class ConsoleService(ActionPermit):
             self.poll_sessions()
             self.poll_deliveries()
             self.poll_engine_runs()
+            self._build_first_view()
         except BaseException:
             if self.log is not None:
                 self.log.close()
@@ -5710,10 +5712,23 @@ class ConsoleService(ActionPermit):
 
     def _claim_rebuild(self) -> Callable[[], None] | None:
         """The job that runs the pending passes, when the view is stale and no pass is pending; `_ingest` held."""
-        if self._stale is None or self._rebuilding:
+        if self._stale is None or self._rebuilding or self._starting:
             return None
         self._rebuilding = True
         return lambda: self._rebuild_dispatch(self._run_passes)
+
+    def _build_first_view(self) -> None:
+        """Build the first view on this thread, so no request is answered an empty one (ADR-console-125).
+
+        The setup's marks hand no pass to the dispatch seam; this runs the one pass they are due, and a failing
+        derive stops the start as the synchronous rebuild did.
+        """
+        with self._ingest:
+            self._starting = False
+            claimed = self._stale is not None and not self._rebuilding
+            self._rebuilding = self._rebuilding or claimed
+        if claimed:
+            self._run_passes()
 
     def _on_rebuild_thread(self, job: Callable[[], None]) -> None:
         """The production `rebuild_dispatch`: one daemon thread runs the passes; after the stop `job` runs on the caller."""
@@ -5728,7 +5743,12 @@ class ConsoleService(ActionPermit):
                 else:
                     self._rebuild_thread = worker
                     return
-        job()
+        try:
+            job()
+        except Exception as error:
+            # The writer that released the lock is answered: its write is stored, the next mark retries the pass, and
+            # a reservation it holds (a run's `_registering`) is dispatched, never left for `close` to wait on (#1330).
+            print(f"console: rebuild_failed {type(error).__name__}", file=sys.stderr)
 
     def _wait_for_interval(self) -> None:
         """Wait out the rest of the interval since the last pass started, unless it has passed or the stop is set; then note the start."""
