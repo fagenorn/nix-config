@@ -1532,6 +1532,24 @@ class BuildSlotDirectoryTest(RunnerCase):
                 self.assertNotEqual(seen["dir"], str(real_dir), seen)
                 self.assertEqual(list(real_dir.iterdir()), [])
 
+    def test_a_member_variable_naming_a_build_slot_variable_neither_skips_the_members_nor_runs_its_command(self):
+        for name in (build_slot.DIR_ENV, build_slot.ENV):
+            for jobs in ("1", "2"):
+                with self.subTest(name=name, jobs=jobs), mock.patch.dict(os.environ):
+                    os.environ.pop(build_slot.DIR_ENV, None)
+                    os.environ.pop(build_slot.ENV, None)
+                    for old in (self.barrier / "seen").iterdir():
+                        old.unlink()
+                    member = self.member("test_slot_probe.py", SLOT_PROBE_MEMBER)
+                    result = self.run_suite(
+                        "--jobs", jobs, member,
+                        env={suite_member_env.ENV: f"*test_slot_probe.py={name}=false"})
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn("skipped", result.stderr)
+                    self.assertNotIn("nothing left to run", result.stdout)
+                    seen = json.loads((self.barrier / "seen" / member).read_text(encoding="utf-8"))
+                    self.assertTrue(seen["held"], seen)
+
 
 class RecipeWiringTest(unittest.TestCase):
     def test_the_recipe_hands_its_member_entries_to_the_runner(self):

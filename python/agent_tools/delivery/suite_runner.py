@@ -1476,8 +1476,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not members:
             parser.error(f"shard {index} of {count} has no member")
     try:
-        kept, member_env = suite_member_env.resolve(
-            members, os.environ.get(suite_member_env.ENV, ""), os.environ, Path.cwd(), sys.stderr)
+        # Issue 2492: a member variable naming a build slot variable is never resolved (its command could fail and
+        # skip every member it matches); `run_suite` would drop its value anyway.
+        text = os.environ.get(suite_member_env.ENV, "")
+        if text and suite_member_env.parse(text)[1] in (build_slot.DIR_ENV, build_slot.ENV):
+            text = ""
+        kept, member_env = suite_member_env.resolve(members, text, os.environ, Path.cwd(), sys.stderr)
     except ValueError as error:
         parser.error(str(error))
     if len(kept) < len(members) and not kept:

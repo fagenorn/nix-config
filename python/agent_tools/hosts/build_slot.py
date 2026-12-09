@@ -21,17 +21,24 @@ which cannot hold a lock another process has. With every slot taken `hold` calls
 
 Arrival order (issue 2492, ADR-delivery-042, applying ADR-delivery-022). Waiters are granted slots in the order they
 arrived, because a first-free-poller-wins race passed a waiter for 30 minutes on 8 Dec: a waiter that polled just
-after each release was always beaten by a later one whose poll fell right after it. A waiter `join`s the line first:
-under `queue.lock` it takes a numbered `ticket-<12 digits>.lock` (`verify_queue.join`; the content is its `key`,
-the caller's identity, by default its pid, and its `live` flag) and holds an exclusive `flock` on it while it waits, so a
-ticket whose holder died is no waiter and the next queue read removes it. `try_admit` runs under `queue.lock`: the
-waiters in service order (`verify_queue.service_order`: live first, then ticket number) and the waiter's `place` in it
-decide, and only the first waiter takes a slot, when one is free (so several slots freed at once still go in arrival
-order, one poll apart); a free slot with nobody ahead is taken at once. A `queue.lock` another process holds is never
-waited for: `join` and `try_admit` give up that poll, so the limit and the stop are seen even while its holder is suspended. `leave` removes the ticket. A live-fault run keeps its priority through the ticket's `live` flag, and
-every waiter in line also holds `LIVE_MARKER` shared, so an ordinary waiter of an older module of this file, which
-polls the slot files directly, gives a slot it took back rather than pass the line; an older live waiter can still
-take one ahead of it."""
+after each release was always beaten by a later one whose poll fell right after it. A waiter first `announce`s its
+arrival (an exclusively locked `arriving-<live>-<stamp>-<pid>.lock`, taken without `queue.lock`, the stamp being the
+host's monotonic clock) and then `join`s the line: under `queue.lock` it takes a numbered `ticket-<12 digits>.lock`
+(`verify_queue.join`; the content is its `key`, the caller's identity, by default its pid, its `live` flag and its
+arrival stamp) and holds an exclusive `flock` on it while it waits, so a ticket whose holder died is no waiter and the
+next queue read removes it (a queue read probes with a shared lock, so a status reader's own shared probe never makes a
+dead ticket look held). Service order is live first, then arrival stamp (`verify_queue.service_order`), so a waiter that
+found `queue.lock` taken and got its ticket late is still ahead of those who arrived after it. `try_admit` runs under
+`queue.lock`: the waiter's `place` in that order decides, and only the first waiter takes a slot, when one is free (so
+several slots freed at once still go in arrival order, one poll apart), and none while an announced waiter ahead of it
+has no ticket yet; a free slot with nobody ahead is taken at once. A waiter is reported waiting (`on_wait`) only once it
+has its ticket. A `queue.lock` another process holds is never waited for: `join` and `try_admit` give up that poll, so
+the limit and the stop are seen even while its holder is suspended. `leave` removes the ticket. A live-fault run keeps
+its priority through the ticket's `live` flag, and holds `LIVE_MARKER` shared while it waits, so an ordinary waiter of
+an older module of this file, which polls the slot files directly, gives a slot it took back rather than pass it; an
+ordinary waiter of this module likewise takes none while the marker is held, because the holder is then a live waiter
+of an older module that has no ticket. An older live waiter can still take a slot ahead of an ordinary waiter that
+polls first, and an older ordinary waiter can take one ahead of the line."""
 
 from __future__ import annotations
 
@@ -61,6 +68,8 @@ ENV = "AGENT_BUILD_SLOT"
 LIVE_MARKER = "live-waiting.lock"
 POLL_SECONDS = 0.2
 QUEUE_RETRY_SECONDS = 0.01
+ARRIVING = "arriving-{live:1d}-{stamp:020d}-{pid}.lock"
+_ARRIVING = re.compile(r"arriving-([01])-(\d{20})-\d+\.lock")
 _SLOT_NAME = re.compile(r"slot-\d+\.lock")
 
 
@@ -196,40 +205,101 @@ def _queue(directory: Path) -> Iterator[bool]:
             os.close(lock)
 
 
-def _free(directory: Path, count: int) -> int:
-    """How many of the `count` slots nobody holds now (a probe takes a free slot's lock for a moment, shared)."""
-    free = 0
-    for index in range(count):
-        descriptor = verify_queue.open_shared(directory / f"slot-{index}.lock")
+def arrival_stamp() -> int:
+    """The stamp of an arrival: nanoseconds of the host's monotonic clock, which every process of the host shares."""
+    return time.monotonic_ns()
+
+
+def announce(directory: Path, arrived: int, live: bool) -> tuple[Path, int]:
+    """Publish an arrival before any attempt to join: `(file, descriptor)` of an exclusively locked
+    `arriving-<live>-<stamp>-<pid>.lock`, taken without `queue.lock`, so a waiter that has not yet got a ticket is still
+    ahead of every later arrival (`_announced_ahead`)."""
+    path = directory / ARRIVING.format(live=int(live), stamp=arrived, pid=os.getpid())
+    while True:
+        descriptor = verify_queue.open_shared(path)
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            free += 1
-        except BlockingIOError:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            named, held = os.stat(path), os.fstat(descriptor)
+            if (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino):
+                return path, descriptor
+        except (BlockingIOError, FileNotFoundError):  # a probe of the new file, or its removal as a dead one: again
             pass
-        finally:
+        except BaseException:
             os.close(descriptor)
-    return free
+            raise
+        os.close(descriptor)
+        time.sleep(QUEUE_RETRY_SECONDS)
 
 
-def join(directory: Path, key: str, live: bool) -> Waiting | None:
-    """Join the line behind every waiter already in it: number a ticket under `queue.lock` and register in line.
+def withdraw(announced: tuple[Path, int]) -> None:
+    """Remove an announcement and release its lock."""
+    path, descriptor = announced
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def _announced_ahead(directory: Path, ticket: verify_queue.Ticket) -> bool:
+    """True when a live announcement is ahead of `ticket` in service order (a live one for an ordinary waiter, else an
+    earlier one of its kind); an announcement nobody holds is removed. The caller holds `queue.lock`."""
+    ahead = False
+    for path in directory.glob("arriving-*.lock"):
+        match = _ARRIVING.fullmatch(path.name)
+        if match is None:
+            continue
+        probed = verify_queue._probe(path, shared=True)
+        if probed is None:
+            verify_queue._unlink(path)
+            continue
+        os.close(probed[0])
+        if not probed[1]:
+            verify_queue._unlink(path)
+            continue
+        live, stamp = match.group(1) == "1", int(match.group(2))
+        ahead = ahead or (live and not ticket.live) or (live == ticket.live and stamp < (ticket.arrived or 0))
+    return ahead
+
+
+def _live_waiting(directory: Path) -> bool:
+    """Whether a live waiter holds `LIVE_MARKER`. Another probe's exclusive lock counts as one, so the later probe waits."""
+    try:
+        marker = os.open(directory / LIVE_MARKER, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(marker)
+    return False
+
+
+def join(directory: Path, key: str, live: bool, arrived: int | None = None) -> Waiting | None:
+    """Join the line: number a ticket stamped with the arrival (`arrived`, by default now) under `queue.lock`, and
+    register a live waiter in line.
 
     None while another process holds `queue.lock`: the caller polls again."""
+    stamp = arrival_stamp() if arrived is None else arrived
     with _queue(directory) as locked:
         if not locked:
             return None
         while True:
             try:
-                ticket = verify_queue.join(directory, key, live, None, time.time())
+                ticket = verify_queue.join(directory, key, live, None, time.time(), arrived=stamp)
                 break
             except BlockingIOError:  # `place` probed the new ticket before it was locked: its probe is over in a moment
                 time.sleep(QUEUE_RETRY_SECONDS)
     waiting = Waiting(ticket)
-    try:
-        waiting.marker = _register(directory)
-    except BaseException:
-        leave(waiting)
-        raise
+    if live:
+        try:
+            waiting.marker = _register(directory)
+        except BaseException:
+            leave(waiting)
+            raise
     return waiting
 
 
@@ -237,18 +307,22 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
     """`(file, descriptor)` of the slot this waiter takes now, else None; a waiter that takes one has left the line.
 
     Under `queue.lock`: only the first waiter in service order takes a slot, and only when one is free, so a waiter
-    never passes one that arrived before it, whatever the order of their polls or the number of slots freed at once.
+    never passes one that arrived before it, whatever the order of their polls or the number of slots freed at once,
+    nor one that arrived before it and has no ticket yet (`announce`). An ordinary waiter also takes none while a live
+    waiter holds `LIVE_MARKER` and is not in this line (a live waiter of an older module of this file has no ticket).
     None as well while another process holds `queue.lock`."""
     ticket = waiting.ticket
     if ticket is None:
         raise ValueError("this waiter has left the line")
-    if waiting.marker is None:
+    if ticket.live and waiting.marker is None:
         waiting.marker = _register(directory)
     with _queue(directory) as locked:
         if not locked:
             return None
         queue = verify_queue.waiters(directory, ticket, time.time())
-        if verify_queue.place(queue, ticket.seq) > 1 or not _free(directory, count):
+        if verify_queue.place(queue, ticket.seq) > 1 or _announced_ahead(directory, ticket):
+            return None
+        if not ticket.live and _live_waiting(directory):
             return None
         taken = _take(directory, count)
         if taken is not None:
@@ -293,7 +367,8 @@ def place(key: str) -> int | None:
             except BlockingIOError:
                 record = verify_queue._parse(descriptor)
                 if record is not None and record["reserved_until"] is None:
-                    waiters.append(verify_queue.Waiter(seq, record["live"], record["repository"], record["key"]))
+                    waiters.append(verify_queue.Waiter(seq, record["live"], record["repository"], record["key"],
+                                                       arrived=record.get("arrived")))
             except OSError:
                 pass
         finally:
@@ -355,14 +430,20 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     waited = False
     previous_term = None
     waiting = None
+    announced = None
+    arrived = arrival_stamp()
     try:
+        announced = announce(directory, arrived, live)
         while True:
             if waiting is None:
-                waiting = join(directory, str(os.getpid()) if key is None else key, live)
+                waiting = join(directory, str(os.getpid()) if key is None else key, live, arrived)
+                if waiting is not None:
+                    withdraw(announced)
+                    announced = None
             taken = None if waiting is None else try_admit(directory, count, waiting)
             if taken is not None:
                 break
-            if not waited:
+            if waiting is not None and not waited:  # reported waiting only once it has its place in the line
                 waited = True
                 if exit_on_sigterm:
                     previous_term = _exit_on_sigterm()
@@ -382,6 +463,8 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
             on_waited()
         raise
     finally:
+        if announced is not None:
+            withdraw(announced)
         if waiting is not None:
             leave(waiting)
     path, descriptor = taken
