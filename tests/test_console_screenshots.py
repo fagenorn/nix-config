@@ -50,7 +50,7 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 
 
 def fixture_paths(fixture):
-    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting")
+    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting", "reading")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
                            else list(fixture.projects))
              if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
@@ -1137,9 +1137,10 @@ class ScreenshotsTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_seventy_eight_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 78)
+    def test_the_set_is_seventy_nine_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 79)
         self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
+        self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
                           "paused"))
@@ -1163,10 +1164,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("adoption-moved") + 1],
                          "adoption-failed")
         self.assertEqual(shots.ADOPTION_STATES, ("adoption-merge", "adoption-moved", "adoption-failed"))
-        self.assertEqual(shots.STATES[-40:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
+        self.assertEqual(shots.STATES[-41:-9], ("goal-open", "goal-near", "goal-over", "goal-picture", "inbox-card",
                                               "question-words", "question-refused", "action-question",
                                               "look-card", "look-moved", "look-failed", "look-words-refused",
-                                              "accounts-panel", "ask-box", "questions-closed",
+                                              "accounts-panel", "accounts-reads", "ask-box", "questions-closed",
                                               "questions-open", "ask-goal", "question-read",
                                               "deeper-offer", "deeper-answer",
                                               "activation-tooling", "activation-host", "activation-cards-open", "activation-cards", "register-apply",
@@ -1176,6 +1177,30 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE))
         self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
+
+    def test_the_accounts_reads_state_holds_a_running_a_failed_and_an_unread_account(self) -> None:
+        self.assertIn("accounts-reads", shots.STATES)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), "accounts-reads", now_s)
+            with redirect_stderr(StringIO()) as err:
+                svc = shots.start_service(fixture, now_s)
+                try:
+                    view = json.loads(svc.view_bytes)
+                finally:
+                    svc.close()
+        reads = {e["profile"]: e["read"] for e in view["capacity"]["profiles"]}
+        self.assertEqual(sorted(reads), ["work-failed", "work-held", "work-idle"])
+        self.assertEqual({e["state"] for e in view["capacity"]["profiles"]}, {"unknown"})
+        self.assertEqual({e["signin"]["state"] for e in view["capacity"]["profiles"]}, {"signed_in"})
+        self.assertEqual(reads["work-held"], {"state": "running", "kind": None, "next_at": None})
+        self.assertEqual(reads["work-failed"]["state"], "failed")
+        self.assertEqual(reads["work-failed"]["kind"], "timed_out")
+        self.assertEqual(reads["work-idle"]["state"], "not_run")
+        self.assertIsNone(reads["work-idle"]["kind"])
+        for name in ("work-failed", "work-idle"):
+            self.assertIsNotNone(reads[name]["next_at"])
+        self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed work-failed timed_out"])
 
     def test_the_desk_busy_idle_state_seeds_a_busy_and_an_idle_sprint_with_manager_readings(self) -> None:
         self.assertEqual(shots.STATES.index(DESK_BUSY_IDLE_STATE), shots.STATES.index("desk-lanes") + 1)

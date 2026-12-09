@@ -1122,6 +1122,29 @@ class OwnAccountTest(unittest.TestCase):
             if row["label"] != "yours":
                 self.assertEqual(row["label"], f"Account {row['number']}")
 
+    def test_a_pool_row_carries_its_accounts_read_attempt_and_no_profile_name(self):
+        address = "read-zq@corp-zq.invalid"
+        signins = {"secret-profile-zq": SignIn("signed_in", None, "t", True, address)}
+        reads = {"secret-profile-zq": capacity_module.ReadAttempt(False, True, "timed_out", T + 600)}
+        cap = capacity_module.capacity_view(
+            ["secret-profile-zq"], CapacityState({}, {}), T, signins=signins, reads=reads)
+        pool = guest.pool_view(cap, guest.account_numbers(cap, {}))
+        self.assertIn("read", guest.ACCOUNT_MEMBERS)
+        (row,) = pool["accounts"]
+        self.assertEqual(set(row), set(guest.ACCOUNT_MEMBERS))
+        self.assertEqual(row["state"], "unknown")
+        self.assertEqual(row["read"], {"state": "failed", "kind": "timed_out",
+                                       "next_at": cap["profiles"][0]["read"]["next_at"]})
+        self.assertIsNotNone(row["read"]["next_at"])
+        self.assertEqual(row["label"], "Account 1")
+        encoded = json.dumps(pool)
+        for secret in ("secret-profile-zq", address, "corp-zq.invalid"):
+            self.assertNotIn(secret, encoded)
+        plain = guest.pool_view(capacity_module.capacity_view(
+            ["secret-profile-zq"], CapacityState({}, {}), T, signins=signins),
+            {"secret-profile-zq": 1})
+        self.assertIsNone(plain["accounts"][0]["read"])
+
     def test_only_his_own_rows_carry_a_token_that_follows_his_directories(self):
         cap = self.cap(["colleague-1", "home", "work"],
                        {"colleague-1": "same-zq@corp-zq.invalid", "work": "same-zq@corp-zq.invalid",

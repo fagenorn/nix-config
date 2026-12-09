@@ -280,7 +280,8 @@ class FailProofCasesTests(unittest.TestCase):
 
     def prove(self, expect=0, documents=None, argv=None):
         out = io.StringIO()
-        environment = {"PYTHONPATH": os.pathsep.join([str(PYTHON), "src"]), "WORKFLOW_POLICY_SURFACE": "source"}
+        environment = {"PYTHONPATH": os.pathsep.join([str(PYTHON), "src"]), "WORKFLOW_POLICY_SURFACE": "source",
+                       "BUILD_SLOT_DIR": str(self.run_dir.parent / "build-slots")}  # never the host's directory (#2447)
         extra = [] if documents is None else ["--documents", json.dumps(documents)]
         with mock.patch.object(fail_proof.resolve_project, "resolve", return_value=snapshot(self.root, argv)), \
                 mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(out):

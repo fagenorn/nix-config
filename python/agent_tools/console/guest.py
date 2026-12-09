@@ -108,7 +108,9 @@ the number of a `yours` row's account too: how a guest names an account in a wri
 `ident` (a `yours` row's token, `own_tokens` of the account's profiles' recorded directory identities, each with its
 profile's sign-in generation, through `account_token`, else None: a number is recycled and a profile can be signed in
 again as another account, so a destructive write sends both and acts only when the token still names his account), `state`, the percent left and reset of the week and the session,
-`next_reset`, `out_until` and `in_use` (not signed out and not excluded). One row stands for one
+`next_reset`, `out_until`, `in_use` (not signed out and not excluded) and `read` (issue 2466: the counted
+entry's `read`, how the latest allowance read of an account with no reading stands, or None; only a `state`, a
+`kind` and a `next_at` time, never a profile name, an address or an organisation). One row stands for one
 account: a profile whose `duplicate_of` is set (signed in to an address another profile counts) has
 no row and shares its account's label. `tight`, `all_out`, `resumes_at` and `no_reading` are the
 capacity view's own (`words` is its `words` table, the fixed phrases the pool line says, #1799); `state` is None while no row in use has a reading, else `out`, `tight` or
@@ -719,7 +721,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
 
 
 ACCOUNT_MEMBERS = ("label", "number", "ident", "state", "week_left", "five_hour_left", "week_reset",
-                   "five_hour_reset", "next_reset", "out_until", "in_use")
+                   "five_hour_reset", "next_reset", "out_until", "in_use", "read")
 POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "words", "accounts")
 NUMBERS_FILE = "account-numbers.json"
 STOP_FAILED_TEXT = "could not stop the manager; trying again"
@@ -837,7 +839,8 @@ def pool_view(capacity: Mapping, numbers: Mapping[str, int],
              "week_left": entry["week_left"], "five_hour_left": entry["five_hour_left"],
              "week_reset": entry["week_reset"], "five_hour_reset": entry["five_hour_reset"],
              "next_reset": entry["next_reset"], "out_until": entry["out_until"],
-             "in_use": entry["signin"]["state"] != "signed_out" and not entry["excluded"]}
+             "in_use": entry["signin"]["state"] != "signed_out" and not entry["excluded"],
+             "read": entry["read"]}
             for entry in entries]
     read = any(row["in_use"] and row["state"] != "unknown" for row in rows)
     state = (None if not read else "out" if capacity["all_out"]
