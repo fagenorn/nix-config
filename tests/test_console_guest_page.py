@@ -26,7 +26,7 @@ from .test_console_inbox import page as tracker_page, read as tracker_read
 from .test_console_page import (
     ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAILED_START, FAULT_ENTRY,
     HANDOFF_W, HARNESS, HEADSUP_W, NOW_S, OWNER_W, PAGE, PERMISSION_ITEM, PROGRESS, RELEASE_ITEM, REPORTED, SENT_TEXT,
-    SPRINT, STALL, START, UNDATED_WAIT, weekday,
+    SPRINT, STALL, START, UNDATED_WAIT, signed, weekday,
     box_open, check_item, frame as open_frame, full, has_class, message_entry, nodes, posted, project, question,
     real_capacity, role, view, with_check, with_notices, with_sprints)
 
@@ -385,7 +385,7 @@ class SharingPanelTest(unittest.TestCase):
 GUEST = service.GUEST_PAGE
 SCOPED = guest.scrub(consoleview.derive_view(**guest.scoped(guest_inputs(), frozenset({"owner/p01"}))))
 OWNER_SPRINT = {**SPRINT, "stoppable": True, "retry": True, "ball": "owner",
-                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you",
+                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you", "sign": "owner",
                 "now_text": "waiting for your answer: Which store?"}
 OWNER_BASE = consoleview.derive_view(**guest_inputs())
 OWNER_FRAME = {
@@ -691,7 +691,7 @@ def steer_frame(*, tracker: bool = True, rounds: bool = False, asked: dict = ASK
 
 def owner_frame_with(sprints: list, **extra: object) -> dict:
     return {**OWNER_FRAME, **extra, "entries": [
-        {**entry, "sprints": sprints} if entry["project_id"] == "owner/p01" else entry
+        {**entry, "sprints": [signed(s) for s in sprints]} if entry["project_id"] == "owner/p01" else entry
         for entry in OWNER_FRAME["entries"]]}
 
 

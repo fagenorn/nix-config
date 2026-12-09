@@ -29,7 +29,7 @@ from . import accounts_sandbox
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
-from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE, DESK_LANE_PAUSES_STATE
+from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, PAUSED_DELIVERY_TITLE
 from . import console_screenshot_coming_up as coming_up
 from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
 from .test_console_screenshot_clock import chromium_or_skip
@@ -1137,8 +1137,8 @@ class ScreenshotsTest(unittest.TestCase):
 
 
 class ScreenshotFixtureTest(unittest.TestCase):
-    def test_the_set_is_seventy_seven_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 77)
+    def test_the_set_is_seventy_eight_states_at_two_widths(self) -> None:
+        self.assertEqual(len(shots.STATES), 78)
         self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
                          ("permission-stale", "permission-card", "permission-long", "waiting-until",
@@ -1173,7 +1173,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                                               "register-draft", "register-reconcile-apply", "register-reconcile-draft",
                                               "adoption-merge", "adoption-moved", "adoption-failed"))
         self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
-        self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, "spend-page"))
+        self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE))
+        self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
 
     def test_the_accounts_reads_state_holds_a_running_a_failed_and_an_unread_account(self) -> None:
@@ -1233,6 +1234,37 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertTrue(0 < now_s * 1000 - moved[0]["moved_ms"] < 15 * 60 * 1000, "the delivery moved lately")
         running = [s["title"] for s in all_sprints(view) if s["ball"] is not None]
         self.assertEqual(sorted(running), sorted([DESK_BUSY_TITLE, DESK_IDLE_TITLE]))
+
+    def test_the_desk_paused_delivery_state_seeds_a_working_sprint_beside_a_paused_delivery(self) -> None:
+        self.assertEqual(shots.STATES.index(DESK_PAUSED_DELIVERY_STATE), shots.STATES.index(DESK_LANE_PAUSES_STATE) + 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), DESK_PAUSED_DELIVERY_STATE, now_s)
+            runs = [[json.loads(line)["event"] for line in (run / "events.jsonl").read_text().splitlines()]
+                    for run in fixture.engine_runs.iterdir()]
+            log = shots.EventLog(fixture.store)
+            try:
+                rows = log.events()
+            finally:
+                log.close()
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = json.loads(svc.view_bytes)
+            finally:
+                svc.close()
+        self.assertEqual(runs, [["step_entered"]], "one engine run, moving: entered a step and stopped at none")
+        started = [e.payload for e in rows if e.kind == "manager.started" and e.payload.get("short_id")]
+        self.assertEqual(len(started), 1)
+        working = [e.payload for e in rows if e.kind == "session.seen" and e.payload["state"] == "working"]
+        self.assertGreaterEqual(len(working), 1)
+        self.assertEqual({p["session_id"][:len(started[0]["short_id"])] for p in working}, {started[0]["short_id"]})
+        reports = [e.payload["report"] for e in rows if e.kind == "sprint.reported"]
+        self.assertEqual(len(reports), 1)
+        self.assertTrue(reports[0]["paused"], "the report states a pause")
+        (sprint,) = [s for s in all_sprints(view) if s["ball"] is not None]
+        self.assertEqual(sprint["title"], PAUSED_DELIVERY_TITLE)
+        self.assertEqual((sprint["turn_text"], sprint["sign"]), ("moving on its own", "moving"))
+        self.assertTrue(sprint["now_text"].startswith("Building 1 issue"), sprint["now_text"])
 
     def test_the_actor_seed_holds_a_colleague_sprint_an_answer_and_an_owner_card(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
