@@ -894,7 +894,8 @@ inbox_failed <Type>: <message>` or `console: message_reply_failed <Type>: <messa
 `SecretRefused`), then `sprints.unread`; when that is not empty it appends exactly one
 `sprint.fetched` row `{"sprint_id", "through": <last id>, "covers": [<ids>], "confirms": <bool>}`
 in the same locked section and answers 200 `application/json` `{"messages": [...]}` of
-`sprints.inbox_entry` dicts in id order, as `json.dumps(answer, sort_keys=True, separators=(",",
+`sprints.inbox_entry` dicts in id order (an entry an earlier fetch already returned carries `"repeat"`, the count of
+those earlier fetches, and a first return has no such key; the entries are built from the state before this fetch's row), as `json.dumps(answer, sort_keys=True, separators=(",",
 ":"))`. It appends no `sprint.read`: the message stays unread, so a reply that never reached the
 manager, a timeout or a console stop between the two steps leaves it to the next fetch, whole.
 A fetch with `confirms` false or absent (a reader built before #2462, which never confirms) is also a second,

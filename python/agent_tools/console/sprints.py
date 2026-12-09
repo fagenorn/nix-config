@@ -376,7 +376,9 @@ message_id, reply)`. All three are as strict as `parse_reply` (`ValueError` othe
 characters>}` and returns the frozen `PermitRequest` of those six members, `ValueError` for any other body (#1377).
 `inbox_entry(message)` is the wire entry `{"id", "kind", "version", "text", "at"}`, and for a
 `MESSAGE_ANSWER` message also `"question"`, `"round"`, `"chosen"` and `"words"` (see below).
-A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too. `retry_due(state,
+A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too, and one an earlier
+`sprint.fetched` row already handed over (`fetches` of 1 or more, #2496) carries `"repeat": <fetches>`, the count of earlier
+hand-overs; a first hand-over has no `repeat` key. `retry_due(state,
 now_ms)` is the ids of the messages `retry_step` finds due.
 
 Rounds of questions (#891) are what an approved sprint's manager asks the owner. Three rows carry
@@ -2901,6 +2903,8 @@ def inbox_entry(message: Message) -> dict:
     entry.update({k: v for k, v in (("by", message.by), ("check", message.check)) if v is not None})
     if message.lost_at is not None:
         entry["earlier_turn_ended"] = True
+    if message.fetches >= 1:
+        entry["repeat"] = message.fetches
     if message.kind == MESSAGE_ANSWER:
         words = (message.words if message.words is not None
                  else message.text if message.chosen is None else None)

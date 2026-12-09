@@ -290,7 +290,7 @@ class SprintCommandTest(Case):
         again = run_sprint(*args)
         self.assertEqual((again.returncode, again.stderr), (0, ""))
         line, count = again.stdout.splitlines()
-        self.assertEqual([m["id"] for m in json.loads(line)["messages"]], [message])
+        self.assertEqual([(m["id"], m["repeat"]) for m in json.loads(line)["messages"]], [(message, 1)])
         self.assertEqual(count, "sprint: 1 messages, end of inbox")
         (read,) = reads()
         self.assertEqual(json.loads(read[4]),

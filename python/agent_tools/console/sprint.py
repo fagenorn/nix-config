@@ -213,7 +213,7 @@ member of the closing report: the console decides, in one place.
 refused notices request is the command's refusal and no message is read), then sends `POST /api/inbox` with
 `{"sprint_id", "secret", "confirms": true}`, no `Origin`. It prints, in this order, the console's answer as one line of
 JSON, `{"messages": [{"id", "kind", "version", "text", "at"}, ...]}` (the unread messages of the sprint, in id
-order), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
+order; an entry a former read already returned also carries `"repeat"`, the number of those reads, #2496), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
 line and then one line each, and nothing when there are none), then a last line `sprint: <n> messages, end of inbox`
 (n may be 0), so the JSON line stays line 1. An entry from a listed colleague who started the sprint also carries the
 optional `"by"` login; a message without `by` is the owner's, and one with `by` is never the owner's

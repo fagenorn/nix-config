@@ -127,7 +127,7 @@ class MessageRouteTest(Case):
         self.assertEqual(body, json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
         self.assertEqual([row for row in support.log_rows(self.store) if row[2] == "sprint.read"], [])
         again = json.loads(self.inbox(svc, sid, self.secret(sid))[2])
-        self.assertEqual(again, answer)
+        self.assertEqual(again, {"messages": [{**m, "repeat": 1} for m in answer["messages"]]})
         self.assertEqual(self.confirm(svc, sid, self.secret(sid), ids[-1])[0], 200)
         reads = [row for row in support.log_rows(self.store) if row[2] == "sprint.read"]
         self.assertEqual(len(reads), 1)
@@ -300,7 +300,7 @@ class MessageRouteTest(Case):
         second.close()
         third = self.start()
         again = json.loads(self.inbox(third, sid, secret)[2])
-        self.assertEqual(again, got)
+        self.assertEqual(again, {"messages": [{**m, "repeat": 1} for m in got["messages"]]})
         self.assertEqual(self.confirm(third, sid, secret, again["messages"][-1]["id"])[0], 200)
         self.assertEqual(json.loads(self.inbox(third, sid, secret)[2]), {"messages": []})
 
@@ -323,6 +323,20 @@ class MessageRouteTest(Case):
         got = json.loads(self.post(svc, INBOX, {"sprint_id": sid, "secret": secret, "confirms": True}, JSON)[2])
         self.assertEqual([m["text"] for m in got["messages"]], ["one"])
         self.assertEqual(self.kinds().count("sprint.read"), 0)
+
+    def test_a_message_handed_over_again_carries_its_repeat_count(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        self.assertEqual(self.message(svc, sid, "one")[0], 204)
+        secret = self.secret(sid)
+        fetch = lambda: json.loads(self.post(
+            svc, INBOX, {"sprint_id": sid, "secret": secret, "confirms": True}, JSON)[2])["messages"]
+        (first,) = fetch()
+        self.assertNotIn("repeat", first)
+        (second,) = fetch()
+        (third,) = fetch()
+        self.assertEqual((second["id"], second["repeat"]), (first["id"], 1))
+        self.assertEqual((third["id"], third["repeat"]), (first["id"], 2))
 
     def test_the_secret_and_the_owners_text_appear_in_no_stderr_line(self):
         svc = self.open()
@@ -1064,7 +1078,7 @@ class NudgeServiceTest(MessageRouteTest):
                          sprints.NOT_CONFIRMED)
         self.now[0] += 10
         (second,) = svc.read_inbox(sid, secret, confirms=False)
-        self.assertEqual(second, first)
+        self.assertEqual(second, {**first, "repeat": 1})
         self.assertEqual(reads(), [{"sprint_id": sid, "through": first["id"], "covers": [first["id"]]}])
         self.assertEqual(sprints.message_state(self.sprint_state(svc, sid).messages[0], None),
                          sprints.PICKED_UP)
