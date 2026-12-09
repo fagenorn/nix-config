@@ -61,8 +61,6 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.hosts.host_alerts",  # console
         "agent_tools.hosts.host_alerts_panel",  # console, service
         "agent_tools.hosts.model_pricing",  # spend
-        "agent_tools.hosts.build_slot",  # limits
-        "agent_tools.delivery.host_admission",  # limits
     }),
     "delivery": frozenset({
         "agent_tools.claims.land_lock_adapter",  # landing
