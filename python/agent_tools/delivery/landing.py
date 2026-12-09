@@ -225,6 +225,8 @@ empty and not H, and `T` is not a JSON list with at least one non-blank string),
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
+A C that is `W`'s `HEAD` cut to a prefix of at least 7 digits and filled out with zeros is read as that `HEAD` (issue 2470),
+by the flag form as by `fixed --holder`, which prints it as `commit`; no other value is padded or truncated.
 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
@@ -289,6 +291,7 @@ from agent_tools.claims import issue_body
 from agent_tools.delivery import (dotnet_format_lint, issue_branch, land_tally, lock_child, look_approval, stdin_args,
                                   touched_tests, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
+from agent_tools.delivery.rereview_brief import abbreviates
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api
 from agent_tools.verification import suite_record, verified_tree, verify_checks
@@ -1345,9 +1348,22 @@ def _tip_is(worktree: str, head: str) -> bool:
         return False
 
 
+def _read_commit(worktree: str | None, commit: str) -> str:
+    """The commit a fix reply names: the worktree's `HEAD` the engine reads when `commit` is that tip's short sha filled
+    out with zeros (issue 2470), else `commit` as typed. No other value is padded, truncated or replaced."""
+    if not worktree or not commit:
+        return commit
+    try:
+        tip = _git(worktree, "rev-parse", "HEAD").strip()
+    except Failure:
+        return commit
+    return tip if abbreviates(commit, tip) else commit
+
+
 def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes: str, head: str,
                  worktree: str | None) -> str:
-    """The verdict for a fix reply's members against `head`, by the rules `fixed` documents."""
+    """The verdict for a fix reply's members against `head`, by the rules `fixed` documents; `commit` is the one
+    `_read_commit` returned."""
     tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
     if commit and commit != head and not tested:
         return "untested"
@@ -1389,6 +1405,7 @@ def _holder_fixed(args: argparse.Namespace) -> dict:
     if not reply or "bound" in reply:
         return _cut_fix(args.worktree_path, args.head)
     start_head, commit, notes = (_text(reply.get(name)) for name in ("start_head", "commit", "notes"))
+    commit = _read_commit(args.worktree_path, commit)
     verdict = _fix_verdict(_text(reply.get("status")), start_head, commit, reply.get("tests"), notes, args.head,
                            args.worktree_path)
     if (verdict == "unchanged" and args.base and args.base != args.head
@@ -1408,7 +1425,8 @@ def fixed(args: argparse.Namespace) -> dict:
         tests = json.loads(args.tests)
     except ValueError:
         tests = None
-    return {"verdict": _fix_verdict(args.status, args.start_head, args.commit, tests, args.notes, args.head,
+    commit = _read_commit(args.worktree_path, args.commit)
+    return {"verdict": _fix_verdict(args.status, args.start_head, commit, tests, args.notes, args.head,
                                     args.worktree_path)}
 
 
