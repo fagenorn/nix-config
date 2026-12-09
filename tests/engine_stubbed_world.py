@@ -132,7 +132,6 @@ LOCKS = "refs/agent-locks/land/"
 GREEN = [{"__typename": "CheckRun", "name": "Fixture Checks", "status": "COMPLETED",
           "conclusion": "SUCCESS", "startedAt": "2026-11-06T10:00:00Z", "workflowName": "Fixture"}]
 ROLES = REPO_ROOT / "home/common/claude-code/agents"
-APPLIES = {"verdict": "applies", "details": "greet() is still missing.", "evidence": ""}
 CLEAN_LITE = {"verdict": "pass", "findings": [],
               "acceptance": [{"id": "AC1", "met": True, "evidence": "checks/check_greet.py:8"}],
               "escalate": False}
@@ -165,7 +164,7 @@ def drafted(*checks: dict) -> dict:
             "detail": ""}
 
 
-DEFAULT_REPLIES = {"applies": APPLIES, "implement": IMPLEMENTED, "lite-review": CLEAN_LITE,
+DEFAULT_REPLIES = {"implement": IMPLEMENTED, "lite-review": CLEAN_LITE,
                    "hold-draft": drafted(EVIDENCE_CHECK), "regrade": REGRADED}
 DEFAULT_BODY = ("Add a greet() function to the fixture module.\n\n"
                 "## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n")

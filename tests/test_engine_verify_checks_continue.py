@@ -32,7 +32,7 @@ NAMES = ("deliver", "default", "outline")
 STEPS = StepCoverage(PROCEDURES, NAMES, only=tuple(f"{name}.{step}" for name in NAMES
                                                    for step in ("reverified", "look-reverified")))
 BODY = "title\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
-START = ("start", "done", ended("done", details="d", merged_refs=[], branch="b", worktree_path="/w"))
+START = ("start", "done", ended("done", merged_refs=[], branch="b", worktree_path="/w"))
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main", "routed": None,
              "route_detail": None, "adopted": None}
 SYNCED = ("stack-sync-verify", "free", {"verdict": "free"})  # a run that is not stacked

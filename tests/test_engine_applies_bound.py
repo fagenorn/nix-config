@@ -1,7 +1,8 @@
-"""The shipped applies step tells its session to run no test, and a session cut at its wall bound stores what it was doing.
+"""The shipped outline step tells its session to use its shell only to read, and a session cut at its wall bound stores what it was doing.
 
-The case runs `engine deliver` in this process over the shipped `applies` step (its prompt, reply schema, role and
-outcome member are read from `procedures/setup.json`) with the role's wall bound patched down. The stand-in launcher reads
+The case runs `engine deliver` in this process over the shipped `outline` step, the first working agent of the outline route (its
+prompt, reply schema, role, outcome member and `nonblank` rule are read from `procedures/outline.json`), with the role's wall bound
+patched down. The stand-in launcher reads
 the prompt from its standard input, writes a transcript whose last tool call is a test run and then holds past the bound.
 The stored result names the bound and the tool call the transcript ends on.
 """
@@ -34,26 +35,25 @@ STDIN_KEPT = 'Path(str(log) + ".stdin").write_text(sys.stdin.read(), encoding="u
 
 
 class AppliesBoundTest(unittest.TestCase):
-    def test_the_shipped_applies_step_tells_its_session_to_run_no_test_and_a_cut_records_what_it_was_doing(self):
-        steps = json.loads((PROCEDURES / "setup.json").read_text(encoding="utf-8"))["steps"]
-        (shipped,) = [step for step in steps if step["id"] == "applies"]
+    def test_the_shipped_outline_step_tells_its_session_to_use_its_shell_only_to_read_and_a_cut_records_what_it_was_doing(self):
+        steps = json.loads((PROCEDURES / "outline.json").read_text(encoding="utf-8"))["steps"]
+        (shipped,) = [step for step in steps if step["id"] == "outline"]
         prompt_text = (PROCEDURES / shipped["prompt"]).read_text(encoding="utf-8")
         reply_text = (PROCEDURES / shipped["reply"]).read_text(encoding="utf-8")
         rendered = engine_session.render_prompt(prompt_text, [
-            ("run.repo", "example/engine"), ("preflight.base", "0" * 40),
-            ("preflight.issue_text", "Issue 1520: the greeting is wrong.\nComments: none."),
-            ("run.issue", "{{run.issue}}")])
+            (path, f"<{path}>") for path in shipped["in"]])
 
         self.project = project = EngineProject(self)
         project.env.pop("CLAUDE_ACCOUNT", None)
         copy_roles(project, shipped["role"])
-        step = agent_step("applies", shipped["role"],
-                          {"applies": "done", "no-longer-applies": "done", "out-of-bounds": "setup"},
-                          prompt=shipped["prompt"], reply=shipped["reply"], outcome_from=shipped["outcome_from"])
+        step = agent_step("outline", shipped["role"],
+                          {"planned": "done", "blocked": "setup", "no-longer-applies": "done", "out-of-bounds": "setup"},
+                          prompt=shipped["prompt"], reply=shipped["reply"], outcome_from=shipped["outcome_from"],
+                          nonblank=shipped["nonblank"])
         procedures = write_procedures(project, [step], files={shipped["prompt"]: rendered,
                                                               shipped["reply"]: reply_text},
-                                      stops={"setup": {"need": "owner-decision", "reenter": "applies"},
-                                             "step-failed": {"need": "retry", "reenter": "applies"}})
+                                      stops={"setup": {"need": "owner-decision", "reenter": "outline"},
+                                             "step-failed": {"need": "retry", "reenter": "outline"}})
         launcher_text = LAUNCHER.replace(STDIN_READ, STDIN_KEPT)
         self.assertNotEqual(launcher_text, LAUNCHER)
         scenario, log = project.tmp / "scenario.json", project.tmp / "launches.log"
@@ -71,8 +71,8 @@ class AppliesBoundTest(unittest.TestCase):
         (run,) = project.runs()
         self.assertEqual((code, line["end"]), (3, "setup"), line)
         prompt = Path(str(log) + ".stdin").read_text(encoding="utf-8")
-        self.assertIn("Run no test, no build and no suite runner", prompt)
-        self.assertEqual(json.loads((run / "results/applies.1.json").read_text(encoding="utf-8")),
+        self.assertIn("Use your shell only to read", prompt)
+        self.assertEqual(json.loads((run / "results/outline.1.json").read_text(encoding="utf-8")),
                          {"bound": "wall-time", "doing": "Bash: python3 -m unittest tests.test_fail_proof_cases"})
         self.assertEqual([e["outcome"] for e in project.events(run) if e["event"] == "outcome_graded"],
                          ["out-of-bounds"])

@@ -41,7 +41,7 @@ class LaneRouteTest(Scenario):
 
         self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
 
-        self.assertEqual(self.keys(run)[:2], ["applies", "plan"])
+        self.assertEqual(self.keys(run)[:1], ["plan"])
 
     def test_an_unmarked_issue_never_enters_look(self):
         run = self.stubbed()

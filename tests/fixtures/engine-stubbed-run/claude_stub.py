@@ -45,6 +45,7 @@ with one assistant `Read` tool_use line per path, and `"result": "<name>"`, whic
 
 import json
 import os
+import re
 from collections.abc import Mapping
 import shutil
 import subprocess
@@ -270,6 +271,9 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
                 result.pop("structured_output", None)
                 return
             entry = reply
+        # these schemas also require `obsolete_facts`
+        if re.match(r"(implement\b|outline\b|plan(-revise)?(?![\w-]))", name) and isinstance(entry, dict):
+            entry = {"obsolete_facts": "", **entry}
         result["structured_output"] = entry
 
 
