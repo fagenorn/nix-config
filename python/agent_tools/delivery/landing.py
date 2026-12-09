@@ -225,8 +225,8 @@ empty and not H, and `T` is not a JSON list with at least one non-blank string),
 S is not H or C is empty), else `unchanged` (C is H with non-blank N), `silent` (C is H with blank N) or `committed`.
 With the optional `--worktree-path W`, a C that is not H must also be `W`'s `HEAD` with H as its one parent (a second
 commit, a merge or another tip is `not-done`), so a fix review sees, and a push publishes, exactly one commit on H.
-A C that is `W`'s `HEAD` cut to a prefix of at least 7 digits and filled out with zeros is read as that `HEAD` (issue 2470), and
-`fixed --holder` prints it as `commit`; no other value is padded or truncated.
+A C that is `W`'s `HEAD` cut to a prefix of at least 7 digits and filled out with zeros is read as that `HEAD` (issue 2470),
+by the flag form as by `fixed --holder`, which prints it as `commit`; no other value is padded or truncated.
 
 `answer-place --repo-root <path> --issue <n> --holder <h>` places an owner answer's fix: `placed` with `worktree_path`,
 `branch`, `integration_branch`, `head` (the worktree's `HEAD`), `base` (the head the delivery published, else `head`) and
@@ -1362,8 +1362,8 @@ def _read_commit(worktree: str | None, commit: str) -> str:
 
 def _fix_verdict(status: str, start_head: str, commit: str, tests: object, notes: str, head: str,
                  worktree: str | None) -> str:
-    """The verdict for a fix reply's members against `head`, by the rules `fixed` documents."""
-    commit = _read_commit(worktree, commit)
+    """The verdict for a fix reply's members against `head`, by the rules `fixed` documents; `commit` is the one
+    `_read_commit` returned."""
     tested = isinstance(tests, list) and any(isinstance(test, str) and test.strip() for test in tests)
     if commit and commit != head and not tested:
         return "untested"
@@ -1425,7 +1425,8 @@ def fixed(args: argparse.Namespace) -> dict:
         tests = json.loads(args.tests)
     except ValueError:
         tests = None
-    return {"verdict": _fix_verdict(args.status, args.start_head, args.commit, tests, args.notes, args.head,
+    commit = _read_commit(args.worktree_path, args.commit)
+    return {"verdict": _fix_verdict(args.status, args.start_head, commit, tests, args.notes, args.head,
                                     args.worktree_path)}
 
 

@@ -2256,6 +2256,12 @@ class FixedOneCommitTest(SharedLandingWorld, unittest.TestCase):
         self.assertEqual(self.fixed(land, worktree, head, first[:3].ljust(40, "0")), {"verdict": "not-done"})
         self.assertEqual(self.fixed(land, worktree, head, "0" * 40), {"verdict": "not-done"})
 
+    def test_a_padded_commit_of_the_tip_that_is_still_the_head_reads_as_an_unchanged_reply(self):
+        self.fresh()
+        land, worktree = self.shared, self.shared_worktree
+        head = land.world.git(worktree, "rev-parse", "HEAD").strip()
+        self.assertEqual(self.fixed(land, worktree, head, head[:9].ljust(40, "0")), {"verdict": "unchanged"})
+
     def test_an_unchanged_reply_whose_worktree_tip_moved_is_not_done(self):
         land, worktree = self.shared, self.shared_worktree
         head = land.world.git(worktree, "rev-parse", "HEAD").strip()

@@ -116,8 +116,8 @@ def abbreviates(value: object, live: str) -> bool:
     2470). It only recognises the live head the engine read; no value is padded or truncated into a revision."""
     if not isinstance(value, str) or not SHA.fullmatch(value):
         return False
-    prefix = value.rstrip("0")
-    return len(prefix) >= ABBREVIATION and live.startswith(prefix)
+    shared = next((i for i, (a, b) in enumerate(zip(value, live)) if a != b), min(len(value), len(live)))
+    return shared >= ABBREVIATION and set(value[shared:]) <= {"0"}  # the head's own zeros belong to the prefix
 
 
 def _live(worktree: str, branch: str) -> str:
