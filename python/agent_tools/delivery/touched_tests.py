@@ -227,7 +227,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -478,6 +478,7 @@ _JUST_ASSIGNMENT = re.compile(r"^(?:export\s+)?[\w-]+\s*:?=")
 _JUST_HEADER = re.compile(r"^@?([A-Za-z_][\w-]*)(?:\s[^:]*?)?\s*:(?!=)")
 _JUST_KEYWORDS = ("set", "import", "mod", "alias", "export")
 _JUST_VARIABLE = re.compile(r"^(?:export\s+)?([\w-]+)\s*:?=\s*(.*)")
+_JUST_ALIAS = re.compile(r"^alias\s+([\w-]+)\s*:?=\s*([\w-]+)")
 _RUNS_JUST = re.compile(r"(?<![\w-])just(?![\w-])|just_executable\s*\(\s*\)")
 _NIX_COMMANDS = re.compile(r"^\s*commands\s*=\s*\{\s*$")
 _NIX_END = re.compile(r"^\s*\};\s*$")
@@ -528,8 +529,8 @@ def _mentions(name: str, text: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
 
 
-def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> dict[str, set[str]]:
-    """Each variable's recipes it calls: it runs just and names the recipe, directly or through the variables it names."""
+def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> tuple[dict[str, set[str]], set[str]]:
+    """Each variable's recipes it calls (it runs just and names the recipe, directly or through the variables it names), and the variables that run just."""
     values: dict[str, str] = {}
     last: str | None = None
     for line in shared:
@@ -543,25 +544,45 @@ def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> dict[str, 
             values[last] += " " + line  # an indented continuation of the value
     calls = {name: {r for r in recipes if _mentions(r, value)} if _RUNS_JUST.search(value) else set()
              for name, value in values.items()}
+    runners = {name for name, value in values.items() if _RUNS_JUST.search(value)}
     grown = True
     while grown:
         grown = False
         for name, value in values.items():
             for other in values:
-                if other != name and _mentions(other, value) and not calls[other] <= calls[name]:
-                    calls[name] |= calls[other]
-                    grown = True
-    return calls
+                if other != name and _mentions(other, value):
+                    if not calls[other] <= calls[name]:
+                        calls[name] |= calls[other]
+                        grown = True
+                    if other in runners and name not in runners:
+                        runners.add(name)
+                        grown = True
+    return calls, runners
 
 
-def _recipe_calls(definitions: Sequence[Sequence[str]], recipes: Sequence[str],
-                  variables: Mapping[str, set[str]]) -> set[str]:
-    """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does."""
+class _Unfollowed(NamedTuple):
+    """A recipe that runs just in a way the call scan cannot read: the recipes it may call, and the reason."""
+    caller: str
+    candidates: frozenset[str]
+    reason: str
+
+
+def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequence[str],
+                  variables: Mapping[str, set[str]], runners: Collection[str]
+                  ) -> tuple[set[str], list[_Unfollowed]]:
+    """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does.
+
+    A recipe that runs just in a way this scan cannot follow, through a variable that only runs just, on a
+    line that names no recipe (the recipe may be on another line) or through a variable a parameter default
+    names, is also returned with the recipes it may call.
+    """
     calls: set[str] = set()
+    unfollowed: list[_Unfollowed] = []
     for lines in definitions:
         start = next(i for i, line in enumerate(lines) if not line.startswith(("#", "[")))
         header = _JUST_HEADER.match(lines[start])
         dependencies = lines[start][header.end():] if header else ""
+        parameters = lines[start][header.end(1):header.end()] if header else ""
         logical: list[str] = []
         joined = ""
         for line in lines[start + 1:]:
@@ -577,24 +598,48 @@ def _recipe_calls(definitions: Sequence[Sequence[str]], recipes: Sequence[str],
             if _RUNS_JUST.search(line):
                 calls.update(r for r in recipes if _mentions(r, line))
         text = "\n".join([dependencies, *logical])
-        for name, reached in variables.items():
-            if _mentions(name, text):
+        for variable, reached in variables.items():
+            if _mentions(variable, text):
                 calls |= reached
-    return calls
+        named = frozenset(r for r in recipes if r != name and _mentions(r, text))
+        for variable in runners:
+            if not variables[variable] and _mentions(variable, text):
+                unfollowed.append(_Unfollowed(
+                    name, named, f"{name} calls through {variable}, a variable whose value only runs just"))
+            if _mentions(variable, parameters):
+                unfollowed.append(_Unfollowed(
+                    name, named | frozenset(variables[variable]),
+                    f"{name} has a parameter default that names {variable}, a variable that runs just"))
+        if any(_RUNS_JUST.search(line) and not any(_mentions(r, line) for r in recipes)
+               for line in logical):
+            unfollowed.append(_Unfollowed(
+                name, named, f"{name} runs just on a line that names no recipe, and a recipe on another line is not followed"))
+    return calls, unfollowed
 
 
 def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Sequence[str]]],
-             names: Sequence[str], known: Sequence[str]) -> tuple[tuple[str, str], ...]:
+             names: Sequence[str], known: Sequence[str]
+             ) -> tuple[tuple[tuple[str, str], ...], tuple[str, ...]]:
     """The unchanged recipes that reach a changed one through calls, each with the changed recipe it reaches first.
 
     The graph is the union of every revision's, with an edge to any name in `known`, so a recipe
-    renamed or removed still reaches the callers that name it.
+    renamed or removed still reaches the callers that name it. The second value is the reasons the
+    whole tier is needed: a recipe reached by a changed one has an alias, or an unchanged recipe
+    runs just in a way the scan cannot follow and may call a recipe reached.
     """
     graph: dict[str, set[str]] = {}
+    unfollowed: list[_Unfollowed] = []
+    aliases: dict[str, str] = {}
     for recipes, shared in revisions:
-        variables = _variable_calls(shared, known)
+        variables, runners = _variable_calls(shared, known)
+        for line in shared:
+            alias = _JUST_ALIAS.match(line)
+            if alias:
+                aliases[alias.group(1)] = alias.group(2)
         for name, definitions in recipes.items():
-            graph.setdefault(name, set()).update(_recipe_calls(definitions, known, variables))
+            calls, found = _recipe_calls(name, definitions, known, variables, runners)
+            graph.setdefault(name, set()).update(calls)
+            unfollowed.extend(found)
     origin = {name: name for name in names}
     queue = list(names)
     while queue:
@@ -603,8 +648,20 @@ def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Se
             if target in called and caller not in origin:
                 origin[caller] = origin[target]
                 queue.append(caller)
-    return tuple((caller, changed) for caller, changed in origin.items() if caller != changed
-                 and caller not in names)
+    reasons: list[str] = []
+    for alias, target in aliases.items():
+        if target in origin:
+            reasons.append(f"alias {alias} names {target}, which a change reaches, and a call through an alias is not followed")
+    for caller, candidates, reason in unfollowed:
+        reached = sorted((candidates - graph.get(caller, set())) & set(origin))
+        if caller in origin or not reached:
+            continue
+        said = f"{reason}, and {reached[0]} changed or is reached by a change"
+        if said not in reasons:
+            reasons.append(said)
+    callers = tuple((caller, changed) for caller, changed in origin.items() if caller != changed
+                    and caller not in names)
+    return callers, tuple(reasons)
 
 
 def _suite_parts(definitions: Sequence[Sequence[str]]) -> tuple[str, str, list[str]] | None:
@@ -640,8 +697,13 @@ def recipe_change(path: str, base: str | None, head: str | None,
     before, before_shared = parse_recipes(base)
     after, after_shared = parse_recipes(head)
     whole: list[str] = []
-    if before_shared != after_shared:
+    plain = [[line for line in shared if not _JUST_ALIAS.match(line)]
+             for shared in (before_shared, after_shared)]
+    if plain[0] != plain[1]:
         whole.append(f"{path}: {SHARED_JUST}")
+    if [line for line in before_shared if _JUST_ALIAS.match(line)] != [
+            line for line in after_shared if _JUST_ALIAS.match(line)]:
+        whole.append(f"{path}: a recipe alias changed")
     names: list[str] = []
     added: tuple[str, ...] = ()
     for name in [*after, *(n for n in before if n not in after)]:
@@ -664,8 +726,9 @@ def recipe_change(path: str, base: str | None, head: str | None,
                 whole.append(f"{path}: the suite member list lost or reordered a member")
             else:
                 added = tuple(m for m in expand(new[2], path_listing(listing)) if m not in was)
-    callers = _callers([(after, after_shared), (before, before_shared)], names,
-                       [*after, *(n for n in before if n not in after)])
+    callers, unfollowable = _callers([(after, after_shared), (before, before_shared)], names,
+                                     [*after, *(n for n in before if n not in after)])
+    whole.extend(f"{path}: {reason}" for reason in unfollowable)
     return TableChange(path, tuple(names), set(before) != set(after), tuple(whole), added, callers)
 
 
