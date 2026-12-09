@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_rounds, fail_proof
+from agent_tools.hosts import build_slot
 from tests.test_engine_rounds import write_family
 
 TIER = "integration"  # builds a git repository and runs the real suite runner over two checkouts
@@ -243,6 +244,12 @@ class FailProofCasesTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve() / "project"
         self.root.mkdir()
         self.run_dir = Path(tmp.name).resolve() / "run"
+        # A fail proof holds one of the host's build slots: a directory of its own, so a direct run of this file
+        # never takes one of the real `/tmp/agent-build-slots` (issue 2492).
+        patched = mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(Path(tmp.name).resolve() / "build-slots")})
+        patched.start()
+        self.addCleanup(patched.stop)
+        os.environ.pop(build_slot.ENV, None)
         git(self.root, "init", "-q", "-b", "main")
 
     def write(self, name, text):

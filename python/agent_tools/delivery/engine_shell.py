@@ -539,7 +539,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         raise
     try:
         with build_slot.hold(build_slot.declared(), on_wait=lambda: _record(run_dir, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
-                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT), stop=lambda: engine_stop.requested(run_dir, holder)):
+                             on_waited=lambda: _record(run_dir, "wait_ended", wait=procedure_terms.BUILD_WAIT), stop=lambda: engine_stop.requested(run_dir, holder), key=run_dir.name, exit_on_sigterm=True):
             if moved is not None:
                 return _parked(table, guard, run_dir, supplied["repo"], issue, _stop_moved(run_dir, moved, holder, clock, answer))
             if continued:
@@ -989,9 +989,9 @@ def request_stop(run_dir: Path) -> dict | None:
             return None
         events = engine_ledger.replay(run_dir / "events.jsonl")
         last = engine_ledger.last_decisive(events) or {}
-        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and (
-                last["stop"] not in procedure_terms.WALKED_ON  # an `engine-fault` the holder began before is its own exit
-                or (last["stop"] == procedure_terms.ENGINE_FAULT and holder["started"] <= last["at"]))):
+        if last.get("event") == "run_done" or (last.get("event") == "stop_reached" and not build_slot.waiting_after(events, last) and (
+                last["stop"] not in procedure_terms.WALKED_ON  # the holder that reached the stop is still exiting
+                or (last["stop"] == procedure_terms.ENGINE_FAULT and holder["started"] <= last["at"]))):  # an `engine-fault` the holder began before is its own exit
             return None
         engine_stop.write_request(run_dir, holder)
         return holder

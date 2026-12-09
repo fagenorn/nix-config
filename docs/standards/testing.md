@@ -18,6 +18,8 @@ The tiers are:
 
 Every runner invocation (the whole suite, `test-touched`, `test-files`, `test-proof` and each CI shard) runs a member listed in `python/agent_tools/delivery/suite_alone.json` after its parallel part, with no other member running; the list is for a file whose process waits a product time bound fixes under load, and is never the fix for state shared with another test process, which [ADR-delivery-006](../areas/delivery/adr/006-suite-members-run-in-parallel.md) fixes by giving the test its own temporary location.
 
+A suite member never takes one of the host's real build slots (`/tmp/agent-build-slots`, shared by every run of every account): each runner invocation creates a throwaway `build-slots-*` directory in its scratch directory, removes it when the run ends, and gives it to every member as `BUILD_SLOT_DIR` (dropping an inherited `AGENT_BUILD_SLOT`); a test run directly, outside the runner, points `BUILD_SLOT_DIR` at a temporary directory of its own in `setUp` (issue 2492).
+
 ### P16. A new test file declares its tier
 
 A Python module has a top-level `TIER = "<tier>"`, a shell member a line `TIER=<tier>`; `tests/test_suite_tiers.py` checks every test file added after commit 9282d2a404f2, found by its name or by its place in a runner recipe. A branch that adds a test file also runs the judges that `python/agent_tools/delivery/new_test_judges.json` lists (`tests/test_suite_tiers.py`): `test-touched` selects them and a builder's `test-files --changed-since` run brings them in. ([ADR-delivery-015](../areas/delivery/adr/015-tests-carry-a-tier-and-ci-reports-suite-time-growth.md))
