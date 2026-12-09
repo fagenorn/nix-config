@@ -232,6 +232,50 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])
         self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
 
+    def test_a_listing_whose_submit_raised_or_was_cancelled_leaves_no_key_reading_and_is_read_next_pass(self):
+        asked = []
+
+        def full_listing(profile, cwd):
+            asked.append(profile)
+            return []
+
+        svc, _ = self.presence_world(full_listing)
+        keys = [("home", "/srv/p01"), ("work", "/srv/p01")]
+        real_submit = service.concurrent.futures.ThreadPoolExecutor.submit
+        now = int(T0 * 1000)
+
+        def refusing(pool, fn, *args):
+            if args[0] == "home":
+                raise RuntimeError("cannot start a new thread")
+            return real_submit(pool, fn, *args)
+
+        with mock.patch.object(service.concurrent.futures.ThreadPoolExecutor, "submit", refusing):
+            found = svc._presence_listings(keys, now)  # home's submit raises, so work, after it, is never submitted
+        self.assertEqual(found, {key: (None, "RuntimeError: cannot start a new thread") for key in keys})
+        self.assertEqual((svc._presence_reading, asked), (set(), []))
+        svc._presence_listings(keys, now)
+        self.assertEqual(sorted(asked), ["home", "work"])  # the next pass reads both again
+
+        for notified in (False, True):  # a cancelled future that is pending, and one among `done`
+            asked.clear()
+
+            def cancelled(pool, fn, *args):
+                future = service.concurrent.futures.Future()
+                future.cancel()
+                if notified:
+                    future.set_running_or_notify_cancel()
+                return future
+
+            later = now + 10 * service.PRESENCE_CACHE_MS * (1 + notified)
+            with (mock.patch.object(service.concurrent.futures.ThreadPoolExecutor, "submit", cancelled),
+                  mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.05)):
+                found = svc._presence_listings(keys, later)
+            self.assertEqual(sorted(found), keys)
+            self.assertTrue(all(listing is None and why for listing, why in found.values()), found)
+            self.assertEqual(svc._presence_reading, set())
+            svc._presence_listings(keys, later)
+            self.assertEqual(sorted(asked), ["home", "work"])
+
     def test_a_listing_read_a_moment_ago_is_not_read_again(self):
         asked = []
 

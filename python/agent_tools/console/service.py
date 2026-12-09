@@ -11545,6 +11545,10 @@ class ConsoleService(ActionPermit):
         back within `PRESENCE_BOUND_SECONDS` answers its late result, else `(None, <why>)` (only that is a fault), while its
         thread goes on and, when it ends, fills the cache and keeps its reading as the key's late result (#2528). The late
         result is in memory, held for one pass: the next pass that asks for the key takes it, a read back in time drops it.
+        A key whose submit raised, and the keys after it, answer `(None, '<Type>: <message>')`; a future cancelled at shutdown
+        (pending or among `done`) answers its late result, else `(None, <why>)`, and its read never ran, so each of those
+        keys leaves `_presence_reading` here and the next pass reads it again; `result()` is never called on a cancelled
+        future (#2528).
         """
         found: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}
         fresh = []
@@ -11562,17 +11566,30 @@ class ConsoleService(ActionPermit):
         if fresh:
             pool = concurrent.futures.ThreadPoolExecutor(
                 max_workers=len(fresh), thread_name_prefix=PRESENCE_THREAD)
-            futures = {pool.submit(self._presence_listing, *key): key for key in fresh}
+            futures: dict[concurrent.futures.Future, tuple[str, str]] = {}
+            unread: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}
+            for position, key in enumerate(fresh):
+                try:
+                    futures[pool.submit(self._presence_listing, *key)] = key
+                except Exception as error:  # this key and the ones after it were never submitted (#2528)
+                    why = f"{type(error).__name__}: {error}"
+                    unread = {skipped: (None, why) for skipped in fresh[position:]}
+                    break
             done, pending = concurrent.futures.wait(futures, timeout=PRESENCE_BOUND_SECONDS)
             pool.shutdown(wait=False, cancel_futures=True)
+            cancelled = {future for future in futures if future.cancelled()}  # its read never ran, so it never left the set
             with self._ingest:
-                for future in done:
+                for key in (*unread, *(futures[future] for future in cancelled)):
+                    self._presence_reading.discard(key)
+                for future in done - cancelled:
                     self._presence_late.pop(futures[future], None)  # a timely read leaves no late result
-            for future in done:
+            found.update(unread)
+            for future in done - cancelled:
                 found[futures[future]] = future.result()
-            for future in pending:
-                found[futures[future]] = late.get(futures[future]) or (
-                    None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
+            for future in pending | cancelled:
+                why = ("the listing was cancelled" if future in cancelled
+                       else f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
+                found[futures[future]] = late.get(futures[future]) or (None, why)
         return found
 
     def _presence_listing(self, profile: str, root: str) -> tuple[frozenset[str] | None, str | None]:
