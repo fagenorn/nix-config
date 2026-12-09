@@ -1365,6 +1365,8 @@ class OldConsoleInboxTest(unittest.TestCase):
             thread.join()
         self.assertEqual((code, out.getvalue(), err.getvalue()), (1, "", sprint.OLD_CONSOLE_TEXT + "\n"))
         self.assertEqual(len(sprint.OLD_CONSOLE_TEXT.splitlines()), 1)
+        for words in ("nothing was read", "run `sprint inbox` again after the console restarts"):
+            self.assertIn(words, err.getvalue())
         self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.INBOX_PATH])
         self.assertEqual(requests[1][1]["confirms"], True)
 
