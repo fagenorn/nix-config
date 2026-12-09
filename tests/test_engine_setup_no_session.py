@@ -10,7 +10,7 @@ import json
 import unittest
 
 from agent_tools.delivery import engine_core, engine_shell
-from tests.engine_route_walk import PREFLIGHT, preflighted, reported
+from tests.engine_route_walk import BRANCH, PREFLIGHT, preflighted, reported
 from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, load
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import (
@@ -71,6 +71,30 @@ class FirstAgentGoneTest(unittest.TestCase):
         self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "preflight"))
         walked = {t.step for t in replay.transitions}
         self.assertEqual(walked & {"prove", "lite-group", "lite-publish", "lite-checks", "implemented"}, set())
+
+    def test_the_outline_planner_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
+        started = {"items": [{"end": "done"}], "details": "d", "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
+        cleared = {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH, "integration_branch": "main",
+                   "routed": [], "route_detail": "", "adopted": None}
+        reply = {"status": "no-longer-applies", "obsolete_facts": FACTS}
+        through = [("criteria", "clear"), ("start", "done", started), ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}})]
+        for name, route in (("outline", []), ("default", [("stack-sync-plan", "free", {"verdict": "free"})])):
+            with self.subTest(name):
+                procedure = load(PROCEDURES, name)
+                inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
+                events = [event for walked in (*through, *route, ("plan-preflight", "clear", cleared))
+                          for event in reported(*walked)] + reported("outline", "no-longer-applies", reply)
+                replay = engine_core.replay(procedure, inputs, events)
+                self.assertIsInstance(replay.action, engine_core.RunCommand)
+                self.assertEqual((replay.action.step, replay.action.command, replay.action.subcommand),
+                                 ("gone-note", "issue-setup", "note"))
+                self.assertIn(("outline.obsolete_facts", FACTS), replay.action.args)
+                replay = engine_core.replay(procedure, inputs,
+                                            events + reported("gone-note", "posted", {"verdict": "posted"}))
+                self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "criteria"))
+                walked = {t.step for t in replay.transitions}
+                self.assertEqual(walked & {"outline-mapped", "outline-proven", "outline-tested", "outline-read",
+                                           "design-review", "build", "lite-group", "checks"}, set())
 
 
 if __name__ == "__main__":

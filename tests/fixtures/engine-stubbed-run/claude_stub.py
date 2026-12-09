@@ -238,8 +238,6 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
         entry = scenario[name]
         if "reply" in entry:
             reply = dict(entry["reply"])
-            if re.match(r"implement\b", name):  # the direct implementer's schema also requires `obsolete_facts`
-                reply.setdefault("obsolete_facts", "")
             if "commit" in entry:
                 reply["start_head"], reply["commit"] = commit_effect(entry["commit"])
             if "commit_again" in entry:
@@ -273,6 +271,8 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
                 result.pop("structured_output", None)
                 return
             entry = reply
+        if re.match(r"(implement|outline)\b", name) and isinstance(entry, dict):  # these schemas also require `obsolete_facts`
+            entry = {"obsolete_facts": "", **entry}
         result["structured_output"] = entry
 
 
