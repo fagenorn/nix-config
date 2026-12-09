@@ -6,10 +6,13 @@ When a call step's child run stops for the owner, the parent run records a `stop
 stop, so counting the stop events counts that decision twice (issue 2529). A stop is an owner decision when its
 `need` is `owner-decision`, and it is counted once unless it is an echo, which is not counted:
 
-- a stop carrying `echoes` (the child run id the engine names since issue 2529) is an echo;
-- a stop with no `echoes`, written before that member, is an echo when its step is a call step whose latest `call`
-  visit before the stop named a child run that holds an owner-decision stop of its own: the parent stop is paired
-  with the child stop of the step it called. A child run deleted since cannot be paired, so its parent's stop counts.
+- a stop carrying `echoes` (the child run id the engine names since issue 2529) is an echo when that child run holds
+  an owner-decision stop of its own;
+- a stop with no `echoes`, written before that member, is an echo when the `transition_taken` just before it left
+  the stop's step with an outcome other than `exhausted` and a child run of a `call` of that very visit holds an
+  owner-decision stop of its own: the parent stop is paired with the child stop of the visit it left. An `exhausted`
+  entry runs no call, so its stop is the run's own, whatever an earlier visit called. A child run deleted since cannot
+  be paired, so its parent's stop counts.
 
 Each run of the runs root is read, root and child alike, so a stop a run reaches alone counts once and a stop through
 two levels of calls counts once. `--since` and `--until` are dates, both days included, compared with the date of
@@ -46,16 +49,19 @@ def _owner_stops(events: Sequence[Mapping]) -> list[Mapping]:
 
 
 def _echo(events: Sequence[Mapping], index: int, runs: Mapping[str, Sequence[Mapping]]) -> bool:
-    """Whether the stop at `events[index]` repeats a child run's: it names one, or (an old record) the child run of
-    the latest visit of its call step holds an owner-decision stop."""
+    """Whether the stop at `events[index]` repeats the owner-decision stop of a child run: the child run it names, or
+    (an old record, or a stop of the run's own) the child runs of the call visit the stop left, which the
+    `transition_taken` just before it names; an `exhausted` transition runs no call, so its stop is the run's own."""
     stop = events[index]
     if "echoes" in stop:
-        return True
-    calls = [e for e in events[:index] if e["event"] == "call" and e["step"] == stop["step"]]
-    if not calls:
-        return False
-    latest = max(call["visit"] for call in calls)
-    return any(_owner_stops(runs.get(call["child"], ())) for call in calls if call["visit"] == latest)
+        children = [stop["echoes"]]
+    else:
+        taken = next((e for e in reversed(events[:index]) if e["event"] == "transition_taken"), None)
+        if taken is None or taken["step"] != stop["step"] or taken["outcome"] == "exhausted":
+            return False
+        children = [e["child"] for e in events[:index]
+                    if e["event"] == "call" and (e["step"], e["visit"]) == (taken["step"], taken["visit"])]
+    return any(_owner_stops(runs.get(child, ())) for child in children)
 
 
 def count(runs_root: Path, since: str, until: str) -> Count:
@@ -90,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     if not (DATE_RE.fullmatch(args.since) and DATE_RE.fullmatch(args.until)):
         print(f"{COMMAND}: --since and --until are dates, YYYY-MM-DD", file=sys.stderr)
+        return 2
+    if args.since > args.until:
+        print(f"{COMMAND}: --since is after --until", file=sys.stderr)
         return 2
     counted = count(args.runs or engine_ledger.runs_root(), args.since, args.until)
     print(json.dumps({"events": counted.events, "decisions": counted.decisions, "unreadable": counted.unreadable},

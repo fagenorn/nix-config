@@ -11,7 +11,7 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -51,6 +51,10 @@ class Records:
         engine_ledger.append_event(parent, {"event": "call", "at": DAY["first"], "step": step, "visit": visit,
                                             "child": child.name, "index": index, "items": 1})
 
+    def taken(self, run: Path, step: str, visit: int, outcome: str, to: str, at: str = DAY["first"]) -> None:
+        engine_ledger.append_event(run, {"event": "transition_taken", "at": at, "step": step, "visit": visit,
+                                         "outcome": outcome, "to": to})
+
     def stop(self, run: Path, step: str, stop: str, at: str = DAY["first"], need: str = OWNER, **more: str) -> None:
         engine_ledger.append_event(run, {"event": "stop_reached", "at": at, "step": step, "stop": stop,
                                          "need": need, **more})
@@ -79,9 +83,11 @@ class OwnerStopsTest(unittest.TestCase):
         first, second = records.run(2529, "build", parent), records.run(2529, "build", parent)
         records.call(parent, "building", 1, first)
         records.stop(first, "build-step", "prove-unresolved")
+        records.taken(parent, "building", 1, "held", "needs-owner")
         records.stop(parent, "building", "prove-unresolved")
         records.call(parent, "building", 2, second)  # the continue rewound the call to a new visit and child
         records.stop(second, "build-step", "test-passes", at=DAY["second"])
+        records.taken(parent, "building", 2, "held", "needs-owner", at=DAY["second"])
         records.stop(parent, "building", "test-passes", at=DAY["second"])
         records.stop(parent, "verify", "test-passes", at=DAY["second"])  # a step with no call: its own stop
         counted = records.counted()
@@ -97,8 +103,31 @@ class OwnerStopsTest(unittest.TestCase):
         records.call(middle, "inner", 1, bottom)
         records.stop(bottom, "step", "test-passes")
         records.stop(middle, "inner", "test-passes", echoes=bottom.name)
+        records.taken(top, "building", 1, "held", "needs-owner")
         records.stop(top, "building", "test-passes")  # the old shape
         self.assertEqual(records.counted().decisions, {"test-passes": 1})
+
+    def test_a_call_step_stop_past_its_visit_bound_is_the_parents_own_not_an_echo_of_the_visit_before(self):
+        records = Records(self)
+        parent, child = records.run(2529, "deliver"), None
+        child = records.run(2529, "build", parent)
+        records.call(parent, "resync-verify", 1, child)
+        records.stop(child, "restack", "test-passes")
+        records.taken(parent, "resync-verify", 1, "held", "needs-owner")
+        records.stop(parent, "resync-verify", "test-passes", echoes=child.name)
+        records.taken(parent, "resync-verify", 2, "exhausted", "restack")  # the next entry is past the bound
+        records.stop(parent, "resync-verify", "test-passes")  # no echoes: the engine wrote it for a stop of its own
+        counted = records.counted()
+        self.assertEqual((counted.events, counted.decisions), ({"test-passes": 3}, {"test-passes": 2}))
+
+    def test_a_stop_that_names_a_child_holding_no_owner_decision_is_not_an_echo_and_counts(self):
+        records = Records(self)
+        parent, child = records.run(2529, "deliver"), None
+        child = records.run(2529, "build", parent)
+        records.call(parent, "building", 1, child)
+        records.stop(child, "child-stop", "retry-later", need="retry")  # the parent maps it to an owner decision
+        records.stop(parent, "building", "needs-owner", echoes=child.name)
+        self.assertEqual(records.counted().decisions, {"needs-owner": 1})
 
     def test_only_owner_decision_stops_inside_the_window_count(self):
         records = Records(self)
@@ -118,6 +147,14 @@ class OwnerStopsTest(unittest.TestCase):
         counted = records.counted()
         self.assertEqual(counted.decisions, {"test-passes": 1})
         self.assertEqual(counted.unreadable, [bad.name])
+
+    def test_a_window_that_ends_before_it_starts_is_refused_not_counted_as_empty(self):
+        records = Records(self)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = owner_stops.main(["--runs", str(records.runs), "--since", "2026-12-08", "--until", "2026-12-01"])
+        self.assertEqual(code, 2)
+        self.assertIn("--since", err.getvalue())
 
     def test_the_command_prints_the_counts_as_one_json_line(self):
         records = Records(self)
