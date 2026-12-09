@@ -234,6 +234,28 @@ agent-workflow-tests *args:
     tests/test_alpha.py \
     tests/test_beta.py
 """
+JUST_CALLS = r"""inner := quote(just_executable()) + ' target'
+outer := 'cd x; ' + inner
+
+target:
+  echo one
+
+by-dependency: target
+  echo two
+
+by-body:
+  just \
+    target
+
+by-variable:
+  {{outer}}
+
+above-caller: by-body
+  echo three
+
+unrelated:
+  echo four
+"""
 NIX_BASE = """{ pkgs, revision }:
 let
   # shared comment
@@ -278,6 +300,24 @@ class TableScopeTest(unittest.TestCase):
         self.assertEqual((result["full"], result["full_because"]), (False, []))
         self.assertEqual(result["matched"], ["justfile: build"])
         self.assertNotIn("whole_because", result)
+
+    def test_a_changed_recipe_selects_the_members_of_its_callers_through_a_dependency_a_body_call_and_a_variable(self):
+        change = recipe_change("justfile", JUST_CALLS, edited(JUST_CALLS, "echo one", "echo one again"))
+        self.assertEqual(change.names, ("target",))
+        members = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_d.py",
+                   "tests/test_e.py", "tests/test_f.py"]
+        texts = {"tests/test_a.py": "x = 'target'\n", "tests/test_b.py": "x = 'by-dependency'\n",
+                 "tests/test_c.py": "x = 'by-body'\n", "tests/test_d.py": "x = 'by-variable'\n",
+                 "tests/test_e.py": "x = 'above-caller'\n", "tests/test_f.py": "x = 'unrelated'\n"}
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual(result["selected"], members[:5])
+        self.assertEqual(result["matched"], [
+            "justfile: target",
+            "justfile: by-dependency (calls target)",
+            "justfile: by-body (calls target)",
+            "justfile: by-variable (calls target)",
+            "justfile: above-caller (calls target)"])
+        self.assertEqual((result["full"], result.get("whole_because")), (False, None))
 
     def test_a_recipe_defined_per_platform_is_one_recipe(self):
         head = edited(JUST_BASE, "echo linux", "echo linux two")
