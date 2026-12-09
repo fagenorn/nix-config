@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import unittest
 
-from agent_tools.delivery import engine_shell
+from agent_tools.delivery import engine_core, engine_shell
+from tests.engine_route_walk import PREFLIGHT, preflighted, reported
+from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, load
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import (
     after, agent_step, canned_result, copy_roles, install_stub, write_procedures,
@@ -49,6 +51,26 @@ class BlankEvidenceTest(unittest.TestCase):
         self.assertEqual((graded["step"], graded["outcome"]), ("draft", "no-reply"))
         self.assertEqual(json.loads((run / "results/draft.1.json").read_text(encoding="utf-8")), {})
         self.assertNotIn("gone-note", {e.get("step") for e in events})
+
+
+FACTS = "src/greet.py:4 already returns the greeting; fixed by commit abc1234."
+
+
+class FirstAgentGoneTest(unittest.TestCase):
+    def test_the_direct_lane_implementer_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
+        procedure = load(PROCEDURES, "direct")
+        gone = {"status": "no-longer-applies", "obsolete_facts": FACTS}
+        inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
+        events = preflighted(PREFLIGHT) + reported("implement", "no-longer-applies", gone)
+        replay = engine_core.replay(procedure, inputs, events)
+        self.assertIsInstance(replay.action, engine_core.RunCommand)
+        self.assertEqual((replay.action.step, replay.action.command, replay.action.subcommand),
+                         ("gone-note", "issue-setup", "note"))
+        self.assertIn(("implement.obsolete_facts", FACTS), replay.action.args)
+        replay = engine_core.replay(procedure, inputs, events + reported("gone-note", "posted", {"verdict": "posted"}))
+        self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "preflight"))
+        walked = {t.step for t in replay.transitions}
+        self.assertEqual(walked & {"prove", "lite-group", "lite-publish", "lite-checks", "implemented"}, set())
 
 
 if __name__ == "__main__":

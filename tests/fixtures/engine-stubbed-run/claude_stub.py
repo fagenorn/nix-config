@@ -45,6 +45,7 @@ with one assistant `Read` tool_use line per path, and `"result": "<name>"`, whic
 
 import json
 import os
+import re
 from collections.abc import Mapping
 import shutil
 import subprocess
@@ -237,6 +238,8 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
         entry = scenario[name]
         if "reply" in entry:
             reply = dict(entry["reply"])
+            if re.match(r"implement\b", name):  # the direct implementer's schema also requires `obsolete_facts`
+                reply.setdefault("obsolete_facts", "")
             if "commit" in entry:
                 reply["start_head"], reply["commit"] = commit_effect(entry["commit"])
             if "commit_again" in entry:
