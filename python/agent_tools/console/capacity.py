@@ -263,6 +263,18 @@ def parse_report(document: object) -> dict:
     }
 
 
+def repeats(held: Reading | None, report: dict) -> bool:
+    """True when `report` says what the folded `held` reading says, apart from its time (`seq` and `at`).
+
+    A refusal is never a repeat: it also appends a `capacity.stop` row.
+    """
+    return (held is not None and not _refusal(report)
+            and (held.account, held.session_id, held.http_status, held.status, held.reset, held.binding,
+                 held.claim, held.windows)
+            == (report["account"], report["session_id"], report["http_status"], report["status"],
+                report["reset"], report["binding"], report["claim"], report["windows"]))
+
+
 def _refusal(report: dict) -> bool:
     return report["http_status"] == 429 and report["status"] == "rejected"
 

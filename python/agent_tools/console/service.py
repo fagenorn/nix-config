@@ -6002,7 +6002,11 @@ class ConsoleService(ActionPermit):
         return max((_epoch_ms(at) for at in times), default=None)
 
     def ingest_reading(self, body: bytes) -> list[Event]:
-        """Append the capacity rows a limit report describes; ValueError if it is not one."""
+        """Append the capacity rows a limit report describes; ValueError if it is not one.
+
+        A reading equal to the profile's last one, apart from its time, is stored and folded but does not mark the
+        view stale; the poll round's `clock` pass still draws its age text.
+        """
         report = capacity.parse_report(json.loads(body.decode("utf-8")))
         with self._ingest:
             profile = self._probe_profile(report["session_id"])
@@ -6014,8 +6018,12 @@ class ConsoleService(ActionPermit):
             if profile is None:
                 print("console: reading_unattributed", file=sys.stderr)
                 return []
+            repeat = capacity.repeats(self._capacity.readings.get(profile), report)
             appended = self.log.append(capacity.report_entries(report, profile))
-            self._apply(appended)
+            if repeat:  # stored and folded, but the view is derived from what it already shows (#2537)
+                self._fold(appended)
+            else:
+                self._apply(appended)
             return appended
 
     def record_look(self) -> list[Event]:
