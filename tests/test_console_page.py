@@ -6624,6 +6624,18 @@ class PageSprintEndTest(unittest.TestCase):
         ])
         self.assertEqual([full(n) for n in of_class(snap["statement"], "p", "unstopped")], [text])
 
+    def test_console_faults_are_shown_under_the_statement(self) -> None:
+        texts = ["The sessions of colleague-a could not be read, so managers on it that stopped may not be noticed",
+                 "A second manager may be running for Make the importer resumable. (ffff9999): stop that session in the client, then press Retry"]
+        (snap,) = render([
+            START,
+            {"frame": {**view([]), "console_faults": [
+                {"kind": "listing_unreadable", "text": texts[0]},
+                {"kind": "copy_standing", "text": texts[1]}]}},
+            {"snapshot": True},
+        ])
+        self.assertEqual([full(n) for n in of_class(snap["statement"], "p", "console-fault")], texts)
+
 
 class PageSprintGlanceTest(unittest.TestCase):
     def test_a_long_goal_shows_only_in_the_closed_sprint_detail(self) -> None:

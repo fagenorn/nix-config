@@ -353,7 +353,8 @@ summary { min-height: 24px; }
 .sprint-more summary::-webkit-details-marker { display: none; }
 .tell { width: 100%; box-sizing: border-box; min-height: 3.5rem; resize: vertical; }
 .act { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 8px; font-size: .8125rem; color: var(--ov2); }
-.fail, .stop-fail, .unstopped { color: var(--red); }
+.fail, .stop-fail, .unstopped, .console-fault { color: var(--red); }
+.console-fault { overflow-wrap: anywhere; }
 .stop-ask { color: var(--text); }
 .lead .act { margin-top: 14px; align-items: center; gap: 8px; font-size: .9375rem; }
 .item-detail { margin-left: auto; }
@@ -3436,6 +3437,9 @@ function renderStatement(view) {
   if (cap && cap.all_out && cap.resumes_at) nodes.push(phrase("p", "sub", "Resumes ", timeEl("weekday", cap.resumes_at, "")));
   for (const stopped of Array.isArray(view.unstopped) ? view.unstopped : []) {
     nodes.push(el("p", "unstopped", stopped.text));
+  }
+  for (const fault of Array.isArray(view.console_faults) ? view.console_faults : []) {
+    nodes.push(el("p", "console-fault", fault.text));
   }
   if (typeof view.new_replies_text === "string") nodes.push(el("p", "new-replies", view.new_replies_text));
   box.replaceChildren(...nodes);
