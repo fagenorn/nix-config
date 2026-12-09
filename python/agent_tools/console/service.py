@@ -891,7 +891,7 @@ message_reply_refused <sprint_id> secret refused` and 403 `secret refused`, any 
 inbox_failed <Type>: <message>` or `console: message_reply_failed <Type>: <message>` and 500
 `inbox failed` or `message reply failed`. A read is two steps (#2462, ADR-console-119).
 `read_inbox(sprint_id, secret, confirms)`, under the lock, is `_manager_sprint` (`NOT_OPEN`, then
-`SecretRefused`), then `sprints.unread`; when that is not empty it appends exactly one
+`SecretRefused`), then `sprints.unread` (a message with a reply is not in it, confirmed or not, #2496); when that is not empty it appends exactly one
 `sprint.fetched` row `{"sprint_id", "through": <last id>, "covers": [<ids>], "confirms": <bool>}`
 in the same locked section and answers 200 `application/json` `{"messages": [...]}` of
 `sprints.inbox_entry` dicts in id order (an entry an earlier fetch already returned carries `"repeat"`, the count of

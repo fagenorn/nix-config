@@ -356,7 +356,7 @@ sprint's manager waits on its account's reset) and the message is not held, `NOT
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
 changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
 `woken_at` feed its escalation likewise. `unread(state)` is the messages without `read_at` and not
-held, in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`.
+held, and without a `reply` (a replied message is never returned, confirmed, nudged or counted again, #2496), in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`.
 `unread_step(state, now_ms)` is pure and decides what a message that was relayed and is still unread
 needs, the first of these that holds: None when `unreachable(state)`; None when `last_nudge_at` is
 less than `UNREAD_AGAIN_MS` before `now_ms` and failed (`last_nudge_ok` false); `RELAY_AGAIN` when an unread, not lost message was
@@ -2299,7 +2299,7 @@ def message_state(message: Message, now_ms: int | None, reset_wait: bool = False
 
 def unread(state: SprintState) -> tuple[Message, ...]:
     return tuple(message for message in state.messages
-                 if message.read_at is None and not message.held)
+                 if message.read_at is None and message.reply is None and not message.held)
 
 
 def pending_looks(state: SprintState) -> tuple[Question, ...]:

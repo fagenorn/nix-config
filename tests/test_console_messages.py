@@ -338,6 +338,15 @@ class MessageRouteTest(Case):
         self.assertEqual((second["id"], second["repeat"]), (first["id"], 1))
         self.assertEqual((third["id"], third["repeat"]), (first["id"], 2))
 
+    def test_a_message_the_manager_replied_to_is_not_returned_by_a_later_read(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        self.assertEqual(self.message(svc, sid, "one")[0], 204)
+        secret = self.secret(sid)
+        (entry,) = svc.read_inbox(sid, secret, confirms=True)
+        svc.answer_message(sid, secret, entry["id"], "done")
+        self.assertEqual(svc.read_inbox(sid, secret, confirms=True), [])
+
     def test_the_secret_and_the_owners_text_appear_in_no_stderr_line(self):
         svc = self.open()
         sid = svc.state_goal("owner/p01", GOAL_TEXT)
