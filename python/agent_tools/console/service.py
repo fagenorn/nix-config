@@ -1721,13 +1721,13 @@ held.
 The WAKE route (#949) first asks the `full_listing`
 seam (`nudge.full_lister_for(sys.platform)`, called `full_listing(profile, cwd)` with the manager row's
 profile and the project's root; None means every wake is bare and no read is made) which sessions the
-profile's full listing shows, stopped ones included: `_wake_settings` gives `Nudge.settings` None
+profile's full listing shows, stopped ones included, then each other scanned profile's until one does (`_wake_found`: the wake goes out under the profile that showed the session, #2445): `_wake_settings` gives `Nudge.settings` None
 (bare: no `--name`, no `--settings`) for a session the listing shows, and the sprint's settings file
 (`manager.settings_path` in the sprint secrets directory) for one it does not show, because its
 record was removed and the client would otherwise resume it under another name without its settings.
 A listing that raises is a bare wake whose row carries `"listing_failed": <reason>` (a
 `nudge.ListingUnreadable`'s text, else `<Type>: <message>`) and one stderr line `console:
-listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. Before every wake or revive, bare or not,
+listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile, prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
 `_refresh_settings` writes the sprint's settings file again with `manager.write_settings` from the stored
 secret (ADR-console-021), so a sprint started before that decision gets the isolation and permission members;
 the refresh writes the mode `permission.read` chooses for the sprint's project, read again off the lock
@@ -1793,11 +1793,12 @@ a started manager on it through the stopper directly and relaunches it under a `
 `_prepared_launch` treats as a takeover that passes the `STARTED` refusal.
 
 Presence (#2445, ADR-console-123): a registry file with a live process id does not say the client still lists the session, so a removed
-manager session showed idle. `read_presence()`, a `_poll_loop` step after `poll_sessions` (a failure is `console: presence_poll_failed
-<Type>: <message>`), returns at once without a `full_listing` seam. For each open sprint `presence.due` names (a started manager with a known
+manager session showed idle. `read_presence()`, the step of `_presence_loop` (a thread of its own, not `_poll_loop`) (a failure is `console: presence_poll_failed
+<Type>: <message>`, printed by `_presence_loop`), returns at once without a `full_listing` seam. For each open sprint `presence.due` names (a started manager with a known
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
-profile, off the ingest lock, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
-reads twice again). A profile whose listing cannot be read is no reading; any profile that shows the session resets the count. The second
+profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
+(`_presence_listings`), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds, and is no reading only when it is the manager's own profile (or no listing was read); any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
 `_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
@@ -2137,6 +2138,7 @@ import traceback
 import types
 import uuid
 import collections
+import concurrent.futures
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
@@ -2395,6 +2397,9 @@ ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUE
 SESSION_POLL_SECONDS = 5.0
 MANAGER_IDLE_SECONDS = 5.0  # how long a manager connection kept open after a 200 waits for its next call
 SESSION_THREAD = "console-session-poll"
+PRESENCE_THREAD = "console-presence-poll"
+PRESENCE_BOUND_SECONDS = 10.0  # the longest a presence pass waits for its listings (#2445)
+PRESENCE_CACHE_MS = 30_000  # a listing of a profile and root is read again no sooner than this (#2445)
 TRACKER_SECONDS = 120.0
 TRACKER_THREAD = "console-tracker-poll"
 ACTIVATION_SECONDS = 60.0
@@ -5037,6 +5042,8 @@ class ConsoleService(ActionPermit):
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
+        self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
+        self._presence_reading: set[tuple[str, str]] = set()
         listed = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
@@ -5125,6 +5132,7 @@ class ConsoleService(ActionPermit):
         self._engine_roots: Mapping[str, tuple] = {}  # the same polls' root-run events by shown run id
         self._engine_earlier: tuple = ()  # the latest poll's older root runs of each issue (engine_runs P15)
         self._session_poller: threading.Thread | None = None
+        self._presence_poller: threading.Thread | None = None
         self._tracker = tracker
         self._tracker_seconds = tracker_seconds
         self._adoption_seconds = adoption_seconds
@@ -6633,6 +6641,24 @@ class ConsoleService(ActionPermit):
             self._held_said.pop(sent.sprint_id, None)
         except _ProfileRemoving as error:
             raise nudge.NudgeFailed(str(error)) from None
+        except nudge.CopyStarted as copy:
+            self._stop_copy(sent, copy)
+
+    def _stop_copy(self, sent: nudge.Nudge, copy: nudge.CopyStarted) -> None:
+        """Off the ingest lock: stop the copy `sent`'s wake started, print the fault and raise it as the wake's reason (#2445).
+
+        The line is `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>`; the raised `NudgeFailed`
+        carries the same words, so the `manager.woken` row records a wake that failed, not one that went.
+        """
+        try:
+            if self._stopper is None:
+                raise manager.StopFailed("no stopper")
+            self._stop_one(copy.short_id, sent.profile)
+            outcome = "stopped"
+        except Exception as error:
+            outcome = f"not stopped: {error}"
+        print(f"console: wake_copy_started {sent.sprint_id} {copy.short_id} {outcome}", file=sys.stderr)
+        raise nudge.NudgeFailed(f"{copy} and was {outcome}") from None
 
     def _stop_one(self, session_id: str, profile: str) -> None:
         """The stopper's call under the session's profile; `StopFailed` while that profile is being removed."""
@@ -9119,27 +9145,39 @@ class ConsoleService(ActionPermit):
 
     def _wake_settings(self, sprint_id: str, session_id: str, profile: str,
                        cwd: str) -> tuple[str | None, str | None]:
-        """Off the ingest lock: the settings path a wake of `session_id` must carry, and why it is unknown.
+        """Off the ingest lock: the settings path a wake of `session_id` must carry, and why it is unknown (`_wake_found` without the profile)."""
+        return self._wake_found(sprint_id, session_id, profile, cwd)[:2]
 
-        The profile's full listing (stopped sessions included) shows the session: the wake is bare
-        `(None, None)`. It does not: the record was removed, so the wake passes the sprint's name and
-        settings file again, `(path, None)`. No seam, or a listing that cannot be read, is a bare wake
-        (a copy is the worse failure); an unreadable one also returns its reason.
+    def _wake_found(self, sprint_id: str, session_id: str, profile: str,
+                    cwd: str) -> tuple[str | None, str | None, str]:
+        """Off the ingest lock: `(settings, why unknown, profile)` for a wake of `session_id`: the profile it is found under (#2445).
+
+        The row's `profile` is read first, then every other scanned profile until one full listing (stopped
+        sessions included) shows the session: the wake is bare `(None, None, <that profile>)` under it. None does: the
+        record was removed, so the wake passes the sprint's name and settings file again, `(path, None, profile)`. No seam,
+        or a profile whose listing cannot be read while none shows the session, is a bare wake under `profile` (a copy is
+        the worse failure) with the first reason.
         """
         if self._full_listing is None:
-            return None, None
-        try:
-            with self._client_run(profile):
-                shown = self._full_listing(profile, cwd)
-        except _ProfileRemoving as error:
-            return None, str(error)
-        except nudge.ListingUnreadable as error:
-            return None, str(error)
-        except Exception as error:
-            return None, f"{type(error).__name__}: {error}"
-        if session_id in shown:
-            return None, None
-        return str(manager.settings_path(self._sprint_secrets, sprint_id)), None
+            return None, None, profile
+        with self._ingest:
+            others = sorted(self._profiles - self._removing - {profile})
+        failed = None
+        for candidate in [profile, *others]:
+            try:
+                with self._client_run(candidate):
+                    shown = self._full_listing(candidate, cwd)
+            except (_ProfileRemoving, nudge.ListingUnreadable) as error:
+                failed = failed or str(error)
+                continue
+            except Exception as error:
+                failed = failed or f"{type(error).__name__}: {error}"
+                continue
+            if session_id in shown:
+                return None, None, candidate
+        if failed is not None:
+            return None, failed, profile
+        return str(manager.settings_path(self._sprint_secrets, sprint_id)), None, profile
 
     def _read_permission(self, project_id: str, root: str) -> permission.Permission:
         """Off the ingest lock: the mode the project's manager runs in; a reader that raises is `FALLBACK`."""
@@ -9243,9 +9281,9 @@ class ConsoleService(ActionPermit):
         """
         route, reason, listing_failed, written = None, None, None, None
         try:
-            observed, settings = self._listed(name), None
+            observed, settings, wake_profile = self._listed(name), None, profile
             if not observed and known is not None:
-                settings, listing_failed = self._wake_settings(sprint_id, known, profile, cwd)
+                settings, listing_failed, wake_profile = self._wake_found(sprint_id, known, profile, cwd)
                 observed = self._listed(name)  # the full listing is slow: the manager may be running now
             listed = [o.session_id for o in observed]
             with self._ingest:
@@ -9261,7 +9299,7 @@ class ConsoleService(ActionPermit):
             elif known is not None:
                 route = wake_route
                 written = self._refresh_settings(sprint_id, cwd)
-                self._send_nudge(nudge.Nudge(sprint_id, route, name, known, profile, cwd, settings))
+                self._send_nudge(nudge.Nudge(sprint_id, route, name, known, wake_profile, cwd, settings))
             else:
                 reason = nudge.UNKNOWN_SESSION
         except Exception as error:
@@ -9552,7 +9590,7 @@ class ConsoleService(ActionPermit):
                 if reason is None and self._listed_ids(name):
                     reason = sprints.STILL_RUNNING_TEXT
             if reason is None:
-                settings, listing_failed = self._wake_settings(sprint_id, known, profile, cwd)
+                settings, listing_failed, wake_profile = self._wake_found(sprint_id, known, profile, cwd)
                 with self._ingest:
                     held = self._held_for_quota(sprint_id)
                 if held:
@@ -9567,7 +9605,7 @@ class ConsoleService(ActionPermit):
                     self._wake_dropped(sprint_id, heard)
                     return
                 self._send_nudge(nudge.Nudge(
-                    sprint_id, nudge.WAKE, name, known, profile, cwd, settings))
+                    sprint_id, nudge.WAKE, name, known, wake_profile, cwd, settings))
         except Exception as error:
             reason = (str(error) if isinstance(error, nudge.NudgeFailed)
                       else f"{type(error).__name__}: {error}")
@@ -10096,7 +10134,7 @@ class ConsoleService(ActionPermit):
                     self._last_listed[sprint_id] = int(self._clock() * 1000)
                     self._nudging.discard(sprint_id)
                 return
-            settings, listing_failed = self._wake_settings(sprint_id, session_id, profile, root)
+            settings, listing_failed, wake_profile = self._wake_found(sprint_id, session_id, profile, root)
             with self._ingest:
                 if self._wake_due(sprint_id) is None:
                     self._nudging.discard(sprint_id)
@@ -10104,7 +10142,7 @@ class ConsoleService(ActionPermit):
                     return
             written = self._refresh_settings(sprint_id, root)
             self._send_nudge(nudge.Nudge(
-                sprint_id, nudge.REVIVE, name, session_id, profile, root, settings))
+                sprint_id, nudge.REVIVE, name, session_id, wake_profile, root, settings))
         except Exception as error:
             reason = (str(error) if isinstance(error, nudge.NudgeFailed)
                       else f"{type(error).__name__}: {error}")
@@ -11413,8 +11451,10 @@ class ConsoleService(ActionPermit):
 
         For each sprint `presence.due` names (started manager, known session, not working, last read at least
         `PRESENCE_EVERY_MS` ago) the project's `full_listing(profile, root)` is read under every scanned profile,
-        off the ingest lock, once per profile and root in one pass. A profile whose listing cannot be read, or no scanned profile, makes no reading;
-        a session any profile shows resets its count. The counts (`_absences`) are in memory: a restart
+        off the ingest lock, in parallel and within `PRESENCE_BOUND_SECONDS`, once per profile and root in a pass
+        and no more than once in `PRESENCE_CACHE_MS` (`_presence_listings`); `_presence_loop` runs it, never the poll loop.
+        A listing that cannot be read is one `console: listing_unreadable` line until a read succeeds, and it hides no manager
+        whose own profile's listing was read (`presence.reading`'s `must_read`). The counts (`_absences`) are in memory: a restart
         reads twice again. The row is written only if the session is still folded as it was read.
         """
         if self._full_listing is None:
@@ -11426,40 +11466,83 @@ class ConsoleService(ActionPermit):
             profiles = sorted(self._profiles - self._removing)
             for session_id in [sid for sid in self._absences if sid not in self._sessions]:
                 del self._absences[session_id]
-            due = [(sprint_id, session_id, self._states[self._sprints[sprint_id].project_id].root)
+            due = [(sprint_id, session_id, self._states[self._sprints[sprint_id].project_id].root,
+                    self._sprints[sprint_id].manager.profile)
                    for sprint_id, session_id in presence.due(self._sprints, self._sessions, self._absences, now)
                    if self._sprints[sprint_id].project_id in self._states]
         if not due or not profiles:
             return
-        read: dict[str, list[Collection[str] | None]] = {}
-        listed: dict[tuple[str, str], Collection[str] | None] = {}  # one listing per profile and root in a pass
-        for _, session_id, root in due:
-            shown: list[Collection[str] | None] = []
-            for profile in profiles:
-                if (profile, root) not in listed:
-                    try:
-                        with self._client_run(profile):
-                            listed[profile, root] = frozenset(self._full_listing(profile, root))
-                    except Exception:
-                        listed[profile, root] = None
-                shown.append(listed[profile, root])
-            read[session_id] = shown
+        listed = self._presence_listings(sorted({(profile, root) for _, _, root, _ in due for profile in profiles}), now)
         with self._ingest:
             if self._stop.is_set():
                 return
             now = int(self._clock() * 1000)
+            for (profile, root), (shown, fault) in listed.items():
+                key = f"presence {profile} {root}"
+                if shown is not None:
+                    self._unreadable.discard(key)
+                elif fault is not None:
+                    label = "a colleague's account" if profile in self._account_owners else profile
+                    self._warn_once(key, f"console: listing_unreadable {label} {root} {fault}")
             rows = []
-            for sprint_id, session_id, _ in due:
+            for sprint_id, session_id, root, own in due:
                 sprint, folded = self._sprints.get(sprint_id), self._sessions.get(session_id)
                 if (sprint is None or sprint.manager_session != session_id or folded is None
                         or folded.state not in sessions.STATES or folded.state == sessions.WORKING):
                     continue
                 self._absences[session_id], unlisted = presence.reading(
-                    self._absences, session_id, read[session_id], now)
+                    self._absences, session_id, [listed[profile, root][0] for profile in profiles], now,
+                    [profiles.index(own)] if own in profiles else [])
                 if unlisted:
                     rows.append((sessions.UNLISTED, sprint.project_id, {"session_id": session_id}))
             if rows:
                 self._apply(self.log.append(rows), cause="read_presence")
+
+    def _presence_listings(self, keys: list[tuple[str, str]], now: int
+                           ) -> dict[tuple[str, str], tuple[frozenset[str] | None, str | None]]:
+        """Off the ingest lock: `(listing, fault)` for each `(profile, root)` of `keys`, the listing None when it was not read (#2445).
+
+        A listing read less than `PRESENCE_CACHE_MS` ago is answered from `_presence_cache`; one still being read by an earlier
+        pass is not read again and answers `(None, None)`; the rest are read in parallel and one not back within
+        `PRESENCE_BOUND_SECONDS` answers `(None, <why>)` while its thread goes on and fills the cache when it ends.
+        """
+        found: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}
+        fresh = []
+        with self._ingest:
+            for key in keys:
+                cached = self._presence_cache.get(key)
+                if cached is not None and now - cached[0] < PRESENCE_CACHE_MS:
+                    found[key] = cached[1:]
+                elif key in self._presence_reading:
+                    found[key] = (None, None)
+                else:
+                    self._presence_reading.add(key)
+                    fresh.append(key)
+        if fresh:
+            pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=len(fresh), thread_name_prefix=PRESENCE_THREAD)
+            futures = {pool.submit(self._presence_listing, *key): key for key in fresh}
+            done, pending = concurrent.futures.wait(futures, timeout=PRESENCE_BOUND_SECONDS)
+            pool.shutdown(wait=False, cancel_futures=True)
+            for future in done:
+                found[futures[future]] = future.result()
+            for future in pending:
+                found[futures[future]] = (None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
+        return found
+
+    def _presence_listing(self, profile: str, root: str) -> tuple[frozenset[str] | None, str | None]:
+        """Off the ingest lock: one full listing for the presence pass, kept in `_presence_cache`; never raises."""
+        try:
+            with self._client_run(profile):
+                result = (frozenset(self._full_listing(profile, root)), None)
+        except (_ProfileRemoving, nudge.ListingUnreadable) as error:
+            result = (None, str(error))
+        except Exception as error:
+            result = (None, f"{type(error).__name__}: {error}")
+        with self._ingest:
+            self._presence_reading.discard((profile, root))
+            self._presence_cache[profile, root] = (int(self._clock() * 1000), *result)
+        return result
 
     def poll_deliveries(self) -> list[Event]:
         """Append what the run journals of the live sessions show that the log does not, and publish."""
@@ -11611,7 +11694,7 @@ class ConsoleService(ActionPermit):
                 self._publish(cause="clock")
 
     def _poll_loop(self) -> None:
-        polls = (("poll_sessions", "session_poll"), ("read_presence", "presence_poll"), ("poll_deliveries", "delivery_poll"),
+        polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
                  ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
                  ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
                  ("poll_clock", "clock_poll"))
@@ -11621,6 +11704,14 @@ class ConsoleService(ActionPermit):
                     getattr(self, method)()
                 except Exception as error:
                     print(f"console: {label}_failed {type(error).__name__}: {error}", file=sys.stderr)
+
+    def _presence_loop(self) -> None:
+        """Read presence (#2445) every poll period on a thread of its own, so its listings never hold up a poll, nudge or revive."""
+        while not self._stop.wait(self._session_poll_seconds):
+            try:
+                self.read_presence()
+            except Exception as error:
+                print(f"console: presence_poll_failed {type(error).__name__}: {error}", file=sys.stderr)
 
     def _note_ended(self, appended: list[Event]) -> None:
         """Under the ingest lock: keep each run ending of `appended` (`revive.run_endings`) and note the sprints whose gone manager it concerns (#2445).
@@ -12781,6 +12872,9 @@ class ConsoleService(ActionPermit):
         self._session_poller = threading.Thread(
             target=self._poll_loop, name=SESSION_THREAD, daemon=True)
         self._session_poller.start()
+        self._presence_poller = threading.Thread(
+            target=self._presence_loop, name=PRESENCE_THREAD, daemon=True)
+        self._presence_poller.start()
         if self._tracker is not None:
             self._tracker_thread = threading.Thread(
                 target=self._track, name=TRACKER_THREAD, daemon=True)
@@ -12847,7 +12941,7 @@ class ConsoleService(ActionPermit):
         with self._ingest:  # a worker registers under this lock and not once the stop is set
             activate = self._activate_thread
         for thread in (
-            self._watcher, self._session_poller, self._tracker_thread, self._activation_thread, activate,
+            self._watcher, self._session_poller, self._presence_poller, self._tracker_thread, self._activation_thread, activate,
             self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
             self._spend_thread, self._serve_thread, self._probe_thread, self._signin_thread,
             self._trust_start_thread,

@@ -6,10 +6,11 @@ import json
 import io
 import os
 import sys
+import threading
 from datetime import datetime, timezone
 from unittest import mock
 
-from agent_tools.console import capacity, engine_runs, nudge, presence, sprints
+from agent_tools.console import capacity, engine_runs, manager, nudge, presence, service, sprints
 from agent_tools.delivery.engine_ledger import RunState
 
 from . import console_test_support as support
@@ -66,6 +67,120 @@ class GoneManagerServiceTest(ReviveCase):
         svc.read_presence()
         self.assertEqual(len(self.rows("session.unlisted")), 1)
 
+
+    def presence_world(self, full_listing):
+        """A started manager `s-1` of the profile `work`, listed idle by the registry, and the scanned profiles `work` and `home`."""
+        profiles = self.profiles(work=None, home=None)
+        svc = self.begin(profile_dirs=list(profiles.values()), listing=None, full_listing=full_listing,
+                         session_dirs=[profiles["work"] / "sessions"])
+        sid = self.on_track(svc, seen=False)
+        support.write_session(profiles["work"] / "sessions", pid=os.getpid(), session_id="s-1",
+                              cwd="/srv/p01", status="idle", name=self.name(sid),
+                              updated_at=int((T0 - 600) * 1000))
+        svc.poll_sessions()
+        self.assertEqual(svc._sprints[sid].manager.profile, "work")
+        return svc, sid
+
+    def faults(self):
+        return [line for line in self.stderr.getvalue().splitlines() if "listing_unreadable" in line]
+
+    def two_readings(self, svc):
+        for passes in (1, 2):
+            self.now[0] = T0 + passes * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()
+
+    def test_a_profile_whose_listing_cannot_be_read_is_one_fault_line_and_hides_no_manager_of_a_readable_profile(self):
+        def full_listing(profile, cwd):
+            if profile == "home":
+                raise nudge.ListingUnreadable("not signed in")
+            return []
+
+        svc, _ = self.presence_world(full_listing)
+        self.two_readings(svc)
+
+        self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])
+        self.assertEqual(self.faults(), ["console: listing_unreadable home /srv/p01 not signed in"])
+
+    def test_a_manager_whose_own_profile_cannot_be_listed_is_not_read_as_gone(self):
+        def full_listing(profile, cwd):
+            if profile == "work":
+                raise RuntimeError("boom")
+            return []
+
+        svc, _ = self.presence_world(full_listing)
+        self.two_readings(svc)
+
+        self.assertEqual(self.rows("session.unlisted"), [])
+        self.assertEqual(self.faults(), ["console: listing_unreadable work /srv/p01 RuntimeError: boom"])
+
+    def test_a_session_shown_under_one_profile_only_is_not_read_as_gone_and_is_woken_under_that_profile(self):
+        def full_listing(profile, cwd):
+            return ["s-1"] if profile == "home" else []
+
+        svc, sid = self.presence_world(full_listing)
+        self.two_readings(svc)
+        self.assertEqual(self.rows("session.unlisted"), [])
+
+        os.remove(next((svc._session_dirs()[0]).glob("*.json")))  # the registry file ends: only the full listing shows the session now
+        self.gone(svc)
+        self.tick(svc, 400)
+        self.assertEqual(self.revives(), [nudge.Nudge(sid, "revive", self.name(sid), "s-1", "home", "/srv/p01")])
+
+    def test_the_listings_of_a_pass_are_read_in_parallel_within_a_bound_and_a_late_one_is_a_fault_that_hides_nothing(self):
+        both = threading.Barrier(2, timeout=10)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def full_listing(profile, cwd):
+            if self.now[0] > T0 + 90:  # the second pass: `home` does not come back in time
+                if profile == "home":
+                    release.wait(10)
+                return []
+            both.wait()  # the first pass: returns only when both profiles are being read at once
+            return []
+
+        svc, _ = self.presence_world(full_listing)
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.2):
+            self.two_readings(svc)
+        release.set()
+
+        self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])  # the manager's own profile was read
+        self.assertEqual(self.faults(), [
+            "console: listing_unreadable home /srv/p01 the listing did not return within 0.2 s"])
+
+    def test_a_listing_read_a_moment_ago_is_not_read_again(self):
+        asked = []
+
+        def full_listing(profile, cwd):
+            asked.append(profile)
+            return []
+
+        svc, _ = self.presence_world(full_listing)
+        keys = [("home", "/srv/p01"), ("work", "/srv/p01")]
+        now = int(T0 * 1000)
+        first = svc._presence_listings(keys, now)
+        again = svc._presence_listings(keys, now + service.PRESENCE_CACHE_MS - 1)
+        self.assertEqual((sorted(asked), again), (["home", "work"], first))
+        svc._presence_listings(keys, now + service.PRESENCE_CACHE_MS)
+        self.assertEqual(sorted(asked), ["home", "home", "work", "work"])
+
+    def test_a_presence_pass_that_blocks_does_not_stop_the_poll_rounds(self):
+        rounds, blocked, release = [], threading.Event(), threading.Event()
+
+        def read_presence(svc):
+            blocked.set()
+            release.wait(10)
+
+        with (mock.patch.object(service.ConsoleService, "read_presence", read_presence),
+              mock.patch.object(service.ConsoleService, "poll_clock", lambda svc: rounds.append(1))):
+            self.begin(session_poll_seconds=0.02, full_listing=lambda profile, cwd: [])
+            self.addCleanup(release.set)  # after the service's own close, so it runs first and the blocked pass ends
+            self.assertTrue(blocked.wait(10))
+            for _ in range(100):  # 2 s: the blocked pass holds for 10 s
+                if len(rounds) >= 3:
+                    break
+                threading.Event().wait(0.02)
+            self.assertGreaterEqual(len(rounds), 3)
 
     def test_a_gone_manager_of_a_sprint_waiting_on_the_owner_is_woken_for_an_unread_message(self):
         svc = self.begin()
@@ -141,6 +256,73 @@ class GoneManagerServiceTest(ReviveCase):
             self.drain()
         self.assertEqual(len(self.launches.calls), launched + 1)
         self.assertEqual(stderr.getvalue(), "")
+
+    def test_a_concurrent_double_revive_reserves_and_sends_one_wake(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 300
+        start, results = threading.Barrier(3, timeout=10), []
+
+        def revive_one():
+            start.wait()
+            results.append(svc._revive_one(sid))
+
+        def poll():
+            start.wait()
+            svc.revive()
+
+        threads = [threading.Thread(target=job) for job in (revive_one, revive_one, poll)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(10)
+        self.drain()
+
+        self.assertEqual(len(self.revives()), 1)
+        self.assertEqual(len(self.rows("manager.woken")), 1)
+        self.assertLessEqual(sorted(results), [False, True])
+
+    def copy_wake(self, stopper):
+        self.nudger_error = nudge.CopyStarted("ffff9999")
+
+        def nudger(sent):
+            self.nudges.append(sent)
+            if sent.route == "revive":
+                raise self.nudger_error
+
+        svc = self.begin(nudger=nudger, stopper=stopper, full_listing=lambda profile, cwd: ["s-1"])
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.stderr.truncate(0)
+        self.stderr.seek(0)
+        self.tick(svc, 120)
+        (woken,) = self.rows("manager.woken")
+        return sid, woken
+
+    def test_a_wake_that_started_a_copy_stops_the_copy_and_reports_a_fault(self):
+        stops = []
+        sid, woken = self.copy_wake(lambda session_id, profile: stops.append((session_id, profile)))
+
+        self.assertEqual(stops, [("ffff9999", "work")])
+        self.assertEqual((woken["ok"], woken["reason"]), (
+            False, "the wake started a copy of the session (ffff9999) and was stopped"))
+        self.assertEqual(self.stderr.getvalue().splitlines(), [
+            f"console: wake_copy_started {sid} ffff9999 stopped",
+            f"console: wake_failed {sid} {woken['reason']}"])
+
+    def test_a_copy_that_cannot_be_stopped_is_a_fault_that_says_so(self):
+        def stopper(session_id, profile):
+            raise manager.StopFailed("No job matching 'ffff9999'")
+
+        sid, woken = self.copy_wake(stopper)
+
+        self.assertEqual(woken["reason"], "the wake started a copy of the session (ffff9999) and was "
+                                          "not stopped: No job matching 'ffff9999'")
+        self.assertIn(f"console: wake_copy_started {sid} ffff9999 not stopped: No job matching 'ffff9999'",
+                      self.stderr.getvalue().splitlines())
 
     def second_sprint(self, svc, unlisted=True):
         """A second sprint on track whose manager session s-2 the full listing has dropped (unless `unlisted` is false), with a wait stated an hour ahead."""

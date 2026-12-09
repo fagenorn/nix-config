@@ -19,9 +19,11 @@ session needs no reading), and the session has no reading younger than `PRESENCE
 `Absence(count, at_ms)` is the readings in a row that did not show a session, and the time of the last
 reading. `reading(seen, session_id, listings, now_ms)` returns the new `Absence` and whether a
 `session.unlisted` row is due. `listings` holds one set of session ids per scanned profile, `None` for a
-profile whose listing could not be read. No profile at all, or one unreadable listing, is no reading: the
-count stays and only the time moves. A listing that shows the session resets the count to 0. The count
-reaching `GONE_READINGS` says unlisted.
+profile whose listing could not be read. No readable listing, or an unreadable one among the indexes of
+`must_read` (all of them when None; the service passes the manager's own profile), is no reading: the
+count stays and only the time moves, while an unreadable listing outside `must_read` is ignored, so a signed-out
+profile cannot hide every manager. A readable listing that shows the session resets the count to 0, whatever
+is unreadable. The count reaching `GONE_READINGS` says unlisted.
 
 `is_gone(state, listed, unlisted, last_listed_ms, now_ms, after_ms)` is whether the sprint's manager reads
 as gone: it is `started`, the sprint is not stopping, stopped, closing or ended, no session carrying its name is listed, and its session is held as unlisted or
@@ -70,13 +72,16 @@ def due(open_sprints: Mapping[str, SprintState], folded: Mapping[str, sessions.S
 
 
 def reading(seen: Mapping[str, Absence], session_id: str,
-            listings: Sequence[Collection[str] | None], now_ms: int) -> tuple[Absence, bool]:
+            listings: Sequence[Collection[str] | None], now_ms: int,
+            must_read: Collection[int] | None = None) -> tuple[Absence, bool]:
     last = seen.get(session_id)
     count = 0 if last is None else last.count
-    if not listings or any(shown is None for shown in listings):
-        return Absence(count, now_ms), False
-    if any(session_id in shown for shown in listings):
+    read = [shown for shown in listings if shown is not None]
+    if any(session_id in shown for shown in read):
         return Absence(0, now_ms), False
+    required = range(len(listings)) if must_read is None else must_read
+    if not read or any(listings[index] is None for index in required):
+        return Absence(count, now_ms), False
     count += 1
     return Absence(count, now_ms), count >= GONE_READINGS
 
