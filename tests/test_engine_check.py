@@ -803,6 +803,7 @@ class ToyProcedureTest(unittest.TestCase):
                 if runs_heavy:
                     marked.append((path.stem, item["id"]))
         self.assertIn(("verify", "checks"), marked)
+        self.assertIn(("close-out", "once-run"), marked)  # `closing hold-run` runs `verify-pending run`: local verification commands
 
         def unmark(verify: dict) -> None:
             del step(verify, "checks")["heavy"]
