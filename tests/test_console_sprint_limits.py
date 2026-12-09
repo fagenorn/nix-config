@@ -148,5 +148,15 @@ class SprintLimitsTest(ReviveCase):
         self.assertRegex(answered, r"^console answered in \d+ ms$")
 
 
+class ContractTest(unittest.TestCase):
+    def test_the_printed_rule_book_names_sprint_limits_and_what_it_shows(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(sprint.main(["contract"]), 0)
+        (line,) = [each for each in out.getvalue().splitlines() if "`sprint limits`" in each]
+        for shown in ("weekly allowance", "accounts with room", "ages", "build slot", "answer time"):
+            self.assertIn(shown, line)
+
+
 if __name__ == "__main__":
     unittest.main()
