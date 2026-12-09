@@ -46,7 +46,7 @@ def _slot_files(directory: Path) -> list[Path]:
     return found
 
 
-def _locked(path: Path) -> bool:
+def locked(path: Path) -> bool:
     """True when some open file description holds a lock on `path`: a fresh shared probe is refused."""
     try:
         probe = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -77,14 +77,16 @@ def _linux_ancestors() -> list[int]:
     return pids
 
 
-def _linux_holding(files: list[Path]) -> bool:
-    wanted = set()
+def _linux_holding(files: list[Path]) -> list[Path]:
+    """The files of `files` that an ancestor has open."""
+    wanted: dict[tuple[int, int], Path] = {}
     for path in files:
         try:
             status = os.stat(path)
         except OSError:
             continue
-        wanted.add((status.st_dev, status.st_ino))
+        wanted[(status.st_dev, status.st_ino)] = path
+    held: list[Path] = []
     for pid in _linux_ancestors():
         try:
             descriptors = os.listdir(f"/proc/{pid}/fd")
@@ -95,9 +97,10 @@ def _linux_holding(files: list[Path]) -> bool:
                 status = os.stat(f"/proc/{pid}/fd/{number}")
             except OSError:
                 continue
-            if (status.st_dev, status.st_ino) in wanted:
-                return True
-    return False
+            path = wanted.get((status.st_dev, status.st_ino))
+            if path is not None and path not in held:
+                held.append(path)
+    return held
 
 
 def _run(argv: list[str]) -> str | None:
@@ -121,24 +124,28 @@ def _macos_ancestors() -> list[int]:
     return pids
 
 
-def _macos_holding(files: list[Path]) -> bool:
+def _macos_holding(files: list[Path]) -> list[Path]:
+    """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids)."""
     pids = _macos_ancestors()
-    if not pids or not files:
-        return False
-    text = _run([LSOF, "-n", "-P", "-a", "-Fp", "-p", ",".join(str(pid) for pid in pids), "--",
-                 *(str(path) for path in files)])
-    return text is not None and any(line.startswith("p") and line[1:].isdigit() for line in text.splitlines())
+    if not pids:
+        return []
+    held: list[Path] = []
+    for path in files:
+        text = _run([LSOF, "-n", "-P", "-a", "-Fp", "-p", ",".join(str(pid) for pid in pids), "--", str(path)])
+        if text is not None and any(line.startswith("p") and line[1:].isdigit() for line in text.splitlines()):
+            held.append(path)
+    return held
 
 
 def held_by_ancestor(directory: Path) -> bool:
-    """True when a process above the caller has a slot file of `directory` open and that file is locked."""
+    """True when a process above the caller has a slot file of `directory` open and that very file is locked."""
     files = _slot_files(directory)
     if not files:
         return False
     if sys.platform == "darwin":
-        holding = _macos_holding(files)
+        held = _macos_holding(files)
     elif sys.platform.startswith("linux"):
-        holding = _linux_holding(files)
+        held = _linux_holding(files)
     else:
-        holding = False
-    return holding and any(_locked(path) for path in files)
+        held = []
+    return any(locked(path) for path in held)

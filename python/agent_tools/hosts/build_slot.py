@@ -145,14 +145,8 @@ def inherited(environ: Mapping[str, str]) -> bool:
         named, held = os.lstat(path), os.fstat(int(number))
         if not stat.S_ISREG(named.st_mode) or (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino):
             return False
-        probe = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        if not slot_ancestry.locked(path):
             return False  # the probe got the lock, so no holder has it, and a descriptor of this file alone is none
-        except BlockingIOError:
-            pass
-        finally:
-            os.close(probe)
         fcntl.flock(int(number), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except (OSError, OverflowError):
         return False

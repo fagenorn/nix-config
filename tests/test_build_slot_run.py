@@ -131,6 +131,28 @@ class BuildSlotRunTest(unittest.TestCase):
             self.fail("a process the build left behind still holds the slot")
         self.assertFalse(server_pid.exists(), "the build started a compiler server")
 
+    def test_a_declaration_the_validator_refuses_runs_the_command_with_no_bound_and_a_warning(self) -> None:
+        home = self.home("agent", build_slots=1)
+        target = home / ".agents/share/host-declaration.json"
+        target.write_text(json.dumps({**json.loads(target.read_text()), "member_the_tree_dropped": 1}))
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
+             sys.executable, "-c", "print('ran'); raise SystemExit(7)"],
+            env=self.env(home), capture_output=True, text=True, timeout=60)
+        self.assertEqual((completed.returncode, completed.stdout), (7, "ran\n"))  # the command ran, and its code is the result
+        self.assertTrue(completed.stderr.startswith("build-slot: the host declaration is unusable ("), completed.stderr)
+        self.assertTrue(completed.stderr.endswith("); running with no build bound\n"), completed.stderr)
+
+    def test_a_command_that_holds_no_slot_gets_no_dotnet_switches_of_its_own(self) -> None:
+        show = "import os; print(os.environ.get('UseSharedCompilation'), os.environ.get('MSBUILDDISABLENODEREUSE'))"
+        for name, build_slots, expected in (("unbounded", None, "true None\n"), ("bounded", 1, "false 1\n")):
+            with self.subTest(host=name):
+                completed = subprocess.run(
+                    [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c", show],
+                    env={**self.env(self.home(name, build_slots=build_slots)), "UseSharedCompilation": "true"},
+                    capture_output=True, text=True, timeout=60)
+                self.assertEqual((completed.returncode, completed.stdout), (0, expected), completed.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

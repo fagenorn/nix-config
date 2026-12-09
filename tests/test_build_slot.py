@@ -640,6 +640,20 @@ class AncestorHolderTest(unittest.TestCase):
         alone = subprocess.run(probe, env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(alone.stdout.strip(), "no-slot")
 
+    def test_an_ancestor_with_a_free_slot_file_open_is_no_holder_while_an_unrelated_run_holds_another_slot(self) -> None:
+        ready = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(ready)], env=self.env))  # holds slot-0
+        self.wait_for(ready.exists, "the unrelated holder never held a slot")
+        (self.tmp / "slots/slot-1.lock").touch()  # the second slot's file, which no one has taken yet
+        # The ancestor has slot-1.lock open and takes no lock on it (what a queue probe does): it holds nothing, though
+        # slot-0 is locked by someone else, so the probe below is admitted to the free slot-1 and gets a slot of its own.
+        ancestor = ("import subprocess, sys\n"
+                    "handle = open(sys.argv[1] + '/slot-1.lock', 'rb')\n"
+                    "sys.stdout.write(subprocess.run([sys.executable, '-c', sys.argv[2]], capture_output=True, text=True).stdout)\n")
+        done = subprocess.run([sys.executable, "-c", ancestor, str(self.tmp / "slots"), PROBE_TAKE],
+                              env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.strip(), "slot")
+
 
 class EnginePackageTest(unittest.TestCase):
     def test_the_engine_package_leaves_out_the_build_slot_and_its_import_chain(self) -> None:
