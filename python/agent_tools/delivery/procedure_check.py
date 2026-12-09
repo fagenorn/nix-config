@@ -34,9 +34,8 @@ requires one and no other step carries one); `agent`: `role`,
 `prompt` (a bare `*.md` name), `reply` (a bare `*.reply.json` name),
 `outcome_from`, optional `worktree` (an object of exactly `path` and `branch`, each one of the step's
 `in` paths, only on a step whose `role` is in `WHOLE_SHELL_ROLES`) and optional `nonblank` (a non-empty object of
-outcome -> non-empty list of distinct reply member names: a reply with that outcome and a blank, empty or whitespace
-only, member among them is no usable reply, so the engine asks once more on the same session and a second miss is
-`no-reply`; see `engine_session.reading_problem`); `decide`: `grader`; `group`: `members`, a non-empty list of
+outcome -> non-empty list of distinct reply member names: such an outcome with a blank, empty or whitespace only, member
+is no usable reply, asked once more on the same session, then `no-reply`; `engine_session.reading_problem`); `decide`: `grader`; `group`: `members`, a non-empty list of
 objects with exactly `step` and `pass` (distinct strings); `call`: `procedure`,
 optional `each` (one of the step's `in` paths), `parallel` (an integer >= 1,
 only with `each`), `sequential` (`true`, only with `each` and never with `parallel`: the call runs its items one at a time, in
@@ -510,24 +509,20 @@ def _group_members(item: dict, label: str | None, found: _Findings) -> None:
 
 def _nonblank_shape(rule: object, label: str | None, found: _Findings) -> None:
     """`nonblank` is an object of outcome -> non-empty list of distinct reply member names."""
-    if not (isinstance(rule, dict) and rule and all(
-            _is_text(outcome) and _distinct_strings(members) and members and all(_is_text(m) for m in members)
-            for outcome, members in rule.items())):
-        found.add("invalid_field", "nonblank must be a non-empty object of outcome -> non-empty list of "
-                  "distinct reply member names.", label)
+    if not (isinstance(rule, dict) and rule and all(_is_text(o) and _distinct_strings(m) and m and all(map(_is_text, m))
+                                                    for o, m in rule.items())):
+        found.add("invalid_field", "nonblank must be a non-empty object of outcome -> non-empty list of distinct "
+                  "reply member names.", label)
 
 
 def _nonblank_reply(rule: object, reply: "_Reply", name: str, label: str, found: _Findings) -> None:
     """Each outcome of the rule is in the reply's outcome enum and each member a required string property."""
-    if not isinstance(rule, dict):
-        return
-    for outcome, members in rule.items():
+    for outcome, members in rule.items() if isinstance(rule, dict) else ():
         if outcome not in reply.outcomes:
-            found.add("invalid_reply", f"nonblank names the outcome {outcome!r}, which is not in the enum of {name}.", label)
+            found.add("invalid_reply", f"nonblank names the outcome {outcome!r}, outside the enum of {name}.", label)
         for member in members if isinstance(members, list) else ():
             if member not in reply.strings:
-                found.add("invalid_reply", f"nonblank names the member {member!r}, which is not a required string "
-                          f"property of {name}.", label)
+                found.add("invalid_reply", f"nonblank names {member!r}, not a required string property of {name}.", label)
 
 
 def _step(item: dict, index: int, layout: _Layout, found: _Findings) -> None:

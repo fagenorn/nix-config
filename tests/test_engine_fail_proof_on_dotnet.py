@@ -84,7 +84,7 @@ class FailProofStepTests(Landing):
         direct = self.child(run, "direct")
         for edge in (("implemented", "lite"), ("lite-group", "pass"), ("lite-tally", "clean")):
             self.assertIn(edge, run.transitions(direct))
-        self.assertEqual(self.keys(run), ["applies", "implement", "lite-review"])
+        self.assertEqual(self.keys(run), ["implement", "lite-review"])
 
     def test_contract_declaring_tests_over_a_change_with_no_test_records_that_no_test_changed(self):
         run = self.stubbed(tests="declared")
@@ -127,7 +127,7 @@ class FailProofStepTests(Landing):
         self.assertEqual(run.transitions(direct)[:5][-1], ("prove", "error"))
         stored = self.stored(direct, "prove")
         self.assertEqual((stored["verdict"], stored["tests"], stored["files"]), ("error", [], ["fixture/farewell.py"]))
-        self.assertEqual(self.keys(run), ["applies", "implement"])
+        self.assertEqual(self.keys(run), ["implement"])
         parents = run.world.git(run.worktree_path, "rev-list", "--parents", "-n", "1", "HEAD").split()
         self.assertEqual(len(parents), 2)
         self.assertEqual(run.world.git(run.worktree_path, "status", "--porcelain").strip(), "")

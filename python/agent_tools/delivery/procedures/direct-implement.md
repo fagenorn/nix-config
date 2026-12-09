@@ -19,7 +19,7 @@ END APPROVED PLAN
 
 Otherwise, with no approved plan, eligibility first: the direct lane takes an issue with concrete, checkable criteria, a few-file fix and no open design decision or preference. If the issue fails that, change nothing and return status blocked, ineligible true and the reason in notes.
 
-Whether the issue still applies comes before any work. If it no longer applies (already fixed on origin/{{preflight.integration_branch}}, or obsolete), commit nothing, change nothing and return status no-longer-applies with the facts that show it in obsolete_facts (the files, the symbols, the commit); the engine posts them to the issue and stops for the owner. With any other status give obsolete_facts empty.
+Whether the issue still applies comes before any work. If it no longer applies (already fixed on {{preflight.base}}, the code this run starts from, or obsolete), commit nothing, change nothing and return status no-longer-applies with the facts that show it in obsolete_facts (the files, the symbols, the commit); the engine posts them to the issue and stops for the owner. With any other status give obsolete_facts empty.
 
 Give the change evidence that fails without it, at the cheapest level the project's testing standard offers: an assertion added to an existing test counts, and a test may be replaced when the replacement is named with the fault it catches.
 

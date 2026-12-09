@@ -30,9 +30,8 @@ the tool options are variadic and would swallow a positional prompt, so `launch`
 
 A session that gave no usable structured answer is asked once more on the same session (`resume=True`: `--session-id <id>`
 becomes `--resume <id>`, never `--fork-session`) with the prompt `REASK_PROMPT`. A miss is a reading with no reply that
-conforms to the schema (`engine_reply.reply_problem`) and the step's `nonblank` rule (`reading_problem` takes the rule: a reply
-whose outcome the rule names while a member it lists is blank, empty or whitespace only, breaks it, and is a miss like one that
-breaks the schema) whose stdout is a `result` with a `subtype` in `MISS_SUBTYPES`:
+conforms to the schema (`engine_reply.reply_problem`) or the step's `nonblank` rule (`blank_problem`: a named outcome with a
+listed member blank, empty or whitespace only) whose stdout is a `result` with a `subtype` in `MISS_SUBTYPES`:
 `success` with `is_error` not set, or the client's own `error_max_structured_output_retries`, flagged or not (`is_miss`). Any
 other reading without a usable reply is never resumed. A continued run resumes a session its predecessor left interrupted
 with `CONTINUE_PROMPT`, which asks it to finish the task it was given and then give only the structured answer.
@@ -389,13 +388,9 @@ def summed(launched: Launched, reading: Reading,
 
 def blank_problem(reply: object, nonblank: Mapping | None, outcome_from: str) -> str | None:
     """The first member the step's `nonblank` rule needs text in that `reply` leaves blank (empty or whitespace only)."""
-    if not nonblank or not isinstance(reply, dict):
-        return None
-    for member in nonblank.get(reply.get(outcome_from), ()):
-        value = reply.get(member)
-        if isinstance(value, str) and not value.strip():
-            return f"reply.{member} is blank, which the outcome {reply[outcome_from]!r} does not allow"
-    return None
+    named = nonblank.get(reply.get(outcome_from), ()) if nonblank and isinstance(reply, dict) else ()
+    return next((f"reply.{m} is blank, which the outcome {reply[outcome_from]!r} does not allow" for m in named
+                 if isinstance(reply.get(m), str) and not reply[m].strip()), None)
 
 
 def reading_problem(schema: Mapping, reading: Reading, nonblank: Mapping | None = None,

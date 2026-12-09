@@ -41,8 +41,7 @@ from before `session_starting` to the end of its last launch, waiting with `wait
 `outcome_from` member of its structured reply, so neither the prose nor the exit code selects an outcome. A stored
 reply's finding whose `rule` names no id of the platform or project standards layer is stored with `rule` blank when the
 step's schema admits the blank, and the outcome is unchanged. A reading with no usable reply (none, or one that breaks
-the schema or the step's `nonblank` rule: an outcome it names whose listed reply member is blank, so a blank answer is
-never stored as the outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
+the schema or the step's `nonblank` rule, so a blank answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
 (`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
 measurements the sums of both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any other
 reading with no usable reply is a `Fault`. A session denied a tool call (any tool, the resume launches included) is not

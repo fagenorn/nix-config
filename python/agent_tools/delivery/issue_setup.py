@@ -80,7 +80,7 @@ is `behind`, with `files` (empty unless a conflict) and one `named` entry (`find
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
 `absent` there, so a recheck runs `worktree`, which reattaches it.
 
-`note --repo <owner/name> --issue <n> (--evidence <text> | --obsolete-facts <text>)` posts the one text given as one issue
+`note --repo <owner/name> --issue <n> --obsolete-facts <text>` posts `<text>` as one issue
 comment: `{verdict: "posted", comment_id}`.
 
 `plan-read --issue <n> --worktree-path <p> --task-numbers <json>` prints `{verdict: "read", text, digest}`: the plan the
@@ -719,7 +719,7 @@ def _post(repo: str, issue: int, body: str) -> dict:
 
 
 def note(args: argparse.Namespace) -> dict:
-    return _post(args.repo, args.issue, args.evidence if args.evidence is not None else args.obsolete_facts)
+    return _post(args.repo, args.issue, args.obsolete_facts)
 
 
 def _open_below(parent: int, name: str, flags: int, shown: str, mode: int = 0o644) -> int:
@@ -1464,9 +1464,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = commands.add_parser("note")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
-    texts = sub.add_mutually_exclusive_group(required=True)
-    texts.add_argument("--evidence")
-    texts.add_argument("--obsolete-facts")
+    sub.add_argument("--obsolete-facts", required=True)
     sub = commands.add_parser("plan-read")
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--worktree-path", required=True)

@@ -79,14 +79,14 @@ class FailProofStopTests(Landing):
         line = self.finish(run, "test-passes", "owner-decision")
 
         self.assertIn(NEW_TEST, line["detail"])
-        self.assertEqual(self.keys(run), ["applies", "implement"])  # no reviewer ran
+        self.assertEqual(self.keys(run), ["implement"])  # no reviewer ran
         stopped = self.child(run, "direct")
         self.assertEqual(self.stored(stopped, "prove")["passing"], [NEW_TEST])
         self.assertEqual(run.transitions(stopped)[-2:], [("prove", "passing"), ("prove-gate", "stop")])
 
         self.finish(run, "done")
 
-        self.assertEqual(self.keys(run), ["applies", "implement", "implement", "prove-answer", "lite-review"])
+        self.assertEqual(self.keys(run), ["implement", "implement", "prove-answer", "lite-review"])
         direct = self.child(run, "direct", last=True)
         self.assertEqual(run.transitions(direct)[:8], [("preflight", "clear"), ("answer-located", "placed"),
                                                        ("answer-pending", "stop"), ("implement", "done"), ("prove", "passing"),
@@ -139,7 +139,7 @@ class FailProofStopTests(Landing):
 
         self.finish(run, "done")
 
-        self.assertEqual(self.keys(run), ["applies", "implement", "lite-review"])  # no prove-answer
+        self.assertEqual(self.keys(run), ["implement", "lite-review"])  # no prove-answer
         direct = self.child(run, "direct")
         self.assertEqual(run.transitions(direct)[:5], [("preflight", "clear"), ("answer-located", "placed"),
                                                        ("answer-pending", "stop"), ("implement", "done"), ("prove", "proved")])

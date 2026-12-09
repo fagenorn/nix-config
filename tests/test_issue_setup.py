@@ -513,10 +513,10 @@ class ForgeCommandTest(unittest.TestCase):
         self.assertEqual(sorted(paths), ["guard", "release", "secrets"])
         self.assertIn("secrets/", paths["secrets"])
 
-    def test_note_posts_the_evidence_as_one_comment(self):
+    def test_note_posts_the_obsolete_facts_as_one_comment(self):
         self.forge.comment_store(SLUG, 7, labels=[])
         code, report = run_setup(self.env, "note", "--repo", SLUG, "--issue", "7",
-                                 "--evidence", "Already fixed at main.")
+                                 "--obsolete-facts", "Already fixed at main.")
         self.assertEqual((code, report["verdict"]), (0, "posted"), report)
         self.assertEqual([c["body"] for c in self.forge.stored()], ["Already fixed at main."])
         self.assertEqual(report["comment_id"], self.forge.stored()[0]["id"])

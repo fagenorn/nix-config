@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_shell
+from agent_tools.delivery import engine_commands, engine_core, engine_shell
 from tests.engine_route_walk import BRANCH, PREFLIGHT, preflighted, reported
 from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, load
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
@@ -51,6 +52,41 @@ class BlankEvidenceTest(unittest.TestCase):
         self.assertEqual((graded["step"], graded["outcome"]), ("draft", "no-reply"))
         self.assertEqual(json.loads((run / "results/draft.1.json").read_text(encoding="utf-8")), {})
         self.assertNotIn("gone-note", {e.get("step") for e in events})
+
+
+ANSWERS = {("resolve-project", "resolve"): {"verdict": "ok", "capabilities": {}},
+           ("issue-setup", "preflight"): {"verdict": "clear", "base": "0" * 40, "issue_text": "t",
+                                          "branch": "issue-2478-x", "worktree_path": "/w", "merged_refs": []},
+           ("issue-setup", "worktree-check"): {"verdict": "absent"},
+           ("forge-claim", "acquire"): {"verdict": "acquired"},
+           ("forge-claim", "renew"): {"verdict": "renewed"},
+           ("issue-setup", "worktree"): {"verdict": "made"},
+           ("look-approval", "marked"): {"verdict": "unmarked"}}
+
+
+class SetupNoSessionTest(unittest.TestCase):
+    def test_the_shipped_setup_has_no_agent_step_and_a_fixture_run_through_it_launches_no_session(self):
+        document = json.loads((PROCEDURES / "setup.json").read_text(encoding="utf-8"))
+        self.assertEqual([s["id"] for s in document["steps"] if s["kind"] == "agent"], [])
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        launches = install_stub(project, canned_result())
+        asked = []
+
+        def answer(table, command, subcommand, args, **_):
+            asked.append((command, subcommand))
+            return engine_commands.Ran(*engine_commands.grade(json.dumps(ANSWERS[command, subcommand]).encode(), 0),
+                                       0, 0.0)
+
+        with project.inside(), mock.patch.object(engine_commands, "run", answer):
+            code, line = engine_shell.deliver(2478, PROCEDURES, entry="setup")
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_DONE, "done"), line)
+        (run,) = project.runs()
+        self.assertEqual([(e["step"], e["outcome"]) for e in project.events(run) if e["event"] == "outcome_graded"],
+                         [("contract", "ok"), ("preflight", "clear"), ("existing", "absent"),
+                          ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")])
+        self.assertEqual([e for e in project.events(run) if e["event"] == "session_starting"], [])
+        self.assertFalse(launches.exists() and launches.read_text(encoding="utf-8").strip())
 
 
 FACTS = "src/greet.py:4 already returns the greeting; fixed by commit abc1234."

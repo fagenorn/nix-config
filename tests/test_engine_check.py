@@ -1415,6 +1415,9 @@ def shipped_coverage(name: str):
                       step_outcomes(PROCEDURES, name), reply_schemas(PROCEDURES, name), SHIPPED_MEMBERS)
 
 
+FIRST_AGENTS = {"direct": "implement", "default": "outline", "outline": "outline", "deliver": "plan"}
+
+
 class ShippedProcedureTest(unittest.TestCase):
     def test_no_shipped_step_prompt_or_outline_record_reads_the_setup_details(self):
         from agent_tools.delivery import outline_record
@@ -1516,7 +1519,7 @@ class ShippedProcedureTest(unittest.TestCase):
                       (PROCEDURES / "hold-draft.md").read_text(encoding="utf-8"))
 
     def test_no_shipped_prompt_asks_for_a_forge_command(self):
-        names = ["setup-applies.md", "hold-draft.md", "hold-regrade.md"] + [
+        names = ["outline.md", "plan.md", "hold-draft.md", "hold-regrade.md"] + [
             f"direct-{kind}.md" for kind in (
                 "implement", "review-lite", "review", "fix-lite", "fix-escalated", "fix-full",
                 "rereview-lite", "rereview-escalated", "rereview-full")] + [
@@ -1540,8 +1543,12 @@ class ShippedProcedureTest(unittest.TestCase):
         for outcome in ("closed", "parked", "duplicate", "open-pr"):
             self.assertEqual(step(setup, "preflight")["on"][outcome], "setup")
         self.assertEqual(step(setup, "existing")["on"]["mismatch"], "setup")
-        self.assertEqual(step(setup, "applies")["on"]["no-longer-applies"], "note")
-        self.assertEqual(step(setup, "note")["on"]["posted"], "setup")
+        self.assertEqual([step(setup, "existing")["on"][o] for o in ("absent", "adopted", "dirty")], ["acquire"] * 3)
+        for name, first in FIRST_AGENTS.items():  # an issue that no longer applies is answered by the route's first agent
+            procedure = load(PROCEDURES, name)
+            self.assertEqual(step(procedure, first)["on"]["no-longer-applies"], "gone-note", name)
+            self.assertEqual(step(procedure, "gone-note")["on"],
+                             {"posted": "setup", "error": "setup", "refused": "setup"}, name)
         acquire = step(setup, "acquire")["on"]
         self.assertEqual((acquire["held_by"], acquire["lost_to"], acquire["error"]),
                          ("claimed", "claimed", "claim"))
@@ -1611,8 +1618,10 @@ class ShippedProcedureTest(unittest.TestCase):
         self.assertEqual(mismatch.end, "setup")
         self.assertNotIn("acquire", [t.step for t in mismatch.transitions])
 
-    def test_the_applies_step_runs_under_reviewer_lite_and_the_lane_is_decided_by_the_rule(self):
-        self.assertEqual(step(load(PROCEDURES, "setup"), "applies")["role"], "reviewer-lite")
+    def test_the_route_first_agents_run_under_their_roles_and_the_lane_is_decided_by_the_rule(self):
+        for name, first in FIRST_AGENTS.items():
+            self.assertEqual(step(load(PROCEDURES, name), first)["role"],
+                             "implementer" if name == "direct" else "planner", name)
         lane = step(load(PROCEDURES, "deliver"), "lane")
         self.assertEqual((lane["kind"], lane["grader"], lane["in"]),
                          ("decide", "lane-rule", ["issue.body", "issue.marked", "issue.lane_paths"]))
