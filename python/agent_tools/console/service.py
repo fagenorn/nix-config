@@ -14,6 +14,14 @@ one lookup per connection, and at most `PEER_LOOKUPS` lookups run at once: a con
 no free slot is answered as `unreadable` (fail closed) rather than queued. The guest door is not judged by this rule; it has its own (below). A request line or header block the
 inherited parser refuses as malformed is answered `400` before this check; it is not a route of the port and carries nothing of the console.
 
+Slow calls (#2473, `request_timing`): a manager route (`MANAGER_ROUTES`: report, close, inbox, inbox-confirm, message-reply,
+ask, withdraw-question, notice, notices, withdraw-notice, live-fault, picture and recap) records, for the one request, the
+seconds its endpoint method waited for `_ingest`, the seconds it held it, and the seconds the caller check (`_owner_peer`) took.
+When the whole request took over 2 s it writes one stderr line `console: slow_request <path> wait=<s> held=<s> peer=<s>`.
+`_publish(cause=...)` counts each page rebuild and its seconds in an in-memory tally per cause (`write` by default, the poll
+step's own name for a poll step, `hook` for a hook, `permit` for a judged permit), lost on restart, and a rebuild over 1 s
+writes `console: slow_rebuild <cause> <s>`. Neither line is persisted.
+
 Routes (every response carries `Cache-Control: no-store`, except a picture read's 200, which
 carries `Cache-Control: private`, and `X-Content-Type-Options: nosniff`, and every one but the
 stream `Content-Length`):
@@ -2088,7 +2096,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2326,6 +2334,10 @@ GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGN
                                                   GUEST_ACCOUNT_REMOVE_PATH})
 OWNER_ONLY: frozenset[str] = ((PAGE_WRITES - GUEST_WRITES - GUEST_ACCOUNT_WRITES) | MANAGER_WRITES
                               | frozenset(POST_LIMITS) | OWNER_READS)
+MANAGER_ROUTES: frozenset[str] = frozenset({
+    REPORT_PATH, CLOSE_PATH, INBOX_PATH, INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, ASK_PATH,
+    WITHDRAW_QUESTION_PATH, NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH, LIVE_FAULT_PATH,
+    PICTURE_PATH, RECAP_PATH})  # the routes whose wait a slow request line reports (`request_timing`)
 ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
                           | {PICTURE_PREFIX})
 SESSION_POLL_SECONDS = 5.0
@@ -2423,6 +2435,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         console = self.server.console
         reader = console.peer_reader
         holders = None
+        asked = time.monotonic()
         if reader is not None and console.peer_slots.acquire(blocking=False):
             try:
                 holders = reader(self.client_address[:2], self.server.server_address[:2])
@@ -2430,6 +2443,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 holders = None
             finally:
                 console.peer_slots.release()
+        request_timing.add_peer(time.monotonic() - asked)
         found = peer.refusal(holders, self.server.console.owner_uid)
         if found is None:
             self._peer_admitted = True
@@ -2479,6 +2493,17 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         return int(length)
 
     def do_POST(self):
+        request_timing.begin()
+        try:
+            self._post()
+        finally:
+            timing = request_timing.end()
+            route = self.path.split("?", 1)[0]
+            if (timing is not None and route in MANAGER_ROUTES
+                    and timing[1] > request_timing.SLOW_REQUEST_SECONDS):
+                print(request_timing.slow_request_line(route, timing[0]), file=sys.stderr)
+
+    def _post(self):
         if not self._loopback():
             return
         route = self.path.split("?", 1)[0]
@@ -5048,6 +5073,7 @@ class ConsoleService(ActionPermit):
         self._signature = None
         self.log: EventLog | None = None
         self._ingest = threading.Lock()
+        self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
         self._storing = threading.Lock()
         self._idle = threading.Condition(self._ingest)
@@ -5404,7 +5430,25 @@ class ConsoleService(ActionPermit):
             owner_view=True)
         return inputs
 
-    def _publish(self, *, guests: bool = True) -> None:
+    def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
+        """Rebuild and publish the views, counting the rebuild and its seconds under `cause` (#2473).
+
+        `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook and
+        `permit` for a judged permit. A rebuild over `request_timing.SLOW_REBUILD_SECONDS` writes
+        `console: slow_rebuild <cause> <seconds>`.
+        """
+        started = time.monotonic()
+        try:
+            self._rebuild(guests)
+        finally:
+            seconds = time.monotonic() - started
+            tally = self._rebuild_tally.setdefault(cause, [0, 0.0])
+            tally[0] += 1
+            tally[1] += seconds
+            if seconds > request_timing.SLOW_REBUILD_SECONDS:
+                print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _rebuild(self, guests: bool) -> None:
         """Derive and publish the views; `guests=False` publishes the owner's view alone.
 
         A guest view is derived from the clock (a sprint's age text), so recomputing it for a
@@ -5541,9 +5585,9 @@ class ConsoleService(ActionPermit):
                 self._publish()
             return appended
 
-    def _apply(self, appended: list[Event]) -> None:
+    def _apply(self, appended: list[Event], *, cause: str = "write") -> None:
         self._fold(appended)
-        self._publish()
+        self._publish(cause=cause)
 
     def received_ms(self) -> int:
         """The time, in epoch milliseconds, a hook is received; taken before it is answered."""
@@ -5571,7 +5615,7 @@ class ConsoleService(ActionPermit):
                 rows += self._lost_turn(payload["session_id"], payload.get("error"),
                                         None if previous is None else previous.turn_ms, received_ms)
             appended = self.log.append(rows)
-            self._apply(appended)
+            self._apply(appended, cause="hook")
             return appended
 
     def _lost_turn(self, session_id: str, error: str | None, since_ms: int | None, end_ms: int) -> list[tuple]:
@@ -8523,7 +8567,7 @@ class ConsoleService(ActionPermit):
 
     def store_picture(self, sprint_id: str, secret: str, data: bytes) -> str:
         """Keep one PNG of an open sprint whose secret is presented and log it; the picture's id."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             pictures.checked_png(data)
             picture_id, _ = pictures.store(self.pictures_dir, data)
@@ -8551,7 +8595,7 @@ class ConsoleService(ActionPermit):
 
     def send_report(self, sprint_id: str, secret: str, report: dict) -> str:
         """Append one `sprint.reported` event for an approved sprint whose secret is presented; its at."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint, checked = self._checked_report(sprint_id, secret, report)
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "report": checked}
             if "pictures" in checked:
@@ -8575,12 +8619,12 @@ class ConsoleService(ActionPermit):
 
     def check_report(self, sprint_id: str, secret: str, report: dict) -> None:
         """Refuse a report `send_report` would refuse now; nothing is written."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             self._checked_report(sprint_id, secret, report)
 
     def send_closing(self, sprint_id: str, secret: str, closing: dict) -> str:
         """Append one `sprint.closed` event for a sprint that may close; its at."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if sprint.closing is not None or sprint.stopped_at is not None:
                 raise sprints.Refused(sprints.ENDED)
@@ -9990,7 +10034,7 @@ class ConsoleService(ActionPermit):
         With `confirms` true it marks nothing read. With it false or absent (a reader built before #2462) it
         also appends one `sprint.read` covering the messages an earlier fetch had already returned: the old
         reader's second read is its confirmation."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             unread = sprints.unread(sprint)
             if not unread:
@@ -10009,7 +10053,7 @@ class ConsoleService(ActionPermit):
         """Mark read the fetched, unread messages the confirmation names; the ids marked, none when confirmed.
 
         `ids` is what the reader got whole; without it every fetched, unread message up to `through` is named."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             sent = {message.message_id for message in sprint.messages if message.fetches >= 1}
             if not {through, *(ids or ())} <= sent:
@@ -10025,7 +10069,7 @@ class ConsoleService(ActionPermit):
 
     def recap(self, sprint_id: str, secret: str) -> dict:
         """What a manager needs to pick the sprint up; a read that appends and marks nothing."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             brief, report = sprint.brief, sprint.report
             return {
@@ -10046,7 +10090,7 @@ class ConsoleService(ActionPermit):
 
     def answer_message(self, sprint_id: str, secret: str, message_id: int, reply: str) -> str:
         """Append one `sprint.answered` event under a message of the sprint; its at."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if all(message.message_id != message_id for message in sprint.messages):
                 raise sprints.Refused(sprints.UNKNOWN_MESSAGE)
@@ -10118,13 +10162,13 @@ class ConsoleService(ActionPermit):
         """The question count and the `no_steps` list of a round `ask_questions` would take now; nothing is written.
 
         `uploading` None means the round's file members were left out; a set, even an empty one, means it is whole."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             checked = self._checked_ask(sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"]
             return len(checked), card_parts.no_steps(checked)
 
     def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict]]:
         """Append one `questions.asked` event for an approved sprint; the round's id and size and its `no_steps`."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint, checked = self._checked_ask(sprint_id, secret, round_)
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "blocker": checked["blocker"],
                        "questions": checked["questions"]}
@@ -10141,7 +10185,7 @@ class ConsoleService(ActionPermit):
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if not sprints.takes_questions(sprint):
                 raise sprints.Refused(sprints.ENDED)
@@ -10155,7 +10199,7 @@ class ConsoleService(ActionPermit):
 
     def post_notice(self, sprint_id: str, secret: str, notice: dict) -> int:
         """Append one `notice.posted` event for the sprint's project; its seq, the notice's id."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             others = [other for key, other in self._sprints.items() if key != sprint_id]
             project = self._states.get(sprint.project_id)
@@ -10174,7 +10218,7 @@ class ConsoleService(ActionPermit):
 
     def declare_live_fault(self, sprint_id: str, secret: str, fault: dict) -> int:
         """Append one `fault.declared` event for the sprint's project; its seq, the fault's id."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             checked = sprints.declarable_fault(sprint, fault)
             appended = self.log.append([(FAULT_DECLARED, sprint.project_id, {
@@ -10264,7 +10308,7 @@ class ConsoleService(ActionPermit):
 
     def list_notices(self, sprint_id: str, secret: str) -> list[dict]:
         """The open notices of the sprint's project in id order; appends and publishes nothing."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             return sprints.project_notices(
                 self._sprints.values(), sprint.project_id,
@@ -10324,7 +10368,7 @@ class ConsoleService(ActionPermit):
         self._apply(self.log.append([(PERMIT_JUDGED, sprint.project_id, {
             "sprint_id": sprint.sprint_id, "session_id": session_id, "tool_use_id": tool_use_id,
             "repo": slug, "verb": verdict.verb, "decision": verdict.decision, "reason": verdict.reason,
-            "target": dict(verdict.target), **permit.rule_member(verdict, slug)})]))
+            "target": dict(verdict.target), **permit.rule_member(verdict, slug)})]), cause="permit")
         return verdict
 
     def permit(self, sprint_id: str, secret: str, session_id: str, tool_use_id: str,
@@ -10391,7 +10435,7 @@ class ConsoleService(ActionPermit):
 
     def withdraw_notice(self, sprint_id: str, secret: str, notice_id: int) -> int:
         """Append one `notice.withdrawn` event for an open notice of the sprint; the notice's id."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             others = [other for key, other in self._sprints.items() if key != sprint_id]
             sprints.withdrawable_notice(
@@ -10693,7 +10737,7 @@ class ConsoleService(ActionPermit):
                 self._profiles, self._profiles_read = scanned, True
             if appended:
                 self._fold(appended)
-            self._publish()
+            self._publish(cause="poll_sessions")
             self._note_choice(self._session_choice(self._profiles))
             waits = sessions.waiting_snapshot(self._sessions)
             # The registry's own time of a wait it still shows: a session first read late is not newer than it.
@@ -10709,7 +10753,7 @@ class ConsoleService(ActionPermit):
             moved = self.log.append(sessions.moved_on(self._sessions, turns, project_of, marks))
             if moved:
                 self._fold(moved)
-                self._publish()
+                self._publish(cause="poll_sessions")
         return appended + moved
 
     def _session_view(self, profiles: frozenset[str], excluded: frozenset[str] | None = None,
@@ -10990,7 +11034,7 @@ class ConsoleService(ActionPermit):
                 self._deliveries, readings, scanned, lambda sid: project_for(scanned[sid].repo, self._states), terminal))
             if appended:
                 self._fold(appended)
-            self._publish()
+            self._publish(cause="poll_deliveries")
             return appended
 
     def poll_engine_runs(self) -> None:
@@ -11010,7 +11054,7 @@ class ConsoleService(ActionPermit):
             appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
             if appended:
                 self._fold(appended)
-            self._publish()
+            self._publish(cause="poll_engine_runs")
             reserved = self._post_stops()
         for sprint_id in reserved:
             self._dispatch_nudge(sprint_id)
@@ -11200,7 +11244,7 @@ class ConsoleService(ActionPermit):
                 snapshot, today=today.isoformat(),
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
-            self._publish()
+            self._publish(cause="poll_spend")
 
     def _spend_step(self, *, only_without_view: bool = False) -> None:
         try:
@@ -11289,7 +11333,7 @@ class ConsoleService(ActionPermit):
                 self._activation_after = None
             if found != self._activation or self._shown_activation() != before:
                 self._activation = found
-                self._publish()
+                self._publish(cause="poll_activation")
         if found is not None:
             self._close_activated(found, began)
 
@@ -11391,7 +11435,7 @@ class ConsoleService(ActionPermit):
             if (name is not None and self._guest_reading_name is not None
                     and name != self._guest_reading_name):
                 self._guest_reading = None  # judged under a name that has gone (ADR-console-079)
-            self._publish()
+            self._publish(cause="poll_serve")
 
     def activate(self, commit: str) -> None:
         """Start one activation of `commit`, the shown tip; see the module docstring."""
@@ -11887,7 +11931,7 @@ class ConsoleService(ActionPermit):
             for project_id in dropped:
                 del self._movement[project_id]
             if dropped and not self._closed:
-                self._publish()
+                self._publish(cause="poll_movement")
         registry = None
         for project_id, root in sorted(roots.items()):
             if self._stop.is_set():
@@ -11931,7 +11975,7 @@ class ConsoleService(ActionPermit):
                 self._movement[project_id] = movement.merged(
                     self._movement.get(project_id), pulls, int(self._clock() * 1000), local,
                     locking=locking, live=live)
-                self._publish()
+                self._publish(cause="poll_movement")
 
     def poll_suite_time(self) -> None:
         """One local read of the suite time of every registered project; see the module docstring."""
@@ -11958,13 +12002,13 @@ class ConsoleService(ActionPermit):
                     del self._suite_time[project_id]
                 else:
                     self._suite_time[project_id] = reading
-                self._publish()
+                self._publish(cause="poll_suite_time")
         with self._ingest:
             dropped = [project_id for project_id in self._suite_time if project_id not in roots]
             for project_id in dropped:
                 del self._suite_time[project_id]
             if dropped and not self._closed:
-                self._publish()
+                self._publish(cause="poll_suite_time")
 
     def _forge_read(self, project_id: str, line: str, read: Callable[[], object]) -> tuple[bool, object]:
         """`read()` with retries: (True, None) when the poll ended, (False, None) on a failure, else (False, answer)."""
@@ -12004,7 +12048,7 @@ class ConsoleService(ActionPermit):
                     if found:
                         self._titles.setdefault(project_id, {}).update(found)
                     self._titles_asked[project_id] = asked
-                    self._publish()
+                    self._publish(cause="poll_titles")
 
     def poll_issue_states(self) -> None:
         """One read of the states of the issues of the shown stopped runs; see the module docstring."""
@@ -12028,7 +12072,7 @@ class ConsoleService(ActionPermit):
             for project_id in self._states_turn.keys() - wanted.keys():
                 del self._states_turn[project_id]
             if changed and not self._closed:
-                self._publish()
+                self._publish(cause="poll_issue_states")
         for project_id, trackers in sorted(wanted.items()):
             if self._stop.is_set():
                 return
@@ -12066,7 +12110,7 @@ class ConsoleService(ActionPermit):
                             self._closed_issues[project_id] = kept
                         else:
                             self._closed_issues.pop(project_id, None)
-                        self._publish()
+                        self._publish(cause="poll_issue_states")
                     reserved = self._post_stops()
             for sprint_id in reserved:
                 self._dispatch_nudge(sprint_id)
