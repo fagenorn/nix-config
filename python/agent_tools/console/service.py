@@ -8955,13 +8955,10 @@ class ConsoleService(ActionPermit):
             self._apply(appended)
             away = self._manager_away(sprint_id)
             reserved = not away and self._reserve_nudge(sprint_id)
-        if away and not self._revive_one(sprint_id):
+        revived = away and self._revive_one(sprint_id)
+        if not reserved and not revived:
             with self._ingest:
-                reserved = self._reserve_nudge(sprint_id)
-        if not reserved:
-            with self._ingest:
-                if self._reachable(sprint_id) is None:
-                    self._say_held(NUDGE_HELD, sprint_id)
+                self._say_held(NUDGE_HELD, sprint_id)
         if reserved:
             self._dispatch_nudge(sprint_id)
         return appended[-1].seq

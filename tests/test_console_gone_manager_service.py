@@ -3,7 +3,9 @@
 Run: just agent-workflow-tests
 """
 import json
+import io
 import os
+import sys
 from datetime import datetime, timezone
 from unittest import mock
 
@@ -81,6 +83,43 @@ class GoneManagerServiceTest(ReviveCase):
         (woken,) = self.rows("manager.woken")
         self.assertEqual((woken["sprint_id"], woken["goal"], woken["ok"]), (sid, GOAL, True))
         self.assertEqual(self.rows("manager.nudged"), [])
+
+    def test_a_message_to_a_gone_manager_the_bring_back_declines_says_so_and_reserves_no_nudge(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.gone(svc)
+        for seconds in (120, 240, 360, 480):  # three bring-backs within the hour, then the stall
+            self.tick(svc, seconds)
+            self.seen(svc, sid)
+            self.gone(svc)
+        self.assertEqual(len(self.rows("manager.stalled")), 1)
+        self.now[0] = T0 + 500
+        self.nudges.clear()
+
+        with mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            svc.send_message("owner/p01", sid, "please go on")
+            self.drain()
+        self.assertEqual(self.nudges, [])
+        self.assertEqual(stderr.getvalue().splitlines(), [f"console: nudge_held {sid} its manager is gone"])
+
+    def test_a_message_the_bring_back_takes_over_for_says_no_held_line(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        svc.ask_questions(sid, self.secret(sid), ROUND)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.outcomes[:] = ["No conversation found", "No conversation found"]
+        for seconds in (120, 240):  # two failed wakes: the next bring-back is a takeover
+            self.tick(svc, seconds)
+            self.seen(svc, sid)
+            self.gone(svc)
+        launched = len(self.launches.calls)
+        self.now[0] = T0 + 400
+        with mock.patch.object(sys, "stderr", io.StringIO()) as stderr:
+            svc.send_message("owner/p01", sid, "please go on")
+            self.drain()
+        self.assertEqual(len(self.launches.calls), launched + 1)
+        self.assertEqual(stderr.getvalue(), "")
 
     def second_sprint(self, svc):
         """A second sprint on track whose manager session s-2 the full listing has dropped, with a wait stated an hour ahead."""
