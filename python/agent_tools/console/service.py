@@ -1672,7 +1672,10 @@ Unread after a relay (#1379, ADR-console-016): a sprint `renudge()` did not rese
 asked `sprints.unread_step(sprint, now)`. `RELAY_AGAIN` reserves it and dispatches the ordinary message
 nudge (so a manager listed meanwhile gets a relay and a gone one a wake), and it is also the step of a message fetched
 and never confirmed (#2462, ADR-console-119): `UNREAD_AGAIN_MS` after the fetch, with no nudge since, one nudge per
-unconfirmed fetch, the `unreachable` and recent-failure guards still applying; `WAKE_UNREAD` reserves it and
+unconfirmed fetch, the `unreachable` and recent-failure guards still applying. Each such `ok` nudge adds one to the
+message's `unconfirmed_nudges` (folded from the kept `sprint.nudged` rows, so a restart keeps it, and never reset by a successful
+nudge), and at `UNCONFIRMED_NUDGE_LIMIT` (2) the sprint is `unreachable`, so no further relay is sent until the manager
+confirms or replies and the message leaves `unread` (#2496); `WAKE_UNREAD` reserves it and
 dispatches `_dispatch_unread_wake` after the lock. `_unread_wake` decides the step again under the lock
 (a sprint no longer nudgeable, a project gone, no `manager_session` or another step drops the
 reservation with no row), reads the running listing off the lock and, for a listed manager, goes on only

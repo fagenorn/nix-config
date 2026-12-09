@@ -310,7 +310,7 @@ to `through` without one and resets `failed_nudges` (when the row carries `cover
 messages instead: a message released after the nudge began, a look approval the console had held, was not told of), `ok`
 false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `relays` and sets `relayed_at` (the row's
 `at`) on the same messages (a message already relayed twice keeps both, so later traffic never moves its wake), and one
-whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); a failed row, a null route or any other route
+whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); an `ok` row of any route also adds one to `unconfirmed_nudges` on each such message that has `fetched_at` and no `read_at` (#2496; an ok nudge never resets it, the count is folded from the kept rows at every replay, and it stops mattering once the message is read or replied); a failed row, a null route or any other route
 changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
 sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
 sprint keeps nothing.
@@ -358,7 +358,7 @@ sprint's manager waits on its account's reset) and the message is not held, `NOT
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
 changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
 `woken_at` feed its escalation likewise. `unread(state)` is the messages without `read_at` and not
-held, and without a `reply` (a replied message is never returned, confirmed, nudged or counted again, #2496), in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`.
+held, and without a `reply` (a replied message is never returned, confirmed, nudged or counted again, #2496), in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`, or when an unread, not lost message has `unconfirmed_nudges` at or above `UNCONFIRMED_NUDGE_LIMIT` (2, #2496).
 `unread_step(state, now_ms)` is pure and decides what a message that was relayed and is still unread
 needs, the first of these that holds: None when `unreachable(state)`; None when `last_nudge_at` is
 less than `UNREAD_AGAIN_MS` before `now_ms` and failed (`last_nudge_ok` false); `RELAY_AGAIN` when an unread, not lost message was
@@ -1128,6 +1128,7 @@ _NOTICE_LIMITS = {"text": MAX_NOTICE_TEXT_CHARS, "what": MAX_CLAIM_WHAT_CHARS,
 NOT_AN_OPTION = "choose one of the question's options"
 UNREACHABLE_TEXT = "manager not reachable"
 UNREACHABLE_AFTER = 2
+UNCONFIRMED_NUDGE_LIMIT = 2
 RENUDGE_AFTER_MS = 60_000
 UNREAD_AGAIN_MS = 300_000
 RELAY_AGAIN, WAKE_UNREAD = "relay_again", "wake_unread"
@@ -1277,6 +1278,7 @@ class Message:
     read_at: str | None = None
     fetched_at: str | None = None
     fetches: int = 0
+    unconfirmed_nudges: int = 0
     reply: str | None = None
     reply_at: str | None = None
     question: str | None = None
@@ -2314,7 +2316,9 @@ def pending_looks(state: SprintState) -> tuple[Question, ...]:
 
 
 def unreachable(state: SprintState) -> bool:
-    return state.failed_nudges >= UNREACHABLE_AFTER
+    return (state.failed_nudges >= UNREACHABLE_AFTER
+            or any(message.unconfirmed_nudges >= UNCONFIRMED_NUDGE_LIMIT and message.lost_at is None
+                   for message in unread(state)))
 
 
 def unread_step(state: SprintState, now_ms: int) -> str | None:
@@ -3081,6 +3085,8 @@ def _landed_claims(state: SprintState, at: str) -> SprintState:
 def _nudged_message(message: Message, at: str, route: object) -> Message:
     if message.delivered_at is None:
         message = replace(message, delivered_at=at)
+    if message.fetched_at is not None and message.read_at is None:
+        message = replace(message, unconfirmed_nudges=message.unconfirmed_nudges + 1)
     if route == "relay":
         if message.relays >= 2:
             return message

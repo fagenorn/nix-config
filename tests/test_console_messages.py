@@ -1055,6 +1055,26 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_unconfirmed_read_nudges_stop_at_the_cap_even_when_each_succeeds(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        wait = sprints.UNREAD_AGAIN_MS / 1000
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        start = len(self.nudges)
+        for _ in range(6):
+            self.now[0] += 10
+            svc.read_inbox(sid, self.secret(sid), confirms=True)
+            self.now[0] += wait
+            svc.renudge()
+            while self.queued.jobs:
+                self.queued.run_next()
+        self.assertEqual(self.routes(start), ["relay"] * sprints.UNCONFIRMED_NUDGE_LIMIT)
+        self.assertTrue(all(row["ok"] for _, row in self.nudged()))
+        state = self.sprint_state(svc, sid)
+        self.assertTrue(sprints.unreachable(state))
+        self.assertEqual(state.messages[0].unconfirmed_nudges, sprints.UNCONFIRMED_NUDGE_LIMIT)
+
     def test_every_manager_read_in_the_tests_fetches_with_confirms_outside_the_old_reader_case(self):
         unconfirmed = []
 
