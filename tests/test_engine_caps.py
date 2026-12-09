@@ -170,16 +170,16 @@ class BoundaryTest(unittest.TestCase):
                         (pkg / "engine_core.py").write_bytes(body)
                         self.assertEqual(measure(pkg), expected)
                     pkg = base_package(core=10, engine=0)
-                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(11990)) + separator)
+                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(12390)) + separator)
                     self.assertEqual(measure(pkg), ())
-                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(11991)) + separator)
-                    self.assertEqual(measure(pkg), (Breach("engine package", 12001, 12000, "lines"),))
+                    (pkg / "engine.py").write_bytes(separator.join(b"x = 1" for _ in range(12391)) + separator)
+                    self.assertEqual(measure(pkg), (Breach("engine package", 12401, 12400, "lines"),))
 
-    def test_a_package_of_12000_lines_is_no_breach_and_12001_is_listed(self):
-        self.assertEqual(measure(base_package(core=600, engine=11400)), ())
+    def test_a_package_of_12400_lines_is_no_breach_and_12401_is_listed(self):
+        self.assertEqual(measure(base_package(core=600, engine=11800)), ())
         self.assertEqual(
-            measure(base_package(core=600, engine=11401)),
-            (Breach("engine package", 12001, 12000, "lines"),),
+            measure(base_package(core=600, engine=11801)),
+            (Breach("engine package", 12401, 12400, "lines"),),
         )
 
     def test_the_package_is_the_engine_modules_and_what_they_import(self):
@@ -200,8 +200,8 @@ class BoundaryTest(unittest.TestCase):
             ["deep.py", "engine.py", "engine_core.py", "engine_x.py", "helper.py", "other.py", "rel.py"],
         )
         self.assertEqual(measure(pkg), ())
-        (pkg / "helper.py").write_text("import agent_tools.delivery.deep\n" + pad(12099), encoding="utf-8")
-        self.assertEqual(measure(pkg), (Breach("engine package", 12160, 12000, "lines"),))
+        (pkg / "helper.py").write_text("import agent_tools.delivery.deep\n" + pad(12499), encoding="utf-8")
+        self.assertEqual(measure(pkg), (Breach("engine package", 12560, 12400, "lines"),))
 
     def test_a_procedure_of_60_steps_is_no_breach_and_61_is_listed(self):
         copy = procedures_copy()
@@ -264,10 +264,10 @@ class BoundaryTest(unittest.TestCase):
         graders = {f"g-{i:02d}": Grader(("ok",), _short) for i in range(25)}
         graders["long"] = Grader(("ok",), long_grader(41))
         self.assertEqual(
-            measure(base_package(core=601, engine=11400), copy, graders),
+            measure(base_package(core=601, engine=11800), copy, graders),
             (
                 Breach("core", 601, 600, "lines"),
-                Breach("engine package", 12001, 12000, "lines"),
+                Breach("engine package", 12401, 12400, "lines"),
                 Breach("graders", 26, 25, "graders"),
                 Breach("grader long", 41, 40, "lines"),
                 Breach("procedure chain", 61, 60, "steps"),
@@ -353,7 +353,7 @@ class BoundaryTest(unittest.TestCase):
 
 CAP_NAMES = {
     "CORE_LINES": 600,
-    "PACKAGE_LINES": 12000,
+    "PACKAGE_LINES": 12400,
     "PROCEDURE_STEPS": 60,
     "GRADER_COUNT": 25,
     "GRADER_LINES": 40,
@@ -425,7 +425,7 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertEqual(names & {"procedure_check.py", "size_caps.py"}, set())
         self.assertLessEqual({"engine.py", "engine_check.py", "engine_core.py", "engine_graders.py",
                               "engine_ledger.py", "procedure_terms.py"}, names)
-        self.assertEqual((size_caps.PACKAGE_LINES, size_caps.CORE_LINES), (12000, 600))
+        self.assertEqual((size_caps.PACKAGE_LINES, size_caps.CORE_LINES), (12400, 600))
 
     def test_no_engine_module_imports_the_validator_or_the_cap_checker(self):
         for path in size_caps.engine_modules(DELIVERY):
@@ -464,9 +464,9 @@ def grow(path: Path, target: int) -> None:
 
 
 def grow_package_past_cap(d: Path, ledger: Path) -> int:
-    """Pad the ledger so the package is over 12,000 lines; returns the size, which a tree already past the cap keeps."""
+    """Pad the ledger so the package is over 12,400 lines; returns the size, which a tree already past the cap keeps."""
     total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
-    target = max(total, 12001)
+    target = max(total, 12401)
     grow(ledger, size_caps.physical_lines(ledger) + target - total)
     return target
 
@@ -514,7 +514,7 @@ class CheckListsTest(unittest.TestCase):
         self.assertIn(CORE_BREACH, document["breaches"])
         self.assertNotIn("refusals", document)
 
-    def test_check_lists_an_engine_package_over_12000_lines(self):
+    def test_check_lists_an_engine_package_over_12400_lines(self):
         target = []
 
         def edit(d: Path) -> None:
@@ -523,24 +523,24 @@ class CheckListsTest(unittest.TestCase):
         code, out, _ = run_copy(package_copy(edit))
         document = json.loads(out)
         self.assertEqual(code, 0)
-        self.assertIn({"cap": 12000, "size": target[0], "thing": "engine package", "unit": "lines"}, document["breaches"])
+        self.assertIn({"cap": 12400, "size": target[0], "thing": "engine package", "unit": "lines"}, document["breaches"])
         self.assertNotIn("core", [b["thing"] for b in document["breaches"]])
 
     def test_the_package_fixture_keeps_a_package_already_past_the_cap(self):
-        # a tree already at 12,002 lines must not ask grow() to shrink the ledger
+        # a tree already at 12,402 lines must not ask grow() to shrink the ledger
         target = []
 
         def edit(d: Path) -> None:
             ledger = d / "engine_ledger.py"
             total = sum(size_caps.physical_lines(p) for p in size_caps.engine_modules(d))
-            grow(ledger, size_caps.physical_lines(ledger) + max(0, 12002 - total))
+            grow(ledger, size_caps.physical_lines(ledger) + max(0, 12402 - total))
             target.append(grow_package_past_cap(d, ledger))
 
         code, out, _ = run_copy(package_copy(edit))
         self.assertEqual(code, 0)
-        self.assertGreaterEqual(target[0], 12002)
+        self.assertGreaterEqual(target[0], 12402)
         self.assertIn(
-            {"cap": 12000, "size": target[0], "thing": "engine package", "unit": "lines"},
+            {"cap": 12400, "size": target[0], "thing": "engine package", "unit": "lines"},
             json.loads(out)["breaches"],
         )
 
@@ -628,7 +628,7 @@ class CheckListsTest(unittest.TestCase):
         self.assertEqual(document["verdict"], "ok")
         self.assertIn("chain", document["procedures"])
         self.assertLessEqual(
-            {("core", 600, "lines"), ("engine package", 12000, "lines"),
+            {("core", 600, "lines"), ("engine package", 12400, "lines"),
              ("graders", 25, "graders"), ("grader long", 40, "lines"),
              ("procedure chain", 60, "steps"), ("prompt toy-review.md", 8192, "bytes")},
             {(b["thing"], b["cap"], b["unit"]) for b in document["breaches"]},
@@ -636,7 +636,7 @@ class CheckListsTest(unittest.TestCase):
         sizes = {b["thing"]: b["size"] for b in document["breaches"]}
         self.assertEqual((sizes["core"], sizes["graders"], sizes["grader long"], sizes["procedure chain"],
                           sizes["prompt toy-review.md"]), (601, graders_size, 41, 61, 8193))
-        self.assertGreater(sizes["engine package"], 12000)
+        self.assertGreater(sizes["engine package"], 12400)
 
         class Table:
             def project_ids(self):

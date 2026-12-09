@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery import engine, trial_report
 
@@ -229,14 +229,16 @@ class ReportTest(unittest.TestCase):
         self.assertEqual((arm["issues"], arm["spend_usd"]["mean"], arm["turns"]["mean"]), (1, 2.0, 4.0))
 
     def test_a_diff_that_cannot_be_read_is_a_usage_error_not_a_traceback(self):
-        unreadable = self.diffs / "101.diff"
-        os.chmod(unreadable, 0)
-        self.addCleanup(os.chmod, unreadable, 0o600)
-        if os.access(unreadable, os.R_OK):
-            self.skipTest("the host reads a mode 0 file")
+        read_text = Path.read_text
 
-        code, out, err = self.main("--history", str(self.history), "--diffs", str(self.diffs),
-                                   "--arm", f"on=on:{SWITCH}")
+        def unreadable(path, *args, **kwargs):
+            if path.name == "101.diff":
+                raise PermissionError(13, "Permission denied", str(path))
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", unreadable):
+            code, out, err = self.main("--history", str(self.history), "--diffs", str(self.diffs),
+                                       "--arm", f"on=on:{SWITCH}")
 
         self.assertEqual((code, out), (2, ""))
         self.assertIn("101.diff", err)
