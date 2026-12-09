@@ -276,6 +276,34 @@ class GoneManagerServiceTest(ReviveCase):
             svc._presence_listings(keys, later)
             self.assertEqual(sorted(asked), ["home", "work"])
 
+    def test_the_wake_check_reads_every_profile_within_one_bound(self):
+        both = threading.Barrier(2, timeout=3)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        late = [False]
+
+        def full_listing(profile, cwd):
+            if late[0]:  # the second half: `work` does not come back in time
+                if profile == "work":
+                    release.wait(10)
+                return []
+            both.wait()  # returns only when both profiles are being read at once
+            return ["s-1"] if profile == "home" else []
+
+        svc, sid = self.presence_world(full_listing)
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 5.0):
+            found = svc._wake_found(sid, "s-1", "work", "/srv/p01")
+        self.assertEqual(found, (None, None, "home"))  # bare, under the other profile that shows the session
+        self.assertEqual(svc._shown_under.get("s-1"), "home")
+        self.assertNotIn("listing_failed", self.stderr.getvalue())
+
+        late[0] = True
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.2):
+            settings, why, profile = svc._wake_found(sid, "s-1", "work", "/srv/p01")
+        release.set()
+        self.assertEqual((settings, profile), (None, "work"))  # a listing not back in time is unreadable: bare under the row's profile
+        self.assertIn("did not return within", why)
+
     def test_a_listing_read_a_moment_ago_is_not_read_again(self):
         asked = []
 

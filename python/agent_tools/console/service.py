@@ -9181,20 +9181,36 @@ class ConsoleService(ActionPermit):
                     cwd: str) -> tuple[str | None, str | None, str]:
         """Off the ingest lock: `(settings, why unknown, profile)` for a wake of `session_id`: the profile it is found under (#2445).
 
-        The row's `profile` is read first, then every other scanned profile until one full listing (stopped
-        sessions included) shows the session: the wake is bare `(None, None, <that profile>)` under it, and that
-        profile is kept as the one that last showed the session (`_shown_under`). None does: the
-        record was removed, so the wake passes the sprint's name and settings file again, `(path, None, profile)`. No seam,
-        or a profile whose listing cannot be read while none shows the session, is a bare wake under `profile` (a copy is
-        the worse failure) with the first reason.
+        The row's `profile` and every other scanned profile are read in parallel, each full listing (stopped sessions
+        included) through `_listing_shows` on a worker of its own, and all of them are waited for within one
+        `PRESENCE_BOUND_SECONDS`, never one bound each (#2528). The profile picked is the first in that order
+        (the row's own, then the others by name) whose listing shows the session: the wake is bare `(None, None, <that
+        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`). None
+        does: the record was removed, so the wake passes the sprint's name and settings file again, `(path, None,
+        profile)`. A listing not back in time is unreadable ("did not return within"), and its worker is left to end
+        (the pool is shut down without waiting). No seam, or a profile whose listing cannot be read while none shows the
+        session, is a bare wake under `profile` (a copy is the worse failure) with the first reason.
         """
         if self._full_listing is None:
             return None, None, profile
         with self._ingest:
             others = sorted(self._profiles - self._removing - {profile})
+        candidates = [profile, *others]
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=len(candidates), thread_name_prefix="console-wake-listing")
+        try:
+            futures = {candidate: pool.submit(self._listing_shows, candidate, cwd, session_id)
+                       for candidate in candidates}
+            concurrent.futures.wait(futures.values(), timeout=PRESENCE_BOUND_SECONDS)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         failed = None
-        for candidate in [profile, *others]:
-            shown, why = self._listing_shows(candidate, cwd, session_id)
+        for candidate in candidates:
+            future = futures[candidate]
+            if not future.done() or future.cancelled():
+                shown, why = None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s"
+            else:
+                shown, why = future.result()
             if shown is None:
                 failed = failed or why
             elif shown:
