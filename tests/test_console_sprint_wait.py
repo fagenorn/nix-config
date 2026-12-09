@@ -56,3 +56,19 @@ class SprintWaitTest(Case):
         report = svc.recap(sid, secret)["report"]
         self.assertEqual((report["wait_until"], report["wait_reason"]),
                          (until.isoformat(), REASON))
+
+
+class ContractHelperWaitTest(Case):
+    def test_the_contract_says_a_wait_on_a_helper_is_at_most_30_minutes_ahead_and_names_the_helper(self):
+        text = run_sprint("contract").stdout
+        rule = next(p for p in text.split("\n") if p.startswith("Optionally `wait_until`"))
+        for phrase in (
+                "A wait on a helper, ",
+                "a background job or agent you started yourself",
+                "`wait_until` at most 30 minutes ahead",
+                "`wait_reason` that names the helper",
+                "the engine delivery of the slot-wait change",
+                "a longer wait on a helper is made of fresh reports, each checking the helper first",
+                "a quota reset, keeps the 24 hours"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rule)
