@@ -50,7 +50,7 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 
 
 def fixture_paths(fixture):
-    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping")
+    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
                            else list(fixture.projects))
              if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
@@ -3118,6 +3118,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 for sprint in running:
                     if state == "failed-start" or (state == "desk-rows" and sprint["manager_state"] == "failed"):
                         continue
+                    if state == shots.FAULTS_STATE and sprint["title"] == "Fix the settings page":
+                        continue  # its manager is the unlisted session the wake tries, which the state shows gone (#2528)
                     self.assertEqual(sprint["manager_state"], "started", sprint["title"])
                     self.assertIsNone(sprint["manager_text"], sprint["title"])
                     self.assertIsNone(re.search(r"#\d", sprint["now_text"]), sprint["title"])
@@ -3134,6 +3136,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         len({p["project_id"] for p in entries_of(view) if p.get("sprints")}), 2)
                     self.assertEqual({s["ball"] for s in running},
                                      {"manager", "owner", "nobody"})
+                elif state == shots.FAULTS_STATE:
+                    self.assertEqual([f["kind"] for f in view["console_faults"]],
+                                     ["listing_unreadable", "copy_standing"])
                 elif state == "waiting-on-you":
                     self.assertEqual([s["ball"] for s in running], ["owner"])
                     self.assertEqual(

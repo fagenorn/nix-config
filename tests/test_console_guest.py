@@ -560,6 +560,11 @@ class ScopeTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(result[name], reset)
 
+    def test_a_guest_scope_takes_the_console_faults_the_owner_view_is_given_and_shows_none(self):
+        result = guest.scoped({"console_faults": [{"kind": "listing_unreadable", "account": "work", "root": "/x"}]},
+                              frozenset())
+        self.assertEqual(result["console_faults"], ())
+
     def test_a_guest_view_carries_no_prompt_item(self):
         self.assertEqual(guest.OWNER_ONLY_INPUTS["prompt_items"], ())
         result = guest.scoped({"prompt_items": [{"sprint_id": "x"}]}, frozenset())
