@@ -197,6 +197,31 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual((self.nudges, self.rows("sprint.continued")), ([], []))
 
 
+    def test_a_gone_manager_with_no_account_with_room_publishes_one_wait_card_and_its_unread_message_waits(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.now[0] = T0 + 300
+        svc.send_message("owner/p01", sid, "please go on")
+        self.drain()
+        reset = int(T0) + 3600
+        self.append(svc, [(capacity.READING, None, {
+            "profile": "work", "http_status": 429, "status": "rejected", "windows": {
+                "7d": {"status": "rejected", "utilization": 1.0, "reset": reset}}})])
+        self.drain()
+        self.nudges.clear()
+
+        svc.revive()
+
+        (card,) = [i for i in json.loads(svc.view_bytes)["inbox"]["open"] if i["reason"] == "account_out"]
+        self.assertEqual((card["action"], card["sprint_id"]), ("wait", sid))
+        self.assertEqual(card["until"], datetime.fromtimestamp(reset, timezone.utc).isoformat())
+        (message,) = [m for m in self.shown(svc)["messages"] if m["text"] == "please go on"]
+        self.assertEqual(message["state"], "waiting")
+        self.assertIn("no account has room", message["state_text"])
+        self.assertEqual(self.nudges, [])
+
     def test_a_run_that_ends_while_the_manager_is_gone_brings_it_back_through_its_stated_wait(self):
         svc = self.begin()
         sid = self.on_track(svc)
