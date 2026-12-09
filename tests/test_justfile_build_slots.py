@@ -1,8 +1,9 @@
 """Every justfile recipe that runs a build or a test runs it in a build slot (#2511, ADR-delivery-042).
 
 The check reads `just --dump`, the text form: the JSON form keeps only the current OS's recipes, so the `[macos]` or the
-`[linux]` `build` would drop out. A recipe whose body holds a build or test marker either runs under `{{ build_slot }}`
-(its own line, or, for a private `_` recipe, every recipe that calls it does so on such a line) or is named, with its
+`[linux]` `build` would drop out. A recipe whose body holds a build or test marker either runs every line that holds one
+under `{{ build_slot }}` (a wrapped line does not cover another line of the recipe; for a private `_` recipe, every
+recipe that calls it does so on such a line instead) or is named, with its
 reason, in the closed exemption table: the recipes no agent step starts. The table cannot go stale (an entry with no
 marker is refused) or swallow an agent command (an entry that is a contract command recipe is refused).
 """
@@ -96,7 +97,8 @@ def check(dump: str, exempt: dict[str, str], contract: set[str]) -> tuple[list[s
             continue
         if name in exempt:
             continue
-        if WRAP in body:
+        bare = [line for line in body.splitlines() if marked(line) and WRAP not in line]
+        if not bare:
             wrapped.append(name)
         elif name.startswith("_"):
             callers = [(who, where) for who, head, text in parts if who != name
@@ -106,7 +108,7 @@ def check(dump: str, exempt: dict[str, str], contract: set[str]) -> tuple[list[s
             else:
                 problems.append(f"{name}: runs a build or test and a caller runs it outside {WRAP}")
         else:
-            problems.append(f"{name}: runs a build or test outside {WRAP} and is not exempt")
+            problems.append(f"{name}: runs a build or test outside {WRAP} and is not exempt: {bare[0]}")
     marked_names = {name for name, _, body in parts if marked(body)}
     for name, reason in exempt.items():
         if name not in marked_names:
@@ -144,9 +146,18 @@ class JustfileBuildSlotTest(unittest.TestCase):
             dump = self.planted("[macos]\nbuild:\n  nix --extra-experimental-features 'nix-command flakes' build .#x\n\n"
                                 "[linux]\nbuild:\n  nixos-rebuild build --flake .#x\n\nplain:\n  nix build .#y\n")
             self.assertEqual(check(dump, {}, set()), ([], [
-                f"build: runs a build or test outside {WRAP} and is not exempt",
-                f"build: runs a build or test outside {WRAP} and is not exempt",
-                f"plain: runs a build or test outside {WRAP} and is not exempt"]))
+                f"build: runs a build or test outside {WRAP} and is not exempt: "
+                "nix --extra-experimental-features 'nix-command flakes' build .#x",
+                f"build: runs a build or test outside {WRAP} and is not exempt: nixos-rebuild build --flake .#x",
+                f"plain: runs a build or test outside {WRAP} and is not exempt: nix build .#y"]))
+        with self.subTest(case="a recipe with one wrapped line and one bare build line"):
+            dump = self.planted("mixed:\n  {{build_slot}} nix shell .#agent-platform --command true\n  nix build .#heavy\n")
+            self.assertEqual(check(dump, {}, set()),
+                             ([], [f"mixed: runs a build or test outside {WRAP} and is not exempt: nix build .#heavy"]))
+        with self.subTest(case="a private body recipe wrapped on one line only, called wrapped"):
+            dump = self.planted("_body:\n  {{build_slot}} nix build .#x\n  nix build .#y\n\n"
+                                "caller:\n  {{build_slot}} just _body\n")
+            self.assertEqual(check(dump, {}, set()), (["body"], []))
         with self.subTest(case="a private body recipe with one unwrapped caller"):
             dump = self.planted("_body:\n  nix build .#x\n\nwrapped:\n  {{build_slot}} just _body\n\nbare:\n  just _body\n")
             self.assertEqual(check(dump, {}, set())[1],
