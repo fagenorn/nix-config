@@ -10,7 +10,6 @@ Keep the three fields of every slice and fix them when a finding names them.
 Fix each finding in the outline. When a defect needs a decision only the owner can make, return status blocked with each question and its options in questions, and empty strings or lists for the other members.
 The issue, with its comments:
 {{plan-preflight.issue_text}}
-Setup facts: {{start.details}}
 Merged pull requests that reference the issue, each {number, closes}: {{start.merged_refs}}
 The routed set of the files the issue names: {{plan-preflight.routed}} {{plan-preflight.route_detail}}
 

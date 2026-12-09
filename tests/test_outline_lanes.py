@@ -63,7 +63,7 @@ class OutlineDependsMemberTest(unittest.TestCase):
         self.schema = json.loads((PROCEDURES / "outline.reply.json").read_text("utf-8"))
         self.outline = {"status": "planned", "approach": "a", "rejected": "r", "slices": shape_1996(depends=False),
                         "criteria": [{"id": "AC1", "text": "t", "kind": "code", "slice": 1}],
-                        "risks": [], "questions": []}
+                        "risks": [], "questions": [], "obsolete_facts": ""}
 
     def test_depends_is_an_optional_array_of_integers(self):
         slice_schema = self.schema["properties"]["slices"]["items"]

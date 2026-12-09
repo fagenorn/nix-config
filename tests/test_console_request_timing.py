@@ -2,16 +2,18 @@
 
 Run: just agent-workflow-tests
 """
+import ast
 import contextlib
 import io
 import json
+import pathlib
 import re
 import threading
 import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import prompt_card, service
+from agent_tools.console import prompt_card, request_timing, service
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT, JSON, PARTS
@@ -21,15 +23,130 @@ from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 TIER = "fast"  # a local service on a free port and its sqlite log
-HOLD_SECONDS = 2.2
-REBUILD_SECONDS = 3.0
-ANSWER_SECONDS = 1.0
+WAITED = 2.5  # the seconds a held request's clock moves on while it waits; over the 2 s threshold
+CALLER_CHECK = 0.25  # the seconds the peer reader stand-in takes; exact in binary
 SLOW_LINE = re.compile(
     r"^console: slow_request (?P<path>\S+) wait=(?P<wait>[0-9.]+) held=(?P<held>[0-9.]+) "
     r"peer=(?P<peer>[0-9.]+)$", re.MULTILINE)
 
 
+class SteppingClock:
+    """A request clock a test moves by hand: it stands still until `advance` or the peer reader stand-in moves it."""
+
+    def __init__(self):
+        self.now = 0.0
+        self._step = threading.Lock()
+        self._readers: set[int] = set()
+
+    def __call__(self):
+        with self._step:
+            self._readers.add(threading.get_ident())
+            return self.now
+
+    def advance(self, seconds):
+        with self._step:
+            self.now += seconds
+
+    def has_read(self):
+        with self._step:
+            return threading.get_ident() in self._readers
+
+    def forget_readers(self):
+        with self._step:
+            self._readers.clear()
+
+    def peer_reader(self, client, server):
+        """The caller check takes `CALLER_CHECK` seconds of this clock and finds the owner."""
+        self.advance(CALLER_CHECK)
+        return support.OWNER_PEER(client, server)
+
+
+class SlowLineWatch(io.StringIO):
+    """Stderr for a test that reads what the service wrote: the handler writes its slow line after the answer is sent.
+
+    `collect` hands over the event for that line, and `collecting` is set once the test reads (`getvalue`) or waits for it.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.logged, self.collecting = threading.Event(), threading.Event()
+
+    def write(self, text):
+        written = super().write(text)
+        if "slow_request" in text:
+            self.logged.set()
+        return written
+
+    def getvalue(self):
+        self.collecting.set()
+        return super().getvalue()
+
+    def collect(self):
+        """The event that is set when the slow line is written, after marking that the test now waits for it."""
+        self.collecting.set()
+        return self.logged
+
+
+class LockWatchedBy:
+    """The service's `_ingest` seen through a proxy that sets `waiting` when a request thread finds it held.
+
+    Every call goes to the same lock, so the service's `Condition`s on it and its other threads still exclude each other.
+    """
+
+    def __init__(self, lock, clock, waiting):
+        self._lock, self._clock, self._waiting = lock, clock, waiting
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self._lock.locked() and self._clock.has_read():
+            self._waiting.set()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self):
+        self._lock.release()
+
+    def locked(self):
+        return self._lock.locked()
+
+    def __enter__(self):
+        self.acquire()
+        return True
+
+    def __exit__(self, *exc):
+        self.release()
+
+
 class RequestTimingTest(Case):
+    def test_the_request_clock_defaults_to_the_monotonic_clock(self):
+        support.write_registry(self.registry, support.entries(1))
+        svc = self.start()
+        self.assertIs(svc.request_clock, time.monotonic)
+        stand_in = lambda: 0.0  # noqa: E731 -- a clock nothing reads
+        self.assertIs(self.start(request_clock=stand_in).request_clock, stand_in)
+
+    def test_this_file_never_sleeps_or_waits_real_seconds_to_make_a_request_slow(self):
+        tree = ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8"))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+        clock_reads = {"sleep", "monotonic", "time", "perf_counter"}
+
+        def asserted(call):
+            above = parents.get(call)
+            return (isinstance(above, ast.Call) and isinstance(above.func, ast.Attribute)
+                    and above.func.attr.startswith("assert"))
+
+        found = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "time":
+                found.append(f"line {node.lineno}: from time import")
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            func = node.func
+            if (isinstance(func.value, ast.Name) and func.value.id == "time"
+                    and func.attr in clock_reads):
+                found.append(f"line {node.lineno}: time.{func.attr}()")
+            elif func.attr in ("wait", "join") and (node.args or node.keywords) and not asserted(node):
+                found.append(f"line {node.lineno}: .{func.attr}() with a timeout not under an assert")
+        self.assertEqual(found, [])
+
     def started(self, svc):
         sid = svc.state_goal("owner/p01", GOAL_TEXT)
         secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
@@ -39,32 +156,35 @@ class RequestTimingTest(Case):
 
     def test_a_manager_write_held_behind_the_lock_logs_its_wait_hold_and_caller_check(self):
         support.write_registry(self.registry, support.entries(2))
-        svc = self.start()
+        clock = SteppingClock()
+        svc = self.start(request_clock=clock, peer_reader=clock.peer_reader)
         sid, secret = self.started(svc)
         body = json.dumps({"sprint_id": sid, "secret": secret, "report": REPORT}).encode()
-        holding, release = threading.Event(), threading.Event()
-
-        def hold():
-            with svc._ingest:
-                holding.set()
-                release.wait(HOLD_SECONDS)
-
-        holder = threading.Thread(target=hold)
-        errors = io.StringIO()
-        with contextlib.redirect_stderr(errors):
-            holder.start()
-            self.assertTrue(holding.wait(5))
-            status, _, answer = support.post_page(svc.address, REPORT_PATH, JSON, body)
-            holder.join()
+        status, answer, errors = self.post_behind_the_lock(svc, clock, REPORT_PATH, body)
         self.assertEqual(status, 200, answer)
-        lines = [m for m in SLOW_LINE.finditer(errors.getvalue())]
-        self.assertEqual([m["path"] for m in lines], [REPORT_PATH], errors.getvalue())
+        lines = [m for m in SLOW_LINE.finditer(errors)]
+        self.assertEqual([m["path"] for m in lines], [REPORT_PATH], errors)
+        self.assertEqual(float(lines[0]["wait"]), WAITED)
         self.assertGreaterEqual(float(lines[0]["wait"]), 2.0)
         self.assertLess(float(lines[0]["held"]), 1.0)
+        self.assertEqual(float(lines[0]["peer"]), CALLER_CHECK)
+
+    def test_a_manager_write_that_is_not_held_and_runs_under_the_threshold_logs_no_slow_line(self):
+        support.write_registry(self.registry, support.entries(2))
+        clock = SteppingClock()
+        svc = self.start(request_clock=clock, peer_reader=clock.peer_reader)
+        sid, secret = self.started(svc)
+        body = json.dumps({"sprint_id": sid, "secret": secret, "report": REPORT}).encode()
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            status, _, answer = support.post_page(svc.address, REPORT_PATH, JSON, body)
+        self.assertEqual(status, 200, answer)
+        self.assertNotIn("slow_request", errors.getvalue())
 
     def test_a_brief_a_permit_and_a_prompt_held_behind_the_lock_log_their_wait(self):
         support.write_registry(self.registry, support.entries(2))
-        svc = self.start()
+        clock = SteppingClock()
+        svc = self.start(request_clock=clock, peer_reader=clock.peer_reader)
         sid, secret = self.started(svc)
         prompt = {"sprint_id": sid, "phase": "wait", "session_id": "s-1", "prompt": 1,
                   "nonce": "a" * 32}
@@ -77,26 +197,73 @@ class RequestTimingTest(Case):
             service.PROMPT_PATH: prompt}
         for path, body in requests.items():
             with self.subTest(path=path):
-                holding, release = threading.Event(), threading.Event()
-
-                def hold():
-                    with svc._ingest:
-                        holding.set()
-                        release.wait(HOLD_SECONDS)
-
-                holder = threading.Thread(target=hold)
-                errors = io.StringIO()
-                with contextlib.redirect_stderr(errors):
-                    holder.start()
-                    self.assertTrue(holding.wait(5))
-                    status, _, answer = support.post_page(
-                        svc.address, path, JSON, json.dumps(body).encode())
-                    holder.join()
+                clock.forget_readers()
+                status, answer, errors = self.post_behind_the_lock(
+                    svc, clock, path, json.dumps(body).encode())
                 self.assertIn(status, (200, 409), answer)  # the wait is what is measured, not the verdict
-                lines = [m for m in SLOW_LINE.finditer(errors.getvalue())]
-                self.assertEqual([m["path"] for m in lines], [path], errors.getvalue())
+                lines = [m for m in SLOW_LINE.finditer(errors)]
+                self.assertEqual([m["path"] for m in lines], [path], errors)
+                self.assertEqual(float(lines[0]["wait"]), WAITED)
                 self.assertGreaterEqual(float(lines[0]["wait"]), 2.0)
                 self.assertLess(float(lines[0]["held"]), 1.0)
+                self.assertEqual(float(lines[0]["peer"]), CALLER_CHECK)
+
+    def test_a_slow_line_written_after_the_answer_reaches_the_stderr_the_test_reads(self):
+        support.write_registry(self.registry, support.entries(2))
+        clock = SteppingClock()
+        svc = self.start(request_clock=clock, peer_reader=clock.peer_reader)
+        sid, secret = self.started(svc)
+        body = json.dumps({"sprint_id": sid, "secret": secret, "report": REPORT}).encode()
+        watch, real_end = SlowLineWatch(), request_timing.end
+
+        def end_once_the_test_reads_stderr():
+            watch.collecting.wait()  # the handler ends its request only after the test reads or waits for stderr
+            return real_end()
+
+        with mock.patch.object(request_timing, "end", end_once_the_test_reads_stderr):
+            status, answer, errors = self.post_behind_the_lock(svc, clock, REPORT_PATH, body, watch)
+        self.assertEqual(status, 200, answer)
+        self.assertEqual([m["path"] for m in SLOW_LINE.finditer(errors)], [REPORT_PATH], errors)
+
+    def post_behind_the_lock(self, svc, clock, path, body, errors=None):
+        """POST while another thread holds `_ingest`; the clock moves on only once the request waits for it.
+
+        Returns the status, the answer and what the service wrote on stderr. The holder waits on an event
+        with no timeout and the test lets it go in a `finally`; `waiting` is set by the lock stand-in when
+        a thread that has read the clock finds the lock held, so the request is truly behind the lock.
+        """
+        real = svc._ingest
+        holding, waiting, release = threading.Event(), threading.Event(), threading.Event()
+        svc._ingest = LockWatchedBy(real, clock, waiting)
+        self.addCleanup(setattr, svc, "_ingest", real)
+
+        def hold():
+            with real:
+                holding.set()
+                release.wait()
+
+        answered = {}
+
+        def post():
+            answered["answer"] = support.post_page(svc.address, path, JSON, body)
+
+        holder, poster = threading.Thread(target=hold), threading.Thread(target=post)
+        errors = SlowLineWatch() if errors is None else errors
+        with contextlib.redirect_stderr(errors):
+            holder.start()
+            try:
+                self.assertTrue(holding.wait(5))
+                poster.start()
+                self.assertTrue(waiting.wait(5))
+                clock.advance(WAITED)
+            finally:
+                release.set()
+                holder.join()
+                if poster.ident is not None:
+                    poster.join()
+            self.assertTrue(errors.collect().wait(5), "the slow line was never written")
+        status, _, answer = answered["answer"]
+        return status, answer, errors.getvalue()
 
     def test_recap_notices_and_an_empty_inbox_answer_within_a_second_while_the_view_rebuilds(self):
         support.write_registry(self.registry, support.entries(2))
@@ -106,12 +273,16 @@ class RequestTimingTest(Case):
         for message in svc.read_inbox(sid, secret, confirms=True):  # the brief's approval is unread until it is read
             svc.confirm_read(sid, secret, message["id"])
         body = json.dumps({"sprint_id": sid, "secret": secret}).encode()
-        rebuilding, stop = threading.Event(), threading.Event()
+        rebuilding, answered, stop = threading.Event(), threading.Event(), threading.Event()
+        derived = threading.Event()  # set once the patched derive has returned
 
-        def slow(**_):
+        def slow(**kwargs):
             rebuilding.set()
-            time.sleep(REBUILD_SECONDS)
-            return real_derive(**_)
+            answered.wait()  # the rebuild lasts until the three reads have been answered
+            try:
+                return real_derive(**kwargs)
+            finally:
+                derived.set()
 
         def publish():
             while not stop.is_set():
@@ -126,15 +297,17 @@ class RequestTimingTest(Case):
                 self.assertTrue(rebuilding.wait(5))
                 answers = {}
                 for path in (service.RECAP_PATH, service.NOTICES_PATH, service.INBOX_PATH):
-                    asked = time.monotonic()
                     status, _, answer = support.post_page(svc.address, path, JSON, body)
-                    answers[path] = (status, json.loads(answer), time.monotonic() - asked)
+                    # answered with the rebuild still inside `_ingest` and its derive not yet returned
+                    answers[path] = (status, json.loads(answer), svc._ingest.locked(), derived.is_set())
             finally:
                 stop.set()
+                answered.set()
                 publisher.join()
-        for path, (status, _, seconds) in answers.items():
+        for path, (status, _, locked, returned) in answers.items():
             self.assertEqual(status, 200, path)
-            self.assertLess(seconds, ANSWER_SECONDS, path)
+            self.assertTrue(locked, path)
+            self.assertFalse(returned, path)
         self.assertEqual(answers[service.RECAP_PATH][1]["sprint_id"], sid)
         self.assertEqual(answers[service.RECAP_PATH][1]["unread"], 0)
         self.assertEqual([entry["id"] for entry in answers[service.NOTICES_PATH][1]["notices"]],

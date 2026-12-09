@@ -94,7 +94,7 @@ class Replayed(unittest.TestCase):
     def events_to_direct_lane(cls, synced: bool = True) -> list[dict]:
         """The events of the shipped `deliver` procedure from its start through the planning (and, with `synced`, the
         sync of a run that is not stacked) to the `direct-lane` call."""
-        walked = [("start", "done", cls.ended("done", details="d", merged_refs=[], branch=BRANCH, worktree_path="/w")),
+        walked = [("start", "done", cls.ended("done", merged_refs=[], branch=BRANCH, worktree_path="/w")),
                   ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
                   ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
                                                "integration_branch": "main", "routed": [], "route_detail": ""}),

@@ -84,6 +84,7 @@
         "tests/test_engine_check.py",
         "tests/test_engine_cut_continue_on_dotnet.py",
         "tests/test_engine_direct_procedures.py",
+        "tests/test_engine_setup_no_session.py",
         "tests/test_engine_stubbed_run_on_dotnet.py"
       ]
     },

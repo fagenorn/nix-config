@@ -69,7 +69,7 @@ OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
 SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
 INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": []}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
-START = {"items": [{"end": "done"}], "details": "", "merged_refs": [], "branch": "b", "worktree_path": "/w"}
+START = {"items": [{"end": "done"}], "merged_refs": [], "branch": "b", "worktree_path": "/w"}
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main",
              "routed": None, "route_detail": None, "adopted": None}
 CRITERIA = {"detail": "the acceptance criteria are in the checkbox form or absent"}
@@ -335,10 +335,10 @@ class OutlinePromptTest(Replayed):
         self.assertEqual(getattr(action, "step", None), step)
         return self.rendered(action)
 
-    def slice_prompt(self, outline: dict, slice_: dict, details: str) -> str:
+    def slice_prompt(self, outline: dict, slice_: dict) -> str:
         """The implementer's prompt for `slice_` of `outline`, the slice command's reply being the approved record's."""
         read = {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
-                "slice": slice_, "outline": outline_record.render(41, outline), "details": details, "merged_refs": [],
+                "slice": slice_, "outline": outline_record.render(41, outline), "merged_refs": [],
                 "routed": None, "route_detail": None, "reads": [], "diff": "", "commits": [], "fail_proof": "builder"}
         action = engine_core.replay(SLICE_PROCEDURE, SLICE_INPUTS, reported("slice", "read", read)).action
         self.assertEqual(getattr(action, "step", None), "build")
@@ -372,18 +372,16 @@ class OutlinePromptTest(Replayed):
         self.assertIn(f"- Carries: {CARRIES}", rereview)
 
     def test_the_implementer_of_the_second_slice_is_given_its_change_and_the_outline(self):
-        prompt = self.slice_prompt(TWO_SLICES, SLICE_TWO, "greet() is still missing.")
+        prompt = self.slice_prompt(TWO_SLICES, SLICE_TWO)
 
         self.assertIn("SECOND SLICE CHANGE", prompt)
         self.assertIn("### Slice 2: SECOND SLICE CHANGE", prompt)
         self.assertIn("### Slice 1: " + SLICE_ONE["change"], prompt)
 
-    def test_an_outline_and_setup_facts_naming_nohup_reach_the_implementer(self):
-        prompt = self.slice_prompt(dict(OUTLINE, approach=NOHUP_PLAN_TEXT), SLICE_ONE,
-                                   "SETUP FACT: the cache lives under fixture/cache.json")
+    def test_an_outline_naming_nohup_reaches_the_implementer(self):
+        prompt = self.slice_prompt(dict(OUTLINE, approach=NOHUP_PLAN_TEXT), SLICE_ONE)
 
         self.assertIn(NOHUP_PLAN_TEXT, prompt)
-        self.assertIn("SETUP FACT: the cache lives under fixture/cache.json", prompt)
 
 
 class OutlineRunTest(LedgerMaker, unittest.TestCase):
@@ -400,7 +398,7 @@ class OutlineRunTest(LedgerMaker, unittest.TestCase):
         self.forge.answer_in_process(forge_api)
         self.forge.comment_store(SLUG, 7, labels=[])
         self.visit(self.run_dir, "criteria", 1, "clear", CRITERIA)
-        self.visit(self.run_dir, "start", 1, "done", {k: START[k] for k in ("details", "merged_refs")})
+        self.visit(self.run_dir, "start", 1, "done", {k: START[k] for k in ("merged_refs",)})
         self.visit(self.run_dir, "plan-preflight", 1, "clear",
                    {k: PREFLIGHT[k] for k in ("branch", "worktree_path", "integration_branch", "issue_text", "routed",
                                               "route_detail", "adopted")})

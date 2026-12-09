@@ -1,0 +1,201 @@
+"""An issue that no longer applies is answered by the first working agent, never by a session of setup.
+
+The engine reply rule `nonblank` (`procedure_check`, `engine_session.reading_problem`) makes an answer whose evidence is
+blank an answer the engine cannot use: asked once more on the same session, then the step's `no-reply`.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+import unittest
+from unittest import mock
+
+from agent_tools.delivery import engine_commands, engine_core, engine_shell
+from tests.engine_step_coverage import StepCoverage
+from tests.guard_policy_world import REPO_ROOT
+from tests.engine_route_walk import BRANCH, PREFLIGHT, preflighted, reported
+from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, load
+from tests.test_engine_deliver_on_dotnet import EngineProject, step
+from tests.test_engine_session import (
+    after, agent_step, canned_result, copy_roles, install_stub, write_procedures,
+)
+
+TIER = "integration"
+
+GONE = ("default", "deliver", "direct", "outline")
+STEPS = StepCoverage(PROCEDURES, GONE, only=tuple(f"{name}.gone-note" for name in GONE))
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], FirstAgentGoneTest)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], FirstAgentGoneTest)
+
+GONE_REPLY = {"type": "object",
+              "properties": {"status": {"enum": ["done-work", "no-longer-applies"]},
+                             "obsolete_facts": {"type": "string"}},
+              "required": ["status", "obsolete_facts"],
+              "additionalProperties": False}
+
+
+class BlankEvidenceTest(unittest.TestCase):
+    def test_a_no_longer_applies_answer_with_blank_facts_is_asked_once_more_then_ends_no_reply_and_posts_no_note(self):
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(project, "implementer")
+        blank = canned_result(structured_output={"status": "no-longer-applies", "obsolete_facts": "  "})
+        log = install_stub(project, blank, resumed=blank)
+        first = agent_step("draft", "implementer",
+                           {"done-work": "done", "no-longer-applies": "gone-note"},
+                           nonblank={"no-longer-applies": ["obsolete_facts"]})
+        procedures = write_procedures(
+            project, [first, step("gone-note", "standin-record", "done")],
+            files={"draft.md": "Draft issue {{run.issue}}.\n", "draft.reply.json": json.dumps(GONE_REPLY)})
+        with project.inside():
+            code, line = engine_shell.deliver(2478, procedures)
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_STOP, "step-failed"))
+        launches = [json.loads(text) for text in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(launches), 2)
+        self.assertEqual(after(launches[1]["argv"], "--resume"), after(launches[0]["argv"], "--session-id"))
+        (run,) = project.runs()
+        events = project.events(run)
+        (graded,) = [e for e in events if e["event"] == "outcome_graded"]
+        self.assertEqual((graded["step"], graded["outcome"]), ("draft", "no-reply"))
+        self.assertEqual(json.loads((run / "results/draft.1.json").read_text(encoding="utf-8")), {})
+        self.assertNotIn("gone-note", {e.get("step") for e in events})
+
+
+ANSWERS = {("resolve-project", "resolve"): {"verdict": "ok", "capabilities": {}},
+           ("issue-setup", "preflight"): {"verdict": "clear", "base": "0" * 40, "issue_text": "t",
+                                          "branch": "issue-2478-x", "worktree_path": "/w", "merged_refs": []},
+           ("issue-setup", "worktree-check"): {"verdict": "absent"},
+           ("forge-claim", "acquire"): {"verdict": "acquired"},
+           ("forge-claim", "renew"): {"verdict": "renewed"},
+           ("issue-setup", "worktree"): {"verdict": "made"},
+           ("look-approval", "marked"): {"verdict": "unmarked"}}
+
+
+class SetupNoSessionTest(unittest.TestCase):
+    def test_the_shipped_setup_has_no_agent_step_and_a_fixture_run_through_it_launches_no_session(self):
+        document = json.loads((PROCEDURES / "setup.json").read_text(encoding="utf-8"))
+        self.assertEqual([s["id"] for s in document["steps"] if s["kind"] == "agent"], [])
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        launches = install_stub(project, canned_result())
+        asked = []
+
+        def answer(table, command, subcommand, args, **_):
+            asked.append((command, subcommand))
+            return engine_commands.Ran(*engine_commands.grade(json.dumps(ANSWERS[command, subcommand]).encode(), 0),
+                                       0, 0.0)
+
+        with project.inside(), mock.patch.object(engine_commands, "run", answer):
+            code, line = engine_shell.deliver(2478, PROCEDURES, entry="setup")
+        self.assertEqual((code, line["end"]), (engine_shell.EXIT_DONE, "done"), line)
+        (run,) = project.runs()
+        self.assertEqual([(e["step"], e["outcome"]) for e in project.events(run) if e["event"] == "outcome_graded"],
+                         [("contract", "ok"), ("preflight", "clear"), ("existing", "absent"),
+                          ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")])
+        self.assertEqual([e for e in project.events(run) if e["event"] == "session_starting"], [])
+        self.assertFalse(launches.exists() and launches.read_text(encoding="utf-8").strip())
+
+    def test_no_verify_check_judges_the_removed_applies_step(self):
+        checks = REPO_ROOT / "home/common/verify-pending/checks"
+        self.assertFalse((checks / "engine-applies-in-bound").exists())
+        self.assertIsNone(importlib.util.find_spec("agent_tools.verification.engine_applies_check"))
+        naming = [p.name for p in sorted(checks.iterdir())
+                  if p.is_file() and re.search(r"\bapplies\b", p.read_text(encoding="utf-8"))]
+        self.assertEqual(naming, [])
+
+
+FACTS = "src/greet.py:4 already returns the greeting; fixed by commit abc1234."
+
+
+class FirstAgentGoneTest(unittest.TestCase):
+    def run(self, result=None):
+        STEPS.select(self.id())  # the runner runs only the tests it selected: select on the coverage of this module
+        return super().run(result)
+
+    def judged(self, name: str, replay: engine_core.Replay) -> None:
+        self.addCleanup(lambda: STEPS.record({(name, t.step) for t in replay.transitions}))
+
+    def test_the_direct_lane_implementer_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
+        procedure = load(PROCEDURES, "direct")
+        gone = {"status": "no-longer-applies", "obsolete_facts": FACTS}
+        inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
+        events = preflighted(PREFLIGHT) + reported("implement", "no-longer-applies", gone)
+        replay = engine_core.replay(procedure, inputs, events)
+        self.assertIsInstance(replay.action, engine_core.RunCommand)
+        self.assertEqual((replay.action.step, replay.action.command, replay.action.subcommand),
+                         ("gone-note", "issue-setup", "note"))
+        self.assertIn(("implement.obsolete_facts", FACTS), replay.action.args)
+        replay = engine_core.replay(procedure, inputs, events + reported("gone-note", "posted", {"verdict": "posted"}))
+        self.judged("direct", replay)
+        self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "preflight"))
+        walked = {t.step for t in replay.transitions}
+        self.assertEqual(walked & {"prove", "lite-group", "lite-publish", "lite-checks", "implemented"}, set())
+
+    def test_the_outline_planner_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
+        started = {"items": [{"end": "done"}], "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
+        cleared = {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH, "integration_branch": "main",
+                   "routed": [], "route_detail": "", "adopted": None}
+        reply = {"status": "no-longer-applies", "obsolete_facts": FACTS}
+        through = [("criteria", "clear"), ("start", "done", started), ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}})]
+        for name, route in (("outline", []), ("default", [("stack-sync-plan", "free", {"verdict": "free"})])):
+            with self.subTest(name):
+                procedure = load(PROCEDURES, name)
+                inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
+                events = [event for walked in (*through, *route, ("plan-preflight", "clear", cleared))
+                          for event in reported(*walked)] + reported("outline", "no-longer-applies", reply)
+                replay = engine_core.replay(procedure, inputs, events)
+                self.assertIsInstance(replay.action, engine_core.RunCommand)
+                self.assertEqual((replay.action.step, replay.action.command, replay.action.subcommand),
+                                 ("gone-note", "issue-setup", "note"))
+                self.assertIn(("outline.obsolete_facts", FACTS), replay.action.args)
+                replay = engine_core.replay(procedure, inputs,
+                                            events + reported("gone-note", "posted", {"verdict": "posted"}))
+                self.judged(name, replay)
+                self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "criteria"))
+                walked = {t.step for t in replay.transitions}
+                self.assertEqual(walked & {"outline-mapped", "outline-proven", "outline-tested", "outline-read",
+                                           "design-review", "build", "lite-group", "checks"}, set())
+
+    def test_the_blueprint_planner_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
+        procedure = load(PROCEDURES, "deliver")
+        started = {"items": [{"end": "done"}], "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
+        cleared = {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH, "integration_branch": "main",
+                   "routed": [], "route_detail": "", "adopted": None}
+        reply = {"status": "no-longer-applies", "obsolete_facts": FACTS}
+        inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
+        events = [event for walked in (("start", "done", started),
+                                       ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
+                                       ("plan-preflight", "clear", cleared))
+                  for event in reported(*walked)] + reported("plan", "no-longer-applies", reply)
+        replay = engine_core.replay(procedure, inputs, events)
+        self.assertIsInstance(replay.action, engine_core.RunCommand)
+        self.assertEqual((replay.action.step, replay.action.command, replay.action.subcommand),
+                         ("gone-note", "issue-setup", "note"))
+        self.assertIn(("plan.obsolete_facts", FACTS), replay.action.args)
+        replay = engine_core.replay(procedure, inputs, events + reported("gone-note", "posted", {"verdict": "posted"}))
+        self.judged("deliver", replay)
+        self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "start"))
+        walked = {t.step for t in replay.transitions}
+        self.assertEqual(walked & {"plan-tested", "plan-review", "build", "lite-group", "checks"}, set())
+        (plan,) = [s for s in procedure["steps"] if s["id"] == "plan"]
+        self.assertEqual(plan["nonblank"], {"no-longer-applies": ["obsolete_facts"]})
+
+    def test_every_shipped_agent_step_that_maps_no_longer_applies_refuses_blank_facts(self):
+        for name in GONE:
+            for item in load(PROCEDURES, name)["steps"]:
+                if item["kind"] == "agent" and "no-longer-applies" in item.get("on", {}):
+                    with self.subTest(f"{name}.{item['id']}"):
+                        self.assertEqual(item.get("nonblank"), {"no-longer-applies": ["obsolete_facts"]})
+
+
+if __name__ == "__main__":
+    unittest.main()

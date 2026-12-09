@@ -17,7 +17,7 @@ from tests.engine_plan_fixtures import REFUSED_REPLIES
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import FINDING, Scenario, committing, lite_findings
-from tests.engine_stubbed_world import APPLIES, DEFAULT_BODY, EVIDENCE_CHECK, StubbedRun, drafted
+from tests.engine_stubbed_world import DEFAULT_BODY, EVIDENCE_CHECK, IMPLEMENTED, StubbedRun, drafted
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_stubbed_close_out_continue_on_dotnet import HUMAN_CHECK, SPLIT_BODY
 from tests import test_engine_stubbed_run_on_dotnet as lane_cases
@@ -37,16 +37,19 @@ def tearDownModule() -> None:
     STEPS.finish(sys.modules[__name__], Scenario)
 
 
-GONE = {"verdict": "no-longer-applies", "details": "d", "evidence": "greet() already returns the greeting."}
+GONE = {"reply": {"status": "no-longer-applies", "start_head": "", "commit": "", "notes": "", "acceptance": [],
+                  "sensitive": False, "ineligible": False, "tests": [],
+                  "obsolete_facts": "greet() already returns the greeting."}}
 OVER_THE_RULE = lane_cases.LaneTest.OVER_THE_RULE
 
 
 class IssueMovedTest(Scenario):
     def stopped_at_setup(self) -> StubbedRun:
-        """A run of the direct-lane body that setup stopped before any claim, its issue then answering `APPLIES`."""
-        run = self.stubbed(replies={**REFUSED_REPLIES, "applies": GONE})
+        """A run of the direct-lane body whose implementer answered `GONE` and stopped it for the owner, its issue then
+        answering `IMPLEMENTED`."""
+        run = self.stubbed(replies={**REFUSED_REPLIES, "implement": GONE})
         self.stopped(run, run.deliver(), "setup", "owner-decision")
-        run.answer("applies", APPLIES)
+        run.answer("implement", IMPLEMENTED)
         return run
 
     def superseded_once(self, run: StubbedRun) -> None:
