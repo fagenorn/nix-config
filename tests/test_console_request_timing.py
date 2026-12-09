@@ -30,6 +30,13 @@ SLOW_LINE = re.compile(
 
 
 class RequestTimingTest(Case):
+    def test_the_request_clock_defaults_to_the_monotonic_clock(self):
+        support.write_registry(self.registry, support.entries(1))
+        svc = self.start()
+        self.assertIs(svc.request_clock, time.monotonic)
+        stand_in = lambda: 0.0  # noqa: E731 -- a clock nothing reads
+        self.assertIs(self.start(request_clock=stand_in).request_clock, stand_in)
+
     def started(self, svc):
         sid = svc.state_goal("owner/p01", GOAL_TEXT)
         secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
