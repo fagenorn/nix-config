@@ -180,6 +180,58 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(self.faults(), [
             "console: listing_unreadable home /srv/p01 the listing did not return within 0.2 s"])
 
+    def test_a_listing_slower_than_the_bound_on_every_pass_still_gives_a_reading_and_reads_a_dropped_session_as_gone(self):
+        calls, gate = [], threading.Lock()
+        released = {}  # the call number -> the event that lets that call return
+
+        def full_listing(profile, cwd):
+            with gate:
+                calls.append(profile)
+                number = len(calls)
+                released[number] = event = threading.Event()
+            self.addCleanup(event.set)
+            event.wait(10)  # returns only after its pass has given up
+            return ["s-1"] if number <= 2 else []  # the first pass of each profile shows s-1, every later one drops it
+
+        def finish_pass(passes):
+            """Let every read of the pass return, and wait until their threads have ended."""
+            for event in list(released.values()):
+                event.set()
+            for _ in range(500):
+                with svc._ingest:
+                    if not svc._presence_reading:
+                        return
+                threading.Event().wait(0.01)
+            self.fail(f"the reads of pass {passes} did not end")
+
+        svc, _ = self.presence_world(full_listing)
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.05):
+            self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the first pass: nothing is back in time and there is no late result yet
+            self.assertEqual(len(self.faults()), 2)
+            finish_pass(1)
+            before = len(self.stderr.getvalue())
+
+            self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the second pass: the first pass's late result is its reading
+            self.assertEqual(self.rows("session.unlisted"), [])
+            self.assertEqual(svc._shown_under.get("s-1"), "home")  # a reading that shows s-1
+            self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
+            finish_pass(2)
+
+            self.now[0] = T0 + 3 * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the third pass reads what the second pass's reads dropped: one reading
+            self.assertEqual(self.rows("session.unlisted"), [])
+            self.assertEqual(svc._absences["s-1"].count, 1)
+            finish_pass(3)
+
+            self.now[0] = T0 + 4 * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the fourth: the second reading of the drop
+            finish_pass(4)
+
+        self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])
+        self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
+
     def test_a_listing_read_a_moment_ago_is_not_read_again(self):
         asked = []
 

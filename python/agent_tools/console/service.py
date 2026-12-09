@@ -1799,7 +1799,7 @@ manager session showed idle. `read_presence()`, the step of `_presence_loop` (a 
 <Type>: <message>`, printed by `_presence_loop`), returns at once without a `full_listing` seam. For each open sprint `presence.due` names (a started manager with a known
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
 profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
-(`_presence_listings`), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
+(`_presence_listings`; a listing that ends after its pass gave up is kept in memory as that key's late result and is the next pass's reading when its own read is late too, #2528), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
 reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds, and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
@@ -5048,6 +5048,7 @@ class ConsoleService(ActionPermit):
         self._shown_under: dict[str, str] = {}  # the profile whose full listing last showed a session (#2445)
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
+        self._presence_late: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}  # in memory, never written (#2528)
         listed = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
@@ -11478,6 +11479,8 @@ class ConsoleService(ActionPermit):
         `PRESENCE_EVERY_MS` ago) the project's `full_listing(profile, root)` is read under every scanned profile,
         off the ingest lock, in parallel and within `PRESENCE_BOUND_SECONDS`, once per profile and root in a pass
         and no more than once in `PRESENCE_CACHE_MS` (`_presence_listings`); `_presence_loop` runs it, never the poll loop.
+        A listing that ends after its pass gave up is that key's late result: the next pass takes it as the reading when its
+        own read is late too, so a listing slower than the bound still gives a reading on every pass after the first (#2528).
         A listing that cannot be read is one `console: listing_unreadable` line until a read succeeds, and it hides no manager
         except one that listing could show: the profiles that must be read for a session (`presence.reading`'s `must_read`) are
         the row's own and the one that last showed it (`_shown_under`, also set by the wake check), so a live manager is never
@@ -11538,18 +11541,21 @@ class ConsoleService(ActionPermit):
         """Off the ingest lock: `(listing, fault)` for each `(profile, root)` of `keys`, the listing None when it was not read (#2445).
 
         A listing read less than `PRESENCE_CACHE_MS` ago is answered from `_presence_cache`; one still being read by an earlier
-        pass is not read again and answers `(None, None)`; the rest are read in parallel and one not back within
-        `PRESENCE_BOUND_SECONDS` answers `(None, <why>)` while its thread goes on and fills the cache when it ends.
+        pass is not read again and answers its late result, else `(None, None)`; the rest are read in parallel and one not
+        back within `PRESENCE_BOUND_SECONDS` answers its late result, else `(None, <why>)` (only that is a fault), while its
+        thread goes on and, when it ends, fills the cache and keeps its reading as the key's late result (#2528). The late
+        result is in memory, held for one pass: the next pass that asks for the key takes it, a read back in time drops it.
         """
         found: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}
         fresh = []
         with self._ingest:
+            late = {key: self._presence_late.pop(key) for key in keys if key in self._presence_late}
             for key in keys:
                 cached = self._presence_cache.get(key)
                 if cached is not None and now - cached[0] < PRESENCE_CACHE_MS:
                     found[key] = cached[1:]
                 elif key in self._presence_reading:
-                    found[key] = (None, None)
+                    found[key] = late.get(key, (None, None))
                 else:
                     self._presence_reading.add(key)
                     fresh.append(key)
@@ -11559,10 +11565,14 @@ class ConsoleService(ActionPermit):
             futures = {pool.submit(self._presence_listing, *key): key for key in fresh}
             done, pending = concurrent.futures.wait(futures, timeout=PRESENCE_BOUND_SECONDS)
             pool.shutdown(wait=False, cancel_futures=True)
+            with self._ingest:
+                for future in done:
+                    self._presence_late.pop(futures[future], None)  # a timely read leaves no late result
             for future in done:
                 found[futures[future]] = future.result()
             for future in pending:
-                found[futures[future]] = (None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
+                found[futures[future]] = late.get(futures[future]) or (
+                    None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
         return found
 
     def _presence_listing(self, profile: str, root: str) -> tuple[frozenset[str] | None, str | None]:
@@ -11577,6 +11587,8 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             self._presence_reading.discard((profile, root))
             self._presence_cache[profile, root] = (int(self._clock() * 1000), *result)
+            if result[0] is not None:
+                self._presence_late[profile, root] = result  # kept for the next pass if this read ended after its pass gave up
         return result
 
     def poll_deliveries(self) -> list[Event]:
