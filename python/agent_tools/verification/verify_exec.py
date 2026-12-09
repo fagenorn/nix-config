@@ -34,6 +34,7 @@ from typing import Iterator, Mapping, Sequence
 from agent_tools import canonical
 from agent_tools.claims import forge_markers
 from agent_tools.guard import guard_policy
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract import adopt_inspection, adopt_verify
 from agent_tools.verification import verify_block
 
@@ -217,7 +218,8 @@ def execute(argv: Sequence[str], cwd: Path, timeout: float = TIMEOUT, anchor: st
     try:
         proc = subprocess.Popen(
             list(argv), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True, env=env)
+            stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True, env=env,
+            pass_fds=build_slot.fds())
     except OSError as error:
         return Result(None, "", str(error), False)
     try:

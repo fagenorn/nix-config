@@ -1,7 +1,8 @@
 """A slot held by a process reaches the builds and tests it starts (#2511, ADR-delivery-042).
 
 `close_fds` would drop the slot's descriptor, so a wrapped recipe nested under a recipe runner would wait for a second
-slot; every runner spawn passes `build_slot.fds()` on.
+slot; every runner spawn passes `build_slot.fds()` on. The same holds for the engine's heavy-step programs, whose spawns
+also keep the environment names the slot is found by.
 """
 
 from __future__ import annotations
@@ -9,14 +10,16 @@ from __future__ import annotations
 import io
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import suite_member_env, touched_tests, verification_command
+from agent_tools.delivery import holding, look_shoot, suite_member_env, touched_tests, verification_command
 from agent_tools.hosts import build_slot
+from agent_tools.verification import verified_tree, verify_exec
 
 TIER = "fast"  # standard library only; each site starts one tiny child
 
@@ -83,6 +86,55 @@ class RecipeRunnerSpawnTest(unittest.TestCase):
                 with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
                     call()
                 self.assertEqual(self.report.read_text(encoding="utf-8").split(), expected)
+
+
+class HeavyStepSpawnTest(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.probe = self.tmp / "probe.py"
+        self.probe.write_text(PROBE, encoding="utf-8")
+        self.report = self.tmp / "report"
+        (self.tmp / "home").mkdir()
+        patched = mock.patch.dict(os.environ, {
+            build_slot.DIR_ENV: str(self.tmp / "slots"), "HOME": str(self.tmp / "home"),
+            "VERIFY_SLOT_DIR": str(self.tmp / "verify-slots"), "PYTHONPATH": REPO_PYTHON,
+            "PROBE_PYTHONPATH": REPO_PYTHON, "PROBE_REPORT": str(self.report)})
+        patched.start()
+        self.addCleanup(patched.stop)
+        os.environ.pop(build_slot.ENV, None)
+        self.probe_argv = [sys.executable, str(self.probe)]
+
+    def test_a_command_each_heavy_step_program_starts_inside_its_slot_holds_that_slot(self) -> None:
+        def slotted() -> None:
+            result = verified_tree._slotted(
+                self.probe_argv, str(self.tmp), self.tmp / "slot-report", self.tmp / "selection")
+            self.assertEqual(result[0], 0, result[1])
+
+        def execute() -> None:
+            self.assertEqual(verify_exec.execute(self.probe_argv, self.tmp).exit, 0)
+
+        def verify_run() -> None:
+            with mock.patch.object(holding, "sibling_argv", return_value=self.probe_argv):
+                self.assertEqual(holding.verify_run("host", "owner/repo", 1), 0)
+
+        def shoot() -> None:
+            entry = {"argv": self.probe_argv, "cwd": str(self.tmp / "root"), "env": ["PROBE_PYTHONPATH", "PROBE_REPORT"]}
+            checkout = self.tmp / "checkout"
+            checkout.mkdir(exist_ok=True)
+            with mock.patch.object(look_shoot, "git", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                    mock.patch.object(look_shoot, "remove_checkout"):
+                with self.assertRaises(look_shoot.ShootFailed):  # the probe draws no picture; only its report matters
+                    look_shoot.run_in_checkout(self.tmp / "root", checkout, "0" * 40, entry, "out", "look")
+
+        for name, call in [("verified_tree._slotted", slotted), ("verify_exec.execute", execute),
+                           ("holding.verify_run", verify_run), ("look_shoot.run_in_checkout", shoot)]:
+            with self.subTest(site=name):
+                self.report.unlink(missing_ok=True)
+                with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                    call()
+                self.assertEqual(self.report.read_text(encoding="utf-8").split(), ["True"])
 
 
 if __name__ == "__main__":

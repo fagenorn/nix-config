@@ -55,6 +55,7 @@ from agent_tools.claims import forge_markers, issue_body
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import landing
 from agent_tools.delivery.landing import Failure
+from agent_tools.hosts import build_slot
 from agent_tools.system import forge_api
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import verify_block, verify_issues, verify_pending
@@ -643,7 +644,8 @@ def verify_run(host: str, repo: str, number: int) -> int:
     env = {key: value for key, value in os.environ.items() if key not in ("GITHUB_TOKEN", "GH_TOKEN")}
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=RUN_TIMEOUT, check=False, env=env,
-                              stdin=subprocess.DEVNULL).returncode
+                              stdin=subprocess.DEVNULL,
+                              pass_fds=build_slot.fds()).returncode
     except subprocess.TimeoutExpired:
         raise Failure("verify_run_failed", "timeout", transient=True) from None
     except OSError as error:
