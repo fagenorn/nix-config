@@ -60,6 +60,7 @@ stream `Content-Length`):
     POST /api/approve 204, a JSON body, the page approves a brief (below)
     POST /api/reply 204, a JSON body, the page asks a brief for changes (below)
     POST /api/retry-manager 204, a JSON body, the page starts a sprint's manager again or moves it (below)
+    POST /api/stop-copy 204, a JSON body, the owner's page stops a sprint's second manager the console could not stop (below)
     POST /api/message 204, a JSON body, the page sends the owner's message to a sprint (below)
     POST /api/stop  204, a JSON body, the page stops a sprint (below)
     POST /api/register-project 204, a JSON body, the page names a repository to adopt (below)
@@ -102,7 +103,7 @@ stream `Content-Length`):
     anything else   404
     other methods   405 with `Allow: GET` (`Allow: POST` on `/api/hooks`, `/api/readings`,
                     `/api/looked`, `/api/answer`, `/api/check-answer`, `/api/goal`, `/api/withdraw`,
-                    `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
+                    `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/stop-copy`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
                     `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/permit`,
                     `/api/picture`, `/api/release-card`, `/api/release-answer`, `/api/permission-prompt`,
                     `/api/permission-answer`, `/api/host-alerts-save`, `/api/host-alerts-switch`, `/api/host-alerts-chats`, `/api/host-alerts-test` and `/api/round-answer`;
@@ -291,7 +292,7 @@ route carries no token: it records observations and answers nothing (ADR-console
 
 A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`, `POST /api/check-accept-all`,
 `POST /api/goal`, `POST /api/withdraw`, `POST /api/approve`, `POST /api/reply`,
-`POST /api/retry-manager`, `POST /api/message`, `POST /api/stop`, `POST /api/round-answer`, `POST /api/continue`, `POST /api/exclusion`, `POST /api/pin`, `POST /api/signin`,
+`POST /api/retry-manager`, `POST /api/message`, `POST /api/stop`, `POST /api/stop-copy`, `POST /api/round-answer`, `POST /api/continue`, `POST /api/exclusion`, `POST /api/pin`, `POST /api/signin`,
 `POST /api/signin-code`, `POST /api/signin-cancel`, `POST /api/signin-link`, `POST /api/account-add`, `POST /api/account-remove`, `POST /api/account-signout` and
 `POST /api/register-project`, `POST /api/plan-answer`, `POST /api/plan-approve`,
 `POST /api/adoption-register`, `POST /api/adoption-merge`, `POST /api/plan-defer`,
@@ -826,7 +827,7 @@ message), without `<profile> ` for a colleague's profile; nothing is appended, s
 the prober has returned or raised. A round that escapes is one stderr line `console: probe_round_failed
 <Type>: <message>`. `close()` sets the stop event every `probe.Probe` carries and joins the probe loop and
 the default dispatch's workers, so a probe still running is killed and reaped (`probe.py`'s Stop) before
-it returns, and a probe not yet started runs nothing. The service starts no client itself and opens no
+it returns, and a probe not yet started runs nothing. The service keeps in memory, per profile, the latest outcome of its probe (issue 2466): the `probe.KINDS` kind of a `probe.ProbeFailed`, or no kind for any other exception (its type name stays on stderr), set when the job ends unless the stop is set, replaced when the next probe is marked in flight and dropped with a profile that leaves the list (a name listed again starts unread); a restart forgets it. A probe that returned without failing is remembered as returned until the next is marked. With a prober the published view's `capacity_view` gets `reads` from it: a profile in flight is running, else failed with its kind, else (no probe has returned for it) not run, with `probe.next_due` as the next read time; a profile whose probe returned has no read. `_dispatch_probes` publishes the marked probes as running and, when it fails, publishes again once it frees their marks; the end of each probe job publishes, so running and the outcome show at once. The service starts no client itself and opens no
 credential file: the prober,
 the sign-in reader, the sign-in runs and the account adder are the only seams that run a subprocess.
 
@@ -1729,7 +1730,7 @@ profile's full listing shows, stopped ones included, then each other scanned pro
 record was removed and the client would otherwise resume it under another name without its settings.
 A listing that raises is a bare wake whose row carries `"listing_failed": <reason>` (a
 `nudge.ListingUnreadable`'s text, else `<Type>: <message>`) and one stderr line `console:
-listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile, prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
+listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile (a stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS`; a copy still standing is a console fault in memory per sprint that names it in the view with a "Stop the second session" button on its line (`POST /api/stop-copy`, owner-only, body `{"sprint_id"}`: `stop_copy` stops the copy as a wake does, with the same one retry, and removes the fault it stopped, a stop answering `No job matching` meaning the copy is already gone and counting as stopped; no fault for the sprint is 409 `NO_COPY`, a stop that fails twice is 409 with its reason and the fault stays), removed by a later wake that starts no copy or stops its copy, or when the sprint is no longer open, #2528), prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
 `_refresh_settings` writes the sprint's settings file again with `manager.write_settings` from the stored
 secret (ADR-console-021), so a sprint started before that decision gets the isolation and permission members;
 the refresh writes the mode `permission.read` chooses for the sprint's project, read again off the lock
@@ -1799,8 +1800,8 @@ manager session showed idle. `read_presence()`, the step of `_presence_loop` (a 
 <Type>: <message>`, printed by `_presence_loop`), returns at once without a `full_listing` seam. For each open sprint `presence.due` names (a started manager with a known
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
 profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
-(`_presence_listings`), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
-reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds, and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
+(`_presence_listings`; a listing that ends after its pass gave up is kept in memory as that key's late result and is the next pass's reading when its own read is late too, #2528), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
 `_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
@@ -2232,6 +2233,8 @@ BRIEF_PATH = "/api/brief"
 REPORT_PATH = "/api/report"
 CLOSE_PATH = "/api/close"
 STOP_PATH = "/api/stop"
+STOP_COPY_PATH = "/api/stop-copy"
+NO_COPY = "no second manager stands for that sprint"
 STATUS_PATH = "/api/sprint-status"
 PROFILE_PATH = "/api/profile"
 EXCLUDED_PATH = "/api/excluded"
@@ -2294,7 +2297,7 @@ GUEST_ACCOUNT_REMOVE_PATH = "/api/guest-account-remove"
 HOST_ALERTS_WRITES = host_alerts_panel.ROUTES
 PAGE_WRITES: frozenset[str] = frozenset({
     LOOKED_PATH, ANSWER_PATH, CHECK_PATH, ACCEPT_ALL_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
-    RETRY_PATH, MESSAGE_PATH, STOP_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
+    RETRY_PATH, MESSAGE_PATH, STOP_PATH, STOP_COPY_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
     PIN_PATH, SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH, ACCOUNT_ADD_PATH,
     ACCOUNT_REMOVE_PATH, ACCOUNT_SIGNOUT_PATH, REGISTER_PATH, PLAN_ANSWER_PATH, PLAN_APPROVE_PATH,
     ADOPTION_REGISTER_PATH, ADOPTION_MERGE_PATH, PLAN_DEFER_PATH, REGISTER_CONFIRM_PATH,
@@ -2328,6 +2331,7 @@ MAX_BRIEF_BYTES = 32768
 MAX_REPORT_BYTES = 65536
 MAX_CLOSE_BYTES = 65536
 MAX_STOP_BYTES = 4096
+MAX_STOP_COPY_BYTES = 4096
 RECAP_PATH = "/api/recap"
 PICTURE_PATH = "/api/picture"
 PICTURE_PREFIX = PICTURE_PATH + "/"
@@ -2401,6 +2405,7 @@ MANAGER_IDLE_SECONDS = 5.0  # how long a manager connection kept open after a 20
 SESSION_THREAD = "console-session-poll"
 PRESENCE_THREAD = "console-presence-poll"
 PRESENCE_BOUND_SECONDS = 10.0  # the longest a presence pass waits for its listings (#2445)
+COPY_STOP_RETRY_SECONDS = 2.0  # the wait before a copy a wake started is stopped once more (#2528)
 PRESENCE_CACHE_MS = 30_000  # a listing of a profile and root is read again no sooner than this (#2445)
 TRACKER_SECONDS = 120.0
 TRACKER_THREAD = "console-tracker-poll"
@@ -4052,6 +4057,28 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
+    def _stop_copy_request(self, console: "ConsoleService") -> bool:
+        """Read and carry out the owner's stop of a sprint's second manager (#2528); False when it was refused."""
+        body = self._json_body(MAX_STOP_COPY_BYTES)
+        if body is None:
+            return False
+        try:
+            sprint_id = sprints.parse_stop_copy(body)
+        except ValueError:
+            self._refuse(400, "bad stop")
+            return False
+        try:
+            console.stop_copy(sprint_id)
+        except (sprints.Refused, manager.StopFailed) as error:
+            print(f"console: stop_copy_refused {sprint_id} {error}", file=sys.stderr)
+            self._refuse(409, str(error))
+            return False
+        except Exception as error:
+            print(f"console: stop_copy_failed {type(error).__name__}: {error}", file=sys.stderr)
+            self._refuse(500, "stop failed")
+            return False
+        return True
+
     def _status_request(self):
         query = self.path.partition("?")[2]
         try:
@@ -4133,6 +4160,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         elif route == STOP_PATH:
             self.close_connection = True
             if not self._stop_request(console):
+                return
+        elif route == STOP_COPY_PATH:
+            self.close_connection = True
+            if not self._stop_copy_request(console):
                 return
         elif route in (SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH):
             self.close_connection = True
@@ -5015,6 +5046,8 @@ class ConsoleService(ActionPermit):
         self._probe_since = clock()
         self._probing: set[str] = set()
         self._probe_started: dict[str, float] = {}
+        self._probe_failed: dict[str, str | None] = {}
+        self._probe_returned: set[str] = set()
         self._probe_sessions: OrderedDict[str, str] = OrderedDict()
         self._probe_live: dict[str, str] = {}
         self._probe_workers: list[threading.Thread] = []
@@ -5048,6 +5081,9 @@ class ConsoleService(ActionPermit):
         self._shown_under: dict[str, str] = {}  # the profile whose full listing last showed a session (#2445)
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
+        self._presence_late: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}  # in memory, never written (#2528)
+        self._copy_faults: dict[str, dict[str, str]] = {}  # sprint id -> {sprint_id, short_id, profile} of a copy that could not be stopped; in memory (#2528)
+        self._listing_faults: dict[tuple[str, str], str] = {}  # (profile, root) of an unreadable listing -> its account label; in memory (#2528)
         listed = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
@@ -5077,7 +5113,7 @@ class ConsoleService(ActionPermit):
         self._poll_seconds = poll_seconds
         self._session_dirs = session_dirs
         self._profile_dirs = profile_dirs
-        self._profiles: frozenset[str] = frozenset()
+        self._listed_profiles: frozenset[str] = frozenset()
         self._capacity = capacity.CapacityState({}, {})
         self._numbers_path = Path(store).with_name(guest.NUMBERS_FILE)
         self._account_numbers = guest.read_numbers(self._numbers_path)
@@ -5543,9 +5579,11 @@ class ConsoleService(ActionPermit):
         latest = self._registration
         cancel = (self._registering is None and latest is not None
                   and register.cancellable(latest, self._adoptions.get(latest["plan_id"])))
+        now = self._clock()
         cap = capacity.capacity_view(
-            self._profiles, self._capacity, self._clock(), self._signins,
-            excluded=self._excluded, pinned=self._pinned, owners=self._owners_now())
+            self._profiles, self._capacity, now, self._signins,
+            excluded=self._excluded, pinned=self._pinned, owners=self._owners_now(),
+            reads=self._read_attempts(now))
         inputs = dict(
             states=list(self._states.values()), records=self._inbox, past_records=self._inbox_past, health=self._health,
             sessions=list(self._sessions.values()), deliveries=self._deliveries,
@@ -5584,8 +5622,39 @@ class ConsoleService(ActionPermit):
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
             moves=self._move_notes, room=self._room, no_room=self._no_room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
+            console_faults=[{"kind": "listing_unreadable", "account": label, "root": root}
+                            for (_, root), label in self._listing_faults.items()]
+            + [{"kind": "copy_standing", **fault} for fault in self._copy_faults.values()],
             owner_view=True)
         return inputs
+
+    @property
+    def _profiles(self) -> frozenset[str]:
+        return self._listed_profiles
+
+    @_profiles.setter
+    def _profiles(self, listed: frozenset[str]) -> None:
+        """A profile that leaves the list takes its failed read with it, so a name recreated later starts unread."""
+        self._listed_profiles = listed
+        for gone in self._probe_failed.keys() - listed:
+            del self._probe_failed[gone]
+        self._probe_returned &= listed
+
+    def _read_attempts(self, now: float) -> dict[str, capacity.ReadAttempt] | None:
+        """The latest allowance read of each listed profile for the view; None without a prober; `_ingest` held.
+
+        A profile whose probe returned without failing has no attempt: it is neither running, failed nor yet to run."""
+        if self._prober is None:
+            return None
+        attempts = {}
+        for profile in self._profiles:
+            running = profile in self._probing
+            if not running and profile in self._probe_returned:
+                continue
+            attempts[profile] = capacity.ReadAttempt(
+                running, profile in self._probe_failed, self._probe_failed.get(profile),
+                None if running else probe.next_due(profile, self._probe_started, self._probe_since, now))
+        return attempts
 
     def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
         """Rebuild and publish the views unless they would come out the same, counting each rebuild under `cause` (#2473).
@@ -6547,20 +6616,28 @@ class ConsoleService(ActionPermit):
         one = probe.Probe(profile, str(uuid.uuid4()), self._stop)
         self._probing.add(profile)
         self._probe_started[profile] = now
+        self._probe_failed.pop(profile, None)
+        self._probe_returned.discard(profile)
         self._probe_live[one.session_id] = profile
         return one
 
     def _dispatch_probes(self, probes: list[probe.Probe], read: bool = True) -> None:
-        for at, one in enumerate(probes):
-            try:
-                self._probe_dispatch(lambda one=one: self._run_probe(one, read))
-            except BaseException:
+        """Publish the probes as running, then dispatch each; a failure frees the marks of those not run and publishes."""
+        at = 0
+        try:
+            if probes:
                 with self._ingest:
-                    for unrun in probes[at:]:
-                        self._probing.discard(unrun.profile)
-                        self._retire_probe(unrun)
-                    self._idle.notify_all()
-                raise
+                    self._publish()
+            for at, one in enumerate(probes):
+                self._probe_dispatch(lambda one=one: self._run_probe(one, read))
+        except BaseException:
+            with self._ingest:
+                for unrun in probes[at:]:
+                    self._probing.discard(unrun.profile)
+                    self._retire_probe(unrun)
+                self._idle.notify_all()
+                self._publish()
+            raise
 
     def _reserve_probe_after_signin(self, profile: str) -> probe.Probe | None:
         """Under the ingest lock: the probe a sign-in that ended signed in takes at once (#2465).
@@ -6644,6 +6721,8 @@ class ConsoleService(ActionPermit):
             with self._client_run(sent.profile):
                 self._nudger(sent)
             self._held_said.pop(sent.sprint_id, None)
+            if sent.route in (nudge.WAKE, nudge.REVIVE, nudge.RETRY_WAKE):  # a wake that started no copy (#2528)
+                self._clear_copy_fault(sent.sprint_id)
         except _ProfileRemoving as error:
             raise nudge.NudgeFailed(str(error)) from None
         except nudge.CopyStarted as copy:
@@ -6654,16 +6733,64 @@ class ConsoleService(ActionPermit):
 
         The line is `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>`; the raised `NudgeFailed`
         carries the same words, so the `manager.woken` row records a wake that failed, not one that went.
+        A stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS` waited on `_stop`; if that stops the copy the
+        outcome is `stopped`. If not, the outcome is `not stopped: <why>` and the service keeps a copy fault for the sprint
+        (`{sprint_id, short_id, profile}`, in memory) and publishes; a later wake of the sprint that starts no copy or stops its
+        copy, or the sprint leaving the open sprints, removes it (#2528).
         """
         try:
-            if self._stopper is None:
-                raise manager.StopFailed("no stopper")
-            self._stop_one(copy.short_id, sent.profile)
+            self._stop_copy_session(copy.short_id, sent.profile)
             outcome = "stopped"
+            self._clear_copy_fault(sent.sprint_id)
         except Exception as error:
             outcome = f"not stopped: {error}"
+            with self._ingest:
+                if sent.sprint_id in self._sprints:
+                    self._copy_faults[sent.sprint_id] = {
+                        "sprint_id": sent.sprint_id, "short_id": copy.short_id, "profile": sent.profile}
+                    self._publish()
         print(f"console: wake_copy_started {sent.sprint_id} {copy.short_id} {outcome}", file=sys.stderr)
         raise nudge.NudgeFailed(f"{copy} and was {outcome}") from None
+
+    def _stop_copy_session(self, short_id: str, profile: str) -> None:
+        """Off the ingest lock: stop a copy under its profile, once more after `COPY_STOP_RETRY_SECONDS` when the first stop raises (#2528)."""
+        if self._stopper is None:
+            raise manager.StopFailed("no stopper")
+        try:
+            self._stop_one(short_id, profile)
+        except Exception:
+            if self._stop.wait(COPY_STOP_RETRY_SECONDS):
+                raise
+            self._stop_one(short_id, profile)
+
+    def stop_copy(self, sprint_id: str) -> None:
+        """The owner's button on a console fault: stop the sprint's standing second manager, retrying the stop as a wake's does (#2528).
+
+        `sprints.Refused` (`NO_COPY`) when no copy fault stands for the sprint; a stop that fails twice raises its `StopFailed`
+        and the fault stays; a stop that answers `No job matching` means the copy is already gone and counts as stopped. A copy that stops
+        removes the fault if it still names that copy, and publishes.
+        """
+        with self._ingest:
+            fault = self._copy_faults.get(sprint_id)
+        if fault is None:
+            raise sprints.Refused(NO_COPY)
+        try:
+            self._stop_copy_session(fault["short_id"], fault["profile"])
+        except manager.StopFailed as error:
+            if "No job matching" not in str(error):  # the session no longer exists: the copy is gone
+                raise
+        self._clear_copy_fault(sprint_id, fault["short_id"])
+
+    def _clear_copy_fault(self, sprint_id: str, short_id: str | None = None) -> None:
+        """Off the ingest lock: remove the sprint's copy fault, if it has one, and publish (#2528).
+
+        With `short_id`, only a fault that still names that copy goes: a wake that recorded another copy meanwhile keeps its own.
+        """
+        with self._ingest:
+            fault = self._copy_faults.get(sprint_id)
+            if fault is not None and (short_id is None or fault["short_id"] == short_id):
+                del self._copy_faults[sprint_id]
+                self._publish()
 
     def _stop_one(self, session_id: str, profile: str) -> None:
         """The stopper's call under the session's profile; `StopFailed` while that profile is being removed."""
@@ -8315,6 +8442,7 @@ class ConsoleService(ActionPermit):
         return f"{one.profile} " if self.profile_named(one.profile) else ""
 
     def _run_probe(self, one: probe.Probe, read: bool = True) -> None:
+        failed: tuple[str | None] | None = None
         try:
             if read and self._signin_reader is not None and not self._stop.is_set():
                 self._read_signin(one)
@@ -8322,16 +8450,25 @@ class ConsoleService(ActionPermit):
                 self._prober(one)
         except probe.ProbeFailed as error:
             if not self._stop.is_set():
+                failed = (error.kind,)
                 print(f"console: probe_failed {self._probe_label(one)}{error.kind}", file=sys.stderr)
         except Exception as error:
             if not self._stop.is_set():
+                failed = (None,)
                 print(f"console: probe_failed {self._probe_label(one)}{type(error).__name__}",
                       file=sys.stderr)
         finally:
             with self._ingest:
                 self._probing.discard(one.profile)
                 self._retire_probe(one)
+                if one.profile in self._profiles and not self._stop.is_set():
+                    if failed is None:
+                        self._probe_returned.add(one.profile)
+                    else:
+                        self._probe_failed[one.profile] = failed[0]
                 self._idle.notify_all()
+                if not self._stop.is_set():
+                    self._publish()
 
     def _probe_loop(self) -> None:
         while not self._stop.wait(self._probe_tick_seconds):
@@ -9180,26 +9317,42 @@ class ConsoleService(ActionPermit):
                     cwd: str) -> tuple[str | None, str | None, str]:
         """Off the ingest lock: `(settings, why unknown, profile)` for a wake of `session_id`: the profile it is found under (#2445).
 
-        The row's `profile` is read first, then every other scanned profile until one full listing (stopped
-        sessions included) shows the session: the wake is bare `(None, None, <that profile>)` under it, and that
-        profile is kept as the one that last showed the session (`_shown_under`). None does: the
-        record was removed, so the wake passes the sprint's name and settings file again, `(path, None, profile)`. No seam,
-        or a profile whose listing cannot be read while none shows the session, is a bare wake under `profile` (a copy is
-        the worse failure) with the first reason.
+        The row's `profile` and every other scanned profile are read in parallel, each full listing (stopped sessions
+        included) through `_listing_shows` on a worker of its own, and all of them are waited for within one
+        `PRESENCE_BOUND_SECONDS`, never one bound each (#2528); they are taken in that order and the wait ends at the
+        first that shows the session, so a profile that answers at once never waits on a slower one. The profile picked is the first in that order
+        (the row's own, then the others by name) whose listing shows the session: the wake is bare `(None, None, <that
+        profile>)` under it, and that profile is kept as the one that last showed the session (`_shown_under`). None
+        does: the record was removed, so the wake passes the sprint's name and settings file again, `(path, None,
+        profile)`. A listing not back in time is unreadable ("did not return within"), and its worker is left to end
+        (the pool is shut down without waiting). No seam, or a profile whose listing cannot be read while none shows the
+        session, is a bare wake under `profile` (a copy is the worse failure) with the first reason.
         """
         if self._full_listing is None:
             return None, None, profile
         with self._ingest:
             others = sorted(self._profiles - self._removing - {profile})
-        failed = None
-        for candidate in [profile, *others]:
-            shown, why = self._listing_shows(candidate, cwd, session_id)
-            if shown is None:
-                failed = failed or why
-            elif shown:
-                with self._ingest:
-                    self._shown_under[session_id] = candidate
-                return None, None, candidate
+        candidates = [profile, *others]
+        pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=len(candidates), thread_name_prefix="console-wake-listing")
+        try:
+            futures = {candidate: pool.submit(self._listing_shows, candidate, cwd, session_id)
+                       for candidate in candidates}
+            deadline = time.monotonic() + PRESENCE_BOUND_SECONDS
+            failed = None
+            for candidate in candidates:
+                try:
+                    shown, why = futures[candidate].result(timeout=max(0.0, deadline - time.monotonic()))
+                except (concurrent.futures.TimeoutError, concurrent.futures.CancelledError):
+                    shown, why = None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s"
+                if shown is None:
+                    failed = failed or why
+                elif shown:
+                    with self._ingest:
+                        self._shown_under[session_id] = candidate
+                    return None, None, candidate
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
         if failed is not None:
             return None, failed, profile
         return str(manager.settings_path(self._sprint_secrets, sprint_id)), None, profile
@@ -11478,10 +11631,14 @@ class ConsoleService(ActionPermit):
         `PRESENCE_EVERY_MS` ago) the project's `full_listing(profile, root)` is read under every scanned profile,
         off the ingest lock, in parallel and within `PRESENCE_BOUND_SECONDS`, once per profile and root in a pass
         and no more than once in `PRESENCE_CACHE_MS` (`_presence_listings`); `_presence_loop` runs it, never the poll loop.
+        A listing that ends after its pass gave up is that key's late result: the next pass takes it as the reading when its
+        own read is late too, so a listing slower than the bound still gives a reading on every pass after the first (#2528).
         A listing that cannot be read is one `console: listing_unreadable` line until a read succeeds, and it hides no manager
         except one that listing could show: the profiles that must be read for a session (`presence.reading`'s `must_read`) are
         the row's own and the one that last showed it (`_shown_under`, also set by the wake check), so a live manager is never
-        marked gone because the profile that shows it was unreadable; a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
+        marked gone because the profile that shows it was unreadable; each such listing with no late result to fall back on is also a
+        console fault kept in memory per `(profile, root)` with its account label (a colleague's account by that name, never the
+        profile), removed when the listing reads, its profile leaves the scanned ones or no manager is left on its root to read it for, and the view is published when that set changes (#2528); a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
         reads twice again. The row is written only if the session is still folded as it was read.
         """
         if self._full_listing is None:
@@ -11499,6 +11656,11 @@ class ConsoleService(ActionPermit):
                     self._sprints[sprint_id].manager.profile)
                    for sprint_id, session_id in presence.due(self._sprints, self._sessions, self._absences, now)
                    if self._sprints[sprint_id].project_id in self._states]
+            watched = {self._states[self._sprints[sprint_id].project_id].root
+                       for sprint_id, _ in presence.due(self._sprints, self._sessions, {}, now)
+                       if self._sprints[sprint_id].project_id in self._states}
+            if self._drop_listing_faults(profiles, watched):
+                self._publish()
         if not due or not profiles:
             return
         listed = self._presence_listings(sorted({(profile, root) for _, _, root, _ in due for profile in profiles}), now)
@@ -11506,13 +11668,21 @@ class ConsoleService(ActionPermit):
             if self._stop.is_set():
                 return
             now = int(self._clock() * 1000)
+            faults = dict(self._listing_faults)
             for (profile, root), (shown, fault) in listed.items():
                 key = f"presence {profile} {root}"
                 if shown is not None:
                     self._unreadable.discard(key)
+                    faults.pop((profile, root), None)
                 elif fault is not None:
                     label = "a colleague's account" if profile in self._account_owners else profile
                     self._warn_once(key, f"console: listing_unreadable {label} {root} {fault}")
+                    login = self._account_owners.get(profile)  # the view is the owner's: the account as its list names it
+                    faults[profile, root] = profile if login is None else f"{profile} ({login})"
+            faults = {key: label for key, label in faults.items() if key[0] in profiles}
+            if faults != self._listing_faults:
+                self._listing_faults = faults
+                self._publish()
             rows = []
             for sprint_id, session_id, root, own in due:
                 sprint, folded = self._sprints.get(sprint_id), self._sessions.get(session_id)
@@ -11533,36 +11703,71 @@ class ConsoleService(ActionPermit):
             if rows:
                 self._apply(self.log.append(rows), cause="read_presence")
 
+    def _drop_listing_faults(self, profiles: list[str], watched: Collection[str]) -> bool:
+        """Under the ingest lock: drop the listing faults of a profile no longer scanned and of a root no manager is left to watch (#2528).
+
+        `watched` is the roots of the sprints `presence.due` would name if none had been read lately (started manager, known
+        session, not working): a fault on any other root is one no later read can clear. True when one was dropped.
+        """
+        kept = {key: label for key, label in self._listing_faults.items() if key[0] in profiles and key[1] in watched}
+        changed = kept != self._listing_faults
+        self._listing_faults = kept
+        return changed
+
     def _presence_listings(self, keys: list[tuple[str, str]], now: int
                            ) -> dict[tuple[str, str], tuple[frozenset[str] | None, str | None]]:
         """Off the ingest lock: `(listing, fault)` for each `(profile, root)` of `keys`, the listing None when it was not read (#2445).
 
         A listing read less than `PRESENCE_CACHE_MS` ago is answered from `_presence_cache`; one still being read by an earlier
-        pass is not read again and answers `(None, None)`; the rest are read in parallel and one not back within
-        `PRESENCE_BOUND_SECONDS` answers `(None, <why>)` while its thread goes on and fills the cache when it ends.
+        pass is not read again and answers its late result, else `(None, None)`; the rest are read in parallel and one not
+        back within `PRESENCE_BOUND_SECONDS` answers its late result, else `(None, <why>)` (only that is a fault), while its
+        thread goes on and, when it ends, fills the cache and keeps its reading as the key's late result (#2528). The late
+        result is in memory, held for one pass: the next pass that asks for the key takes it, a read back in time drops it.
+        A key whose submit raised, and the keys after it, answer `(None, '<Type>: <message>')`; a future cancelled at shutdown
+        (pending or among `done`) answers its late result, else `(None, <why>)`, and its read never ran, so each of those
+        keys leaves `_presence_reading` here and the next pass reads it again; `result()` is never called on a cancelled
+        future (#2528).
         """
         found: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}
         fresh = []
         with self._ingest:
+            late = {key: self._presence_late.pop(key) for key in keys if key in self._presence_late}
             for key in keys:
                 cached = self._presence_cache.get(key)
                 if cached is not None and now - cached[0] < PRESENCE_CACHE_MS:
                     found[key] = cached[1:]
                 elif key in self._presence_reading:
-                    found[key] = (None, None)
+                    found[key] = late.get(key, (None, None))
                 else:
                     self._presence_reading.add(key)
                     fresh.append(key)
         if fresh:
             pool = concurrent.futures.ThreadPoolExecutor(
                 max_workers=len(fresh), thread_name_prefix=PRESENCE_THREAD)
-            futures = {pool.submit(self._presence_listing, *key): key for key in fresh}
+            futures: dict[concurrent.futures.Future, tuple[str, str]] = {}
+            unread: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}
+            for position, key in enumerate(fresh):
+                try:
+                    futures[pool.submit(self._presence_listing, *key)] = key
+                except Exception as error:  # this key and the ones after it were never submitted (#2528)
+                    why = f"{type(error).__name__}: {error}"
+                    unread = {skipped: (None, why) for skipped in fresh[position:]}
+                    break
             done, pending = concurrent.futures.wait(futures, timeout=PRESENCE_BOUND_SECONDS)
             pool.shutdown(wait=False, cancel_futures=True)
-            for future in done:
+            cancelled = {future for future in futures if future.cancelled()}  # its read never ran, so it never left the set
+            with self._ingest:
+                for key in (*unread, *(futures[future] for future in cancelled)):
+                    self._presence_reading.discard(key)
+                for future in done - cancelled:
+                    self._presence_late.pop(futures[future], None)  # a timely read leaves no late result
+            found.update(unread)
+            for future in done - cancelled:
                 found[futures[future]] = future.result()
-            for future in pending:
-                found[futures[future]] = (None, f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
+            for future in pending | cancelled:
+                why = ("the listing was cancelled" if future in cancelled
+                       else f"the listing did not return within {PRESENCE_BOUND_SECONDS:g} s")
+                found[futures[future]] = late.get(futures[future]) or (None, why)
         return found
 
     def _presence_listing(self, profile: str, root: str) -> tuple[frozenset[str] | None, str | None]:
@@ -11577,6 +11782,8 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             self._presence_reading.discard((profile, root))
             self._presence_cache[profile, root] = (int(self._clock() * 1000), *result)
+            if result[0] is not None:
+                self._presence_late[profile, root] = result  # kept for the next pass if this read ended after its pass gave up
         return result
 
     def poll_deliveries(self) -> list[Event]:
@@ -11811,6 +12018,7 @@ class ConsoleService(ActionPermit):
         self._moved = idle.last_moved(appended, self._moved)
         self._worked = self._pruned_activity(worked_activity.fold(appended, self._worked))
         self._sprints = sprints.sprint_states(appended, self._sprints)
+        self._copy_faults = {key: fault for key, fault in self._copy_faults.items() if key in self._sprints}  # the sprint is still open (#2528)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
         self._reads = _Reads(self._sprints, self._owner_notices)

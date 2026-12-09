@@ -16,7 +16,8 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_core, engine_resume
 from agent_tools.delivery.rereview_brief import (END, MARK, NOTES, PLACEHOLDER_TEXT, REVIEWED_RANGE, START, UNMARKED,
-                                                 UNMARKED_RANGE, Unreadable, branch_head, is_placeholder, judge)
+                                                 UNMARKED_RANGE, Unreadable, abbreviates, branch_head, is_placeholder,
+                                                 judge)
 from tests import engine_route_walk as walk
 from tests import test_engine_outline_route_steps as outline
 from tests.engine_procedure_copies import PROCEDURES
@@ -79,6 +80,52 @@ class JudgeTest(BriefWorld):
                 self.assertEqual(result["named"], [{"finding": finding,
                                                     "restates": f"a revision that names no commit ({shown[:80]})"}])
                 self.assertNotIn("diff", result)
+
+    def test_a_commit_that_is_the_short_sha_of_the_live_head_padded_with_zeros_is_filled_with_the_head_the_engine_read(self):
+        self.commit("b.txt")
+        head = self.commit("c.txt")
+        padded = head[:9].ljust(40, "0")
+
+        result = self.judge(self.reviewed, padded)
+
+        self.assertEqual(result["verdict"], "filled")
+        self.assertEqual(result["commit"], head)
+        self.assertEqual(result["diff"], f"git diff {self.reviewed}..{head}")
+        self.assertNotIn(padded, result["detail"])
+
+    def test_a_commit_padded_with_zeros_from_another_commit_or_too_short_a_prefix_is_unfillable(self):
+        first = self.commit("b.txt")
+        head = self.commit("c.txt")
+        for padded in (first[:9].ljust(40, "0"), head[:3].ljust(40, "0"), "0" * 40):
+            with self.subTest(padded=padded):
+                result = self.judge(self.reviewed, padded)
+
+                self.assertEqual(result["verdict"], "unfillable")
+                self.assertEqual(result["named"], [{"finding": END,
+                                                    "restates": f"a revision that names no commit ({padded})"}])
+
+    def test_a_short_sha_whose_own_last_digits_are_zeros_is_still_the_live_head_it_abbreviates(self):
+        live = "abcdef0123456789abcdef0123456789abcdef01"
+        for digits in (7, 9):
+            with self.subTest(digits=digits):
+                self.assertTrue(abbreviates(live[:digits].ljust(40, "0"), live))
+        zeros = "1234567000" + "a" * 30  # the head itself has zeros after its seventh digit
+        self.assertTrue(abbreviates("1234567".ljust(40, "0"), zeros))
+        self.assertTrue(abbreviates(zeros[:9].ljust(40, "0"), zeros))
+        self.assertFalse(abbreviates("123456".ljust(40, "0"), zeros))
+        self.assertFalse(abbreviates("1234568".ljust(40, "0"), zeros))
+
+    def test_a_commit_naming_a_different_real_commit_than_the_live_head_is_unfillable_and_names_both(self):
+        first = self.commit("b.txt")
+        head = self.commit("c.txt")
+
+        result = self.judge(self.reviewed, first)
+
+        self.assertEqual(result["verdict"], "unfillable")
+        self.assertEqual(result["named"], [{"finding": END, "restates":
+                                            f"a commit that is not the branch's live head ({first}; {BRANCH} is at {head})"}])
+        self.assertIn(first, result["detail"])
+        self.assertIn(head, result["detail"])
 
     def test_a_start_that_is_not_the_head_the_fix_began_from_is_unfillable(self):
         c1 = self.commit("b.txt")
