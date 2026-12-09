@@ -121,8 +121,8 @@ from agent_tools.verification import suite_record
 RUN_SECONDS = 1500  # the ceiling of one run, however many test paths it is given
 FILE_SECONDS = 15
 FLOOR_SECONDS = 300
-DOTNET_BUILD_SECONDS = 1200  # added to a run that selects a `tests/test_*_on_dotnet.py` path: its adapter builds the .NET tool inside the run (issue 2526)
-DOTNET_TESTS = "tests/test_*_on_dotnet.py"
+DOTNET_BUILD_SECONDS = 1200  # added to a run that selects a `tests/test_*_on_dotnet*` path: its adapter builds the .NET tool inside the run (issue 2526)
+DOTNET_TESTS = "tests/test_*_on_dotnet*"  # no suffix: this source names no language
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 MAX_FORM_BYTES = 4 * 1024 * 1024
