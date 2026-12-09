@@ -1538,8 +1538,41 @@ class MessageFoldTest(unittest.TestCase):
         full = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6]),
                                  read_covering(8, SID, 6, [5, 6]), fetched(9, SID, 6, [5, 6])])
         self.assertEqual([(m.read_at, m.fetched_at, m.fetches) for m in full.messages],
-                         [(None, None, 0), (at(8), at(7), 1), (at(8), at(7), 1)])
+                         [(None, None, 0), (at(8), None, 1), (at(8), None, 1)])
         self.assertEqual([m.message_id for m in sprints.unread(full)], [3])
+
+    def test_a_confirmation_clears_the_fetched_mark_so_the_row_never_reads_not_confirmed(self):
+        rows = [*message_rows(), fetched(7, SID, 6, [6]), fetched(8, SID, 6, [6]),
+                read_covering(9, SID, 6, [6])]
+        (_, _, last) = message_state_of(rows).messages
+        self.assertEqual((last.fetched_at, last.fetches, last.read_at), (None, 2, at(9)))
+        self.assertEqual(sprints.message_state(last, None), sprints.PICKED_UP)
+        lost = Event(10, at(10), event_log.SPRINT_TURN_LOST, "owner/p00",
+                     {"sprint_id": SID, "covers": [6], "error": "server_error"})
+        (_, _, last) = message_state_of([*rows, lost]).messages
+        self.assertEqual(sprints.message_state(last, None), sprints.NOT_ANSWERED)
+        (_, _, last, _) = message_state_of([*rows, lost, messaged(11, SID, "again")]).messages
+        self.assertEqual((last.fetched_at, last.read_at, last.lost_at), (None, None, None))
+        self.assertNotEqual(sprints.message_state(last, None), sprints.NOT_CONFIRMED)
+
+    def test_a_confirmation_resets_the_unconfirmed_nudges_so_a_later_message_is_not_unreachable(self):
+        cap = [fetched(7, SID, 6, [6]), nudged(8, SID, 6, True), fetched(9, SID, 6, [6]),
+               nudged(10, SID, 6, True)]
+        state = message_state_of([*message_rows(), *cap])
+        self.assertEqual((state.messages[-1].unconfirmed_nudges, sprints.unreachable(state)),
+                         (sprints.UNCONFIRMED_NUDGE_LIMIT, True))
+        lost = Event(12, at(12), event_log.SPRINT_TURN_LOST, "owner/p00",
+                     {"sprint_id": SID, "covers": [6], "error": "server_error"})
+        rows = [*message_rows(), *cap, read_covering(11, SID, 6, [6]), lost, messaged(13, SID, "again")]
+        state = message_state_of(rows)
+        self.assertEqual(state.messages[-2].unconfirmed_nudges, 0)
+        self.assertFalse(sprints.unreachable(state))
+
+    def test_a_message_a_pre_confirmation_read_returned_carries_repeat_when_a_lost_turn_returns_it(self):
+        lost = Event(8, at(8), event_log.SPRINT_TURN_LOST, "owner/p00",
+                     {"sprint_id": SID, "covers": [6], "error": "server_error"})
+        (_, _, last) = message_state_of([*message_rows(), read_through(7, SID, 6), lost]).messages
+        self.assertEqual(sprints.inbox_entry(last)["repeat"], 1)
 
     def test_a_nudge_delivers_and_two_failures_in_a_row_are_unreachable(self):
         failing = [*message_rows(), nudged(7, SID, 6, False)]
