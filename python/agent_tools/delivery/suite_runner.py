@@ -1487,7 +1487,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         text = os.environ.get(suite_member_env.ENV, "")
         if text and suite_member_env.parse(text)[1] in (build_slot.DIR_ENV, build_slot.ENV):
             text = ""
-        kept, member_env, reason = suite_member_env.resolve_with_reason(members, text, os.environ, Path.cwd(), sys.stderr)
+        kept, member_env, reason = suite_member_env.resolve(members, text, os.environ, Path.cwd(), sys.stderr)
     except ValueError as error:
         parser.error(str(error))
     skipped = {member: reason for member in members if member not in kept}

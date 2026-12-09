@@ -241,6 +241,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DOTNET_BASE = "import unittest\n\n\nclass Tool(unittest.TestCase):\n    def test_old(self):\n        self.assertTrue(True)\n"
 DOTNET_WORK = DOTNET_BASE.replace("import unittest\n", "import os\nimport unittest\n\nimport feature\n") + (
     "\n    def test_tool_and_change(self):\n"
+    "        with open(SEEN, \"a\", encoding=\"utf-8\") as seen:  # shows the tool reached the test in the run without the change too\n"
+    "            seen.write(str(os.environ.get(\"AGENT_TOOLS_DOTNET\")) + \"\\n\")\n"
     "        self.assertEqual(os.environ.get(\"AGENT_TOOLS_DOTNET\"), \"fixture-tool\")\n"
     "        self.assertEqual(feature.feature(), 2)\n")
 PLAIN_WORK = ("import os\nimport unittest\n\nimport feature\n\n\nclass Plain(unittest.TestCase):\n"
@@ -431,7 +433,7 @@ class FailProofCasesTests(unittest.TestCase):
         self.commit("tip")
         git(self.root, "checkout", "-q", "-b", "issue")
         self.write("src/feature.py", FEATURE_WORK)
-        self.write("tests/test_thing_on_dotnet.py", DOTNET_WORK)
+        self.write("tests/test_thing_on_dotnet.py", DOTNET_WORK.replace("SEEN", repr(str(self.root.parent / "tool-seen"))))
         self.write("tests/test_plain.py", PLAIN_WORK)
         self.head = self.commit("change")
 
@@ -453,6 +455,7 @@ class FailProofCasesTests(unittest.TestCase):
         self.assertEqual(sorted(row["name"] for row in result["tests"]), sorted([DOTNET_NAME, PLAIN_NAME]), result)
         self.assertTrue(all(row["fails_without_change"] for row in result["tests"]), result)
         self.assertEqual((self.root.parent / "build-calls").read_text().split(), ["call", "call"])
+        self.assertEqual((self.root.parent / "tool-seen").read_text().split(), ["fixture-tool", "fixture-tool"])
 
     def test_with_the_tool_unavailable_each_on_dotnet_test_is_not_measured_naming_the_tool_and_none_fails(self):
         self.dotnet_change()

@@ -99,6 +99,7 @@ step reported is model text, which never rides this command's line.
 """
 
 import argparse
+import fnmatch
 import json
 import math
 import os
@@ -109,6 +110,7 @@ import sys
 import time
 import unicodedata
 import urllib.parse
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from agent_tools.delivery import host_admission, issue_branch, never_rise, stacked_branch, stdin_args
@@ -119,6 +121,8 @@ from agent_tools.verification import suite_record
 RUN_SECONDS = 1500  # the ceiling of one run, however many test paths it is given
 FILE_SECONDS = 15
 FLOOR_SECONDS = 300
+DOTNET_BUILD_SECONDS = 1200  # added to a run that selects a `tests/test_*_on_dotnet.py` path: its adapter builds the .NET tool inside the run (issue 2526)
+DOTNET_TESTS = "tests/test_*_on_dotnet.py"
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 MAX_FORM_BYTES = 4 * 1024 * 1024
@@ -142,14 +146,16 @@ class NoTestsSelected(ProofError):
     """A run that exited 0 and reported an empty list of tests: it selected no test case of the paths it was given."""
 
 
-def run_limit(count: int) -> int:
-    """The seconds one run of `count` test paths may take: FILE_SECONDS each, never under FLOOR_SECONDS. A set that
-    needs more than RUN_SECONDS is a ProofError naming its count."""
+def run_limit(count: int, paths: Sequence[str] = ()) -> int:
+    """The seconds one run of `count` test paths may take: FILE_SECONDS each, never under FLOOR_SECONDS, and
+    DOTNET_BUILD_SECONDS more when one of `paths` is a `_on_dotnet` test, whose build of the .NET tool counts against
+    the run. A set that needs more than RUN_SECONDS is a ProofError naming its count."""
     needed = count * FILE_SECONDS
     if needed > RUN_SECONDS:
         raise ProofError(f"{count} test files to prove need {needed} s at {FILE_SECONDS} s each, over the "
                          f"{RUN_SECONDS} s ceiling (at most {RUN_SECONDS // FILE_SECONDS} files): split the change")
-    return max(FLOOR_SECONDS, needed)
+    builds = DOTNET_BUILD_SECONDS if any(fnmatch.fnmatchcase(path, DOTNET_TESTS) for path in paths) else 0
+    return max(FLOOR_SECONDS, needed) + builds
 
 
 def git(root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -522,7 +528,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
     changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
     if not test_paths:
         return unmeasured(NO_CHANGED_TEST)
-    limit = run_limit(len(test_paths))
+    limit = run_limit(len(test_paths), test_paths)
     if keep_for is not None:
         try:
             stacked = stacked_branch.read(Path(run_dir))
@@ -535,7 +541,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
             changed, is_test, test_paths = select_tests(root, base, head, declared["paths"])
             if not test_paths:
                 return unmeasured(NO_CHANGED_TEST)
-            limit = run_limit(len(test_paths))
+            limit = run_limit(len(test_paths), test_paths)
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
     entry = snapshot["bindings"]["commands"][declared["run"]]
