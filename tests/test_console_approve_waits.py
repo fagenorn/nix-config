@@ -219,28 +219,46 @@ class PublishWaitTest(ApproveCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.2)
 
     def test_until_reads_steps_under_the_ingest_lock_and_the_view_once_they_are_drawn(self):
-        """Catches `until` returning a view older than the steps it found: the view is read after the pass that draws them (ADR-console-125)."""
+        """Catches `until` returning a view older than the steps it found: the pass that draws them is held until the view read waits for it (ADR-console-125)."""
         self.opened()
-        held, marked, covered = [], [], []
-        real_steps, real_view = self.steps, self.view
+        held, passes, waits = [], [], []
 
-        def steps():
-            held.append(self.svc._ingest.locked())
-            marked.append(self.svc._marked)
-            return real_steps()
+        class Waiting(threading.Condition):
+            def wait_for(self, predicate, timeout=None):
+                waits.append(predicate())  # False: the read waits for a pass that has not run
+                while passes:
+                    passes.pop()()  # the held pass runs only now, so a read that does not wait sees the stale view
+                return super().wait_for(predicate, timeout)
 
-        def view():
-            shown = real_view()
-            covered.append(self.svc._drawn >= marked[-1])
-            return shown
+        # the seam the test controls: a pass is queued, never run by the write that marks it
+        with mock.patch.object(self.svc, "_rebuild_dispatch", passes.append), \
+                mock.patch.object(self.svc, "_published", Waiting()):
+            with self.svc._ingest:
+                self.svc._publish()
+            marked = self.svc._marked
+            self.assertGreater(marked, self.svc._drawn)
+            self.assertEqual(len(passes), 1)
+            real_steps, real_view = self.steps, self.view
+            covered = []
 
-        with mock.patch.object(self, "steps", side_effect=steps), mock.patch.object(self, "view", side_effect=view):
-            shown = self.until("opened")
-        self.assertEqual(shown, real_view()["registration"])
+            def steps():
+                held.append(self.svc._ingest.locked())
+                return real_steps()
+
+            def view():
+                shown = real_view()
+                covered.append(self.svc._drawn >= marked)
+                return shown
+
+            with mock.patch.object(self, "steps", side_effect=steps), \
+                    mock.patch.object(self, "view", side_effect=view):
+                shown = self.until("opened")
+            self.assertEqual(waits, [False])
+            self.assertEqual(passes, [])
+            self.assertEqual(shown, real_view()["registration"])
         self.assertTrue(held)
         self.assertTrue(all(held), held)
-        self.assertTrue(covered)
-        self.assertTrue(all(covered), covered)
+        self.assertEqual(covered, [True])
 
 
 class ReconciledCopyTest(ApproveCase):
