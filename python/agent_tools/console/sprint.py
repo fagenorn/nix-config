@@ -595,6 +595,8 @@ def read_object(name: str, what: str) -> dict:
 
 CHECK_RECAP = "run `sprint recap` to see whether it was stored"
 CHECK_AGAIN = "send the same again: the console answers a repeat without storing it twice"
+CHECK_REFUSAL = ("send the same again: a refusal that says it was already taken back or has ended "
+                 "means the console had it")  # a withdrawal or a close repeated is refused, never answered as a repeat
 
 
 def ask(port: int, method: str, path: str, body: bytes | None = None,
@@ -1248,7 +1250,7 @@ def send_withdrawal(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": args.round,
                        "index": args.index}).encode()
-    text = ask(args.port, "POST", service.WITHDRAW_QUESTION_PATH, body, check=CHECK_AGAIN)
+    text = ask(args.port, "POST", service.WITHDRAW_QUESTION_PATH, body, check=CHECK_REFUSAL)
     try:
         answer = json.loads(text)
         round_, index = answer["round"], answer["index"]
@@ -1304,7 +1306,7 @@ def read_notices(args: argparse.Namespace, sprint: str) -> str:
 def send_notice_withdrawal(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "notice": args.notice}).encode()
-    text = ask(args.port, "POST", service.WITHDRAW_NOTICE_PATH, body, check=CHECK_AGAIN)
+    text = ask(args.port, "POST", service.WITHDRAW_NOTICE_PATH, body, check=CHECK_REFUSAL)
     return f"sprint: notice {answered_notice(text)} withdrawn"
 
 
@@ -1322,7 +1324,7 @@ def send_closing(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     closing = read_object(args.closing_file, "closing report")
     body = json.dumps({"sprint_id": sprint, "secret": secret, "closing": closing}).encode()
-    ask(args.port, "POST", service.CLOSE_PATH, body, check=CHECK_RECAP)
+    ask(args.port, "POST", service.CLOSE_PATH, body, check=CHECK_REFUSAL)
     return "sprint: closing report sent"
 
 

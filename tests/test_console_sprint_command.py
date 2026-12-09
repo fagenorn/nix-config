@@ -1452,6 +1452,25 @@ class StubbedConsoleTimeoutTest(unittest.TestCase):
         self.assertIn(self.REPEAT_AT, out)
         self.assertNotIn("report sent", out)
 
+    def test_a_timed_out_withdrawal_or_close_names_the_refusal_a_second_send_would_get(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        closing = directory / "closing.json"
+        closing.write_text("{}")
+        port, seen = self.serve(None)
+        sends = (("withdraw-question", "--round", 1, "--index", 1),
+                 ("withdraw-notice", "--notice", 3),
+                 ("close", "--closing-file", closing))
+        for send in sends:
+            with self.subTest(command=send[0]):
+                code, out, err = self.run_command(port, *send)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("may have taken", err)
+                self.assertIn("a refusal that says it was already taken back or has ended", err)
+                self.assertNotIn("answers a repeat without storing it twice", err)  # a withdrawal repeated is refused
+                self.assertNotIn("`sprint recap`", err)  # recap does not show a withdrawal or a close
+        self.assertEqual(len(seen), len(sends))
+
     def test_a_read_only_call_that_times_out_is_sent_once_more(self):
         answer = json.dumps({"notices": [], "overlaps": []})
         for command in ("recap", "notices"):
