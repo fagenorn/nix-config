@@ -84,6 +84,27 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual((woken["sprint_id"], woken["goal"], woken["ok"]), (sid, GOAL, True))
         self.assertEqual(self.rows("manager.nudged"), [])
 
+    def test_two_managers_of_one_project_are_read_with_one_full_listing_per_profile(self):
+        asked = []
+
+        def full_listing(profile, cwd):
+            asked.append((profile, cwd))
+            return ["s-1", "s-2"]
+
+        profiles = self.profiles(work=None, home=None)
+        svc = self.begin(profile_dirs=list(profiles.values()), listing=None, full_listing=full_listing,
+                         session_dirs=[profiles["work"] / "sessions"])
+        sid = self.on_track(svc, seen=False)
+        support.write_session(profiles["work"] / "sessions", pid=os.getpid(), session_id="s-1",
+                              cwd="/srv/p01", status="idle", name=self.name(sid),
+                              updated_at=int((T0 - 600) * 1000))
+        svc.poll_sessions()
+        self.second_sprint(svc, unlisted=False)
+        self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+        asked.clear()
+        svc.read_presence()
+        self.assertEqual(sorted(asked), [("home", "/srv/p01"), ("work", "/srv/p01")])
+
     def test_a_message_to_a_gone_manager_the_bring_back_declines_says_so_and_reserves_no_nudge(self):
         svc = self.begin()
         sid = self.on_track(svc)
@@ -121,8 +142,8 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(len(self.launches.calls), launched + 1)
         self.assertEqual(stderr.getvalue(), "")
 
-    def second_sprint(self, svc):
-        """A second sprint on track whose manager session s-2 the full listing has dropped, with a wait stated an hour ahead."""
+    def second_sprint(self, svc, unlisted=True):
+        """A second sprint on track whose manager session s-2 the full listing has dropped (unless `unlisted` is false), with a wait stated an hour ahead."""
         sid = svc.state_goal("owner/p01", "Keep the second sprint going")
         self.queued.run_next()
         wait = datetime.fromtimestamp(T0 + 3600, timezone.utc).isoformat()
@@ -132,7 +153,8 @@ class GoneManagerServiceTest(ReviveCase):
         svc.approve_brief("owner/p01", sid, 1)
         svc.send_report(sid, self.secret(sid), {**REPORT, "wait_until": wait, "wait_reason": "the daily workflow"})
         self.drain()
-        self.append(svc, [("session.unlisted", "owner/p01", {"session_id": "s-2"})])
+        if unlisted:
+            self.append(svc, [("session.unlisted", "owner/p01", {"session_id": "s-2"})])
         return sid
 
     def test_continue_and_retry_on_a_sprint_whose_manager_is_gone_bring_it_back(self):

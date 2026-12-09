@@ -11406,7 +11406,7 @@ class ConsoleService(ActionPermit):
 
         For each sprint `presence.due` names (started manager, known session, not working, last read at least
         `PRESENCE_EVERY_MS` ago) the project's `full_listing(profile, root)` is read under every scanned profile,
-        off the ingest lock. A profile whose listing cannot be read, or no scanned profile, makes no reading;
+        off the ingest lock, once per profile and root in one pass. A profile whose listing cannot be read, or no scanned profile, makes no reading;
         a session any profile shows resets its count. The counts (`_absences`) are in memory: a restart
         reads twice again. The row is written only if the session is still folded as it was read.
         """
@@ -11425,14 +11425,17 @@ class ConsoleService(ActionPermit):
         if not due or not profiles:
             return
         read: dict[str, list[Collection[str] | None]] = {}
+        listed: dict[tuple[str, str], Collection[str] | None] = {}  # one listing per profile and root in a pass
         for _, session_id, root in due:
             shown: list[Collection[str] | None] = []
             for profile in profiles:
-                try:
-                    with self._client_run(profile):
-                        shown.append(frozenset(self._full_listing(profile, root)))
-                except Exception:
-                    shown.append(None)
+                if (profile, root) not in listed:
+                    try:
+                        with self._client_run(profile):
+                            listed[profile, root] = frozenset(self._full_listing(profile, root))
+                    except Exception:
+                        listed[profile, root] = None
+                shown.append(listed[profile, root])
             read[session_id] = shown
         with self._ingest:
             if self._stop.is_set():
