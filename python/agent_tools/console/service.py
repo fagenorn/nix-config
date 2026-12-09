@@ -972,7 +972,7 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 `Refused(PICTURE_UNKNOWN)` when no sprint has, then `Refused(PICTURE_UNKNOWN)` when
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
-retention does not end the ownership), then `Refused(REPEATS_OPEN)` (#2307) for the first question
+retention does not end the ownership), then, for a round identical to the sprint's still-open round (every question of one round open, the same questions in the same order, the same blocker, none with `replaces`, pictures compared by stored content, left out of the comparison for a dry run without `uploading`: `sprints.repeated_round`, ADR-console-122, #2473), it appends nothing and answers 200 with that round's id and size and `"repeat":true`, else `Refused(REPEATS_OPEN)` (#2307) for the first question
 whose ask equals that of an open question its own `replaces` does not name (a twin already open beside the question it replaces, with that very ask, is no repeat unless `sprints.unchanged` finds the replacement equals that twin, #2343), then `Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
 `sprints.unchanged` finds it equals (nothing to change: the open card stays as it is; not for a dry run without `uploading`, whose
 question lacks its file members); it appends exactly one
@@ -1047,7 +1047,7 @@ Success is 200 `application/json` (sorted keys, compact): `{"notice":<id>}` for 
 `SecretRefused`), then `sprints.postable_notice` against every other folded sprint, with a folder test built from the
 sprint's project root (a stat per part of a claim's `what`, so a claim naming a directory is refused; a project not
 registered has no folder); it appends exactly one `notice.posted` row (project the sprint's project) `{"sprint_id",
-"goal", "notice": <checked>}`, folds, publishes and returns the row's `seq`. `withdraw_notice` is `_manager_sprint`
+"goal", "notice": <checked>}`, folds, publishes and returns the row's `seq`; a checked notice identical to an open notice of the sprint (`sprints.repeated_notice`, no time window) appends nothing and answers 200 `{"notice": <that id>, "repeat": true}` (ADR-console-122, #2473). `withdraw_notice` is `_manager_sprint`
 then `sprints.withdrawable_notice`; it appends exactly one `notice.withdrawn` row `{"sprint_id", "goal", "notice":
 <id>}` and returns the id. `list_notices` is `_manager_sprint` then `sprints.project_notices` over every folded sprint
 of the project, and appends and publishes nothing. None of the three nudges anybody, and none calls `tick`,
@@ -3384,7 +3384,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 count, no_steps = self.server.console.check_round(
                     sprint_id, secret, round_, uploading)
             else:
-                round_id, count, no_steps = self.server.console.ask_questions(sprint_id, secret, round_)
+                round_id, count, no_steps, repeat = self.server.console.round_asked(sprint_id, secret, round_)
         except sprints.SecretRefused:
             print(f"console: ask_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3394,7 +3394,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except Exception as error:
             print(f"console: ask_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "ask failed")
-        answer = {"questions": count, **({} if dry_run else {"round": round_id}), **({"no_steps": no_steps} if no_steps else {})}
+        answer = {"questions": count, **({} if dry_run else {"round": round_id}), **({"no_steps": no_steps} if no_steps else {}),
+                  **({"repeat": True} if not dry_run and repeat else {})}
         self._send(200, "application/json", json.dumps(
             answer, sort_keys=True, separators=(",", ":")).encode())
 
@@ -3436,7 +3437,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return self._refuse(400, "bad notice")
         try:
-            notice_id = self.server.console.post_notice(sprint_id, secret, notice)
+            notice_id, repeat = self.server.console.notice_posted(sprint_id, secret, notice)
         except sprints.SecretRefused:
             print(f"console: notice_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3447,7 +3448,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             print(f"console: notice_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "notice failed")
         self._send(200, "application/json", json.dumps(
-            {"notice": notice_id}, sort_keys=True, separators=(",", ":")).encode())
+            {"notice": notice_id, **({"repeat": True} if repeat else {})},
+            sort_keys=True, separators=(",", ":")).encode())
 
     def _live_fault_request(self):
         """The manager's route: one live fault declared for its sprint, with the sprint's secret."""
@@ -10237,11 +10239,13 @@ class ConsoleService(ActionPermit):
 
     def _checked_ask(self, sprint_id: str, secret: str, round_: dict,
                      files_withheld: bool = False, uploading: frozenset[str] = frozenset()
-                     ) -> tuple[sprints.SprintState, dict]:
-        """Every refusal of a round, in order, with nothing written (the caller holds the lock).
+                     ) -> tuple[sprints.SprintState, dict, int | None]:
+        """Every refusal of a round, in order, with nothing written (the caller holds the lock), and the id of the open round it repeats, else None.
 
         `uploading` names the pictures a dry run is about to upload: they are not yet the sprint's own,
-        so only they skip the ownership check."""
+        so only they skip the ownership check. A round identical to the sprint's open round (ADR-console-122)
+        is judged after the picture ownership check and returns at once: its questions repeat open ones, which
+        the refusals below would refuse."""
         sprint = self._manager_sprint(sprint_id, secret)
         if sprint.state != sprints.STARTING:
             raise sprints.Refused(sprints.NOT_STARTED)
@@ -10255,6 +10259,9 @@ class ConsoleService(ActionPermit):
                 self._own_picture(sprint, member["picture"],
                                   sprints.PICTURE_UNKNOWN.format(n=n, m=m),
                                   sprints.PICTURE_FOREIGN.format(n=n, m=m))
+        again = sprints.repeated_round(sprint, checked, None if files_withheld else self._same_picture)
+        if again is not None:
+            return sprint, checked, again
         others = [other for key, other in self._sprints.items() if key != sprint_id]
         replaced = {}
         for n, question in enumerate(checked["questions"], 1):
@@ -10280,7 +10287,14 @@ class ConsoleService(ActionPermit):
             if not files_withheld and sprints.unchanged(checked["questions"][n - 1], old, checked["blocker"]):
                 raise sprints.Refused(sprints.REPLACES_UNCHANGED.format(
                     n=n, round=old.round_id, index=old.index))
-        return sprint, checked
+        return sprint, checked, None
+
+    def _same_picture(self, new: str, old: str) -> bool:
+        """Whether two picture ids name one picture: the same id, or stored files with the same content."""
+        if new == old:
+            return True
+        found, was = (pictures.read(self.pictures_dir, new), pictures.read(self.pictures_dir, old))
+        return found is not None and found == was
 
     def check_round(self, sprint_id: str, secret: str, round_: dict,
                     uploading: frozenset[str] | None = None) -> tuple[int, list[dict]]:
@@ -10293,8 +10307,14 @@ class ConsoleService(ActionPermit):
 
     def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict]]:
         """Append one `questions.asked` event for an approved sprint; the round's id and size and its `no_steps`."""
+        return self.round_asked(sprint_id, secret, round_)[:3]
+
+    def round_asked(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict], bool]:
+        """`ask_questions`'s answer and whether the round was a repeat: identical to the sprint's open round, answered with that round's id and not stored again (ADR-console-122)."""
         with request_timing.timed(self._ingest):
-            sprint, checked = self._checked_ask(sprint_id, secret, round_)
+            sprint, checked, again = self._checked_ask(sprint_id, secret, round_)
+            if again is not None:
+                return again, len(checked["questions"]), card_parts.no_steps(checked["questions"]), True
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "blocker": checked["blocker"],
                        "questions": checked["questions"]}
             if listed := sprints.round_pictures(checked):
@@ -10306,7 +10326,7 @@ class ConsoleService(ActionPermit):
                     payload["look_repo"] = bound
             appended = self.log.append([(QUESTIONS_ASKED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"])
+            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"]), False
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""
@@ -10324,6 +10344,10 @@ class ConsoleService(ActionPermit):
 
     def post_notice(self, sprint_id: str, secret: str, notice: dict) -> int:
         """Append one `notice.posted` event for the sprint's project; its seq, the notice's id."""
+        return self.notice_posted(sprint_id, secret, notice)[0]
+
+    def notice_posted(self, sprint_id: str, secret: str, notice: dict) -> tuple[int, bool]:
+        """`post_notice`'s id and whether the notice was a repeat: identical to an open notice of the sprint, answered with that id and not stored again (ADR-console-122)."""
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             others = [other for key, other in self._sprints.items() if key != sprint_id]
@@ -10336,10 +10360,13 @@ class ConsoleService(ActionPermit):
                         os.path.join(glob.escape(root), path)))
 
             checked = sprints.postable_notice(sprint, notice, others, is_folder)
+            repeated = sprints.repeated_notice(sprint, checked)
+            if repeated is not None:
+                return repeated, True
             appended = self.log.append([(NOTICE_POSTED, sprint.project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal, "notice": checked})])
             self._apply(appended)
-            return appended[-1].seq
+            return appended[-1].seq, False
 
     def declare_live_fault(self, sprint_id: str, secret: str, fault: dict) -> int:
         """Append one `fault.declared` event for the sprint's project; its seq, the fault's id."""

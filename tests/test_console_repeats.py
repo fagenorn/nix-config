@@ -7,10 +7,12 @@ import time
 import unittest
 from datetime import datetime, timezone
 
-from agent_tools.console import service
+from agent_tools.console import service, sprints
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT, JSON, PARTS
+from .test_console_notices import HEADS_UP
+from .test_console_questions import Q0, Q1, ROUND
 from .test_console_reports import REPORT
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -73,6 +75,33 @@ class RepeatTest(Case):
         resent = self.post(svc, service.REPORT_PATH, report=REPORT)
         self.assertNotIn("repeat", resent)
         self.assertEqual(len(stored(self.store, "sprint.reported")), 2)
+
+    def test_a_resent_round_or_notice_is_answered_as_a_repeat_and_stored_once(self):
+        svc = self.open()
+        first = self.post(svc, service.ASK_PATH, round=ROUND)
+        self.assertEqual(first["questions"], len(ROUND["questions"]))
+        self.assertNotIn("repeat", first)
+        again = self.post(svc, service.ASK_PATH, round=ROUND)
+        self.assertEqual(again, {**first, "repeat": True})
+        self.assertEqual(len(stored(self.store, "questions.asked")), 1)
+        resent = {"questions": [Q0, {**Q1, "question": "May the writer change?"}]}
+        status, _, answer = support.post_page(svc.address, service.ASK_PATH, JSON, json.dumps(
+            {"sprint_id": self.sid, "secret": self.secret, "round": resent}).encode())
+        self.assertEqual(status, 409, answer)  # one open question repeated beside a new one
+        self.assertIn(sprints.REPEATS_OPEN.format(n=1, round=first["round"], index=0).encode(), answer)
+        self.assertEqual(len(stored(self.store, "questions.asked")), 1)
+        other = self.post(svc, service.ASK_PATH, round={"questions": [
+            {**Q0, "question": "Which store keeps the logs?"}], "blocker": True})
+        self.assertNotIn("repeat", other)
+
+        notice = self.post(svc, service.NOTICE_PATH, notice=HEADS_UP)
+        self.assertEqual(set(notice), {"notice"})
+        self.assertEqual(self.post(svc, service.NOTICE_PATH, notice=HEADS_UP),
+                         {"notice": notice["notice"], "repeat": True})
+        self.assertEqual(len(stored(self.store, "notice.posted")), 1)
+        different = self.post(svc, service.NOTICE_PATH, notice={**HEADS_UP, "text": "another thing"})
+        self.assertEqual(set(different), {"notice"})
+        self.assertEqual(len(stored(self.store, "notice.posted")), 2)
 
 
 if __name__ == "__main__":

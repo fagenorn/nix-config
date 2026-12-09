@@ -2227,6 +2227,51 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
             == [(p.picture, p.line, p.pair) for p in old.pictures])
 
 
+def repeated_round(state: SprintState, checked: dict, same_picture: Callable[[str, str], bool] | None) -> int | None:
+    """The id of the sprint's still-open round that `checked` repeats whole, else None (#2473, ADR-console-122).
+
+    A round repeats when it has the same questions in the same order and the same blocker, each question
+    saying what `unchanged` compares, none of them replacing another, and every question of that round is
+    still open. `same_picture(new, old)` says whether two picture ids are one picture (the caller compares the
+    stored content); None leaves the pictures out of the comparison, for a dry run whose files are not stored."""
+    marked = checked["questions"]
+    if any("replaces" in question for question in marked):
+        return None
+    for round_id in sorted({question.round_id for question in state.questions}):
+        old = sorted((question for question in state.questions if question.round_id == round_id),
+                     key=lambda question: question.index)
+        if len(old) != len(marked) or any(
+                question.answer is not None or question.withdrawn_at is not None for question in old):
+            continue
+        if all(unchanged(_as_pictured(asked, was, same_picture), was, checked["blocker"])
+               for asked, was in zip(marked, old)):
+            return round_id
+    return None
+
+
+def _as_pictured(asked: dict, old: Question, same_picture: Callable[[str, str], bool] | None) -> dict:
+    """`asked` with each picture that is the stored picture `old` has in its place named as `old` names it."""
+    if same_picture is None:
+        return {**asked, "pictures": [{"picture": p.picture, "line": p.line, **({} if p.pair is None else {"pair": p.pair})}
+                                      for p in old.pictures]}
+    members = asked.get("pictures", ())
+    if len(members) != len(old.pictures):
+        return asked
+    return {**asked, "pictures": [
+        {**member, "picture": was.picture} if same_picture(member["picture"], was.picture) else member
+        for member, was in zip(members, old.pictures)]}
+
+
+def repeated_notice(state: SprintState, checked: dict) -> int | None:
+    """The id of the sprint's open notice that `checked` repeats, else None; no time window (#2473, ADR-console-122)."""
+    for notice in open_notices(state):
+        if (notice.kind, notice.text, notice.what, notice.until, notice.to, notice.issue, notice.live_fault) == (
+                checked["kind"], checked.get("text", ""), checked.get("what"), checked.get("until"),
+                checked.get("to"), checked.get("issue"), checked.get("live_fault", False)):
+            return notice.notice_id
+    return None
+
+
 def replaced(checked: dict) -> list[tuple[int, int]]:
     """The `(round, index)` each question's `replaces` names in a checked round, in question order."""
     return [(row["replaces"]["round"], row["replaces"]["index"])
@@ -2650,7 +2695,7 @@ def postable_notice(state: SprintState, notice: object, others: Iterable[SprintS
         if not any(other.sprint_id == to and other.project_id == state.project_id
                    and takes_notices(other) for other in others):
             raise Refused(NOTICE_TO_REFUSED)
-    if len(open_notices(state)) >= MAX_OPEN_NOTICES:
+    if len(open_notices(state)) >= MAX_OPEN_NOTICES and repeated_notice(state, checked) is None:
         raise Refused(NOTICE_LIMIT)
     return checked
 
