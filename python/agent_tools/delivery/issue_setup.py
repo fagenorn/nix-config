@@ -80,7 +80,7 @@ is `behind`, with `files` (empty unless a conflict) and one `named` entry (`find
 change: `absent`, `adopted`, `dirty` or `mismatch`. A clean detached HEAD at the branch tip is
 `absent` there, so a recheck runs `worktree`, which reattaches it.
 
-`note --repo <owner/name> --issue <n> --evidence <text>` posts `<text>` as one issue
+`note --repo <owner/name> --issue <n> --obsolete-facts <text>` posts `<text>` as one issue
 comment: `{verdict: "posted", comment_id}`.
 
 `plan-read --issue <n> --worktree-path <p> --task-numbers <json>` prints `{verdict: "read", text, digest}`: the plan the
@@ -164,7 +164,7 @@ slices not yet in HEAD and removes them.
 
 `outline-slice --holder <h> --issue <n> --item <k>` prints `{verdict: "built"}` when slice `k` has a done build made
 under the approved outline's digest (a build made under an earlier approved outline never counts), else
-`{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, details, merged_refs, routed,
+`{verdict: "read", digest, worktree_path, branch, integration_branch, slice, outline, merged_refs, routed,
 route_detail, reads, diff, commits}` from the approved record (`diff` is `git diff <base>...HEAD` in
 the worktree, `commits` the `{sha, subject}` of the commits the branch already holds beyond that base, `<base>` being
 `origin/<integration>` or a stacked run's `base` as `preflight` gives it); a `k` the approved outline lacks is `error` `slice_unknown`.
@@ -719,7 +719,7 @@ def _post(repo: str, issue: int, body: str) -> dict:
 
 
 def note(args: argparse.Namespace) -> dict:
-    return _post(args.repo, args.issue, args.evidence)
+    return _post(args.repo, args.issue, args.obsolete_facts)
 
 
 def _open_below(parent: int, name: str, flags: int, shown: str, mode: int = 0o644) -> int:
@@ -1152,7 +1152,8 @@ def outline_slice(args: argparse.Namespace) -> dict:
         commits = _branch_commits(path, integration, base if run_stack(args.holder) else None)[1]
     return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": branch,
             "integration_branch": integration, "slice": chosen, "outline": record["text"],
-            "details": record["details"], "merged_refs": record["merged_refs"], "routed": record["routed"],
+            "details": record.get("details", ""),  # only for procedure copies stored before #2478; drop once none is in flight
+            "merged_refs": record["merged_refs"], "routed": record["routed"],
             "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
             "commits": commits, "fail_proof": fail_proof(_resolve(args.repo_root or str(Path.cwd())))}
 
@@ -1464,7 +1465,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = commands.add_parser("note")
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
-    sub.add_argument("--evidence", required=True)
+    sub.add_argument("--obsolete-facts", "--evidence", dest="obsolete_facts", required=True)  # --evidence only for procedure copies stored before #2478
     sub = commands.add_parser("plan-read")
     sub.add_argument("--issue", required=True, type=number)
     sub.add_argument("--worktree-path", required=True)

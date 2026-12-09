@@ -16,7 +16,6 @@ The refused outline:
 - questions: {{outline.questions}}
 The issue, with its comments:
 {{plan-preflight.issue_text}}
-Setup facts: {{start.details}}
 Merged pull requests that reference the issue, each {number, closes}: {{start.merged_refs}}
 The routed set of the files the issue names: {{plan-preflight.routed}} {{plan-preflight.route_detail}}
 Each slice may carry depends (optional, an array of slice numbers): a slice that needs an earlier slice's code must name it in depends, and leaving it out means the slice builds side by side with any slice it shares no file with. Keep the depends of every slice and fix it when a finding names it.

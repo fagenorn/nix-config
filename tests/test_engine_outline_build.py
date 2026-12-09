@@ -66,7 +66,7 @@ def designed(marked: bool) -> list[dict]:
 def slice_read(slice_: dict, diff: str = "") -> dict:
     """What `issue-setup outline-slice` answers for `slice_` of the two-slice outline: the approved record's facts."""
     return {"verdict": "read", "digest": "d1", "worktree_path": "/w", "branch": "b", "integration_branch": "main",
-            "slice": slice_, "outline": outline_record.render(41, TWO_SLICES), "details": "SETUP FACT: greet() is missing",
+            "slice": slice_, "outline": outline_record.render(41, TWO_SLICES),
             "merged_refs": [{"closes": False, "number": 5}], "routed": None, "route_detail": None,
             "reads": [path.replace("<worktree>", "/w") for path in READS], "diff": diff, "commits": [],
             "fail_proof": "builder"}
@@ -174,7 +174,7 @@ class OutlineSlicesTest(OutlineBuildWalk):
             self.assertEqual((action.step, action.visit, action.role), ("build", 1, "implementer"))
         for prompt in prompts:
             self.assertIn("# Outline of issue #41", prompt)
-            self.assertIn("SETUP FACT: greet() is missing", prompt)
+            self.assertNotIn("SETUP FACT", prompt)
             self.assertIn('[{"closes":false,"number":5}]', prompt)
             for path in READS:
                 self.assertIn(path.replace("<worktree>", "/w"), prompt)
