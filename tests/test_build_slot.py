@@ -303,6 +303,35 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
             pass
 
+    def test_a_waiter_killed_in_line_leaves_it_and_the_next_waiter_takes_the_freed_slot(self) -> None:
+        occupant, _ = self.start_holder("occupant", 1)
+        tickets = lambda: sorted(self.slots.glob("ticket-*.lock"))
+        # A and B wait for the only slot, in that order; each holder process writes its ready file once it holds one.
+        waiters = []
+        for name in ("a", "b"):
+            home = self.tmp / f"home-{name}"
+            home.mkdir()
+            ready = self.tmp / f"ready-{name}"
+            env = {**os.environ, "HOME": str(home), "PYTHONPATH": str(REPO_ROOT / "python")}
+            process = subprocess.Popen([sys.executable, str(HOLDER), "1", str(ready)], env=env)
+            self.holders.append(process)
+            waiters.append((process, ready))
+            wanted = len(waiters)
+            self.wait_for(lambda: len(tickets()) == wanted, f"waiter {name} never joined the line")
+        (first, first_ready), (_, second_ready) = waiters
+        dead_ticket = tickets()[0]
+
+        first.kill()
+        first.wait()
+        occupant.kill()
+        occupant.wait()
+
+        # B, behind the dead A, takes the freed slot; a dead ticket counted as a waiter would block it forever.
+        self.wait_for(second_ready.exists, "the waiter behind the killed one never took the freed slot")
+        self.assertFalse(first_ready.exists())
+        self.assertFalse(dead_ticket.exists())
+        self.assertEqual(tickets(), [])
+
     def test_a_stop_ends_the_wait_for_a_slot_after_reporting_it(self) -> None:
         holder, _ = self.start_holder("a", 1)
         events: list[str] = []
