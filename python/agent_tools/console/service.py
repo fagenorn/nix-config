@@ -22,6 +22,11 @@ When the whole request took over 2 s it writes one stderr line `console: slow_re
 step's own name for a poll step, `hook` for a hook, `permit` for a judged permit), lost on restart, and a rebuild over 1 s
 writes `console: slow_rebuild <cause> <s>`. Neither line is persisted.
 
+Reads (#2473, ADR-console-121): `recap`, `list_notices` and `read_inbox` take no `_ingest`. They read `_reads` once, an
+immutable snapshot of `_sprints` and `_owner_notices` that every fold replaces after replacing both (never changed in
+place, memory only), and check the secret against it by `_manager_sprint`'s rule. `read_inbox` takes today's locked path
+only when that snapshot shows unread messages. `retain()` re-folds neither mapping, so it replaces no snapshot.
+
 Rebuilds (#2473, ADR-console-121): `_publish` skips a rebuild when the arguments of its `derive_view` calls (the owner's and the
 guests'), read at the last rebuild's clock, equal the last rebuild's; the skip derives, encodes, bumps and counts nothing. A
 `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the clock texts keep the
@@ -4743,6 +4748,15 @@ def _input_key(arguments: object) -> bytes:
 
 
 @dataclasses.dataclass(frozen=True)
+class _Reads:
+    """What a manager's read answers from without `_ingest`: the folded sprints and the owner notices of one fold (ADR-console-121).
+
+    A fold replaces both mappings, never changes one in place, and then replaces this; it lives in memory only."""
+    sprints: Mapping[str, sprints.SprintState]
+    owner_notices: Mapping[str, tuple[sprints.Notice, ...]]
+
+
+@dataclasses.dataclass(frozen=True)
 class _RebuildPlan:
     """What one rebuild derives from (`ConsoleService._plan`); `key` is the pickled argument set, None when unavailable."""
     at: float
@@ -5111,6 +5125,7 @@ class ConsoleService(ActionPermit):
         self._signature = None
         self.log: EventLog | None = None
         self._ingest = threading.Lock()
+        self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
         self._storing = threading.Lock()
@@ -5190,6 +5205,7 @@ class ConsoleService(ActionPermit):
             self._sprints = sprints.sprint_states(events)
             self._withdrawn = sprints.withdrawn_ids(events)
             self._owner_notices = sprints.owner_notices(events)
+            self._reads = _Reads(self._sprints, self._owner_notices)
             self._project_questions = project_question.asked_questions(events)
             self._question_keys = project_question.question_keys(events)
             self._activation_run = activation_run.fold(events)
@@ -8672,9 +8688,10 @@ class ConsoleService(ActionPermit):
             print(f"console: picture_sweep_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
 
-    def _manager_sprint(self, sprint_id: str, secret: str) -> sprints.SprintState:
-        """The open sprint whose secret is presented (the caller holds the ingest lock)."""
-        sprint = self._sprints.get(sprint_id)
+    def _manager_sprint(self, sprint_id: str, secret: str,
+                        folded: Mapping[str, sprints.SprintState] | None = None) -> sprints.SprintState:
+        """The open sprint whose secret is presented (the caller holds the ingest lock, or passes one `_reads` snapshot's sprints)."""
+        sprint = (self._sprints if folded is None else folded).get(sprint_id)
         if sprint is None:
             raise sprints.Refused(sprints.NOT_OPEN)
         expected = sprints.read_secret(self._sprint_secrets, sprint_id)
@@ -10123,6 +10140,8 @@ class ConsoleService(ActionPermit):
         With `confirms` true it marks nothing read. With it false or absent (a reader built before #2462) it
         also appends one `sprint.read` covering the messages an earlier fetch had already returned: the old
         reader's second read is its confirmation."""
+        if not sprints.unread(self._manager_sprint(sprint_id, secret, self._reads.sprints)):
+            return []  # nothing unread in the last fold: answered without `_ingest` (ADR-console-121)
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             unread = sprints.unread(sprint)
@@ -10158,24 +10177,23 @@ class ConsoleService(ActionPermit):
 
     def recap(self, sprint_id: str, secret: str) -> dict:
         """What a manager needs to pick the sprint up; a read that appends and marks nothing."""
-        with request_timing.timed(self._ingest):
-            sprint = self._manager_sprint(sprint_id, secret)
-            brief, report = sprint.brief, sprint.report
-            return {
-                "sprint_id": sprint_id,
-                "goal": sprint.goal,
-                "brief": None if brief is None else {
-                    "version": brief.version, "decision": brief.decision,
-                    "reply": brief.reply, "parts": brief.parts},
-                "report": None if report is None else {
-                    "at": report.at, "status": report.status, "phase": report.phase,
-                    "milestone": report.milestone, "tracker_url": report.tracker_url,
-                    "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
-                    "inbox": list(report.inbox), "next": report.next_step,
-                    **{key: value for key, value in (("wait_until", report.wait_until), (
-                        "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
-                "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
-                "unread": len(sprints.unread(sprint))}
+        sprint = self._manager_sprint(sprint_id, secret, self._reads.sprints)  # one snapshot, no `_ingest` (ADR-console-121)
+        brief, report = sprint.brief, sprint.report
+        return {
+            "sprint_id": sprint_id,
+            "goal": sprint.goal,
+            "brief": None if brief is None else {
+                "version": brief.version, "decision": brief.decision,
+                "reply": brief.reply, "parts": brief.parts},
+            "report": None if report is None else {
+                "at": report.at, "status": report.status, "phase": report.phase,
+                "milestone": report.milestone, "tracker_url": report.tracker_url,
+                "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
+                "inbox": list(report.inbox), "next": report.next_step,
+                **{key: value for key, value in (("wait_until", report.wait_until), (
+                    "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
+            "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
+            "unread": len(sprints.unread(sprint))}
 
     def answer_message(self, sprint_id: str, secret: str, message_id: int, reply: str) -> str:
         """Append one `sprint.answered` event under a message of the sprint; its at."""
@@ -10397,11 +10415,11 @@ class ConsoleService(ActionPermit):
 
     def list_notices(self, sprint_id: str, secret: str) -> list[dict]:
         """The open notices of the sprint's project in id order; appends and publishes nothing."""
-        with request_timing.timed(self._ingest):
-            sprint = self._manager_sprint(sprint_id, secret)
-            return sprints.project_notices(
-                self._sprints.values(), sprint.project_id,
-                owner=sprints.open_owner_notices(self._owner_notices, sprint.project_id))
+        reads = self._reads  # one snapshot, no `_ingest` (ADR-console-121)
+        sprint = self._manager_sprint(sprint_id, secret, reads.sprints)
+        return sprints.project_notices(
+            reads.sprints.values(), sprint.project_id,
+            owner=sprints.open_owner_notices(reads.owner_notices, sprint.project_id))
 
     @staticmethod
     def _permit_active(sprint: sprints.SprintState) -> bool:
@@ -11243,6 +11261,7 @@ class ConsoleService(ActionPermit):
         self._sprints = sprints.sprint_states(appended, self._sprints)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
+        self._reads = _Reads(self._sprints, self._owner_notices)
         self._project_questions = project_question.asked_questions(appended, self._project_questions)
         self._question_keys = project_question.question_keys(appended, self._question_keys)
         self._activation_run = activation_run.fold(appended, self._activation_run)
