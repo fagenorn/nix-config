@@ -523,6 +523,12 @@ class TableScopeTest(unittest.TestCase):
         "a later just on a line whose first just names a recipe": (
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
             "  r=target\n  just lint && just \"$r\"\n", ("caller", "another line")),
+        "a later just after a single & on a line whose first just names a recipe": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+            "  r=target\n  just lint & just \"$r\"\n", ("caller", "another line")),
+        "a later just in a command substitution beside one that names a recipe": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+            "  r=target\n  echo $(just lint) $(just $r)\n", ("caller", "another line")),
         "a parameter default that names the recipe a just runs": (
             "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n", ("caller", "another line")),
     }
@@ -541,6 +547,12 @@ class TableScopeTest(unittest.TestCase):
                 result = selection(["justfile"], members, reader(texts), tables=[change])
                 self.assertEqual(result["selected"], members)
                 self.assertEqual(result["whole_because"], list(change.whole))
+
+    def test_a_variable_that_names_a_runner_variable_and_a_recipe_is_followed_to_that_recipe(self):
+        justfile = ("runner := quote(just_executable())\ncall := runner + ' target'\n\n"
+                    "target:\n  echo one\n\ncaller:\n  {{call}}\n")
+        change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+        self.assertEqual((change.names, change.whole, change.callers), (("target",), (), (("caller", "target"),)))
 
     def test_a_changed_alias_selects_the_whole_tier_and_says_it_is_an_alias(self):
         justfile = "alias t := target\n\ntarget:\n  echo one\n\nother:\n  echo two\n"

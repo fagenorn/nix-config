@@ -554,9 +554,14 @@ def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> tuple[dict
                     if not calls[other] <= calls[name]:
                         calls[name] |= calls[other]
                         grown = True
-                    if other in runners and name not in runners:
-                        runners.add(name)
-                        grown = True
+                    if other in runners:
+                        named = {r for r in recipes if _mentions(r, value)}
+                        if not named <= calls[name]:
+                            calls[name] |= named  # a runner variable's own recipe names are called too
+                            grown = True
+                        if name not in runners:
+                            runners.add(name)
+                            grown = True
     return calls, runners
 
 
@@ -566,9 +571,11 @@ _COMMAND_BREAK = re.compile(r"&&|\|\||[;|]")
 def _runs_just_without_recipe(line: str, recipes: Sequence[str]) -> bool:
     """Whether some `just` on the line has no recipe name after it before the next command."""
     for command in _COMMAND_BREAK.split(line):
-        found = _RUNS_JUST.search(command)
-        if found and not any(_mentions(r, command[found.end():]) for r in recipes):
-            return True
+        found = list(_RUNS_JUST.finditer(command))
+        for here, following in zip(found, [*found[1:], None]):
+            after = command[here.end():following.start() if following else len(command)]
+            if not any(_mentions(r, after) for r in recipes):
+                return True
     return False
 
 
@@ -664,7 +671,7 @@ def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Se
         if target in origin:
             reasons.append(f"alias {alias} names {target}, which a change reaches, and a call through an alias is not followed")
     for caller, candidates, reason in unfollowed:
-        reached = sorted((candidates - graph.get(caller, set())) & set(origin))
+        reached = sorted(candidates & set(origin))
         if caller in origin or not reached:
             continue
         said = f"{reason}, and {reached[0]} changed or is reached by a change"
