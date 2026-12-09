@@ -1756,7 +1756,6 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertIn(needle, text)
         self.assertNotIn("is not part of the contract yet", text)
         for needle in ("`sprint: <n> messages, end of inbox`", "counts as read only once the command has written all of it",
-                       "output without the end line was cut, so run `sprint inbox` again",
                        "Never pipe `sprint inbox` into a reader that keeps only part"):
             with self.subTest(inbox=needle):
                 self.assertIn(needle, text)
@@ -1767,6 +1766,18 @@ class ManagerContractTest(unittest.TestCase):
             with self.subTest(section=needle):
                 self.assertIn(needle, after)
 
+
+    def test_the_contract_says_not_to_act_twice_and_to_read_saved_output_in_full(self):
+        text = CONTRACT.read_text(encoding="utf-8")
+        for needle in ("`repeat`", "Do not act again on a message whose id you already acted on or replied to",
+                       "read that file in full and do not run `sprint inbox` again",
+                       "`sprint: inbox output was cut; nothing confirmed`",
+                       "is compatible with `earlier_turn_ended`",
+                       "wait for the console to restart and run `sprint inbox` again"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        self.assertNotIn("output without the end line was cut", text)
+        self.assertNotIn("so check for the end line", text)
 
     def test_the_contract_says_how_a_sprint_ends(self):
         text = CONTRACT.read_text(encoding="utf-8")
