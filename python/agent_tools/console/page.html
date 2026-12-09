@@ -355,6 +355,8 @@ summary { min-height: 24px; }
 .act { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 8px; font-size: .8125rem; color: var(--ov2); }
 .fail, .stop-fail, .unstopped, .console-fault { color: var(--red); }
 .console-fault { overflow-wrap: anywhere; }
+.console-fault-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.console-fault-line .console-fault { margin: 0; }
 .stop-ask { color: var(--text); }
 .lead .act { margin-top: 14px; align-items: center; gap: 8px; font-size: .9375rem; }
 .item-detail { margin-left: auto; }
@@ -3429,6 +3431,35 @@ function questionsFold(entry, afterLine) {
   item.appendChild(fold);
   return item;
 }
+const copyStops = new Map();
+async function stopCopy(id) {
+  const current = copyStops.get(id);
+  if (current !== undefined && current.phase !== "failed") return;
+  const state = { phase: "sending", reason: "" };
+  copyStops.set(id, state);
+  if (lastView !== null) renderStatement(lastView);
+  let reason = null;
+  try {
+    const response = await fetch("/api/stop-copy", {
+      method: "POST",
+      headers: { "X-Console-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ sprint_id: id }),
+    });
+    if (response.status !== 204) {
+      reason = (await response.text()).trim() || "HTTP " + response.status;
+    }
+  } catch (error) {
+    console.error(error);
+    reason = "the console did not answer";
+  }
+  if (copyStops.get(id) !== state) return;
+  if (reason === null) state.phase = "stopped";
+  else {
+    state.phase = "failed";
+    state.reason = reason;
+  }
+  if (lastView !== null) renderStatement(lastView);
+}
 function renderStatement(view) {
   const box = document.getElementById("statement");
   const h1 = el("h1", view.statement.inbox_items > 0 ? "needs" : "", view.statement.headline);
@@ -3438,8 +3469,24 @@ function renderStatement(view) {
   for (const stopped of Array.isArray(view.unstopped) ? view.unstopped : []) {
     nodes.push(el("p", "unstopped", stopped.text));
   }
-  for (const fault of Array.isArray(view.console_faults) ? view.console_faults : []) {
-    nodes.push(el("p", "console-fault", fault.text));
+  const faults = Array.isArray(view.console_faults) ? view.console_faults : [];
+  for (const id of Array.from(copyStops.keys())) {
+    if (!faults.some((fault) => fault.sprint_id === id)) copyStops.delete(id);
+  }
+  for (const fault of faults) {
+    if (fault.kind !== "copy_standing" || typeof fault.sprint_id !== "string") {
+      nodes.push(el("p", "console-fault", fault.text));
+      continue;
+    }
+    const state = copyStops.get(fault.sprint_id);
+    const line = el("div", "console-fault-line");
+    line.appendChild(el("p", "console-fault", fault.text));
+    const button = actionButton("stop-copy btn-quiet", "Stop the second session", () => stopCopy(fault.sprint_id));
+    if (state !== undefined && state.phase !== "failed") button.setAttribute("disabled", "");
+    markBusy(button, state !== undefined && state.phase === "sending");
+    line.appendChild(button);
+    if (state !== undefined && state.phase === "failed") line.appendChild(el("span", "fail", "Could not stop: " + state.reason));
+    nodes.push(line);
   }
   if (typeof view.new_replies_text === "string") nodes.push(el("p", "new-replies", view.new_replies_text));
   box.replaceChildren(...nodes);

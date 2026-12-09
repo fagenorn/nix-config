@@ -935,10 +935,13 @@ ordered by `(failed_at, sprint_id)`, with `text` `UNSTOPPED_TEXT` over that reas
 reads them from its `pending` argument (default none).
 `console_faults` (always present, `[]` with none, #2528) lists the console's own faults beside the statement, from the `console_faults` argument of
 `derive_view` (a sequence of structured entries, default none): `listing_unreadable {account, root}` has the text `CONSOLE_FAULT_LISTING_TEXT`
-(the account's listing could not be read, so managers on it that stopped may not be noticed; `account` is the label, a colleague's account by that
-label, never the profile) and `copy_standing {sprint_id, short_id}` has `CONSOLE_FAULT_COPY_TEXT` (names the sprint by its goal title, says a second
-manager may be running and says to stop that session in the client, then Retry). Each member is `{"kind", "text"}`, listing faults first by
-`(account, root)`, then copy faults by sprint id. A console fault counts in no `inbox_items`, and changes neither the headline, the sentence nor `stale`.
+(the account's listing could not be read, so managers on it that stopped may not be noticed; `account` is the name the accounts list shows, the profile, and a
+colleague's account its profile with the login beside it) and `copy_standing {sprint_id, short_id}` has `CONSOLE_FAULT_COPY_TEXT` (names the sprint by its goal title
+with no closing stop and no session code, and says in plain words that, if it is left, two managers answer the same sprint; it names no control).
+Each member is `{"kind", "text"}`, a copy fault also with its `sprint_id`, which the page's "Stop the second session" button posts to `POST /api/stop-copy`.
+Listing faults come first by `(account, root)`, then copy faults by sprint id. A console fault counts in no `inbox_items` and changes neither the
+sentence nor `stale`; it changes the headline only when that would be "You're done for now" or "Nothing needs you": then it is `CONSOLE_FAULT_HEADLINE`,
+so the fault leads the statement.
 `manager_state`, `manager_text` and `retry` are all `sprints.manager_status` (its docstring holds
 the rules, so the view and the service's retry agree) over the sprint, whether it has a listed
 session of its own (below), `now_ms` and whether the sprint is in the `gone_sprints` argument of `derive_view` (#2445, the service's
@@ -1291,7 +1294,8 @@ _SUMMARY_PARTS = (
 CONSOLE_FAULT_LISTING_TEXT = (
     "The sessions of {account} could not be read, so managers on it that stopped may not be noticed")
 CONSOLE_FAULT_COPY_TEXT = (
-    "A second manager may be running for {title} ({short_id}): stop that session in the client, then press Retry")
+    "A second manager may be running for {title}: if it is left, two managers answer the same sprint")
+CONSOLE_FAULT_HEADLINE = "The console has a fault"
 STALE_HEADLINE = "The tracker cannot be read"
 ALL_OUT_HEADLINE = "No account has allowance left"
 ALL_OUT_SENTENCE = "Everything resumes when the first account's allowance comes back; nothing is asked of you."
@@ -3205,9 +3209,9 @@ def _console_fault_entries(faults: Iterable[Mapping], sprints: Mapping[str, Spri
             entries.append({"kind": "listing_unreadable", "text": text})
     for fault in copies:
         sprint = sprints.get(fault["sprint_id"])
-        title = goal_title(sprint.goal) if sprint is not None else fault["short_id"]
-        entries.append({"kind": "copy_standing",
-                        "text": CONSOLE_FAULT_COPY_TEXT.format(title=title, short_id=fault["short_id"])})
+        title = goal_title(sprint.goal).rstrip(SENTENCE_STOPS) if sprint is not None else "a sprint"
+        entries.append({"kind": "copy_standing", "sprint_id": fault["sprint_id"],
+                        "text": CONSOLE_FAULT_COPY_TEXT.format(title=title)})
     return entries
 
 
@@ -3535,8 +3539,11 @@ def derive_view(
                   + len(registering) + len(applies) + len(confirms)
                   + len(failures) + len(trusts) + len(placed) + len(card_entries_open) + len(held))
     all_out = bool(capacity["all_out"])
+    console_faults = list(console_faults)
     headline = _headline(open_count, bool(stale_projects), all_out, len(states), len(deaf), len(account_outs))
     next_expected = inbox.next_expected(entries + quiet_entries, headline)
+    if console_faults and headline in (inbox.DONE_HEADLINE, HEADLINE):  # the console's own fault leads a calm headline (#2528)
+        headline = CONSOLE_FAULT_HEADLINE
     if all_out:
         sentence = ALL_OUT_SENTENCE
     elif stale_projects:

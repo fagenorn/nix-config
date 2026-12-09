@@ -198,5 +198,5 @@ An approved adoption whose pull request the owner merged: the console registers 
 _Avoid_: auto-registration
 
 **Console fault**:
-A fault of the console itself, not a decision for the owner: an account's session listing that could not be read (so managers on it that stopped may not be noticed), or a copy of a sprint's manager that could not be stopped (so a second manager may be running). The view lists each as one plain-words line in `console_faults`, drawn under the statement; it counts no card, changes no headline and is never on a guest's view (#2528).
+A fault of the console itself, not a decision for the owner: an account's session listing that could not be read (so managers on it that stopped may not be noticed), or a copy of a sprint's manager that could not be stopped (so a second manager may be running). The view lists each as one plain-words line in `console_faults`, drawn under the statement; it counts no card, leads a calm headline ("The console has a fault" in place of "You're done for now") and is never on a guest's view; the second-manager line carries a button that stops the copy (#2528).
 _Avoid_: inbox card, live fault

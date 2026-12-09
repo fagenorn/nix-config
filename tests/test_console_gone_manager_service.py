@@ -131,13 +131,13 @@ class GoneManagerServiceTest(ReviveCase):
         svc.read_presence()
         self.assertEqual(texts(), [])
 
-        unreadable[0] = True  # a colleague's account is named by its label, never the profile
+        unreadable[0] = True  # a colleague's account is named as the accounts list names it: its profile and its login
         svc._account_owners = {"home": "colleague-login"}
         self.now[0] = T0 + 4 * presence.PRESENCE_EVERY_MS / 1000
         svc.read_presence()
         (line,) = texts()
-        self.assertIn("a colleague's account", line)
-        self.assertNotIn("home", line)
+        self.assertIn("home (colleague-login)", line)
+        self.assertNotIn("a colleague's account", line)
 
         with svc._ingest:  # a profile that leaves the scanned profiles drops its faults
             svc._profiles = svc._profiles - {"home"}
@@ -579,6 +579,9 @@ class GoneManagerServiceTest(ReviveCase):
             self.assertEqual(fault["kind"], "copy_standing")
             self.assertIn(GOAL, fault["text"])
             self.assertIn("second manager", fault["text"])
+            self.assertNotIn("ffff9999", fault["text"])
+            self.assertNotIn("Retry", fault["text"])
+            self.assertEqual(fault["sprint_id"], sid)
 
             del stops[:]  # a later wake whose copy fails once and is then stopped: stopped, and no fault
             failing[0] = 1
@@ -587,6 +590,65 @@ class GoneManagerServiceTest(ReviveCase):
             self.assertEqual(self.rows("manager.woken")[-1]["reason"],
                              "the wake started a copy of the session (ffff9999) and was stopped")
             self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
+
+    def standing_copy(self):
+        """A wake's copy `ffff9999` that two stops could not stop: the sprint id, and the list of stops made since."""
+        stops, failing = [], [2]
+
+        def stopper(session_id, profile):
+            stops.append((session_id, profile))
+            if failing[0]:
+                failing[0] -= 1
+                raise manager.StopFailed("No job matching 'ffff9999'")
+
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            sid, _ = self.copy_wake(stopper)
+        del stops[:]
+        return sid, stops, failing
+
+    def test_the_owner_stops_the_standing_copy_and_the_fault_goes(self):
+        sid, stops, _ = self.standing_copy()
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.svc.stop_copy(sid)
+        self.assertEqual(stops, [("ffff9999", "work")])
+        self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
+
+    def test_a_copy_the_owner_cannot_stop_is_tried_twice_stays_a_fault_and_says_why(self):
+        sid, stops, failing = self.standing_copy()
+        failing[0] = 2
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            with self.assertRaises(manager.StopFailed):
+                self.svc.stop_copy(sid)
+        self.assertEqual(stops, [("ffff9999", "work")] * 2)
+        (fault,) = json.loads(self.svc.view_bytes)["console_faults"]
+        self.assertEqual(fault["sprint_id"], sid)
+
+    def test_a_stop_of_a_copy_nothing_stands_for_is_refused(self):
+        sid, stops, _ = self.standing_copy()
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.svc.stop_copy(sid)
+            del stops[:]
+            with self.assertRaises(sprints.Refused):
+                self.svc.stop_copy(sid)
+        self.assertEqual(stops, [])
+
+    def test_the_stop_copy_route_is_an_owner_page_write_that_answers_204_and_409(self):
+        sid, stops, _ = self.standing_copy()
+        self.assertIn(service.STOP_COPY_PATH, service.PAGE_WRITES)
+        self.assertIn(service.STOP_COPY_PATH, service.OWNER_ONLY)
+        self.assertEqual(service.STOP_COPY_PATH, "/api/stop-copy")
+        headers = {"Origin": f"http://127.0.0.1:{self.svc.address[1]}", "X-Console-Token": self.token(),
+                   "Content-Type": "application/json"}
+
+        def post(body):
+            return support.post_page(self.svc.address, service.STOP_COPY_PATH, headers, body)
+
+        self.assertEqual(post(b'{"sprint_id": 3}')[0], 400)
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.assertEqual(post(json.dumps({"sprint_id": sid}).encode())[0], 204)
+            self.assertEqual(stops, [("ffff9999", "work")])
+            self.assertEqual(post(json.dumps({"sprint_id": sid}).encode())[0], 409)
+        self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
 
     def second_sprint(self, svc, unlisted=True):
         """A second sprint on track whose manager session s-2 the full listing has dropped (unless `unlisted` is false), with a wait stated an hour ahead."""

@@ -4367,12 +4367,45 @@ class ConsoleFaultsViewTest(unittest.TestCase):
         self.assertEqual(len(texts), 2)
         self.assertIn("colleague-a", texts[0])
         self.assertIn("managers on it that stopped may not be noticed", texts[0])
-        self.assertIn("Make the importer resumable.", texts[1])
+        self.assertIn("Make the importer resumable", texts[1])
         self.assertIn("second manager", texts[1])
-        self.assertIn("stop that session in the client, then press Retry", texts[1])
         self.assertEqual(derive_view([state("p00", 1)], sprints=sprints,
                                      console_faults=reversed(faults))["console_faults"], view["console_faults"])
-        self.assertEqual(view["statement"], plain["statement"])
+        self.assertEqual({k: v for k, v in view["statement"].items() if k != "headline"},
+                         {k: v for k, v in plain["statement"].items() if k != "headline"})
+
+    def test_the_second_manager_line_has_no_stray_stop_no_code_and_names_no_control_the_page_lacks(self):
+        sid = "ffff9999" + "0" * 8
+        sprints = {sid: sprint(sid, goal="Make the importer resumable. More detail follows.")}
+        view = derive_view([state("p00", 1)], sprints=sprints,
+                           console_faults=[{"kind": "copy_standing", "sprint_id": sid, "short_id": sid[:8]}])
+        (fault,) = view["console_faults"]
+        self.assertEqual(fault["sprint_id"], sid)  # the page's button names the sprint whose copy it stops
+        self.assertEqual(fault["text"], "A second manager may be running for Make the importer resumable: "
+                                        "if it is left, two managers answer the same sprint")
+        self.assertNotIn("ffff9999", fault["text"])
+        self.assertNotIn("Retry", fault["text"])
+
+    def test_a_console_fault_leads_the_statement_instead_of_you_are_done_for_now(self):
+        sid = "ffff9999" + "0" * 8
+        faults = {"listing": {"kind": "listing_unreadable", "account": "colleague-a", "root": "/srv/p01"},
+                  "copy": {"kind": "copy_standing", "sprint_id": sid, "short_id": sid[:8]}}
+        plain = derive_view([state("p00", 1)], sprints={sid: sprint(sid)})
+        self.assertEqual(plain["statement"]["headline"], "You're done for now")
+        for name, fault in faults.items():
+            with self.subTest(name):
+                shown = derive_view([state("p00", 1)], sprints={sid: sprint(sid)}, console_faults=[fault])
+                self.assertEqual(shown["statement"]["headline"], "The console has a fault")
+                self.assertEqual(shown["statement"]["inbox_items"], 0)
+        bare = derive_view([], console_faults=[faults["listing"]])  # no project registered: not "Nothing needs you" either
+        self.assertEqual(bare["statement"]["headline"], "The console has a fault")
+
+    def test_a_console_fault_leaves_a_headline_that_already_says_something_needs_you(self):
+        fault = {"kind": "listing_unreadable", "account": "colleague-a", "root": "/srv/p01"}
+        stale = derive_view([state("p", 1)], None, {"p": ReadState(False, "r1")}, console_faults=[fault])
+        self.assertEqual(stale["statement"]["headline"], STALE_HEADLINE)
+        card = derive_view([state("p", 1)], {("p", "k"): InboxRecord(item("p", "k"), "t1", "u1")}, console_faults=[fault])
+        self.assertEqual(card["statement"]["headline"], "1 card needs you")
 
     def test_the_same_account_unreadable_on_two_roots_is_one_line(self):
         faults = [{"kind": "listing_unreadable", "account": "colleague-a", "root": "/srv/p01"},

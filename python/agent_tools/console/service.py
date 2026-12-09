@@ -60,6 +60,7 @@ stream `Content-Length`):
     POST /api/approve 204, a JSON body, the page approves a brief (below)
     POST /api/reply 204, a JSON body, the page asks a brief for changes (below)
     POST /api/retry-manager 204, a JSON body, the page starts a sprint's manager again or moves it (below)
+    POST /api/stop-copy 204, a JSON body, the owner's page stops a sprint's second manager the console could not stop (below)
     POST /api/message 204, a JSON body, the page sends the owner's message to a sprint (below)
     POST /api/stop  204, a JSON body, the page stops a sprint (below)
     POST /api/register-project 204, a JSON body, the page names a repository to adopt (below)
@@ -102,7 +103,7 @@ stream `Content-Length`):
     anything else   404
     other methods   405 with `Allow: GET` (`Allow: POST` on `/api/hooks`, `/api/readings`,
                     `/api/looked`, `/api/answer`, `/api/check-answer`, `/api/goal`, `/api/withdraw`,
-                    `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
+                    `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/stop-copy`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
                     `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/permit`,
                     `/api/picture`, `/api/release-card`, `/api/release-answer`, `/api/permission-prompt`,
                     `/api/permission-answer`, `/api/host-alerts-save`, `/api/host-alerts-switch`, `/api/host-alerts-chats`, `/api/host-alerts-test` and `/api/round-answer`;
@@ -291,7 +292,7 @@ route carries no token: it records observations and answers nothing (ADR-console
 
 A page write (`PAGE_WRITES`, today `POST /api/looked`, `POST /api/answer`, `POST /api/check-answer`, `POST /api/check-accept-all`,
 `POST /api/goal`, `POST /api/withdraw`, `POST /api/approve`, `POST /api/reply`,
-`POST /api/retry-manager`, `POST /api/message`, `POST /api/stop`, `POST /api/round-answer`, `POST /api/continue`, `POST /api/exclusion`, `POST /api/pin`, `POST /api/signin`,
+`POST /api/retry-manager`, `POST /api/message`, `POST /api/stop`, `POST /api/stop-copy`, `POST /api/round-answer`, `POST /api/continue`, `POST /api/exclusion`, `POST /api/pin`, `POST /api/signin`,
 `POST /api/signin-code`, `POST /api/signin-cancel`, `POST /api/signin-link`, `POST /api/account-add`, `POST /api/account-remove`, `POST /api/account-signout` and
 `POST /api/register-project`, `POST /api/plan-answer`, `POST /api/plan-approve`,
 `POST /api/adoption-register`, `POST /api/adoption-merge`, `POST /api/plan-defer`,
@@ -1729,7 +1730,7 @@ profile's full listing shows, stopped ones included, then each other scanned pro
 record was removed and the client would otherwise resume it under another name without its settings.
 A listing that raises is a bare wake whose row carries `"listing_failed": <reason>` (a
 `nudge.ListingUnreadable`'s text, else `<Type>: <message>`) and one stderr line `console:
-listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile (a stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS`; a copy still standing is a console fault in memory per sprint that names it in the view, removed by a later wake that starts no copy or stops its copy, or when the sprint is no longer open, #2528), prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
+listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile (a stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS`; a copy still standing is a console fault in memory per sprint that names it in the view with a "Stop the second session" button on its line (`POST /api/stop-copy`, owner-only, body `{"sprint_id"}`: `stop_copy` stops the copy as a wake does, with the same one retry, and removes the fault; no fault for the sprint is 409 `NO_COPY`, a stop that fails twice is 409 with its reason and the fault stays), removed by a later wake that starts no copy or stops its copy, or when the sprint is no longer open, #2528), prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
 `_refresh_settings` writes the sprint's settings file again with `manager.write_settings` from the stored
 secret (ADR-console-021), so a sprint started before that decision gets the isolation and permission members;
 the refresh writes the mode `permission.read` chooses for the sprint's project, read again off the lock
@@ -2232,6 +2233,8 @@ BRIEF_PATH = "/api/brief"
 REPORT_PATH = "/api/report"
 CLOSE_PATH = "/api/close"
 STOP_PATH = "/api/stop"
+STOP_COPY_PATH = "/api/stop-copy"
+NO_COPY = "no second manager stands for that sprint"
 STATUS_PATH = "/api/sprint-status"
 PROFILE_PATH = "/api/profile"
 EXCLUDED_PATH = "/api/excluded"
@@ -2294,7 +2297,7 @@ GUEST_ACCOUNT_REMOVE_PATH = "/api/guest-account-remove"
 HOST_ALERTS_WRITES = host_alerts_panel.ROUTES
 PAGE_WRITES: frozenset[str] = frozenset({
     LOOKED_PATH, ANSWER_PATH, CHECK_PATH, ACCEPT_ALL_PATH, GOAL_PATH, WITHDRAW_PATH, APPROVE_PATH, REPLY_PATH,
-    RETRY_PATH, MESSAGE_PATH, STOP_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
+    RETRY_PATH, MESSAGE_PATH, STOP_PATH, STOP_COPY_PATH, ROUND_ANSWER_PATH, CONTINUE_PATH, EXCLUSION_PATH,
     PIN_PATH, SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH, ACCOUNT_ADD_PATH,
     ACCOUNT_REMOVE_PATH, ACCOUNT_SIGNOUT_PATH, REGISTER_PATH, PLAN_ANSWER_PATH, PLAN_APPROVE_PATH,
     ADOPTION_REGISTER_PATH, ADOPTION_MERGE_PATH, PLAN_DEFER_PATH, REGISTER_CONFIRM_PATH,
@@ -2328,6 +2331,7 @@ MAX_BRIEF_BYTES = 32768
 MAX_REPORT_BYTES = 65536
 MAX_CLOSE_BYTES = 65536
 MAX_STOP_BYTES = 4096
+MAX_STOP_COPY_BYTES = 4096
 RECAP_PATH = "/api/recap"
 PICTURE_PATH = "/api/picture"
 PICTURE_PREFIX = PICTURE_PATH + "/"
@@ -4053,6 +4057,28 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
+    def _stop_copy_request(self, console: "ConsoleService") -> bool:
+        """Read and carry out the owner's stop of a sprint's second manager (#2528); False when it was refused."""
+        body = self._json_body(MAX_STOP_COPY_BYTES)
+        if body is None:
+            return False
+        try:
+            sprint_id = sprints.parse_stop_copy(body)
+        except ValueError:
+            self._refuse(400, "bad stop")
+            return False
+        try:
+            console.stop_copy(sprint_id)
+        except (sprints.Refused, manager.StopFailed) as error:
+            print(f"console: stop_copy_refused {sprint_id} {error}", file=sys.stderr)
+            self._refuse(409, str(error))
+            return False
+        except Exception as error:
+            print(f"console: stop_copy_failed {type(error).__name__}: {error}", file=sys.stderr)
+            self._refuse(500, "stop failed")
+            return False
+        return True
+
     def _status_request(self):
         query = self.path.partition("?")[2]
         try:
@@ -4134,6 +4160,10 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         elif route == STOP_PATH:
             self.close_connection = True
             if not self._stop_request(console):
+                return
+        elif route == STOP_COPY_PATH:
+            self.close_connection = True
+            if not self._stop_copy_request(console):
                 return
         elif route in (SIGNIN_PATH, SIGNIN_CODE_PATH, SIGNIN_CANCEL_PATH, SIGNIN_LINK_PATH):
             self.close_connection = True
@@ -6669,14 +6699,7 @@ class ConsoleService(ActionPermit):
         copy, or the sprint leaving the open sprints, removes it (#2528).
         """
         try:
-            if self._stopper is None:
-                raise manager.StopFailed("no stopper")
-            try:
-                self._stop_one(copy.short_id, sent.profile)
-            except Exception:
-                if self._stop.wait(COPY_STOP_RETRY_SECONDS):
-                    raise
-                self._stop_one(copy.short_id, sent.profile)
+            self._stop_copy_session(copy.short_id, sent.profile)
             outcome = "stopped"
             self._clear_copy_fault(sent.sprint_id)
         except Exception as error:
@@ -6688,6 +6711,30 @@ class ConsoleService(ActionPermit):
                     self._publish()
         print(f"console: wake_copy_started {sent.sprint_id} {copy.short_id} {outcome}", file=sys.stderr)
         raise nudge.NudgeFailed(f"{copy} and was {outcome}") from None
+
+    def _stop_copy_session(self, short_id: str, profile: str) -> None:
+        """Off the ingest lock: stop a copy under its profile, once more after `COPY_STOP_RETRY_SECONDS` when the first stop raises (#2528)."""
+        if self._stopper is None:
+            raise manager.StopFailed("no stopper")
+        try:
+            self._stop_one(short_id, profile)
+        except Exception:
+            if self._stop.wait(COPY_STOP_RETRY_SECONDS):
+                raise
+            self._stop_one(short_id, profile)
+
+    def stop_copy(self, sprint_id: str) -> None:
+        """The owner's button on a console fault: stop the sprint's standing second manager, retrying the stop as a wake's does (#2528).
+
+        `sprints.Refused` (`NO_COPY`) when no copy fault stands for the sprint; a stop that fails twice raises its `StopFailed`
+        and the fault stays. A copy that stops removes the fault and publishes.
+        """
+        with self._ingest:
+            fault = self._copy_faults.get(sprint_id)
+        if fault is None:
+            raise sprints.Refused(NO_COPY)
+        self._stop_copy_session(fault["short_id"], fault["profile"])
+        self._clear_copy_fault(sprint_id)
 
     def _clear_copy_fault(self, sprint_id: str) -> None:
         """Off the ingest lock: remove the sprint's copy fault, if it has one, and publish (#2528)."""
@@ -11570,7 +11617,8 @@ class ConsoleService(ActionPermit):
                 elif fault is not None:
                     label = "a colleague's account" if profile in self._account_owners else profile
                     self._warn_once(key, f"console: listing_unreadable {label} {root} {fault}")
-                    faults[profile, root] = label
+                    login = self._account_owners.get(profile)  # the view is the owner's: the account as its list names it
+                    faults[profile, root] = profile if login is None else f"{profile} ({login})"
             faults = {key: label for key, label in faults.items() if key[0] in profiles}
             if faults != self._listing_faults:
                 self._listing_faults = faults
