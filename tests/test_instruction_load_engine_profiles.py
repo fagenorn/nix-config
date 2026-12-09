@@ -51,7 +51,9 @@ BASE = {
     f"{PROCEDURES}/review.md": b"review text\n",
     f"{PROCEDURES}/quick.md": b"quick\n",
     f"{PROCEDURES}/plan.md": b"a planner prompt no profile counts\n",
-    f"{PROCEDURES}/build.reply.json": b"{}",
+    # A reply schema is no procedure: its step-shaped content must not list a prompt.
+    f"{PROCEDURES}/build.reply.json": json.dumps({"steps": [step("r", "implementer", "reply-only.md")]}).encode(),
+    f"{PROCEDURES}/reply-only.md": b"never counted\n",
     "home/common/claude-code/agents/implementer.md": b"implementer role\n",
     "home/common/claude-code/agents/reviewer.md": b"reviewer role\n",
     "home/common/claude-code/agents/reviewer-lite.md": b"lite role\n",
@@ -106,7 +108,9 @@ class TwoRevisionsTest(unittest.TestCase):
         return subprocess.run(["git", "-C", str(self.repo), "-c", "commit.gpgsign=false", *args],
                               env=env, check=True, capture_output=True, text=True).stdout.strip()
 
-    def commit(self, files, message):
+    def commit(self, files, message, remove=()):
+        for relative in remove:
+            (self.repo / relative).unlink()
         for relative, data in files.items():
             path = self.repo / relative
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -115,11 +119,11 @@ class TwoRevisionsTest(unittest.TestCase):
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def report(self):
+    def report(self, head=None):
         env = {**os.environ, **HERMETIC_GIT}
         completed = subprocess.run(
             [sys.executable, "-m", "agent_tools.instruction_load", "report", "--root",
-             str(self.repo), "--base", self.base, "--head", self.head, "--format", "json"],
+             str(self.repo), "--base", self.base, "--head", head or self.head, "--format", "json"],
             env=env, capture_output=True, text=True, check=False)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return json.loads(completed.stdout), completed
@@ -135,6 +139,27 @@ class TwoRevisionsTest(unittest.TestCase):
         self.assertEqual(by_id["reviewer"]["base"], {"bytes": 42, "words": 7})
         self.assertEqual(by_id["reviewer"]["delta"], {"bytes": 0, "words": 0})
         self.assertEqual(by_id["manager"]["head"], {"bytes": 19, "words": 3})
+        self.assertNotIn(f"{PROCEDURES}/reply-only.md", [f["path"] for f in by_id["implementer"]["files"]])
+
+    def test_a_prompt_dropped_or_renamed_at_head_is_measured_at_base(self):
+        procedure = {"steps": [step("build", "implementer", "build.md"),
+                               step("review", "reviewer", "look.md"),
+                               step("quick", "reviewer-lite", "quick.md")]}
+        dropped = self.commit({f"{PROCEDURES}/one.json": json.dumps(procedure).encode(),
+                               f"{PROCEDURES}/look.md": b"review text\n"},
+                              "drop fix, rename review", remove=[f"{PROCEDURES}/fix.md",
+                                                                 f"{PROCEDURES}/review.md"])
+        data, _ = self.report(dropped)
+        by_id = {p["id"]: p for p in data["engine_profiles"]}
+        # implementer: role 17 + build 14 + fix 4 at base; fix is gone at head (a 4 B, 1 word shrink).
+        self.assertEqual(by_id["implementer"]["base"], {"bytes": 35, "words": 6})
+        self.assertEqual(by_id["implementer"]["delta"], {"bytes": -4, "words": -1})
+        # reviewer: the renamed review.md / look.md (12 B each) is no growth.
+        self.assertEqual(by_id["reviewer"]["base"], {"bytes": 42, "words": 7})
+        self.assertEqual(by_id["reviewer"]["delta"], {"bytes": 0, "words": 0})
+        files = {f["path"]: f for f in by_id["reviewer"]["files"]}
+        self.assertTrue(files[f"{PROCEDURES}/look.md"]["base"]["absent"])
+        self.assertTrue(files[f"{PROCEDURES}/review.md"]["head"]["absent"])
 
     def test_the_markdown_report_lists_the_three_profiles_with_both_sizes(self):
         env = {**os.environ, **HERMETIC_GIT}

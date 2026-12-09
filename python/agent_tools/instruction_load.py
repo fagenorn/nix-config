@@ -101,12 +101,6 @@ def revision_snapshot(root: Path, revision: str) -> tuple[str, Snapshot]:
     )
 
 
-def revision_reader(root: Path, revision: str) -> tuple[str, Reader]:
-    """The full commit SHA of `revision`, and a reader over that commit's tree."""
-    sha, snapshot = revision_snapshot(root, revision)
-    return sha, snapshot.read
-
-
 def load_model(data: bytes) -> dict:
     """Load the model as strict UTF-8 JSON through the canonical hooks."""
     try:
@@ -458,12 +452,16 @@ def _step_prompts(snapshot: Snapshot, roles: tuple[str, ...]) -> list[str]:
     """The prompt paths of the procedure steps launched under any of `roles`."""
     prompts: set[str] = set()
     for path in snapshot.list_files(PROCEDURES_DIR):
+        if not path.endswith(".json") or path.endswith(".reply.json"):
+            continue
         raw = snapshot.read(path)
-        if not path.endswith(".json") or path.endswith(".reply.json") or raw is None:
+        if raw is None:
             continue
         try:
             steps = json.loads(raw.decode("utf-8")).get("steps", [])
         except (ValueError, AttributeError):
+            continue
+        if not isinstance(steps, list):
             continue
         prompts.update(
             f"{PROCEDURES_DIR}/{step['prompt']}"
@@ -474,12 +472,16 @@ def _step_prompts(snapshot: Snapshot, roles: tuple[str, ...]) -> list[str]:
     return sorted(prompts)
 
 
-def engine_profiles(snapshot: Snapshot) -> list[dict]:
-    """The engine profiles' ids and file paths, listed from `snapshot`'s procedures."""
+def engine_profiles(*snapshots: Snapshot) -> list[dict]:
+    """The engine profiles' ids and file paths: the step prompts of every snapshot's procedures.
+
+    Pass both revisions of a comparison, so a prompt dropped or renamed between them is measured
+    at the revision that has it."""
     return [
         {"id": profile_id,
          "files": [*(f"{AGENT_ROLE_DIR}/{role}.md" for role in roles),
-                   *_step_prompts(snapshot, roles), *fixed]}
+                   *sorted({prompt for snapshot in snapshots
+                            for prompt in _step_prompts(snapshot, roles)}), *fixed]}
         for profile_id, roles, fixed in ENGINE_PROFILES
     ]
 
@@ -711,7 +713,8 @@ def _report(args: argparse.Namespace) -> int:
     if violations:
         raise ValueError(f"invalid model at {head}: " + "; ".join(violations))
     report = compare(model, measure(model, read_base), measure(model, read_head), base, head)
-    report["engine_profiles"] = compare_engine(engine_profiles(snapshot_head), read_base, read_head)
+    report["engine_profiles"] = compare_engine(
+        engine_profiles(snapshot_base, snapshot_head), read_base, read_head)
     text = render_json(report) if args.format == "json" else render_markdown(report)
     if args.output is None:
         sys.stdout.buffer.write(text.encode("utf-8"))
