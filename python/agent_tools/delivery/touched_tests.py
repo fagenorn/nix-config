@@ -83,7 +83,8 @@ header after the colon names it, when a body line (backslash continuations joine
 `just_executable()` and names it, or when it uses a variable whose value, through the variables
 that value names, runs just and names it; a blank line before an indented line stays in the
 body, and the graph is the union of both revisions, so a renamed or removed recipe still reaches the callers
-that name it. `matched` states each caller as `<path>: <caller>
+that name it; a variable that adds a runner variable to a value naming no recipe (another variable, a function
+call) may call any recipe, so a change reaching one of its users selects the whole tier. `matched` states each caller as `<path>: <caller>
 (calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
 also selects the members whose text holds the table's path, the readers of the table. The
 suite recipe is the exception: a member added to its list (the others unmoved) selects only the
@@ -529,8 +530,13 @@ def _mentions(name: str, text: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
 
 
-def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> tuple[dict[str, set[str]], set[str]]:
-    """Each variable's recipes it calls (it runs just and names the recipe, directly or through the variables it names), and the variables that run just."""
+def _variable_calls(shared: Sequence[str], recipes: Sequence[str]
+                    ) -> tuple[dict[str, set[str]], set[str], set[str]]:
+    """Each variable's recipes it calls (it runs just and names the recipe, directly or through the variables it names), the variables that run just, and those among them that run just only by naming a runner variable and name no recipe.
+
+    The last may call any recipe: its value adds something this scan cannot resolve (another variable, a
+    function call) to the runner variable.
+    """
     values: dict[str, str] = {}
     last: str | None = None
     for line in shared:
@@ -545,6 +551,7 @@ def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> tuple[dict
     calls = {name: {r for r in recipes if _mentions(r, value)} if _RUNS_JUST.search(value) else set()
              for name, value in values.items()}
     runners = {name for name, value in values.items() if _RUNS_JUST.search(value)}
+    direct = set(runners)
     grown = True
     while grown:
         grown = False
@@ -562,7 +569,7 @@ def _variable_calls(shared: Sequence[str], recipes: Sequence[str]) -> tuple[dict
                         if name not in runners:
                             runners.add(name)
                             grown = True
-    return calls, runners
+    return calls, runners, {name for name in runners - direct if not calls[name]}
 
 
 _COMMAND_BREAK = re.compile(r"&&|\|\||[;|]")
@@ -587,13 +594,13 @@ class _Unfollowed(NamedTuple):
 
 
 def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequence[str],
-                  variables: Mapping[str, set[str]], runners: Collection[str]
-                  ) -> tuple[set[str], list[_Unfollowed]]:
+                  variables: Mapping[str, set[str]], runners: Collection[str],
+                  unresolved: Collection[str] = ()) -> tuple[set[str], list[_Unfollowed]]:
     """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does.
 
     A recipe that runs just in a way this scan cannot follow, through a variable that only runs just, on a
     command that names no recipe after it (the recipe may be on another line) or through a variable a parameter
-    default names, is also returned with the recipes it may call.
+    default names, is also returned with the recipes it may call (every recipe, for a variable in `unresolved`).
     """
     calls: set[str] = set()
     unfollowed: list[_Unfollowed] = []
@@ -622,12 +629,17 @@ def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequ
                 calls |= reached
         named = frozenset(r for r in recipes if r != name and _mentions(r, f"{parameters}\n{text}"))
         for variable in runners:
-            if not variables[variable] and _mentions(variable, text):
+            anything = frozenset(r for r in recipes if r != name) if variable in unresolved else frozenset()
+            if variable in unresolved and _mentions(variable, text):
+                unfollowed.append(_Unfollowed(
+                    name, named | anything,
+                    f"{name} calls through {variable}, a variable that runs just whose recipe name cannot be resolved"))
+            elif not variables[variable] and _mentions(variable, text):
                 unfollowed.append(_Unfollowed(
                     name, named, f"{name} calls through {variable}, a variable whose value only runs just"))
             if _mentions(variable, parameters):
                 unfollowed.append(_Unfollowed(
-                    name, named | frozenset(variables[variable]),
+                    name, named | anything | frozenset(variables[variable]),
                     f"{name} has a parameter default that names {variable}, a variable that runs just"))
         if any(_runs_just_without_recipe(line, recipes) for line in logical):
             unfollowed.append(_Unfollowed(
@@ -649,13 +661,13 @@ def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Se
     unfollowed: list[_Unfollowed] = []
     aliases: dict[str, str] = {}
     for recipes, shared in revisions:
-        variables, runners = _variable_calls(shared, known)
+        variables, runners, unresolved = _variable_calls(shared, known)
         for line in shared:
             alias = _JUST_ALIAS.match(line)
             if alias:
                 aliases[alias.group(1)] = alias.group(2)
         for name, definitions in recipes.items():
-            calls, found = _recipe_calls(name, definitions, known, variables, runners)
+            calls, found = _recipe_calls(name, definitions, known, variables, runners, unresolved)
             graph.setdefault(name, set()).update(calls)
             unfollowed.extend(found)
     origin = {name: name for name in names}

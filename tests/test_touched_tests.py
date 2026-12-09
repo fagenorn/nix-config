@@ -520,6 +520,15 @@ class TableScopeTest(unittest.TestCase):
         "a parameter default that names a variable that runs just": (
             "runner := quote(just_executable()) + ' target'\n\ntarget:\n  echo one\n\n"
             "caller arg=runner:\n  {{arg}}\n", ("caller", "parameter default", "runner")),
+        "a variable that adds a runner variable to a recipe name held in another variable": (
+            "runner := quote(just_executable())\nwhich := 'target'\ncall := runner + ' ' + which\n\n"
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+        "a variable that adds a runner variable to a value read at run time": (
+            "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+        "a parameter default naming a variable that adds a runner variable to an unresolved value": (
+            "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
+            "target:\n  echo one\n\ncaller arg=call:\n  {{arg}}\n", ("caller", "parameter default", "call")),
         "a later just on a line whose first just names a recipe": (
             "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
             "  r=target\n  just lint && just \"$r\"\n", ("caller", "another line")),
@@ -553,6 +562,10 @@ class TableScopeTest(unittest.TestCase):
                     "target:\n  echo one\n\ncaller:\n  {{call}}\n")
         change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
         self.assertEqual((change.names, change.whole, change.callers), (("target",), (), (("caller", "target"),)))
+        members = ["tests/test_caller.py", "tests/test_other.py"]
+        texts = {"tests/test_caller.py": "x = 'caller'\n", "tests/test_other.py": "import json\n"}
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual((result["selected"], result["full"]), (["tests/test_caller.py"], False))
 
     def test_a_changed_alias_selects_the_whole_tier_and_says_it_is_an_alias(self):
         justfile = "alias t := target\n\ntarget:\n  echo one\n\nother:\n  echo two\n"
