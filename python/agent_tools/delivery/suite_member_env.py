@@ -13,6 +13,8 @@ through; exit 0 with non-blank stdout gives every matching member NAME set to th
 member. CMD exiting non-zero, printing nothing, or failing to start (a missing or non-executable program) removes
 every matching member from the run and says on stderr, the members space-separated in run order:
 `suite-runner: skipped <n>: <NAME> is unavailable (<CMD> exited <code>|printed nothing|could not start: <error>): <members>`.
+`resolve` also gives that reason, `<NAME> is unavailable (<CMD> ...)`, so a run that writes the fail proof's
+results can record each removed member as not measured with it (issue 2526).
 """
 
 from __future__ import annotations
@@ -44,14 +46,15 @@ def parse(text: str) -> tuple[str, str, str]:
 
 
 def resolve(members: Sequence[str], text: str, environ: Mapping[str, str], cwd: Path,
-            err: TextIO) -> tuple[list[str], dict[str, dict[str, str]]]:
-    """The members that still run, and each one's own variables (`member -> {NAME: value}`)."""
+            err: TextIO) -> tuple[list[str], dict[str, dict[str, str]], str]:
+    """The members that still run, each one's own variables (`member -> {NAME: value}`) and the reason the members it
+    removed are unavailable (empty when it removed none)."""
     if not text:
-        return list(members), {}
+        return list(members), {}, ""
     glob, name, command = parse(text)
     matching = [m for m in members if fnmatch.fnmatchcase(m.partition(PART_SEPARATOR)[0], glob)]
     if not matching or environ.get(name):
-        return list(members), {}
+        return list(members), {}, ""
     try:
         done = subprocess.run(shlex.split(command), cwd=cwd, stdout=subprocess.PIPE, text=True, check=False,
                               pass_fds=build_slot.fds())
@@ -60,8 +63,8 @@ def resolve(members: Sequence[str], text: str, environ: Mapping[str, str], cwd: 
     except OSError as error:
         code, output, reason = 1, "", f"could not start: {error}"
     if code == 0 and output:
-        return list(members), {member: {name: output} for member in matching}
+        return list(members), {member: {name: output} for member in matching}, ""
     err.write(f"suite-runner: skipped {len(matching)}: {name} is unavailable ({command} {reason}): "
               f"{' '.join(matching)}\n")
     err.flush()
-    return [m for m in members if m not in matching], {}
+    return [m for m in members if m not in matching], {}, f"{name} is unavailable ({command} {reason})"

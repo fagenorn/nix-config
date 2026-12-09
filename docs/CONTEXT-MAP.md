@@ -43,6 +43,7 @@
 | Command table | Hosts |
 | Compiled policy | Guard |
 | Console | Console |
+| Console fault | Console |
 | Console service | Console |
 | Could not run | Verification |
 | Decision prompt | Claims |

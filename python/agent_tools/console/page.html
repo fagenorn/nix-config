@@ -353,7 +353,10 @@ summary { min-height: 24px; }
 .sprint-more summary::-webkit-details-marker { display: none; }
 .tell { width: 100%; box-sizing: border-box; min-height: 3.5rem; resize: vertical; }
 .act { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-top: 8px; font-size: .8125rem; color: var(--ov2); }
-.fail, .stop-fail, .unstopped { color: var(--red); }
+.fail, .stop-fail, .unstopped, .console-fault { color: var(--red); }
+.console-fault { overflow-wrap: anywhere; }
+.console-fault-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.console-fault-line .console-fault { margin: 0; }
 .stop-ask { color: var(--text); }
 .lead .act { margin-top: 14px; align-items: center; gap: 8px; font-size: .9375rem; }
 .item-detail { margin-left: auto; }
@@ -920,12 +923,12 @@ function ballLook(sprint) {
   if (look === undefined) throw new Error("unknown sprint ball " + JSON.stringify(sprint.ball));
   return guestDoor && look.tone === "needs" ? { ...look, tone: "st-wait" } : look;
 }
-// The row's icon comes from its sign (#2399), not from its turn: the play icon for work that moves, even beside a card that waits on the owner, the pause icon only for a pause, the owner's wait and the lead's, dashed when nobody holds the ball. The turn label and its tone stay on the turn.
+// The row's icon follows the reading's sign (#2399, #2452), which the view takes from the one table its words come from: the play icon only for the moving readings, dashed for may be stuck, the pause icon for every other reading. A frame with no sign is refused. The turn label and its tone stay on the turn.
 const SIGN_BALLS = { moving: "manager", paused: "paused", owner: "owner", lead: "waiting", nobody: "nobody" };
 const TURN_BALLS = { owner: "owner", lead: "waiting", paused: "paused" };
 function turnLook(sprint) {
   const turnBall = TURN_BALLS[sprint.turn] || (sprint.ball === "nobody" ? "nobody" : "manager");
-  const sign = sprint.sign === undefined ? turnBall : SIGN_BALLS[sprint.sign];
+  const sign = SIGN_BALLS[sprint.sign];
   if (sign === undefined) throw new Error("unknown sprint sign " + JSON.stringify(sprint.sign));
   return { ...ballLook({ ball: sign }), tone: ballLook({ ball: turnBall }).tone };
 }
@@ -1940,7 +1943,8 @@ function accountOutCard(item) {
   card.appendChild(el("p", "q", item.headline));
   partLines(card, item.card_parts, item.steps_missing === true);
   if (typeof item.until === "string") card.appendChild(phrase("p", "meta", "resets ", timeEl("weekday", item.until, "until")));
-  const step = ACCOUNT_OUT_STEPS[item.action];
+  // The `wait` action (#2445, no account has room): its steps are the card's text, there is no button to press.
+  const step = item.action === "wait" ? undefined : ACCOUNT_OUT_STEPS[item.action];
   if (step === undefined) return card;
   const state = stallPosts.get("account-out\n" + item.sprint_id);
   const button = actionButton("account-out-step btn-primary", step[0],
@@ -3427,6 +3431,35 @@ function questionsFold(entry, afterLine) {
   item.appendChild(fold);
   return item;
 }
+const copyStops = new Map();
+async function stopCopy(id) {
+  const current = copyStops.get(id);
+  if (current !== undefined && current.phase !== "failed") return;
+  const state = { phase: "sending", reason: "" };
+  copyStops.set(id, state);
+  if (lastView !== null) renderStatement(lastView);
+  let reason = null;
+  try {
+    const response = await fetch("/api/stop-copy", {
+      method: "POST",
+      headers: { "X-Console-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ sprint_id: id }),
+    });
+    if (response.status !== 204) {
+      reason = (await response.text()).trim() || "HTTP " + response.status;
+    }
+  } catch (error) {
+    console.error(error);
+    reason = "the console did not answer";
+  }
+  if (copyStops.get(id) !== state) return;
+  if (reason === null) state.phase = "stopped";
+  else {
+    state.phase = "failed";
+    state.reason = reason;
+  }
+  if (lastView !== null) renderStatement(lastView);
+}
 function renderStatement(view) {
   const box = document.getElementById("statement");
   const h1 = el("h1", view.statement.inbox_items > 0 ? "needs" : "", view.statement.headline);
@@ -3435,6 +3468,25 @@ function renderStatement(view) {
   if (cap && cap.all_out && cap.resumes_at) nodes.push(phrase("p", "sub", "Resumes ", timeEl("weekday", cap.resumes_at, "")));
   for (const stopped of Array.isArray(view.unstopped) ? view.unstopped : []) {
     nodes.push(el("p", "unstopped", stopped.text));
+  }
+  const faults = Array.isArray(view.console_faults) ? view.console_faults : [];
+  for (const id of Array.from(copyStops.keys())) {
+    if (!faults.some((fault) => fault.sprint_id === id)) copyStops.delete(id);
+  }
+  for (const fault of faults) {
+    if (fault.kind !== "copy_standing" || typeof fault.sprint_id !== "string") {
+      nodes.push(el("p", "console-fault", fault.text));
+      continue;
+    }
+    const state = copyStops.get(fault.sprint_id);
+    const line = el("div", "console-fault-line");
+    line.appendChild(el("p", "console-fault", fault.text));
+    const button = actionButton("stop-copy btn-quiet", "Stop the second session", () => stopCopy(fault.sprint_id));
+    if (state !== undefined && state.phase !== "failed") button.setAttribute("disabled", "");
+    markBusy(button, state !== undefined && state.phase === "sending");
+    line.appendChild(button);
+    if (state !== undefined && state.phase === "failed") line.appendChild(el("span", "fail", "The second session could not be stopped. Try again."));
+    nodes.push(line);
   }
   if (typeof view.new_replies_text === "string") nodes.push(el("p", "new-replies", view.new_replies_text));
   box.replaceChildren(...nodes);
@@ -3497,6 +3549,19 @@ function phrase(tag, cls, ...parts) {
 function outWords(p, cls, words) {
   if (p.out_until === null || p.out_until === undefined) return phrase("span", cls, words.out_unknown);
   return phrase("span", cls, words.out_until + " ", timeEl("weekday", p.out_until, ""));
+}
+// How the latest allowance read of an account with no reading stands (issue 2466): the view's own words, plus the time in the browser's zone.
+// A row without `read` says what it always said.
+function readWords(read, words, cls) {
+  if (read === null || typeof read !== "object") return el("span", cls, "no reading yet");
+  const next = typeof read.next_at === "string" && Number.isFinite(Date.parse(read.next_at)) ? read.next_at : null;
+  if (read.state === "running") return el("span", cls, words.read_running);
+  if (read.state === "failed") {
+    const why = words["read_failed_" + read.kind] !== undefined ? words["read_failed_" + read.kind] : words.read_failed;
+    return next === null ? el("span", cls, why) : phrase("span", cls, why + " " + words.read_next + " ", timeEl("weekday", next, ""));
+  }
+  if (read.state === "not_run" && next !== null) return phrase("span", cls, words.read_not_run + " ", timeEl("weekday", next, ""));
+  return el("span", cls, "no reading yet");
 }
 function lapsedReset(p) {
   const stamp = p.state === "out" ? p.out_until : p.next_reset;
@@ -3626,7 +3691,7 @@ function accountRow(shown, view) {
   const detail = el("p", "acct-detail");
   const out = p.state === "out";
   if (signedOut(p)) detail.appendChild(el("span", "acct-week", view.capacity.words.signed_out));
-  else if (p.state === "unknown") detail.appendChild(el("span", "acct-week", "no reading yet"));
+  else if (p.state === "unknown") detail.appendChild(readWords(p.read, view.capacity.words, "acct-week"));
   else if (out || p.state === "reset") {
     detail.appendChild(out ? outWords(p, "acct-week", view.capacity.words) : el("span", "acct-week", "reset, not yet used"));
     if (known(p.week_left)) detail.appendChild(el("span", "acct-week-left", p.week_left + "% of the week left"));
@@ -7533,7 +7598,7 @@ function renderPool(view) {
       if (row.in_use !== true) item.appendChild(el("span", "pool-status", "not in use"));
       else if (row.state === "out") item.appendChild(outWords(row, "pool-status", pool.words));
       else if (row.state === "reset") item.appendChild(el("span", "pool-status", "reset, not yet used"));
-      else if (row.state === "unknown") item.appendChild(el("span", "pool-status", "no reading yet"));
+      else if (row.state === "unknown") item.appendChild(readWords(row.read, pool.words, "pool-status"));
       if (row.state !== "unknown") {
         item.appendChild(poolWindow("pool-week", row.week_left, "week", row.week_reset));
         item.appendChild(poolWindow("pool-session", row.five_hour_left, "session", row.five_hour_reset));

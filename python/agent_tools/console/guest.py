@@ -89,8 +89,8 @@ hold only those projects: `states`, `records`, `health`, `movement`, `owner_noti
 kept project's root (so no unmanaged entry, no other repository); `deliveries` keep only those of a
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
-card for; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, and `engine_lines` is reset so a guest
-sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane, and `unmoved` (the sprints whose listed manager the console cannot move, #2418) is reset like `room`. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
+card for; `gone_sprints` (the ids of sprints whose manager reads as gone, #2445) keeps the ids of a kept sprint, so a guest's sprint row reads gone too; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, and `engine_lines` is reset so a guest
+sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane, and `unmoved` (the sprints whose listed manager the console cannot move, #2418) is reset like `room`, as is `no_room` (#2445). `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other;
 and `capacity` (issue 2400), which is the empty capacity but for an `out` entry, with its reset, of the profile of each started manager of a kept sprint that the owner's capacity reads out (`_reset_capacity`; None when none is out), so a guest's sprint whose manager waits on its account's reset reads so, with no no-progress card. The input set is closed: a key of none of the three sets
@@ -108,7 +108,9 @@ the number of a `yours` row's account too: how a guest names an account in a wri
 `ident` (a `yours` row's token, `own_tokens` of the account's profiles' recorded directory identities, each with its
 profile's sign-in generation, through `account_token`, else None: a number is recycled and a profile can be signed in
 again as another account, so a destructive write sends both and acts only when the token still names his account), `state`, the percent left and reset of the week and the session,
-`next_reset`, `out_until` and `in_use` (not signed out and not excluded). One row stands for one
+`next_reset`, `out_until`, `in_use` (not signed out and not excluded) and `read` (issue 2466: the counted
+entry's `read`, how the latest allowance read of an account with no reading stands, or None; only a `state`, a
+`kind` and a `next_at` time, never a profile name, an address or an organisation). One row stands for one
 account: a profile whose `duplicate_of` is set (signed in to an address another profile counts) has
 no row and shares its account's label. `tight`, `all_out`, `resumes_at` and `no_reading` are the
 capacity view's own (`words` is its `words` table, the fixed phrases the pool line says, #1799); `state` is None while no row in use has a reading, else `out`, `tight` or
@@ -135,7 +137,7 @@ by that profile's account.
 `sprint_labels` gives the label of the account each running sprint's manager is on, a `retired` one
 first (a detached one has none), and `scrub` adds it as `account_label` to
 every sprint node (None for a sprint it does not know) and replaces a sprint's `stop_text` with
-`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
+`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. `scrub` sets `console_faults` to `[]`: those faults name accounts and are the owner's to act on (#2528). A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
 the run of the profiles the guest added that his page shows, the newest running one else the newest (`own_signin`: `state`, `at`, `attempt`, never
 a profile name). `profile_labels(numbers, mine)` and `retired_labels(retired, numbers, mine)` apply
 the `yours` rule to a sprint's label as `pool_view` does to a row's, so every profile of a
@@ -276,11 +278,13 @@ OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "pin_launches": (), "registration": None, "adoption_items": (), "release_items": (), "prompt_items": (), "retry_items": (),
     "apply_items": (), "confirm_items": (), "trust_items": (), "failure_items": (),
     "project_questions": None, "sharing": None, "engine_lines": False,
-    "moves": None, "room": (), "unmoved": (), "host_alerts": None, "past_records": None})
+    "moves": None, "room": (), "no_room": (), "unmoved": (), "host_alerts": None, "past_records": None,
+    "console_faults": ()})
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
-                             "issue_repos", "prompted_sprints", "suite_time", "closed_issues"})
+                             "issue_repos", "prompted_sprints", "gone_sprints", "suite_time",
+                             "closed_issues"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -707,13 +711,17 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
         kept_sprints = result.get("sprints") or {}
         result["prompted_sprints"] = tuple(
             sprint_id for sprint_id in inputs["prompted_sprints"] or () if sprint_id in kept_sprints)
+    if "gone_sprints" in inputs:
+        kept_sprints = result.get("sprints") or {}
+        result["gone_sprints"] = frozenset(
+            sprint_id for sprint_id in inputs["gone_sprints"] or () if sprint_id in kept_sprints)
     if "engine_runs" in inputs:
         result["engine_runs"] = tuple(s for s in inputs["engine_runs"] or () if s.project in projects)
     return result
 
 
 ACCOUNT_MEMBERS = ("label", "number", "ident", "state", "week_left", "five_hour_left", "week_reset",
-                   "five_hour_reset", "next_reset", "out_until", "in_use")
+                   "five_hour_reset", "next_reset", "out_until", "in_use", "read")
 POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "words", "accounts")
 NUMBERS_FILE = "account-numbers.json"
 STOP_FAILED_TEXT = "could not stop the manager; trying again"
@@ -831,7 +839,8 @@ def pool_view(capacity: Mapping, numbers: Mapping[str, int],
              "week_left": entry["week_left"], "five_hour_left": entry["five_hour_left"],
              "week_reset": entry["week_reset"], "five_hour_reset": entry["five_hour_reset"],
              "next_reset": entry["next_reset"], "out_until": entry["out_until"],
-             "in_use": entry["signin"]["state"] != "signed_out" and not entry["excluded"]}
+             "in_use": entry["signin"]["state"] != "signed_out" and not entry["excluded"],
+             "read": entry["read"]}
             for entry in entries]
     read = any(row["in_use"] and row["state"] != "unknown" for row in rows)
     state = (None if not read else "out" if capacity["all_out"]
@@ -952,7 +961,7 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     scrubbed.update({"unmanaged": [], "profile_sessions": {}, "signin_runs": {},
                      "accounts_added": [], "pin": None, "pin_launches": [],
                      "registration": None, "digest": None, "activation": None, "spend": None, "host_time": None,
-                     "host_alerts": None, "capacity": dict(EMPTY),
+                     "host_alerts": None, "console_faults": [], "capacity": dict(EMPTY),
                      "own_signin": None if own_signin is None else dict(own_signin),
                      "pool": {**shown, "accounts": [dict(row) for row in shown["accounts"]]}})
     return scrubbed

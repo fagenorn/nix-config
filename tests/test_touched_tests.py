@@ -13,6 +13,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -33,7 +34,7 @@ from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
     DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, recipe_change,
-    row_change)
+    parse_recipes, row_change, tree_files)
 
 TIER = "integration"  # TouchedTestsTest builds a git repository
 
@@ -234,6 +235,40 @@ agent-workflow-tests *args:
     tests/test_alpha.py \
     tests/test_beta.py
 """
+JUST_CALLS = r"""inner := quote(just_executable()) + ' target'
+outer := 'cd x; ' + inner
+
+target:
+  echo one
+
+by-dependency: target
+  echo two
+
+by-body:
+  just \
+    target
+
+by-variable:
+  {{outer}}
+
+above-caller: by-body
+  echo three
+
+unrelated:
+  echo four
+"""
+UNFOLLOWED_SIBLINGS = r"""runner := quote(just_executable())
+
+loud:
+  echo one
+
+quiet:
+  echo two
+
+caller:
+  {{runner}} loud
+  echo no call
+"""
 NIX_BASE = """{ pkgs, revision }:
 let
   # shared comment
@@ -279,6 +314,24 @@ class TableScopeTest(unittest.TestCase):
         self.assertEqual(result["matched"], ["justfile: build"])
         self.assertNotIn("whole_because", result)
 
+    def test_a_changed_recipe_selects_the_members_of_its_callers_through_a_dependency_a_body_call_and_a_variable(self):
+        change = recipe_change("justfile", JUST_CALLS, edited(JUST_CALLS, "echo one", "echo one again"))
+        self.assertEqual(change.names, ("target",))
+        members = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_d.py",
+                   "tests/test_e.py", "tests/test_f.py"]
+        texts = {"tests/test_a.py": "x = 'target'\n", "tests/test_b.py": "x = 'by-dependency'\n",
+                 "tests/test_c.py": "x = 'by-body'\n", "tests/test_d.py": "x = 'by-variable'\n",
+                 "tests/test_e.py": "x = 'above-caller'\n", "tests/test_f.py": "x = 'unrelated'\n"}
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual(result["selected"], members[:5])
+        self.assertEqual(result["matched"], [
+            "justfile: target",
+            "justfile: by-dependency (calls target)",
+            "justfile: by-body (calls target)",
+            "justfile: by-variable (calls target)",
+            "justfile: above-caller (calls target)"])
+        self.assertEqual((result["full"], result.get("whole_because")), (False, None))
+
     def test_a_recipe_defined_per_platform_is_one_recipe(self):
         head = edited(JUST_BASE, "echo linux", "echo linux two")
         self.assertEqual(recipe_change("justfile", JUST_BASE, head).names, ("switch",))
@@ -296,6 +349,26 @@ class TableScopeTest(unittest.TestCase):
         head = JUST_BASE.replace("# build it\nbuild:\n  echo build\n\n", "")
         change = recipe_change("justfile", JUST_BASE, head)
         self.assertEqual((change.names, change.structural), (("build",), True))
+
+    def test_a_renamed_recipe_and_a_call_after_a_blank_body_line_still_select_their_callers(self):
+        members = ["tests/test_caller.py", "tests/test_above.py", "tests/test_other.py"]
+        texts = {"tests/test_caller.py": "x = 'caller'\n", "tests/test_above.py": "x = 'above'\n",
+                 "tests/test_other.py": "x = 'other'\n"}
+        renamed = "old:\n  echo one\n\ncaller:\n  just old\n\nabove: caller\n  echo two\n\nother:\n  echo x\n"
+        change = recipe_change("justfile", renamed, renamed.replace("old:", "new:", 1))
+        self.assertEqual(sorted(change.names), ["new", "old"])
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual(result["selected"], ["tests/test_caller.py", "tests/test_above.py"])
+        self.assertEqual(result["matched"][2:], ["justfile: caller (calls old)",
+                                                  "justfile: above (calls old)"])
+        self.assertNotIn("whole_because", result)
+        gapped = "target:\n  echo one\n\ncaller:\n  echo before\n\n  just target\n\nother:\n  echo x\n"
+        change = recipe_change("justfile", gapped, gapped.replace("echo one", "echo two"))
+        self.assertEqual((change.names, change.whole), (("target",), ()))
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual(result["selected"], ["tests/test_caller.py"])
+        self.assertIn("justfile: caller (calls target)", result["matched"])
+        self.assertNotIn("whole_because", result)
 
     def test_a_changed_shared_part_of_the_justfile_selects_the_whole_tier(self):
         for old, new in [('tools := "x"', 'tools := "y"'), ('set shell := ["bash", "-c"]', "")]:
@@ -360,14 +433,33 @@ class TableScopeTest(unittest.TestCase):
     def test_a_changed_command_row_is_the_one_row_matched_and_triggers_no_build(self):
         head = edited(NIX_BASE, '"delivery.engine"', '"delivery.engine_two"')
         change = row_change("lib/agent-tools.nix", NIX_BASE, head)
-        self.assertEqual((change.names, change.structural, change.whole), (("engine",), False, ()))
+        self.assertEqual((change.names, change.structural, change.whole), (("engine",), True, ()))
         texts = {**self.TEXTS, "tests/test_zeta.py": 'run("engine")\n'}
         members = [*self.MEMBERS, "tests/test_engine_x.py"]
         result = selection(["lib/agent-tools.nix"], members, reader(texts), build_globs=["*.nix"],
                            tables=[change])
-        self.assertEqual(result["selected"], ["tests/test_zeta.py", "tests/test_engine_x.py"])
+        self.assertEqual(result["selected"],
+                         ["tests/test_gamma.py", "tests/test_zeta.py", "tests/test_engine_x.py"])
         self.assertEqual((result["full"], result["full_because"]), (False, []))
         self.assertEqual(result["matched"], ["lib/agent-tools.nix: engine"])
+
+    def test_a_changed_row_value_selects_every_member_that_reads_the_command_table(self):
+        base = edited(NIX_BASE, '    "engine"', '    "zz-probe" = "delivery.probe";\n    "engine"')
+        head = edited(base, '"delivery.probe"', '"delivery.probe_two"')
+        change = row_change("lib/agent-tools.nix", base, head)
+        self.assertEqual((change.names, change.structural, change.whole), (("zz-probe",), True, ()))
+        reader_member = "tests/test_" + "engine_commands.py"  # not spelled whole: this file would then name that path
+        members = [reader_member, "tests/test_named.py", "tests/test_unrelated.py"]
+        real = (REPO_ROOT / reader_member).read_text(encoding="utf-8")
+        self.assertIn("lib/agent-tools.nix", real)
+        self.assertNotIn("zz-probe", real)
+        texts = {reader_member: real, "tests/test_named.py": "run('zz-probe')\n",
+                 "tests/test_unrelated.py": "import json\n"}
+        result = selection(["lib/agent-tools.nix"], members, reader(texts), build_globs=["*.nix"],
+                           tables=[change])
+        self.assertEqual(result["selected"], [reader_member, "tests/test_named.py"])
+        self.assertEqual((result["full"], result["full_because"]), (False, []))
+        self.assertNotIn("whole_because", result)
 
     def test_an_added_row_selects_the_members_that_read_the_table(self):
         head = edited(NIX_BASE, '    "engine"', '    "closing" = "delivery.closing";\n    "engine"')
@@ -417,6 +509,144 @@ class TableScopeTest(unittest.TestCase):
         result = self.chosen(["justfile", "tests/test_zeta.py"], change)
         self.assertEqual(result["selected"], ["tests/test_alpha.py", "tests/test_zeta.py"])
 
+    UNFOLLOWED = {
+        "a call through a recipe alias": (
+            "alias t := target\n\ntarget:\n  echo one\n\ncaller:\n  just t\n", ("alias", "t", "target")),
+        "a variable whose value is only just_executable()": (
+            "runner := quote(just_executable())\n\ntarget:\n  echo one\n\n"
+            "caller:\n  {{runner}} target\n", ("caller", "runner", "only runs just")),
+        "a recipe name on a different line from the just that runs it": (
+            "target:\n  echo one\n\ncaller:\n  cd dir && just\n  target\n", ("caller", "another line")),
+        "a parameter default that names a variable that runs just": (
+            "runner := quote(just_executable()) + ' target'\n\ntarget:\n  echo one\n\n"
+            "caller arg=runner:\n  {{arg}}\n", ("caller", "parameter default", "runner")),
+        "a variable that adds a runner variable to a recipe name held in another variable": (
+            "runner := quote(just_executable())\nwhich := 'target'\ncall := runner + ' ' + which\n\n"
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+        "a variable that adds a runner variable to a value read at run time": (
+            "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
+            "target:\n  echo one\n\ncaller:\n  {{call}}\n", ("caller", "call", "cannot be resolved")),
+        "a parameter default naming a variable that adds a runner variable to an unresolved value": (
+            "runner := quote(just_executable())\ncall := runner + ' ' + env_var('RECIPE')\n\n"
+            "target:\n  echo one\n\ncaller arg=call:\n  {{arg}}\n", ("caller", "parameter default", "call")),
+        "a later just on a line whose first just names a recipe": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+            "  r=target\n  just lint && just \"$r\"\n", ("caller", "another line")),
+        "a later just after a single & on a line whose first just names a recipe": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+            "  r=target\n  just lint & just \"$r\"\n", ("caller", "another line")),
+        "a later just in a command substitution beside one that names a recipe": (
+            "target:\n  echo one\n\nlint:\n  echo lint\n\ncaller:\n  #!/usr/bin/env bash\n"
+            "  r=target\n  echo $(just lint) $(just $r)\n", ("caller", "another line")),
+        "a parameter default that names the recipe a just runs": (
+            "target:\n  echo one\n\ncaller what=\"target\":\n  just {{what}}\n", ("caller", "another line")),
+    }
+
+    def test_a_change_reaching_a_call_the_selector_cannot_follow_selects_the_whole_tier_and_says_why(self):
+        members = ["tests/test_a.py", "tests/test_other.py"]
+        texts = {"tests/test_a.py": "x = 'target'\n", "tests/test_other.py": "import json\n"}
+        for name, (justfile, reasons) in self.UNFOLLOWED.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+                self.assertEqual(change.names, ("target",))
+                self.assertEqual(len(change.whole), 1)
+                self.assertTrue(change.whole[0].startswith("justfile: "), change.whole)
+                for reason in reasons:
+                    self.assertIn(reason, change.whole[0])
+                result = selection(["justfile"], members, reader(texts), tables=[change])
+                self.assertEqual(result["selected"], members)
+                self.assertEqual(result["whole_because"], list(change.whole))
+
+    def test_a_runner_variable_that_reads_a_recipe_name_at_run_time_selects_the_whole_tier_and_one_that_only_copies_a_runner_stays_narrow(self):
+        resolved = {
+            "a runner variable that names a recipe held in the environment": (
+                "call := quote(just_executable()) + ' ' + env_var('RECIPE')\n\n"
+                "target:\n  echo one\n\ncaller:\n  {{call}}\n"),
+        }
+        narrow = {
+            "a copy of a runner variable": (
+                "runner := quote(just_executable())\nj := runner\n\n"
+                "target:\n  echo one\n\nother:\n  echo two\n\ncaller:\n  {{j}} target\n"),
+            "a runner variable with flags added": (
+                "runner := quote(just_executable())\nj := runner + ' --justfile ' + quote(justfile())\n\n"
+                "target:\n  echo one\n\nother:\n  echo two\n\ncaller:\n  {{j}} target\n"),
+        }
+        for name, justfile in resolved.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+                self.assertEqual(len(change.whole), 1)
+                for word in ("caller", "call", "cannot be resolved"):
+                    self.assertIn(word, change.whole[0])
+        for name, justfile in narrow.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo two", "echo three"))
+                self.assertEqual((change.names, change.whole, change.callers), (("other",), (), ()))
+
+    def test_a_variable_that_names_a_runner_variable_and_a_recipe_is_followed_to_that_recipe(self):
+        justfile = ("runner := quote(just_executable())\ncall := runner + ' target'\n\n"
+                    "target:\n  echo one\n\ncaller:\n  {{call}}\n")
+        change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+        self.assertEqual((change.names, change.whole, change.callers), (("target",), (), (("caller", "target"),)))
+        members = ["tests/test_caller.py", "tests/test_other.py"]
+        texts = {"tests/test_caller.py": "x = 'caller'\n", "tests/test_other.py": "import json\n"}
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual((result["selected"], result["full"]), (["tests/test_caller.py"], False))
+
+    def test_a_changed_alias_selects_the_whole_tier_and_says_it_is_an_alias(self):
+        justfile = "alias t := target\n\ntarget:\n  echo one\n\nother:\n  echo two\n"
+        for old, new in (("alias t := target", "alias t := other"), ("alias t := target", "")):
+            with self.subTest(new=new):
+                change = recipe_change("justfile", justfile, edited(justfile, old, new))
+                self.assertEqual(len(change.whole), 1)
+                self.assertIn("alias", change.whole[0])
+        added = recipe_change("justfile", justfile, justfile + "alias o := other\n")
+        self.assertEqual(len(added.whole), 1)
+        self.assertIn("alias", added.whole[0])
+
+    def test_a_change_to_a_recipe_no_unfollowable_call_reaches_keeps_its_narrow_selection(self):
+        justfile = UNFOLLOWED_SIBLINGS
+        change = recipe_change("justfile", justfile, edited(justfile, "echo two", "echo three"))
+        self.assertEqual((change.names, change.whole, change.callers), (("quiet",), (), ()))
+        self.assertTrue(change.narrow)
+
+    def test_no_recipe_of_the_real_justfile_but_the_suite_runner_selects_the_whole_tier_by_a_body_edit(self):
+        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        recipes, _ = parse_recipes(justfile)
+        for name in recipes:
+            if name == "agent-workflow-tests":
+                continue
+            with self.subTest(recipe=name):
+                lines = justfile.split("\n")
+                at = next(i for i, line in enumerate(lines)
+                          if re.match(rf"@?{re.escape(name)}(?![\w-])", line))
+                head = "\n".join([*lines[:at + 1], "  @true", *lines[at + 1:]])
+                self.assertEqual(recipe_change("justfile", justfile, head, tree_files(REPO_ROOT)).whole, ())
+
+    def test_a_change_to_a_recipe_agent_workflow_tests_reaches_keeps_every_member_naming_a_recipe_that_reaches_it(self):
+        # agent-tools-dotnet-path is reached by test-files, agent-workflow-tests and agent-workflow-tests-on-dotnet
+        # (through dotnet_env). Every suite member runs under agent-workflow-tests with the variable that recipe
+        # prints, and no member's text says whether it reads it (a helper, a child process or a runner flag
+        # does), so the selection cannot be narrowed to the members that read AGENT_TOOLS_DOTNET without
+        # picking too few: it stays at the members naming one of those recipes.
+        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        head = edited(justfile, "\nagent-tools-dotnet-path:\n", "\nagent-tools-dotnet-path:\n  @true\n")
+        change = recipe_change("justfile", justfile, head, tree_files(REPO_ROOT))
+        self.assertEqual((change.names, change.whole), (("agent-tools-dotnet-path",), ()))
+        members = suite_members(justfile, REPO_ROOT)
+
+        def read(path):
+            return (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace")
+
+        chosen = selection(["justfile"], members, read, tables=[change])["selected"]
+        reaching = ("agent-tools-dotnet-path", "test-files", "agent-workflow-tests",
+                    "agent-workflow-tests-on-dotnet")
+        expected = [m for m in members
+                    if any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", read(m)) for r in reaching)]
+        self.assertEqual(chosen, expected)
+        self.assertEqual({c for c, _ in change.callers} | set(change.names), set(reaching))
+        self.assertGreater(len(chosen), len(members) // 4)
+        self.assertEqual([m for m in members if "agent-workflow-tests" in read(m) and m not in chosen], [])
+
     def test_the_real_files_parse_to_their_known_recipes_and_rows(self):
         justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
         bumped = justfile.replace("\nlint:\n", "\nlint:\n  @true\n", 1)
@@ -424,6 +654,22 @@ class TableScopeTest(unittest.TestCase):
         nix = (REPO_ROOT / "lib/agent-tools.nix").read_text(encoding="utf-8")
         bumped = nix.replace('"closing" = "delivery.closing";', '"closing" = "delivery.closing_x";')
         self.assertEqual(row_change("lib/agent-tools.nix", nix, bumped).names, ("closing",))
+
+    def test_editing_agent_tools_dotnet_path_in_the_real_justfile_selects_the_test_files_recipe_test(self):
+        justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
+        head = edited(justfile, "\nagent-tools-dotnet-path:\n", "\nagent-tools-dotnet-path:\n  @true\n")
+        change = recipe_change("justfile", justfile, head, tree_files(REPO_ROOT))
+        self.assertEqual(change.names, ("agent-tools-dotnet-path",))
+        members = suite_members(justfile, REPO_ROOT)
+
+        def read(path):
+            return (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace")
+
+        result = selection(["justfile"], members, read, tables=[change])
+        self.assertIn("tests/test_test_files_recipe.py", result["selected"])
+        self.assertIn("tests/test_dotnet_tool_checks.py", result["selected"])
+        self.assertIn("justfile: test-files (calls agent-tools-dotnet-path)", result["matched"])
+        self.assertNotIn("whole_because", result)
 
 
 class BuildTriggerTest(unittest.TestCase):

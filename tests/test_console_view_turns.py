@@ -12,8 +12,8 @@ from .test_console_sprint_engine import LIVE, engine_state
 from agent_tools.console.view import derive_view
 
 from .test_console_view import (
-    A, MIN, R, U, asked, entry, idle_session, iso, line, moving, open_item, out, reported, sprint, started, state,
-    with_manager)
+    A, MIN, NAME, R, U, asked, entry, idle_session, iso, line, moving, open_item, out, reported, session, sprint,
+    started, state, with_manager)
 
 TIER = "fast"
 
@@ -50,8 +50,8 @@ def reading(got):
 
 class SprintTurnTest(unittest.TestCase):
     def test_a_stated_wait_beside_open_cards_is_a_pause_that_counts_the_cards(self):
-        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=1), ("paused", "1 card open", None, None))
-        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=3), ("paused", "3 cards open", None, None))
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=1), ("paused", "1 card open", None, None, "paused"))
+        self.assertEqual(sprint_turn(RULE_CARD_WAIT, "owner", None, cards=3), ("paused", "3 cards open", None, None, "paused"))
 
     def test_each_reading_gives_one_turn_and_a_refused_merge_under_a_usage_limit_follows_the_sentence(self):
         ci = moving(pulls=(PullMovement(40, frozenset({4}), NOW - MIN, None),), read_ms=NOW - MIN)
@@ -98,6 +98,47 @@ class SprintTurnTest(unittest.TestCase):
                 self.assertEqual(reading(got), expected)
                 self.assertTrue(got["now_text"].startswith("Building 1 issue"), got["now_text"])
                 self.assertEqual((got["now_until"], got["now_reason"]), (None, None))
+
+    def test_every_reading_draws_the_sign_its_words_name(self):
+        run = engine_state("sprint-moving.jsonl", LIVE)
+        working = session("s1", "working", name=NAME)
+        # The sign each set of words names, written out by hand: play only for the moving readings, a dashed ball for
+        # nobody's, the owner's and the lead's own, and the pause for every other reading.
+        sign_named = {
+            "moving on its own": "moving", "moving to another account": "moving", "may be stuck": "nobody",
+            "waits on you": "owner", "waits on " + LOGIN: "owner", "waits on the lead": "lead",
+            "1 card open": "paused", "paused": "paused", "paused until": "paused",
+        }
+        waiting_with_reason = dataclasses.replace(STATED, report=dataclasses.replace(
+            STATED.report, wait_reason="the daily verification workflow"))
+        readings = (
+            ("moving on its own", BASE, {"movement": moving(locks=((4, NOW - MIN),))}),
+            ("may be stuck", BASE, {}),
+            ("moving to another account", BASE, {"capacity": out(), "room": [A]}),
+            ("waits on you", BASE, {"records": OPEN_QUESTION}),
+            ("waits on <login>", asked_at(BASE, NOW - DAY), {}),
+            ("waits on the lead", REFUSED, {}),
+            ("<n> cards open", waiting_with_reason, {"records": OPEN_QUESTION}),
+            ("paused", PAUSED, {}),
+            ("paused until", STATED, {}),
+        )
+        beside = (("alone", {"sessions": [idle_session]}),
+                  ("a working manager", {"sessions": [working]}),
+                  ("a run moving", {"sessions": [idle_session], "engine_runs": [run]}))
+        seen = set()
+        for label, sprint_state, extra in readings:
+            for company, more in beside:
+                with self.subTest(f"{label} beside {company}"):
+                    got = entry(line(sprint_state, NOW, **{**extra, **more}))
+                    seen.add(got["turn_text"])
+                    self.assertEqual(got["sign"], sign_named[got["turn_text"]], got["turn_text"])
+        self.assertEqual(seen, set(sign_named), "every reading a row can show was drawn")
+        with self.subTest("a working manager, a stated pause on one delivery and a run building"):
+            got = entry(line(PAUSED, NOW, sessions=[working], engine_runs=[run]))
+            self.assertEqual((got["turn"], got["turn_text"], got["sign"]), ("moving", "moving on its own", "moving"))
+        with self.subTest("an open card beside a working manager"):
+            got = entry(line(BASE, NOW, sessions=[working], records=OPEN_QUESTION))
+            self.assertEqual((got["turn"], got["turn_text"], got["sign"]), ("owner", "waits on you", "owner"))
 
     def test_a_refused_merge_waits_on_the_lead_over_a_stated_pause_and_beside_moving_work(self):
         refusal = "merge refused: the checks failed on the pull request"

@@ -192,8 +192,8 @@ time)` while it stands, else `None`; a `wait_until` holds while `now_ms * 1000` 
 microseconds (`_wait_us`, exact, never the truncating `_ms`), so a fractional-millisecond deadline holds
 through its own millisecond.
 
-`manager_status(state, listed, now_ms, managers)` turns a sprint's manager into the view's
-`(manager_state, manager_text, retry)`; its docstring holds the rules. `failed_start(state, listed,
+`manager_status(state, listed, now_ms, managers, gone=False)` turns a sprint's manager into the view's
+`(manager_state, manager_text, retry)`; its docstring holds the rules (`gone` is #2445's reading). `failed_start(state, listed,
 managers)` is true when that status is a `failed` one with retry on a first launch that has no brief
 (#1182): the owner's card, the line's `NOW_FAILED_START_TEXT` and the owner's ball read it.
 
@@ -844,6 +844,8 @@ NO_MANAGER_TEXT = "no manager has picked this up"
 STARTED = "started"
 FAILED = "failed"
 MISSING = "missing"
+GONE = "gone"
+GONE_TEXT = "the manager's session is gone"
 UNAVAILABLE = "unavailable"
 WAKE = "wake"
 TAKEOVER = "takeover"
@@ -1647,6 +1649,11 @@ def parse_close_request(body: bytes) -> tuple[str, str, dict]:
 def parse_stop(body: bytes) -> tuple[str, str]:
     value = _object(body, {"project_id", "sprint_id"})
     return value["project_id"], _sprint_id(value["sprint_id"])
+
+
+def parse_stop_copy(body: bytes) -> str:
+    """The owner's stop of a sprint's second manager (#2528): `{"sprint_id"}`."""
+    return _sprint_id(_object(body, {"sprint_id"}, project=False)["sprint_id"])
 
 
 def parse_message(body: bytes) -> tuple[str, str, str]:
@@ -3815,11 +3822,12 @@ def _ms(time: str) -> int:
 
 
 def manager_status(state: SprintState, listed: bool, now_ms: int | None,
-                   managers: bool) -> tuple[str, str | None, bool]:
+                   managers: bool, gone: bool = False) -> tuple[str, str | None, bool]:
     """Return `(manager_state, manager_text, retry)` for one open sprint.
 
     `listed` is whether the sprint has a listed session of its own and `now_ms` is the clock in
-    milliseconds (`None` counts as no time elapsed). The rules, first match wins:
+    milliseconds (`None` counts as no time elapsed). `gone` (#2445) is whether the console reads the
+    started manager as gone (`presence.is_gone`). The rules, first match wins:
 
     - `managers` false (a host that cannot start managers): `unavailable`, `UNAVAILABLE_TEXT`, no
       retry.
@@ -3829,7 +3837,8 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
       has no brief and it has no listed session. The start time is `Manager.at` of a `started`
       manager and the stated time (`stated_at`) otherwise.
     - No manager row: `none`, with `NO_MANAGER_TEXT` and retry when overdue, else no text, no retry.
-    - `started`: `missing`, `MISSING_TEXT` and retry when overdue, else `started`, no text, no retry.
+    - `started`: `missing`, `MISSING_TEXT` and retry when overdue, else `gone`, `GONE_TEXT` and retry
+      (not while stopping) when `gone`, else `started`, no text, no retry.
     - `failed`: `failed` and `"<FAILED_TEXT>: <plain_reason(reason)>"`.
     - `waiting`: `waiting` and `manager.account_out_text(manager.until, manager.reason)`.
 
@@ -3856,7 +3865,9 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     if manager is None:
         return (NONE, NO_MANAGER_TEXT, not stopping) if overdue else (NONE, None, False)
     if manager.state == STARTED:
-        return (MISSING, MISSING_TEXT, not stopping) if overdue else (STARTED, None, False)
+        if overdue:
+            return MISSING, MISSING_TEXT, not stopping
+        return (GONE, GONE_TEXT, not stopping) if gone else (STARTED, None, False)
     free = not listed and (state.brief is None or manager.takeover) and not stopping
     if manager.state == FAILED:
         return FAILED, f"{FAILED_TEXT}: {plain_reason(manager.reason)}", free

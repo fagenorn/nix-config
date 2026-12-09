@@ -560,6 +560,11 @@ class ScopeTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(result[name], reset)
 
+    def test_a_guest_scope_takes_the_console_faults_the_owner_view_is_given_and_shows_none(self):
+        result = guest.scoped({"console_faults": [{"kind": "listing_unreadable", "account": "work", "root": "/x"}]},
+                              frozenset())
+        self.assertEqual(result["console_faults"], ())
+
     def test_a_guest_view_carries_no_prompt_item(self):
         self.assertEqual(guest.OWNER_ONLY_INPUTS["prompt_items"], ())
         result = guest.scoped({"prompt_items": [{"sprint_id": "x"}]}, frozenset())
@@ -582,6 +587,13 @@ class ScopeTest(unittest.TestCase):
             COLLEAGUE, frozenset({"a"}))
         self.assertEqual([i["steer"] for i in marked["inbox"]["open"]], [True, False])
 
+    def test_a_guest_view_keeps_the_gone_managers_of_the_sprints_it_keeps(self):
+        inputs = guest_inputs()
+        inputs["gone_sprints"] = frozenset({"s-p00", "s-p01", "unknown"})
+        self.assertEqual(guest.scoped(inputs, frozenset({"owner/p01"}))["gone_sprints"], frozenset({"s-p01"}))
+        self.assertEqual(guest.scoped(inputs, frozenset())["gone_sprints"], frozenset())
+        self.assertNotIn("gone_sprints", guest.scoped({"now_ms": 1}, frozenset()))
+
     def test_an_unclassified_input_is_refused(self):
         with self.assertRaisesRegex(ValueError, "new_member"):
             guest.scoped({"now_ms": 1, "new_member": 2}, frozenset())
@@ -592,9 +604,11 @@ class ScopeTest(unittest.TestCase):
         owner_view["spend"] = {"x": 1}
         owner_view["unmanaged"] = [{"root": "/srv/x"}]
         owner_view["profile_sessions"] = {"work": 1}
+        owner_view["console_faults"] = [{"kind": "listing_unreadable",
+                                         "text": f"The sessions of {COLLEAGUE} could not be read"}]
         result = guest.scrub(owner_view)
         self.assertNotIn("sharing", result)
-        resets = {"unmanaged": [], "profile_sessions": {}, "signin_runs": {},
+        resets = {"unmanaged": [], "profile_sessions": {}, "signin_runs": {}, "console_faults": [],
                   "accounts_added": [], "pin": None, "pin_launches": [], "registration": None,
                   "digest": None, "activation": None, "spend": None,
                   "capacity": dict(capacity_module.EMPTY), "pool": guest.EMPTY_POOL}
@@ -1107,6 +1121,29 @@ class OwnAccountTest(unittest.TestCase):
             self.assertEqual(set(row), set(guest.ACCOUNT_MEMBERS))
             if row["label"] != "yours":
                 self.assertEqual(row["label"], f"Account {row['number']}")
+
+    def test_a_pool_row_carries_its_accounts_read_attempt_and_no_profile_name(self):
+        address = "read-zq@corp-zq.invalid"
+        signins = {"secret-profile-zq": SignIn("signed_in", None, "t", True, address)}
+        reads = {"secret-profile-zq": capacity_module.ReadAttempt(False, True, "timed_out", T + 600)}
+        cap = capacity_module.capacity_view(
+            ["secret-profile-zq"], CapacityState({}, {}), T, signins=signins, reads=reads)
+        pool = guest.pool_view(cap, guest.account_numbers(cap, {}))
+        self.assertIn("read", guest.ACCOUNT_MEMBERS)
+        (row,) = pool["accounts"]
+        self.assertEqual(set(row), set(guest.ACCOUNT_MEMBERS))
+        self.assertEqual(row["state"], "unknown")
+        self.assertEqual(row["read"], {"state": "failed", "kind": "timed_out",
+                                       "next_at": cap["profiles"][0]["read"]["next_at"]})
+        self.assertIsNotNone(row["read"]["next_at"])
+        self.assertEqual(row["label"], "Account 1")
+        encoded = json.dumps(pool)
+        for secret in ("secret-profile-zq", address, "corp-zq.invalid"):
+            self.assertNotIn(secret, encoded)
+        plain = guest.pool_view(capacity_module.capacity_view(
+            ["secret-profile-zq"], CapacityState({}, {}), T, signins=signins),
+            {"secret-profile-zq": 1})
+        self.assertIsNone(plain["accounts"][0]["read"])
 
     def test_only_his_own_rows_carry_a_token_that_follows_his_directories(self):
         cap = self.cap(["colleague-1", "home", "work"],

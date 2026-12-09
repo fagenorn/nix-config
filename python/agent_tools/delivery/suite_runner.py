@@ -214,6 +214,8 @@ name the member as given (a case keeps its `::`), `passed` its verdict and `seco
 A run that writes it sets `SUITE_PART_MEASURED=1` for its members, so a case in which no test ran its body (its class fixture skips it, or a decorator or
 `skipTest` skips every test, though unittest exits 0) exits 5 too and fails there, as unmeasured, rather than passing
 (issue 2262; a whole `.py` member is run by `python -m unittest`, which does not read it).
+A member `suite_member_env` removed (its variable's command failed) is written after the run ones with `"ran": false`, `"seconds": 0`
+and a `"reason"`, the text `<NAME> is unavailable (<CMD> ...)` of its `skipped` line, so the proof records it as unmeasured with that reason (issue 2526).
 A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof records as unmeasured,
 naming the member, never as a passing or a failing test; it is written only when false, so every other entry keeps exactly those three.
 With `--proof-base`, an entry that the selection marks as a case the change neither adds nor edits (issue 2251) carries
@@ -1202,15 +1204,18 @@ def timing_report(results: Sequence[MemberResult], *, jobs: int,
 
 
 def results_form(results: Sequence[MemberResult], untouched: Collection[str] = frozenset(),
-                 texts: Mapping[str, str] | None = None) -> dict:
+                 texts: Mapping[str, str] | None = None, skipped: Mapping[str, str] | None = None) -> dict:
     """The common results form of the fail proof (issue 2139): one entry per member, in member order, `"untouched": true`
-    on a member of `untouched` (issue 2251) and `"text": <digest>` on a member of `texts`."""
+    on a member of `untouched` (issue 2251) and `"text": <digest>` on a member of `texts`. A member of `skipped` (member ->
+    reason: `suite_member_env` removed it) follows, never run: `"ran": false`, seconds 0 and its `"reason"` (issue 2526)."""
     texts = texts or {}
-    return {"tests": [{"name": result.member, "passed": result.passed, "seconds": result.seconds,
-                       **({} if result.ran else {"ran": False}),
-                       **({"untouched": True} if result.member in untouched else {}),
-                       **({"text": texts[result.member]} if result.member in texts else {})}
-                      for result in sorted(results, key=lambda result: result.index)]}
+    rows = [{"name": result.member, "passed": result.passed, "seconds": result.seconds,
+             **({} if result.ran else {"ran": False})}
+            for result in sorted(results, key=lambda result: result.index)]
+    rows += [{"name": member, "passed": False, "seconds": 0, "ran": False, "reason": reason}
+             for member, reason in (skipped or {}).items()]
+    return {"tests": [{**row, **({"untouched": True} if row["name"] in untouched else {}),
+                       **({"text": texts[row["name"]]} if row["name"] in texts else {})} for row in rows]}
 
 
 def write_report(path: Path, report: dict) -> None:
@@ -1236,7 +1241,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               untouched: Collection[str] = frozenset(),
               texts: Mapping[str, str] | None = None,
               alone: Collection[str] | None = None,
-              member_env: Mapping[str, Mapping[str, str]] = {}) -> int:
+              member_env: Mapping[str, Mapping[str, str]] = {},
+              skipped: Mapping[str, str] | None = None) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     `member_env` maps a member (as in `members`) to variables only that member gets, over the common environment.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
@@ -1326,7 +1332,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             write_report(report_path, timing_report(
                 results, jobs=jobs, wall_seconds=wall, shard=shard))
         if results_path is not None:
-            write_report(results_path, results_form(results, untouched, texts))
+            write_report(results_path, results_form(results, untouched, texts, skipped))
         return 0 if all(result.passed for result in results) else 1
 
 
@@ -1481,20 +1487,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         text = os.environ.get(suite_member_env.ENV, "")
         if text and suite_member_env.parse(text)[1] in (build_slot.DIR_ENV, build_slot.ENV):
             text = ""
-        kept, member_env = suite_member_env.resolve(members, text, os.environ, Path.cwd(), sys.stderr)
+        kept, member_env, reason = suite_member_env.resolve(members, text, os.environ, Path.cwd(), sys.stderr)
     except ValueError as error:
         parser.error(str(error))
+    skipped = {member: reason for member in members if member not in kept}
     if len(kept) < len(members) and not kept:
         sys.stdout.buffer.write(_line(f"{PREFIX} nothing left to run"))
         sys.stdout.buffer.flush()
         if results_path is not None:
-            write_report(results_path, results_form([]))
+            write_report(results_path, results_form([], untouched, texts, skipped))
         return 0
     members = kept
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
                          timings=timings, shard=shard, results_path=results_path,
-                         untouched=untouched, texts=texts, alone=alone, member_env=member_env)
+                         untouched=untouched, texts=texts, alone=alone, member_env=member_env, skipped=skipped)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 

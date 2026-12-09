@@ -9,9 +9,6 @@ prints at most one compact JSON line.
   record <log> rest...           appends {"argv", "cwd", "pid"} to <log>, prints it, exits 0
   block <release> rest...        waits for <release> to exist (exits 1 after 120 s),
                                  then prints {"argv": rest} and exits 0
-  nested <release> <result> rest...
-                                 runs `verify-slot run --build --wait-limit 1` over a no-op command,
-                                 writes its exit code to <result>, then acts as `block <release> rest...`
   stamp <log> <seconds> <exit> rest...
                                  records start = time.time(), sleeps <seconds>, appends one
                                  line {"argv": rest, "end", "pid", "start"} to <log> in a
@@ -87,15 +84,6 @@ def main(argv: list[str]) -> int:
             time.sleep(0.05)
         emit({"argv": rest})
         return 0
-    if mode == "nested":
-        release, result, rest = words[0], words[1], words[2:]
-        slot = os.environ.get("AGENT_BUILD_SLOT")  # a shell would pass its descriptors on; this child passes the slot's
-        nested = subprocess.run([sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--build",
-                                 "--wait-limit", "1", "--", sys.executable, "-c", "pass"], capture_output=True,
-                                pass_fds=[int(slot.rsplit(":", 1)[1])] if slot else [])
-        with open(result, "w", encoding="utf-8") as handle:
-            handle.write(str(nested.returncode))
-        return main(["block", release, *rest])
     if mode == "stamp":
         log, seconds, code, rest = words[0], float(words[1]), int(words[2]), words[3:]
         start = time.time()

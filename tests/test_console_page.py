@@ -207,7 +207,7 @@ class PageTest(unittest.TestCase):
              "/api/guest-signin-cancel", "/api/adoption-merge", "/api/account-signout",
              "/api/guest-account-signout", "/api/guest-account-remove",
              "/api/project-question-delete", "/api/release-answer", "/api/permission-answer",
-             "/api/check-accept-all", "/api/live-fault-withdraw", "/api/host-alerts-save", "/api/host-alerts-switch",
+             "/api/check-accept-all", "/api/live-fault-withdraw", "/api/stop-copy", "/api/host-alerts-save", "/api/host-alerts-switch",
              "/api/host-alerts-chats", "/api/host-alerts-test"},
         )
         self.assertEqual(
@@ -217,7 +217,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_takes_its_view_only_from_the_stream(self) -> None:
         # A separate snapshot request can answer after a newer streamed frame
         # and render over it; the stream's first frame is already the snapshot.
-        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 63)
+        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 64)
         self.assertIsNotNone(
             re.search(r'fetch\("/api/looked",\s*\{\s*method:\s*"POST"', self.text)
         )
@@ -4382,7 +4382,7 @@ SPRINT = {
     "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
     "manager_state": "none", "manager_until": None, "retry": False, "sessions": [],
     "ball": "manager", "ball_text": "manager working", "now_text": "two slices are building",
-    "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "faults_text": None,
+    "turn": "moving", "turn_text": "moving on its own", "sign": "moving", "turn_until": None, "faults_text": None,
     "ended_at": None, "closing": None,
 }
 
@@ -4426,8 +4426,23 @@ def goal_fail(snap: dict) -> list:
     return [full(n) for n in goal_named(snap, "fail")]
 
 
-def with_sprints(sprints: list) -> dict:
+def signed(sprint: dict) -> dict:
+    """The sprint row with the sign its turn gives it, the one the view draws from the readings table: the turn's own
+    name, and `nobody` for a moving turn whose ball is nobody (may be stuck). A row with no turn is left as it is. It
+    replaces any `sign` the row carries, so `with_sprints` always draws the sign the turn gives; a test that wants a
+    sign that disagrees with its turn passes it through `with_signs_as_given`."""
+    turn = sprint.get("turn")
+    if turn not in ("moving", "owner", "lead", "paused"):
+        return sprint
+    return {**sprint, "sign": "nobody" if turn == "moving" and sprint.get("ball") == "nobody" else turn}
+
+
+def with_signs_as_given(sprints: list) -> dict:
     return view([{**project(0, []), "sprints": sprints}])
+
+
+def with_sprints(sprints: list) -> dict:
+    return with_signs_as_given([signed(s) for s in sprints])
 
 
 def sprint_lines(snap: dict) -> list:
@@ -6624,6 +6639,44 @@ class PageSprintEndTest(unittest.TestCase):
         ])
         self.assertEqual([full(n) for n in of_class(snap["statement"], "p", "unstopped")], [text])
 
+    def test_console_faults_are_shown_under_the_statement(self) -> None:
+        texts = ["The sessions of colleague-a could not be read, so managers on it that stopped may not be noticed",
+                 "A second manager may be running for Make the importer resumable: if it is left, two managers answer the same sprint"]
+        (snap,) = render([
+            START,
+            {"frame": {**view([]), "console_faults": [
+                {"kind": "listing_unreadable", "text": texts[0]},
+                {"kind": "copy_standing", "sprint_id": "a" * 16, "text": texts[1]}]}},
+            {"snapshot": True},
+        ])
+        self.assertEqual([full(n) for n in of_class(snap["statement"], "p", "console-fault")], texts)
+
+    def copy_frame(self) -> dict:
+        return {"frame": {**view([]), "console_faults": [
+            {"kind": "listing_unreadable", "text": "The sessions of colleague-a could not be read"},
+            {"kind": "copy_standing", "sprint_id": "a" * 16, "text": "A second manager may be running for Importer"}]}}
+
+    def test_the_second_manager_line_has_a_button_that_stops_the_second_session_and_the_listing_line_has_none(self) -> None:
+        idle, sent = render([START, self.copy_frame(), {"snapshot": True}, {"click": "stop-copy"}, {"snapshot": True}])
+        self.assertEqual([full(n) for n in of_class(idle["statement"], "button", "stop-copy")], ["Stop the second session"])
+        listing, copy = of_class(idle["statement"], "p", "console-fault")
+        self.assertEqual(of_class(listing, "button", "stop-copy"), [])
+        self.assertEqual([p["url"] for p in idle["posts"]], [])
+        (post,) = [p for p in sent["posts"] if p["url"] == "/api/stop-copy"]
+        self.assertEqual(post["method"], "POST")
+        self.assertEqual(post["headers"], GOAL_HEADERS)
+        self.assertEqual(json.loads(post["body"]), {"sprint_id": "a" * 16})
+
+    def test_a_stop_the_console_could_not_make_is_said_beside_the_button(self) -> None:
+        (snap,) = render([
+            START, self.copy_frame(),
+            {"respond": {"status": 409, "text": "No job matching 'ffff9999'\n"}},
+            {"click": "stop-copy"}, {"snapshot": True},
+        ])
+        self.assertEqual([full(n) for n in of_class(snap["statement"], "span", "fail")],
+                         ["The second session could not be stopped. Try again."])
+        self.assertEqual(len(of_class(snap["statement"], "button", "stop-copy")), 1)
+
 
 class PageSprintGlanceTest(unittest.TestCase):
     def test_a_long_goal_shows_only_in_the_closed_sprint_detail(self) -> None:
@@ -6702,6 +6755,70 @@ class PageSprintGlanceTest(unittest.TestCase):
                     self.assertFalse(has_class(mark, "sic-play"))
                 self.assertTrue(has_class(mark, tone))
                 self.assertIs(has_class(mark, "needs"), turn == "owner")
+
+    def test_every_reading_draws_one_icon_that_agrees_with_its_words(self) -> None:
+        from agent_tools.console import guest
+        from .test_console_sprint_engine import LIVE, engine_state
+        from .test_console_view import NAME, idle_session, moving, out, session
+        from .test_console_view_turns import (
+            BASE, LOGIN, NOW, OPEN_QUESTION, PAUSED, REFUSED, STATED, asked_at)
+
+        run = engine_state("sprint-moving.jsonl", LIVE)
+        working = session("s1", "working", name=NAME)
+        # The icon each set of words names, written out by hand: play only for the moving readings, dashed for may be
+        # stuck, the pause for every other reading.
+        icon_named = {
+            "moving on its own": "sic-play", "moving to another account": "sic-play", "may be stuck": "sic-dashed",
+            "waits on you": "sic-pause", "waits on " + LOGIN: "sic-pause", "waits on the lead": "sic-pause",
+            "1 card open": "sic-pause", "paused": "sic-pause", "paused until": "sic-pause",
+        }
+        card_wait = dataclasses.replace(STATED, report=dataclasses.replace(
+            STATED.report, wait_reason="the daily verification workflow"))
+        readings = (
+            (BASE, {"movement": moving(locks=((4, NOW - MIN),))}),
+            (BASE, {}),
+            (BASE, {"capacity": out(), "room": [BASE.sprint_id]}),
+            (BASE, {"records": OPEN_QUESTION}),
+            (asked_at(BASE, NOW - 86_400_000), {}),
+            (REFUSED, {}),
+            (card_wait, {"records": OPEN_QUESTION}),
+            (PAUSED, {}),
+            (STATED, {}),
+        )
+        beside = ({"sessions": [idle_session]}, {"sessions": [working]},
+                  {"sessions": [idle_session], "engine_runs": [run]},
+                  {"sessions": [working], "engine_runs": [run]})
+        frames = [view_entry(view_line(sprint_state, NOW, **{**extra, **more}))
+                  for sprint_state, extra in readings for more in beside]
+        frames.append(next(s for e in guest.mark_steer(
+            view_line(asked_at(BASE, NOW - 86_400_000), NOW, sessions=[idle_session]), LOGIN, frozenset())["entries"]
+            for s in e["sprints"]))
+        steps = [START]
+        for frame in frames:
+            steps += [{"frame": with_signs_as_given([frame])}, {"snapshot": True}]
+        drawn = render(steps)[:len(frames)]
+        seen = set()
+        for frame, snap in zip(frames, drawn):
+            with self.subTest(frame["turn_text"], now=frame["now_text"]):
+                (line,) = sprint_lines(snap)
+                (said,) = [n for n in top(line) if has_class(n, "sprint-ball")]
+                (mark,) = [n for n in top(line) if has_class(n, "sic")]
+                seen.add(frame["turn_text"])
+                # A pause with an end time draws the time after its words.
+                words = full(said) if frame["turn_until"] is None else full(said).removesuffix(
+                    full([n for n in nodes(said) if n["tag"] == "time"][0])).rstrip()
+                self.assertEqual(words, frame["turn_text"])
+                self.assertEqual([c for c in ("sic-play", "sic-dashed", "sic-pause") if has_class(mark, c)],
+                                 [icon_named[frame["turn_text"]]])
+        self.assertEqual(seen, set(icon_named), "every reading a row can show was drawn")
+        with self.subTest("a working manager, a stated pause and a run building"):
+            reported_row = frames[readings.index((PAUSED, {})) * len(beside) + 3]
+            self.assertTrue(reported_row["now_text"].startswith("Building 1 issue"), reported_row["now_text"])
+            self.assertEqual((reported_row["turn_text"], reported_row["sign"]), ("moving on its own", "moving"))
+        with self.subTest("a frame with no sign"):
+            signless = {k: v for k, v in frames[0].items() if k != "sign"}
+            with self.assertRaisesRegex(AssertionError, "unknown sprint sign"):
+                render([START, {"frame": with_signs_as_given([signless])}, {"snapshot": True}])
 
     def test_a_manager_session_reads_as_words_until_the_detail_opens(self) -> None:
         name = "owner/p00 sprint " + "a" * 16
@@ -7813,6 +7930,28 @@ class AccountsPanelPageTest(unittest.TestCase):
         (mark,) = [n for n in nodes(a) if has_class(n, "acct-pin-mark")]
         self.assertEqual(full(mark), "pinned")
         self.assertEqual({n["tag"] for n in nodes(a) if has_class(n, "acct-pin")}, {"button"})
+
+    def test_an_account_with_no_reading_says_how_its_read_stands(self) -> None:
+        failed_at, unread_at = "2026-11-13T09:30:00+00:00", "2026-11-13T10:00:00+00:00"
+        words = dict(console_capacity.CAPACITY_WORDS)
+        shown = {**view([]), "capacity": capacity([
+            profile("run", "unknown", read={"state": "running", "kind": None, "next_at": None}),
+            profile("failed", "unknown", read={"state": "failed", "kind": "timed_out", "next_at": failed_at}),
+            profile("unread", "unknown", read={"state": "not_run", "kind": None, "next_at": unread_at}),
+            profile("plain", "unknown", read=None),
+            profile("bare", "unknown"),
+        ])}
+        run, failed, unread, plain, bare = rows(opened(shown))
+        self.assertEqual(details(run)[0], "being read now")
+        self.assertEqual(details(failed)[0],
+                         words["read_failed_timed_out"] + " " + words["read_next"] + " " + weekday(failed_at))
+        self.assertEqual(details(unread)[0], words["read_not_run"] + " " + weekday(unread_at))
+        for one in (run, failed, unread):
+            self.assertNotIn("no reading yet", full(one))
+        (when,) = [n for n in nodes(failed) if n["tag"] == "time"]
+        self.assertEqual(when["title"], "2026-11-13 09:30")
+        self.assertEqual(details(plain)[0], "no reading yet")
+        self.assertEqual(details(bare)[0], "no reading yet")
 
     def test_the_strip_holds_no_control(self) -> None:
         excluded = {**view([]), "capacity": real_capacity(NOW_S, [

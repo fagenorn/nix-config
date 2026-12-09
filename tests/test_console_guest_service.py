@@ -78,7 +78,7 @@ TABLE = {
     "/api/looked": "owner", "/api/answer": "guest-write", "/api/check-answer": "guest-write",
     "/api/check-accept-all": "guest-write", "/api/goal": "guest-write",
     "/api/withdraw": "owner", "/api/approve": "guest-write", "/api/reply": "guest-write",
-    "/api/retry-manager": "guest-write", "/api/message": "guest-write", "/api/stop": "owner",
+    "/api/retry-manager": "guest-write", "/api/message": "guest-write", "/api/stop": "owner", "/api/stop-copy": "owner",
     "/api/round-answer": "guest-write", "/api/continue": "guest-write", "/api/exclusion": "owner", "/api/pin": "owner",
     "/api/signin": "owner", "/api/signin-code": "owner", "/api/signin-cancel": "owner",
     "/api/signin-link": "owner", "/api/account-add": "owner", "/api/account-remove": "owner",
@@ -547,6 +547,15 @@ class ScopedReadTest(GuestCase):
         self.assertEqual((status, body), (200, WIDE))
         status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
         self.assertEqual((status, body), (404, b"this picture is not known\n"))
+
+    def test_every_view_input_of_a_shared_service_is_classified_for_a_guest(self):
+        self.seed()
+        svc = self.start()
+        with svc._ingest:
+            inputs = svc._view_inputs()
+        kept = guest.scoped(inputs, frozenset({"owner/p01"}))
+        self.assertLessEqual(set(inputs), set(kept))
+        self.assertEqual(self.guest(svc, "GET", "/api/state")[0], 200)
 
     def test_a_guest_reads_the_pictures_of_their_projects_goals_and_no_other_projects(self):
         self.seed()

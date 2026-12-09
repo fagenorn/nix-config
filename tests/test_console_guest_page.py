@@ -26,7 +26,7 @@ from .test_console_inbox import page as tracker_page, read as tracker_read
 from .test_console_page import (
     ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAILED_START, FAULT_ENTRY,
     HANDOFF_W, HARNESS, HEADSUP_W, NOW_S, OWNER_W, PAGE, PERMISSION_ITEM, PROGRESS, RELEASE_ITEM, REPORTED, SENT_TEXT,
-    SPRINT, STALL, START, UNDATED_WAIT,
+    SPRINT, STALL, START, UNDATED_WAIT, signed, weekday,
     box_open, check_item, frame as open_frame, full, has_class, message_entry, nodes, posted, project, question,
     real_capacity, role, view, with_check, with_notices, with_sprints)
 
@@ -385,7 +385,7 @@ class SharingPanelTest(unittest.TestCase):
 GUEST = service.GUEST_PAGE
 SCOPED = guest.scrub(consoleview.derive_view(**guest.scoped(guest_inputs(), frozenset({"owner/p01"}))))
 OWNER_SPRINT = {**SPRINT, "stoppable": True, "retry": True, "ball": "owner",
-                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you",
+                "ball_text": "waiting on you", "turn": "owner", "turn_text": "waits on you", "sign": "owner",
                 "now_text": "waiting for your answer: Which store?"}
 OWNER_BASE = consoleview.derive_view(**guest_inputs())
 OWNER_FRAME = {
@@ -691,7 +691,7 @@ def steer_frame(*, tracker: bool = True, rounds: bool = False, asked: dict = ASK
 
 def owner_frame_with(sprints: list, **extra: object) -> dict:
     return {**OWNER_FRAME, **extra, "entries": [
-        {**entry, "sprints": sprints} if entry["project_id"] == "owner/p01" else entry
+        {**entry, "sprints": [signed(s) for s in sprints]} if entry["project_id"] == "owner/p01" else entry
         for entry in OWNER_FRAME["entries"]]}
 
 
@@ -1210,6 +1210,34 @@ class GuestPoolTest(unittest.TestCase):
         self.assertFalse([n for n in nodes(snap["pool"]) if n["tag"] in CONTROLS])
         self.assertNotIn("@", full(snap["pool"]))
         self.assertIn("The pool is tight: one account has room.", full(snap["pool"]))
+
+    def test_a_pool_row_with_no_reading_says_how_its_read_stands_and_names_no_profile(self) -> None:
+        failed_at, unread_at = "2099-01-02T09:30:00+00:00", "2099-01-02T10:00:00+00:00"
+        words = dict(CAPACITY_WORDS)
+        unread = {**A3, "in_use": True, "week_reset": None}
+        rows = [
+            {**unread, "label": "Account 1", "read": {"state": "running", "kind": None, "next_at": None}},
+            {**unread, "label": "Account 2", "read": {"state": "failed", "kind": "timed_out", "next_at": failed_at}},
+            {**unread, "label": "Account 3", "read": {"state": "not_run", "kind": None, "next_at": unread_at}},
+            {**unread, "label": "Account 4", "read": None},
+            {**unread, "label": "Account 5"},
+        ]
+        snap = pool_page({**POOL_TIGHT, "state": None, "tight": False, "accounts": rows})
+        shown = pool_rows(snap)
+        self.assertEqual([next(n["text"] for n in nodes(r) if n["tag"] == "b") for r in shown],
+                         [f"Account {n}" for n in range(1, 6)])
+        status = [full(span(r, "pool-status")) for r in shown]
+        self.assertEqual(status[:3], [
+            "being read now",
+            words["read_failed_timed_out"] + " " + words["read_next"] + " " + weekday(failed_at),
+            words["read_not_run"] + " " + weekday(unread_at)])
+        self.assertEqual(status[3:], ["no reading yet", "no reading yet"])
+        self.assertEqual(titles(shown[1]), ["2099-01-02 09:30"])
+        self.assertEqual(titles(shown[2]), ["2099-01-02 10:00"])
+        for r in shown:
+            self.assertIsNone(span(r, "pool-week"))
+            self.assertIsNone(span(r, "pool-session"))
+        self.assertNotIn("@", full(snap["pool"]))
 
     def test_each_window_shows_its_own_figure_and_reset(self) -> None:
         a4 = {**A1, "label": "Account 4", "state": "reset", "week_left": 100, "five_hour_left": 100,
