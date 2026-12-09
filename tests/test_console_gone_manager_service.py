@@ -8,6 +8,7 @@ import os
 from agent_tools.console import nudge, presence
 
 from . import console_test_support as support
+from .test_console_idle_service import IdleCase
 from .test_console_questions import ROUND
 from .test_console_revive_service import GOAL, ReviveCase, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -75,3 +76,21 @@ class GoneManagerServiceTest(ReviveCase):
         (woken,) = self.rows("manager.woken")
         self.assertEqual((woken["sprint_id"], woken["goal"], woken["ok"]), (sid, GOAL, True))
         self.assertEqual(self.rows("manager.nudged"), [])
+
+
+class LimitStopServiceTest(IdleCase):
+    def test_a_manager_stopped_on_a_weekly_limit_is_moved_to_an_account_with_room_while_the_sprint_waits_on_the_owner(self):
+        svc, sid = self.listed_out()
+        svc.ask_questions(sid, self.secret(sid), ROUND)
+        self.now[0] = T0 + 60
+        svc.ingest_hook(json.dumps({"hook_event_name": "StopFailure", "session_id": "s-1",
+                                    "cwd": "/srv/p01", "error": "rate_limit"}).encode("utf-8"))
+        self.assertEqual(svc._sessions["s-1"].state, "limit")
+
+        self.poll(svc, 300)
+        self.assertEqual([call.profile for call in self.launches.calls], ["work", "home"])
+        self.assertIs(self.launches.calls[-1].takeover, True)
+        started = self.rows("manager.started")[-1]
+        self.assertEqual((started["profile"], started["moved"]), ("home", True))
+        self.assertEqual(self.rows("sprint.continued"), [])
+        self.assertEqual(self.continues(), [])

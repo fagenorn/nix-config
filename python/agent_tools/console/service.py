@@ -1806,7 +1806,7 @@ as unlisted or that no session carried for `revive.GONE_AFTER_MS`; `_manager_sta
 `gone` with Retry (`sprints.manager_status`), never `started` or an idle session.
 
 Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manager that is gone while the sprint has a cause (`revive.cause`:
-work, an unread message, an open owner card, a usage-limit stop or an ended run; the last two read no input yet) is woken
+work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` and `_quota_target` read the same cause, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run; the last reads no input yet) is woken
 or replaced. `send_message` to a sprint whose started manager is not listed and reads as gone, or whose account is out, calls `_revive_one(sprint_id)`
 (`_manager_away`): the same decision as `revive()` for that sprint, so its wake or takeover is reserved and dispatched at once, and the message takes the
 usual nudge only when that decision is no step yet. `revive()`, called by `_poll_loop` after `renudge()` (a failure is `console:
@@ -1876,7 +1876,7 @@ out reading after it, stays.
 `revive()` also keeps in `_room` the ids of the open, not stopping sprints whose manager's account is out and for which `_move_target` finds another
 account with room, whatever the no-progress mark (issue 2400): recomputed on every poll from the live capacity view, replaced and
 published when it differs, so a restart loses nothing; the view reads it as each sprint's `room`.
-`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no work): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
+`_unmoved` holds those of them whose manager is listed and not due a listed move (no stopper, the revival limit reached, no cause: `revive.cause`): the view words such a sprint's row as a wait on the reset, not as the console moving it (#2418).
 `revive()` keeps in `_move_notes` a `capacity.MoveNote` for each sprint whose move would be due but for the cancel mark and says why it is not moving:
 no other account has room (no move offered), its session is unmatched (`_unmatched`) or its move was called off (a move is offered). The sprint line shows the note and, with a move offered, `POST /api/retry-manager` moves the manager, not retries it: it clears the marks and reserves a
 `_ListedMoveReservation` with `asked` set on `_move_target`, refusing with `capacity.NO_ROOM_REFUSAL` when none is left.
@@ -9602,7 +9602,23 @@ class ConsoleService(ActionPermit):
             sprint, self._waiting(sprint),
             self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now,
             self._nudger is not None, out,
-            out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint))
+            out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint),
+            self._limit_stopped(sprint))
+
+    def _limit_stopped(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the sprint's manager session stopped on a usage limit, either window (#2445).
+
+        The folded state is `sessions.LIMIT`, a StopFailure with error `rate_limit`, whichever window the
+        capacity reading names; it is the `limit_stopped` input of `revive.cause`.
+        """
+        session = self._sessions.get(sprint.manager_session) if sprint.manager_session else None
+        session = session or self._manager_session(sprint)
+        return session is not None and session.state == sessions.LIMIT
+
+    def _revive_cause(self, sprint: sprints.SprintState) -> str | None:
+        """Under the ingest lock: `revive.cause` of the sprint, the reason its manager is needed (#2445), None when none."""
+        return revive.cause(sprint, self._waiting(sprint), self._limit_stopped(sprint), None,
+                            self._last_listed.get(sprint.sprint_id, self._revive_since_ms))
 
     def _room_elsewhere(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether a takeover would land on another account with room (#1278).
@@ -9623,7 +9639,7 @@ class ConsoleService(ActionPermit):
                 and revive.quota_move(sprint, self._waiting(sprint),
                                       self._last_listed.get(sprint.sprint_id,
                                                             self._revive_since_ms),
-                                      now, self._nudger is not None)):
+                                      now, self._nudger is not None, self._limit_stopped(sprint))):
             return self._move_target(sprint)
         return None
 
@@ -9645,7 +9661,8 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether a listed manager of the sprint waits on quota and may be moved (#1378).
 
         Everything the move needs but the session's own state: a launcher and a stopper, a started
-        manager on an open sprint that is not stalled, work to do, fewer than `revive.LIMIT` counted
+        manager on an open sprint that is not stalled, a cause for its manager (`revive.cause`: work, an unread
+        message, an open card or a usage-limit stop, #2445), fewer than `revive.LIMIT` counted
         revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
         does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
         is moved as an unmarked one is, and `_record_launch` records it continued.
@@ -9654,7 +9671,7 @@ class ConsoleService(ActionPermit):
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
-                and revive.has_work(sprint, self._waiting(sprint))
+                and self._revive_cause(sprint) is not None
                 and revive.counted(sprint, now) < revive.LIMIT
                 and self._quota_wait(sprint) is not None
                 and (cancelled or sprint.sprint_id not in self._move_cancelled))
