@@ -8,12 +8,14 @@ The ledger and the history line are measured here; the runs of the whole engine 
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, engine_runs, engine_trials
+from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, engine_runs, engine_shell, engine_trials
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -98,6 +100,19 @@ class CreateTest(unittest.TestCase):
         state = engine_ledger.fold(engine_ledger.read_run(run), engine_ledger.replay(run / "events.jsonl"),
                                    lambda pid, started: False)
         self.assertNotIn("trials", engine_housekeeping.history_line(state, NOW))
+
+    def test_a_child_of_a_run_made_before_the_record_records_every_switch_off_whatever_the_host_has_now(self):
+        run = create(self.root)
+
+        for named in ("one-builder", "no-such-switch"):
+            with self.subTest(named), mock.patch.dict(os.environ, {engine_trials.ENV: named}):
+                self.assertEqual(engine_shell._trials_of(run), ALL_OFF)
+
+    def test_a_child_of_a_run_with_the_record_records_its_switches(self):
+        run = create(self.root, trials={**ALL_OFF, "one-builder": True})
+
+        with mock.patch.dict(os.environ, {engine_trials.ENV: ""}):
+            self.assertEqual(engine_shell._trials_of(run), {**ALL_OFF, "one-builder": True})
 
     def test_the_issue_read_baseline_is_still_found_behind_the_trial_record(self):
         run = create(self.root, trials=ALL_OFF)
