@@ -9,10 +9,12 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -290,7 +292,7 @@ class SprintCommandTest(Case):
         again = run_sprint(*args)
         self.assertEqual((again.returncode, again.stderr), (0, ""))
         line, count = again.stdout.splitlines()
-        self.assertEqual([m["id"] for m in json.loads(line)["messages"]], [message])
+        self.assertEqual([(m["id"], m["repeat"]) for m in json.loads(line)["messages"]], [(message, 1)])
         self.assertEqual(count, "sprint: 1 messages, end of inbox")
         (read,) = reads()
         self.assertEqual(json.loads(read[4]),
@@ -1159,7 +1161,7 @@ class SprintCommandTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (0, "sprint: closing report sent\n", ""))
 
-    SECTION = "## After a restart or a takeover\n\n1. When the console tells you that it restarted this session, or your first prompt says you take over a sprint whose manager is gone, run `sprint recap`, then `sprint inbox`, and act on what `sprint inbox` prints first; a read cut by the restart returns its messages again, so check for the end line. When your first prompt says the console resumed this conversation, you are the same manager and go on from what was said here, after `sprint recap` and `sprint inbox`. When your first prompt says you start fresh, say so in the status line of your first report. When a prompt lists deliveries no running session holds any more, name each in your next report before anything else: say in its status line, in plain words and without their numbers, that they stopped, and in its next step how you resume each one.\n2. `sprint recap` prints the goal, the latest brief with its decision and the owner's reply, the last report and how many of the owner's messages are unread. The console keeps this record; nothing was handed over to you.\n3. The latest brief's decision comes before the last report, because a newer brief does not remove an older report:\n   - No brief: draft one, as Drafting the brief says.\n   - Decision `changes`: revise the brief from the reply `sprint recap` printed and send the new version, even when `sprint inbox` printed nothing, because that change request was read before the restart.\n   - Decision `none`: the brief waits for the owner; end your turn.\n   - Decision `approved`: the last report may describe an earlier version of the brief, so check its next step against the approved brief's parts before following it. Continue only the work the approved brief still includes and drop what it removed; follow After approval when there is no report or nothing is left.\n"
+    SECTION = "## After a restart or a takeover\n\n1. When the console tells you that it restarted this session, or your first prompt says you take over a sprint whose manager is gone, run `sprint recap`, then `sprint inbox`, and act on what `sprint inbox` prints first; a read cut by the restart returns its messages again, marked `repeat`. When your first prompt says the console resumed this conversation, you are the same manager and go on from what was said here, after `sprint recap` and `sprint inbox`. When your first prompt says you start fresh, say so in the status line of your first report. When a prompt lists deliveries no running session holds any more, name each in your next report before anything else: say in its status line, in plain words and without their numbers, that they stopped, and in its next step how you resume each one.\n2. `sprint recap` prints the goal, the latest brief with its decision and the owner's reply, the last report and how many of the owner's messages are unread. The console keeps this record; nothing was handed over to you.\n3. The latest brief's decision comes before the last report, because a newer brief does not remove an older report:\n   - No brief: draft one, as Drafting the brief says.\n   - Decision `changes`: revise the brief from the reply `sprint recap` printed and send the new version, even when `sprint inbox` printed nothing, because that change request was read before the restart.\n   - Decision `none`: the brief waits for the owner; end your turn.\n   - Decision `approved`: the last report may describe an earlier version of the brief, so check its next step against the approved brief's parts before following it. Continue only the work the approved brief still includes and drop what it removed; follow After approval when there is no report or nothing is left.\n"
 
     def test_the_contract_says_a_bash_prompt_waits_for_the_owner_and_a_worktree_is_never_entered(self):
         section = run_sprint("contract").stdout.split("\n## ", 2)[1]
@@ -1272,7 +1274,7 @@ class RecapTest(Case):
         svc.approve_brief("owner/p01", sid, 1)
         svc.send_message("owner/p01", sid, "hello")
         self.assert_unchanged(svc, lambda: svc.recap(sid, secret))
-        self.assertEqual([m["kind"] for m in svc.read_inbox(sid, secret)],
+        self.assertEqual([m["kind"] for m in svc.read_inbox(sid, secret, confirms=True)],
                          ["approved", "text"])
 
     def test_recap_is_refused_without_the_secret(self):
@@ -1325,6 +1327,48 @@ class RecapTest(Case):
             "recap", "--sprint", sid, "--port", svc.address[1]))
         self.assertEqual((got.returncode, got.stdout, got.stderr), (2, "", (
             "sprint: no secret: pass --secret-file or set CONSOLE_SPRINT_SECRET\n")))
+
+
+class OldConsoleInboxTest(unittest.TestCase):
+    def test_inbox_against_a_console_without_the_confirm_step_prints_one_line_and_reads_nothing(self):
+        requests = []
+
+        class OldConsole(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                requests.append((self.path, json.loads(body)))
+                if self.path == service.NOTICES_PATH:
+                    status, answer = 200, b'{"notices":[],"overlaps":[]}'
+                elif self.path == service.INBOX_PATH and "confirms" in json.loads(body):
+                    status, answer = 400, b"bad inbox"
+                else:
+                    status, answer = 200, b'{"messages":[{"id":3}]}'
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer((service.HOST, 0), OldConsole)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            out, err = StringIO(), StringIO()
+            with mock.patch.dict(os.environ, {manager.ID_ENV: "a" * 16, manager.SECRET_ENV: "s"}), \
+                    redirect_stdout(out), redirect_stderr(err):
+                code = sprint.main(["inbox", "--port", str(server.server_address[1])])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        self.assertEqual((code, out.getvalue(), err.getvalue()), (1, "", sprint.OLD_CONSOLE_TEXT + "\n"))
+        self.assertEqual(len(sprint.OLD_CONSOLE_TEXT.splitlines()), 1)
+        for words in ("nothing was read", "run `sprint inbox` again after the console restarts"):
+            self.assertIn(words, err.getvalue())
+        self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.INBOX_PATH])
+        self.assertEqual(requests[1][1]["confirms"], True)
 
 
 class ManagerContractTest(unittest.TestCase):
@@ -1714,7 +1758,9 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertIn(needle, text)
         self.assertNotIn("is not part of the contract yet", text)
         for needle in ("`sprint: <n> messages, end of inbox`", "counts as read only once the command has written all of it",
-                       "output without the end line was cut, so run `sprint inbox` again",
+                       "A cut read ends with `sprint: inbox output was cut; nothing confirmed` on stderr and exit 1: run `sprint inbox` again",
+                       "Do not act again on a message whose id you already acted on or replied to",
+                       "read that file in full and do not run `sprint inbox` again",
                        "Never pipe `sprint inbox` into a reader that keeps only part"):
             with self.subTest(inbox=needle):
                 self.assertIn(needle, text)
@@ -1725,6 +1771,18 @@ class ManagerContractTest(unittest.TestCase):
             with self.subTest(section=needle):
                 self.assertIn(needle, after)
 
+
+    def test_the_contract_says_not_to_act_twice_and_to_read_saved_output_in_full(self):
+        text = CONTRACT.read_text(encoding="utf-8")
+        for needle in ("`repeat`", "Do not act again on a message whose id you already acted on or replied to",
+                       "read that file in full and do not run `sprint inbox` again",
+                       "`sprint: inbox output was cut; nothing confirmed`",
+                       "is compatible with `earlier_turn_ended`",
+                       "wait for the console to restart and run `sprint inbox` again"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, text)
+        self.assertNotIn("output without the end line was cut", text)
+        self.assertNotIn("so check for the end line", text)
 
     def test_the_contract_says_how_a_sprint_ends(self):
         text = CONTRACT.read_text(encoding="utf-8")
