@@ -481,6 +481,8 @@ _JUST_KEYWORDS = ("set", "import", "mod", "alias", "export")
 _JUST_VARIABLE = re.compile(r"^(?:export\s+)?([\w-]+)\s*:?=\s*(.*)")
 _JUST_ALIAS = re.compile(r"^alias\s+([\w-]+)\s*:?=\s*([\w-]+)")
 _RUNS_JUST = re.compile(r"(?<![\w-])just(?![\w-])|just_executable\s*\(\s*\)")
+_JUST_STRING = re.compile(r"""'[^']*'|"(?:[^"\\]|\\.)*"|`[^`]*`""")
+_JUST_KNOWN_CALLS = frozenset({"just_executable", "quote", "justfile", "justfile_directory"})
 _NIX_COMMANDS = re.compile(r"^\s*commands\s*=\s*\{\s*$")
 _NIX_END = re.compile(r"^\s*\};\s*$")
 _NIX_ROW = re.compile(r'\s*"([^"]+)"\s*=\s*"([^"]+)";\s*')
@@ -530,12 +532,19 @@ def _mentions(name: str, text: str) -> bool:
     return re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text) is not None
 
 
+def _holds_unresolved(value: str, runners: Collection[str]) -> bool:
+    """Whether a variable's value holds a name that is neither a runner variable nor a known function."""
+    return any(word not in runners and word not in _JUST_KNOWN_CALLS
+               for word in re.findall(r"[A-Za-z_][\w-]*", _JUST_STRING.sub(" ", value)))
+
+
 def _variable_calls(shared: Sequence[str], recipes: Sequence[str]
                     ) -> tuple[dict[str, set[str]], set[str], set[str]]:
     """Each variable's recipes it calls (it runs just and names the recipe, directly or through the variables it names), the variables that run just, and those among them that run just only by naming a runner variable and name no recipe.
 
-    The last may call any recipe: its value adds something this scan cannot resolve (another variable, a
-    function call) to the runner variable.
+    The last may call any recipe: it names no recipe and its value holds something this scan cannot resolve
+    (a variable that is not a runner variable, a function call beyond `just_executable()`, `quote()`,
+    `justfile()` and `justfile_directory()`); a bare runner variable, or one with flags added, is not among them.
     """
     values: dict[str, str] = {}
     last: str | None = None
@@ -551,7 +560,6 @@ def _variable_calls(shared: Sequence[str], recipes: Sequence[str]
     calls = {name: {r for r in recipes if _mentions(r, value)} if _RUNS_JUST.search(value) else set()
              for name, value in values.items()}
     runners = {name for name, value in values.items() if _RUNS_JUST.search(value)}
-    direct = set(runners)
     grown = True
     while grown:
         grown = False
@@ -569,7 +577,8 @@ def _variable_calls(shared: Sequence[str], recipes: Sequence[str]
                         if name not in runners:
                             runners.add(name)
                             grown = True
-    return calls, runners, {name for name in runners - direct if not calls[name]}
+    return calls, runners, {name for name in runners if not calls[name]
+                            and _holds_unresolved(values[name], runners)}
 
 
 _COMMAND_BREAK = re.compile(r"&&|\|\||[;|]")
@@ -595,7 +604,7 @@ class _Unfollowed(NamedTuple):
 
 def _recipe_calls(name: str, definitions: Sequence[Sequence[str]], recipes: Sequence[str],
                   variables: Mapping[str, set[str]], runners: Collection[str],
-                  unresolved: Collection[str] = ()) -> tuple[set[str], list[_Unfollowed]]:
+                  unresolved: Collection[str]) -> tuple[set[str], list[_Unfollowed]]:
     """The recipes one recipe calls: by a dependency, by a body line that runs just, or by a variable that does.
 
     A recipe that runs just in a way this scan cannot follow, through a variable that only runs just, on a

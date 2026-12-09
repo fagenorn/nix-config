@@ -557,6 +557,31 @@ class TableScopeTest(unittest.TestCase):
                 self.assertEqual(result["selected"], members)
                 self.assertEqual(result["whole_because"], list(change.whole))
 
+    def test_a_runner_variable_that_reads_a_recipe_name_at_run_time_selects_the_whole_tier_and_one_that_only_copies_a_runner_stays_narrow(self):
+        resolved = {
+            "a runner variable that names a recipe held in the environment": (
+                "call := quote(just_executable()) + ' ' + env_var('RECIPE')\n\n"
+                "target:\n  echo one\n\ncaller:\n  {{call}}\n"),
+        }
+        narrow = {
+            "a copy of a runner variable": (
+                "runner := quote(just_executable())\nj := runner\n\n"
+                "target:\n  echo one\n\nother:\n  echo two\n\ncaller:\n  {{j}} target\n"),
+            "a runner variable with flags added": (
+                "runner := quote(just_executable())\nj := runner + ' --justfile ' + quote(justfile())\n\n"
+                "target:\n  echo one\n\nother:\n  echo two\n\ncaller:\n  {{j}} target\n"),
+        }
+        for name, justfile in resolved.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo one", "echo two"))
+                self.assertEqual(len(change.whole), 1)
+                for word in ("caller", "call", "cannot be resolved"):
+                    self.assertIn(word, change.whole[0])
+        for name, justfile in narrow.items():
+            with self.subTest(pattern=name):
+                change = recipe_change("justfile", justfile, edited(justfile, "echo two", "echo three"))
+                self.assertEqual((change.names, change.whole, change.callers), (("other",), (), ()))
+
     def test_a_variable_that_names_a_runner_variable_and_a_recipe_is_followed_to_that_recipe(self):
         justfile = ("runner := quote(just_executable())\ncall := runner + ' target'\n\n"
                     "target:\n  echo one\n\ncaller:\n  {{call}}\n")
