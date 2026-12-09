@@ -353,3 +353,23 @@ class AccountOutLiveSessionTest(unittest.TestCase):
         self.assertIn("home", " ".join(p["text"] for p in card["card_parts"]))
         self.assertNotIn("work", " ".join(p["text"] for p in card["card_parts"]))
         self.assertEqual(entry(shown)["manager_text"], KNOWN)
+
+    def test_a_working_listed_manager_gets_no_move_and_is_not_drawn_as_moving(self):
+        working = dataclasses.replace(session("s-1", "working", name=NAME), profile="work")
+        capacity = out()
+        capacity["profiles"].append({"profile": "home", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0})
+        for label, moves in (("a note offers the move", {A: MoveNote("a note", True)}), ("no note", {})):
+            with self.subTest(label):
+                shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[working], room=[A], moves=moves)
+                self.assertEqual([c["action"] for c in shown["inbox"]["open"] if c["reason"] == "account_out"], [])
+                row = entry(shown)
+                self.assertNotIn(row["now_text"], (MOVING, view.MOVING_TO_ROOM_TEXT))
+                self.assertNotEqual((row["turn"], row["turn_text"]), ("moving", "moving to another account"))
+                self.assertNotIn("moving to another account", shown["turns"]["text"])
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[working], room=[A])
+        self.assertEqual((entry(shown)["now_text"], entry(shown)["manager_text"]), (KNOWN, KNOWN))
+        owned = {**capacity, "profiles": [{**capacity["profiles"][0], "owner": "colleague"}, *capacity["profiles"][1:]]}
+        shown = line(self.sprint, self.NOW, capacity=owned, sessions=[working], room=[A],
+                     moves={A: MoveNote("a note", True)})
+        self.assertEqual([c["action"] for c in shown["inbox"]["open"] if c["reason"] == "account_out"], ["signout"])

@@ -295,7 +295,8 @@ An account-out card (issue 2400) is one entry of `inbox.open`, right after the p
 when that is known, else the `manager.started` row's; the row's wait, the card's `profile` and its `owner` all read it)
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
-manager's live profile has a colleague's `owner`); a `moves` note that offers no move gives none. A sprint the console moves itself (no `moves` note, not stalled,
+manager's live profile has a colleague's `owner`); a `moves` note that offers no move gives none. A sprint whose listed manager is working (`manager.listed_working`, or `working_managers`) is never offered the move and never drawn as
+moving (issue 2539): its card, if any, is `signout`, its row reads the reset. A sprint the console moves itself (no `moves` note, not stalled,
 not in the `unmoved` argument, a listed manager the console cannot move now: no stopper, the revival limit reached or no work, and its profile has no
 colleague's `owner`, whose sign-out card stays) gets no card, #2418:
 its headline stays calm and its row (`now_text`, `state_text`, `manager_text`, no `until`) says `MOVING_TO_ROOM_TEXT`, the manager being moved to an account
@@ -1083,7 +1084,7 @@ from agent_tools.console.event_log import (
     PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, PROJECT_QUESTION_KEYED,
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import (
-    ACCOUNT_OUT_PREFIX, ACCOUNT_OUT_TEXT, ACCOUNT_OUT_UNKNOWN_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, live_profile, plain_reason, quota_wait, session_name)
+    ACCOUNT_OUT_PREFIX, ACCOUNT_OUT_TEXT, ACCOUNT_OUT_UNKNOWN_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, listed_working, live_profile, plain_reason, quota_wait, session_name)
 from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
@@ -2617,16 +2618,19 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   if m.sprint_id == state.sprint_id), key=lambda m: m.session_id)
     deaf = any(m.held and m.session_id in manager_ids for m in own)
     reset_wait = waits_on_reset(state, quota, now_ms)
+    # A manager listed as working is never moved nor drawn as moving (issue 2539): the row reads the reset.
+    manager_working = manager_known_working or listed_working(sessions) or any(
+        s.state == WORKING and s.session_id in manager_ids for s in sessions)
+    if manager_working and move is not None and move.offer:
+        move = None
     # Another account has room and the console moves this manager itself (#2418): the row says so, not the reset.
-    self_moved = (reset_wait and room and move is None and state.stalled is None and not unmoved
+    self_moved = (reset_wait and room and not manager_working and move is None and state.stalled is None and not unmoved
                   and not any(e.get("owner") for e in capacity["profiles"] if e["profile"] == live))
     if self_moved and name == QUOTA:
         text = MOVING_TO_ROOM_TEXT
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
                        prompted=prompted, account_out=reset_wait, signals=signals)
     wait = sprint_wait(state, now_ms, listed, waits)
-    manager_working = manager_known_working or any(
-        s.state == WORKING and s.session_id in manager_ids for s in sessions)
     quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
@@ -3095,11 +3099,13 @@ def _no_room_entry(sprint: SprintState, until: str | None, profile: str | None) 
 
 def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: Mapping, moves: Mapping[str, MoveNote],
                        room: Collection[str], now_ms: int | None, no_room: Collection[str] = (),
-                       in_sprint: Mapping[str, Sequence[SessionState]] = EMPTY) -> list[dict]:
+                       in_sprint: Mapping[str, Sequence[SessionState]] = EMPTY,
+                       working: Collection[str] = ()) -> list[dict]:
     """The account-out cards (issue 2400): one for each shown sprint in `room` whose manager waits on its account's reset
     and for which a step holds, by `(waiting_since, sprint_id)`, and one `wait` card (#2445) for each shown sprint in
     `no_room`, whose manager is stopped with no account to move it to. A card names the account the manager runs under
-    (`manager.live_profile` over the sprint's `in_sprint` sessions, issue 2539), the record's when none is listed."""
+    (`manager.live_profile` over the sprint's `in_sprint` sessions, issue 2539), the record's when none is listed. A sprint
+    whose listed manager is working (`manager.listed_working` over `in_sprint`, or in `working`) never gets the `move` action."""
     owners = {e["profile"]: e.get("owner") for e in capacity["profiles"]}
     cards = []
     for group in drafted.values():
@@ -3114,7 +3120,9 @@ def _account_out_cards(drafted: Mapping[str, Sequence[SprintState]], capacity: M
                 continue
             owner = owners.get(profile)
             note = moves.get(sprint.sprint_id)
-            action = "move" if note is not None and note.offer else "signout" if owner is not None else None
+            moves_it = (note is not None and note.offer and sprint.sprint_id not in working
+                        and not listed_working(listed))
+            action = "move" if moves_it else "signout" if owner is not None else None
             if action is not None:
                 cards.append(_account_out_entry(sprint, action, quota.until if quota is not None else sprint.manager.until,
                                                 owner, profile))
@@ -3396,7 +3404,7 @@ def derive_view(
                            if no_progress_shown(s, *progress.get(s.sprint_id, NO_SIGNALS))
                            and not waits_on_reset(s, started_quota(s, capacity, in_sprint.get(s.sprint_id, ())), now_ms)),
                           key=lambda s: (s.no_progress_at, s.sprint_id))
-    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms, no_room, in_sprint)
+    account_outs = _account_out_cards(drafted, capacity, moves or {}, room, now_ms, no_room, in_sprint, working_managers)
 
     associated: dict[str, list[str]] = {}
     live = {s.session_id: s.state for s in sessions}

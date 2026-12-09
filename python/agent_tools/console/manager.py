@@ -246,7 +246,7 @@ from agent_tools.console import permission as permissions
 from agent_tools.console import permit
 from agent_tools.system import github_remote
 from agent_tools.console.event_log import Event
-from agent_tools.console.sessions import DEFAULT_PROFILE, ENDED, GONE, HOOK, PROFILE, SEEN, account_name
+from agent_tools.console.sessions import DEFAULT_PROFILE, ENDED, GONE, HOOK, PROFILE, SEEN, WORKING, account_name
 
 if TYPE_CHECKING:
     from agent_tools.console.sprints import SprintState
@@ -895,6 +895,11 @@ def live_profile(sprint: "SprintState", listed: Iterable) -> str | None:
     name = session_name(sprint.project_id, sprint.sprint_id)
     live = min((s for s in listed if s.name == name and s.state != ENDED), key=lambda s: s.session_id, default=None)
     return live.profile if live is not None and live.profile is not None else sprint.manager.profile
+
+
+def listed_working(listed: Iterable) -> bool:
+    """Whether a session of `listed` (the sprint's listed manager sessions) is working (issue 2539)."""
+    return any(s.state == WORKING for s in listed)
 
 
 def earlier_session(sprint: "SprintState", session_ids: Iterable[str]) -> str | None:
