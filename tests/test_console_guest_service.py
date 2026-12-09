@@ -715,6 +715,7 @@ class ScopedReadTest(GuestCase):
         self.assertTrue(path.is_dir())
         path.rmdir()
         svc.poll_sessions()
+        svc.poll_clock()
         self.assertEqual(guest.read_numbers(path), {"a-zq1": 1})
 
     def test_a_running_sprint_keeps_its_label_when_its_profile_goes_and_its_account_stays(self):

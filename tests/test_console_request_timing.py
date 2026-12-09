@@ -103,7 +103,7 @@ class RequestTimingTest(Case):
         svc = self.start()
         sid, secret = self.started(svc)
         notice_id = svc.post_notice(sid, secret, HEADS_UP)
-        for message in svc.read_inbox(sid, secret, True):  # the brief's approval is unread until it is read
+        for message in svc.read_inbox(sid, secret, confirms=True):  # the brief's approval is unread until it is read
             svc.confirm_read(sid, secret, message["id"])
         body = json.dumps({"sprint_id": sid, "secret": secret}).encode()
         rebuilding, stop = threading.Event(), threading.Event()

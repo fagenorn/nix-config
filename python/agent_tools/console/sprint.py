@@ -603,10 +603,9 @@ def ask(port: int, method: str, path: str, body: bytes | None = None,
         headers: dict[str, str] | None = None, check: str | None = None, retry: bool = False) -> str:
     """The console's answer text to one request, or `Refused` carrying the stderr line.
 
-    Given `headers`, exactly those are sent; otherwise a body is sent as JSON. A send is never sent again
-    here; given `check` (a send, which the console may have taken), a timeout says so and names that check,
-    else it says the console is unreachable. Given `retry` (a call that is safe to repeat), a request that
-    timed out is sent once more, on a timeout only: a refused connection or a non-200 answer is not (#2473)."""
+    Given `headers`, exactly those are sent; otherwise a body is sent as JSON. Given `check` (a send the
+    console may have taken), a timeout names it, else says the console is unreachable. Given `retry`
+    (a call safe to repeat), a timed-out request is sent once more; a refusal or non-200 answer is not (#2473)."""
     try:
         return ask_once(port, method, path, body, headers, check)
     except Refused as refused:
@@ -634,10 +633,9 @@ def ask_once(port: int, method: str, path: str, body: bytes | None, headers: dic
              check: str | None) -> str:
     """One request; see `ask`.
 
-    Every call of one command run goes over one connection, so the console's caller check runs once per
-    command (#2473). The connection is kept only when the console's answer says `Keep-Alive` (a console
-    from before this change closes after each answer and says nothing); a refusal, a timeout or any
-    failure closes it, and the next call, a retry included, opens a new one."""
+    A command run's calls share one connection, so the caller check runs once per command (#2473). It is
+    kept only when the answer says `Keep-Alive` (an older console says nothing); a refusal, a timeout
+    or any failure closes it, and the next call opens a new one."""
     if headers is None:
         headers = {"Content-Type": "application/json"} if body is not None else {}
     connection = OPEN_CONNECTIONS.get(port)
