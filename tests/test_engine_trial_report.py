@@ -1,0 +1,221 @@
+"""Contract tests for `engine trial-report` (#2525): the arms of a trial compared over the engine's run history.
+
+The fixture history holds the runs of three arms of one comparison: the switch-on arm (101 to 103), the switch-off arm
+(201 to 203, one of them a line written before the switch record existed) and the window 1 to 8 December. Every
+expected value below is worked out by hand from the fixture's numbers.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+from agent_tools.delivery import engine, trial_report
+
+TIER = "fast"
+
+SWITCH = "one-builder"
+ON = {SWITCH: True}
+OFF = {SWITCH: False}
+
+
+def step(name: str, role: str | None, spend: float | None, turns: int | None, outcome: str = "ok") -> dict:
+    return {"step": name, "visit": 1, "outcome": outcome, "wall_seconds": 60.0, "waits": [], "tokens": None,
+            "spend_usd": spend, "account": None if role is None else "console", "role": role, "turns": turns,
+            "startup_seconds": None, "procedure": "direct", "bounds": None}
+
+
+def line(run: str, issue: int, ended: str, steps: list[dict], trials: dict | None = OFF,
+         end: str = "done") -> dict:
+    found = {"format": 1, "run": run, "project": "example/engine", "issue": issue, "end": end,
+             "need": None if end == "done" else "retry", "ended": ended, "steps": steps}
+    if trials is not None:
+        found["trials"] = trials
+    return found
+
+
+HISTORY = [
+    line("101-a", 101, "2026-12-09T10:00:00Z", [
+        step("implement", "implementer", 4.0, 10), step("review", "reviewer", 1.0, 4),
+        step("direct-fix", "implementer", 2.0, 6)], ON),
+    # issue 102: a child run that was cut at a cap and a root run; a cut command step is no cut session
+    line("102-b-child", 102, "2026-12-09T11:00:00Z", [
+        step("build", "implementer", 3.0, 8, "out-of-bounds")], ON, end="done"),
+    line("102-b", 102, "2026-12-09T12:00:00Z", [
+        step("review", "reviewer", 1.0, 2), step("close", None, None, None, "out-of-bounds")], ON),
+    # issue 103: its run was continued, so the earlier line of the run (spend 100) is replaced by the last one
+    line("103-c", 103, "2026-12-09T13:00:00Z", [step("implement", "implementer", 100.0, 500)], ON,
+         end="engine-fault"),
+    line("103-c", 103, "2026-12-09T14:00:00Z", [
+        step("implement", "implementer", 10.0, 30), step("checks-fix", "implementer", 1.0, 3)], ON),
+    line("201-d", 201, "2026-12-02T09:00:00Z", [step("implement", "implementer", 5.0, 12)], OFF),
+    line("202-e", 202, "2026-12-05T09:00:00Z", [step("implement", "implementer", 9.0, 20)], None),  # no record yet
+    line("203-f", 203, "2026-12-09T15:00:00Z", [step("implement", "implementer", 1.0, 2)], OFF),
+]
+
+FAULTS = [
+    {"issue": 101, "kind": "revert", "at": "2026-12-12T10:00:00Z"},      # 3 days after the merge: counts
+    {"issue": 101, "kind": "follow-up", "at": "2026-12-20T10:00:00Z"},   # 11 days after: does not
+    {"issue": 102, "kind": "follow-up", "at": "2026-12-10T08:00:00Z"},   # 20 hours after its merge: counts
+    {"issue": 102, "kind": "revert", "at": "2026-12-09T08:00:00Z"},      # before the merge: does not
+    {"issue": 201, "kind": "revert", "at": "2026-12-04T09:00:00Z"},      # 2 days after: counts
+]
+
+LAYOUT_EXCEPTION = """\
+diff --git a/tests/test_agent_tools_layout.py b/tests/test_agent_tools_layout.py
+--- a/tests/test_agent_tools_layout.py
++++ b/tests/test_agent_tools_layout.py
+@@ -30,3 +30,4 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
+     "console": frozenset({
+         "agent_tools.project_contract.agent_platform",  # service, permission
++        "agent_tools.delivery.engine_shell",  # the new report
+     }),
+"""
+PLAIN_CODE = """\
+diff --git a/python/agent_tools/delivery/engine_runs.py b/python/agent_tools/delivery/engine_runs.py
+--- a/python/agent_tools/delivery/engine_runs.py
++++ b/python/agent_tools/delivery/engine_runs.py
+@@ -1,2 +1,3 @@
+ import os
++import sys
+"""
+CEILING_RAISED = """\
+diff --git a/python/agent_tools/delivery/size_caps.py b/python/agent_tools/delivery/size_caps.py
+--- a/python/agent_tools/delivery/size_caps.py
++++ b/python/agent_tools/delivery/size_caps.py
+@@ -20,3 +20,3 @@
+-CORE_LINES = 600
++CORE_LINES = 700
+"""
+CEILING_LOWERED = CEILING_RAISED.replace("-CORE_LINES = 600", "-CORE_LINES = 700").replace(
+    "+CORE_LINES = 700", "+CORE_LINES = 600")
+
+DIFFS = {101: PLAIN_CODE, 102: LAYOUT_EXCEPTION, 202: CEILING_RAISED, 203: CEILING_LOWERED}
+
+
+def write_inputs(root: Path) -> tuple[Path, Path, Path]:
+    history = root / "history.jsonl"
+    history.write_text("".join(json.dumps(each) + "\n" for each in HISTORY), encoding="utf-8")
+    faults = root / "faults.jsonl"
+    faults.write_text("".join(json.dumps(each) + "\n" for each in FAULTS), encoding="utf-8")
+    diffs = root / "diffs"
+    diffs.mkdir()
+    for issue, text in DIFFS.items():
+        (diffs / f"{issue}.diff").write_text(text, encoding="utf-8")
+    return history, faults, diffs
+
+
+class ReportTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.history, self.faults, self.diffs = write_inputs(Path(directory.name))
+
+    def arms(self, *specs: str, evidence: bool = True) -> dict[str, dict]:
+        argv = ["trial-report", "--history", str(self.history)]
+        if evidence:
+            argv += ["--faults", str(self.faults), "--diffs", str(self.diffs)]
+        for spec in specs:
+            argv += ["--arm", spec]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = engine.main(argv)
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        return {each["arm"]: each for each in json.loads(out.getvalue())["arms"]}
+
+    def test_the_switch_on_arm_reports_its_issues_spend_turns_cuts_fix_spend_and_faults(self):
+        arm = self.arms(f"on=on:{SWITCH}")["on"]
+
+        self.assertEqual(arm["issues"], 3)
+        self.assertEqual(arm["spend_usd"], {"median": 7.0, "mean": 7.33})      # 7, 4 and 11 over three issues
+        self.assertEqual(arm["turns"], {"median": 20, "mean": 21.0})           # 20, 10 and 33
+        self.assertEqual(arm["cut_sessions"], 1)                                # the child's build, not the command
+        self.assertEqual(arm["fix_round_spend_usd"], 1.0)                       # (2 + 0 + 1) over three issues
+        self.assertEqual(arm["after_merge_faults"], 2)
+
+    def test_the_switch_off_arm_holds_the_runs_with_it_off_and_those_with_no_record(self):
+        arm = self.arms(f"off=off:{SWITCH}")["off"]
+
+        self.assertEqual(arm["issues"], 3)
+        self.assertEqual(arm["spend_usd"], {"median": 5.0, "mean": 5.0})        # 5, 9 and 1
+        self.assertEqual(arm["turns"], {"median": 12, "mean": 11.33})           # 12, 20 and 2
+        self.assertEqual(arm["cut_sessions"], 0)
+        self.assertEqual(arm["fix_round_spend_usd"], 0.0)
+        self.assertEqual(arm["after_merge_faults"], 1)
+
+    def test_a_named_date_window_holds_the_runs_that_ended_in_it_whatever_their_switch(self):
+        arm = self.arms("baseline=2026-12-01..2026-12-08")["baseline"]
+
+        self.assertEqual(arm["issues"], 2)
+        self.assertEqual(arm["spend_usd"], {"median": 7.0, "mean": 7.0})        # 5 and 9
+        self.assertEqual(arm["turns"], {"median": 16, "mean": 16.0})
+        self.assertEqual(arm["after_merge_faults"], 1)
+
+    def test_every_arm_is_reported_in_the_order_given(self):
+        found = self.arms(f"on=on:{SWITCH}", "baseline=2026-12-01..2026-12-08", f"off=off:{SWITCH}")
+
+        self.assertEqual(list(found), ["on", "baseline", "off"])
+
+    def test_an_arm_counts_the_changes_that_loosened_the_rule_a_check_enforces(self):
+        found = self.arms(f"on=on:{SWITCH}", f"off=off:{SWITCH}", "baseline=2026-12-01..2026-12-08")
+
+        self.assertEqual(found["on"]["loosened_checks"], 1)        # 102 added a layout exception
+        self.assertEqual(found["off"]["loosened_checks"], 1)       # 202 raised a ceiling; 203 lowered one
+        self.assertEqual(found["baseline"]["loosened_checks"], 1)  # beside the baseline's own count
+
+    def test_without_fault_or_diff_inputs_those_counts_are_unknown_not_zero(self):
+        arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
+
+        self.assertIsNone(arm["after_merge_faults"])
+        self.assertIsNone(arm["loosened_checks"])
+        self.assertEqual(arm["issues"], 3)
+
+    def test_an_arm_with_no_run_reports_no_issues_and_no_statistics(self):
+        arm = self.arms("later=2027-01-01..2027-01-02")["later"]
+
+        self.assertEqual(arm["issues"], 0)
+        self.assertEqual(arm["spend_usd"], {"median": None, "mean": None})
+        self.assertEqual(arm["cut_sessions"], 0)
+
+    def test_a_malformed_arm_is_a_usage_error(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = engine.main(["trial-report", "--history", str(self.history), "--arm", "nonsense"])
+
+        self.assertEqual((code, out.getvalue()), (2, ""))
+        self.assertIn("--arm", err.getvalue())
+
+
+class LoosenedTest(unittest.TestCase):
+    def test_what_loosens_a_rule_table_and_what_does_not(self):
+        cases = {
+            "an added import exception": (LAYOUT_EXCEPTION, True),
+            "a raised ceiling": (CEILING_RAISED, True),
+            "a lowered ceiling": (CEILING_LOWERED, False),
+            "code outside every rule table": (PLAIN_CODE, False),
+            "a widened allowed list": (
+                "+++ b/python/pyproject.toml\n-ignore = [\"E501\"]\n+ignore = [\"E501\", \"E402\"]\n", True),
+            "a narrowed allowed list": (
+                "+++ b/python/pyproject.toml\n-ignore = [\"E501\", \"E402\"]\n+ignore = [\"E501\"]\n", False),
+            "a removed exception": (
+                "+++ b/tests/test_agent_tools_layout.py\n-        \"agent_tools.x.y\",  # old\n", False),
+            "a comment added to a table": (
+                "+++ b/tests/test_agent_tools_layout.py\n+        # why the table is what it is\n", False),
+            "a test added to the layout test": (
+                "+++ b/tests/test_agent_tools_layout.py\n+    def test_a_new_rule(self):\n"
+                "+        self.assertEqual(flat_modules(PACKAGE), frozenset())\n", False),
+            "a new capped entry in a table": (
+                "+++ b/python/agent_tools/delivery/size_caps.py\n+EXTRA_LINES = 90\n", True),
+            "an empty diff": ("", False),
+        }
+        for name, (diff, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(trial_report.loosens(diff), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

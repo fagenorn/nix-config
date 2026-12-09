@@ -71,7 +71,7 @@ def landed(run_dir: Path) -> bool:
 
 def moved(run_dir: Path, reading: engine_housekeeping.IssueReading | None, tracker: str | None = None) -> bool:
     """Whether the run's issue has been closed or edited since the run read it: `reading` is the issue now,
-    the run's first event is the `issue_read` it recorded, and the two differ. A run that has entered its
+    the run's first event but its `run_started` is the `issue_read` it recorded, and the two differ. A run that has entered its
     landing is never moved (its own merge closes the issue and its close step closes it), and a run
     with no such event, or an issue that could not be read, is not moved. Neither is a run that recorded
     another tracker than `tracker` (the one `reading` was read in): its issue is not the one read."""
@@ -83,6 +83,7 @@ def moved(run_dir: Path, reading: engine_housekeeping.IssueReading | None, track
             return False
     except (OSError, engine_ledger.LedgerError):
         return False
+    ledger = [e for e in ledger if e["event"] != "run_started"]  # the trial record comes first (`engine_trials`)
     if not ledger or ledger[0]["event"] != "issue_read" or landed(run_dir):
         return False
     return (reading.state, reading.digest) != (ledger[0]["state"], ledger[0]["digest"])

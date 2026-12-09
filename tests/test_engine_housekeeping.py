@@ -1086,7 +1086,8 @@ class DeliverHousekeepingTest(unittest.TestCase):
                 steps = lines[0].pop("steps")
                 self.assertEqual(lines[0], {
                     "format": 1, "run": run.name, "project": "example/engine",
-                    "issue": 1519, "end": end, "need": need, "ended": "2026-11-01T00:00:00Z"})
+                    "issue": 1519, "end": end, "need": need, "ended": "2026-11-01T00:00:00Z",
+                    "trials": {"one-builder": False}})
                 for entry in steps:
                     self.assertEqual(set(entry), {"step", "visit", "outcome", "wall_seconds",
                                                   "waits", "tokens", "spend_usd", "account", "role",
@@ -1136,7 +1137,7 @@ class DeliverHousekeepingTest(unittest.TestCase):
                     record.append([e["event"] for e in engine_ledger.replay(run / "events.jsonl")])
             return None
         self.assertEqual(deliver(project, 902, procedures, at=T1, tracker=tracker)[0], 0)
-        self.assertEqual(record, [[]])
+        self.assertEqual(record, [["run_started"]])  # the trial record is the run's first event
 
     def test_the_history_line_is_written_while_the_run_lock_is_held(self):
         project = EngineProject(self)

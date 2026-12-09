@@ -170,7 +170,7 @@ A continued run whose procedure copy declares a `format` the engine does not rea
 entered step (`deliver` when it entered none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
 run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does
 not parse as a JSON object is refused as before, with nothing written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new
-root run's first event is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
+root run's first event but the `run_started` trial record is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
 way, unless it entered its landing; the leftover rule ends every run of its family and its claim is released first (anything but `released` or `not_held` is a `Refused`,
 nothing written).
 
@@ -207,8 +207,8 @@ from typing import Callable, Mapping
 from agent_tools.delivery import (
     brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
-    engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
-    rule_reader, session_spend, stacked_branch,
+    engine_session, engine_slots, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
+    procedure_terms, rule_reader, session_spend, stacked_branch,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -348,6 +348,15 @@ def check_project_commands() -> tuple[str, ...]:
             return ()
         raise Refused(f"{error.code}: {error.repair_id}") from error
     return CommandTable.from_snapshot(snapshot).project_ids()
+
+
+def _trials_of(run_dir: Path) -> dict[str, bool]:
+    """The trial switches a run recorded on its first event, which a child run records too; the host's own when the run
+    was made before the record (`engine_trials`)."""
+    events = engine_ledger.replay(run_dir / "events.jsonl")
+    if events and events[0]["event"] == "run_started":
+        return dict(events[0]["trials"])
+    return engine_trials.read(os.environ)
 
 
 def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY, supplied: tuple = ()) -> dict:
@@ -528,10 +537,11 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                     platform_revision=platform_revision(os.environ),
                     host=host, inputs=inputs, now=now, token=token,
                     tracker=identity, before_publish=stage,
-                    starter=os.environ.get(STARTER_ENV) or None)
+                    starter=os.environ.get(STARTER_ENV) or None,
+                    trials=engine_trials.read(os.environ))
         finally:
             os.close(creation)
-    except (engine_ledger.LedgerError, OSError, KeyError) as error:
+    except (engine_ledger.LedgerError, OSError, KeyError, engine_trials.TrialError) as error:
         _release(held)
         raise Refused(str(error)) from error
     except BaseException:
@@ -1227,6 +1237,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
                     procedures_dir=run_dir / "procedure",
                     platform_revision=run["platform_revision"], host=run["host"], inputs=inputs,
                     now=datetime.now(timezone.utc), parent=run_dir.name, tracker=run.get("tracker"),
+                    trials=_trials_of(run_dir),
                     before_publish=lambda staged: held.append(_take_run_lock(staged, _now())))
             finally:
                 os.close(creation)

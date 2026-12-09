@@ -45,6 +45,7 @@ run (`engine_carry`); `stop_reached` carries `head`, the commit of the worktree 
 step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached the brief it delivered; that of a step that names a
 worktree carries `cwd`, the worktree's real path (append-only: a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread`
 (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`, `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated` (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from` is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears the run's `stop` on it as on `run_continued`. `claim_handover` records, for the run whose setup `forge-claim acquire` answered with a handover (`takeover.reason` `handover`), the `claim` id taken and its `holder`; the run's own `forge-claim` was handed a claim its stopped run had parked (`engine_runs.park_claim`), and nothing folds from it.
+`run_started` records the `trials` a run was created under, a map of each trial switch to whether it was on (`engine_trials`); a run created with a record has it as its very first event, ahead of `issue_read`, a child run's included, and a run made before it has none. It is housekeeping (`NOT_DECISIVE`) and the history line's `trials` is read from it (`RunState.trials`).
 `issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call
 that created a root run read them; it is that run's first event, appended to the staged directory before the run is published, and a root run created while the issue was
 unreadable has none (`engine_runs.moved`). A `call` event records that a step started the child run `child` for item `index` of `items`. An agent step visit that hits a usage
@@ -89,7 +90,7 @@ TOKEN_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789"
 TOKEN_COUNTS = frozenset(("input", "cache_write", "cache_read", "output"))
 STOP_CAUSES = ("request", "bound", "signal", "exit", "stray")
 # Events that record housekeeping, never a step's progress: a resume decision reads past them (`last_decisive`).
-NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_stopped"))
+NOT_DECISIVE = frozenset(("procedure_migrated", "procedure_reentered", "process_stopped", "run_started"))
 
 
 def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
@@ -123,6 +124,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "issue_read": frozenset(("state", "digest")),
     "answer_unread": frozenset(("stop",)),
     "run_done": frozenset(),
+    "run_started": frozenset(("trials",)),
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
@@ -246,10 +248,12 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
                platform_revision: str, host: str, inputs: Mapping[str, str | int],
                now: datetime, token: str | None = None, root: Path | None = None,
                tracker: str | None = None, before_publish: Callable[[Path], None] | None = None,
-               parent: str | None = None, starter: str | None = None) -> Path:
+               parent: str | None = None, starter: str | None = None,
+               trials: Mapping[str, bool] | None = None) -> Path:
     """Create the run directory and return its path; a `before_publish(staged)` raise leaves no run.
 
-    With `parent` (a run id) the run is a child: its `run.json` also names the parent."""
+    With `parent` (a run id) the run is a child: its `run.json` also names the parent. With `trials` (each trial
+    switch and whether it is on) the run's first event is the `run_started` that records them."""
     for label, value in (("project", project), ("platform_revision", platform_revision), ("host", host)):
         if not _is_name(value):
             raise LedgerError(f"{label} must be a non-empty string")
@@ -291,7 +295,9 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
         _write_file(temporary / "run.json", _compact(document).encode("utf-8"))
         copied = temporary / "procedure"
         copy_procedures(procedures_dir, copied)
-        _write_file(temporary / "events.jsonl", b"")
+        first = b"" if trials is None else _compact(validate_event(
+            {"event": "run_started", "at": started, "trials": dict(trials)})).encode("utf-8")
+        _write_file(temporary / "events.jsonl", first)
         os.mkdir(temporary / "results", 0o700)
         if before_publish is not None:
             before_publish(temporary)
@@ -504,6 +510,10 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "digest":
         if not isinstance(value, str) or not DIGEST_RE.fullmatch(value):
             raise LedgerError("digest must be 16 lowercase hex characters")
+    elif key == "trials":
+        if not (isinstance(value, dict) and all(NAME_RE.fullmatch(name) and type(on) is bool
+                                                for name, on in value.items())):
+            raise LedgerError("trials must map each trial switch name to a boolean")
     elif kind in ("engine_reloading", "run_reloaded") and key in ("from", "to"):
         if not (isinstance(value, dict) and all(digest is None or (isinstance(digest, str) and re.fullmatch(
                 r"[0-9a-f]{64}", digest)) for digest in value.values())):
@@ -865,6 +875,7 @@ class RunState:
     sessions: tuple[str, ...] = field(default=(), hash=False)
     answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
     starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
+    trials: Mapping[str, bool] | None = None  # the trial switches its `run_started` recorded, None before it; not in `as_json`
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`
@@ -897,6 +908,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     open_waits: list[tuple[dict, str]] = []
     sessions: list[str] = []
     answer_unread = None
+    trials = None
 
     def close_waits(at: str, kind: str | None) -> None:
         """Close the first open wait of `kind`, or every open wait when `kind` is None."""
@@ -961,6 +973,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             stop = None
         elif kind == "run_done":
             done = True
+        elif kind == "run_started":
+            trials = dict(event["trials"])
         elif kind == "process_started":
             key = (event["step"], event["visit"])
             open_processes.pop(key, None)
@@ -983,7 +997,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
                     sessions=tuple(sessions), answer_unread=answer_unread,
-                    starter=run.get(STARTER_MEMBER))  # type: ignore[arg-type]
+                    starter=run.get(STARTER_MEMBER), trials=trials)  # type: ignore[arg-type]
 
 
 def read_state(state: RunState, events: Sequence[Mapping], locked: bool = True) -> RunState:

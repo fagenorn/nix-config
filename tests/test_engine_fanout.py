@@ -249,7 +249,7 @@ class GroupTest(unittest.TestCase):
         self.assertTrue((runs[0] / "results/a.1.json").is_file())
         self.assertTrue((runs[0] / "results/b.1.json").is_file())
         self.assertFalse((runs[0] / "results/checks.1.json").exists())
-        events = project.events(runs[0])
+        events = [e for e in project.events(runs[0]) if e["event"] != "run_started"]
         self.assertEqual((events[0]["event"], events[0]["step"], events[0]["visit"]),
                          ("step_entered", "checks", 1))
         index = {}

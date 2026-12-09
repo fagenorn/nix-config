@@ -5,7 +5,9 @@ Layout, under `~/.agents/state/engine/` (mode 0700):
     history.jsonl         one compact sorted-key JSON line per run end, appended and fsynced
     .history.jsonl.lock   the exclusive flock every append and prune of the history holds
 
-A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`: `end` is `done`, `fault` (the
+A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`, and `trials` when the run recorded
+which trial switches were on (`engine_trials`; every run created since the record has it, a line of an older run has none and the
+trial report reads it as every switch off): `trials` maps each switch to whether it was on. `end` is `done`, `fault` (the
 run's walk raised a fault; `need` null) or the name of the stop the run reached, `need` the stop's need (null for done),
 `ended` the instant the line was written, in UTC, and `steps` the per-step summaries `engine_ledger.fold` derives. A step has
 `step`, `visit`, `outcome`, `wall_seconds`, `waits`, `tokens`, `spend_usd`, `account`, `role`, `turns`, `startup_seconds`
@@ -30,7 +32,7 @@ project id is the tracker's repository slug. The forge answer must come from the
 and the read goes through the binding's `cli`. `forge_issue_reader` makes the same read and checks and answers an
 `IssueReading` (the issue's `state`, open or closed, and `issue_digest` of its title and body) for the engine's moved-issue
 rule (`engine_runs.moved`). A run is renamed under an exclusive run lock, so a reader holding the lock keeps it. Before a
-finished run (done or stopped) is renamed, its complete history line (all eight members) is appended if the history holds
+finished run (done or stopped) is renamed, its complete history line (all eight members, `trials` too when the run recorded it) is appended if the history holds
 none for it and the run ended within the history's 180 days, and a run whose line cannot be appended is kept. The tracker
 budget (`SWEEP_SECONDS`) starts after the run directories are listed and read. A run is renamed to `.<run id>.expired` before
 it is removed, so a removal that fails is finished by the next sweep. Two removals of the same directory at once both
@@ -106,10 +108,13 @@ def history_line(state: engine_ledger.RunState, ended: datetime, *, fault: bool 
         end, need = state.stop["name"], state.stop["need"]
     else:
         raise ValueError("a run that is neither done nor stopped has no history line")
-    return {"format": HISTORY_FORMAT, "run": state.run, "project": state.project,
+    line = {"format": HISTORY_FORMAT, "run": state.run, "project": state.project,
             "issue": state.issue, "end": end, "need": need,
             "ended": ended.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "steps": [{**step, "bounds": _bounds_of(step["role"])} for step in state.steps]}
+    if state.trials is not None:
+        line["trials"] = dict(state.trials)
+    return line
 
 
 def record_history(run_dir: Path, clock: Callable[[], datetime], *, fault: bool = False) -> None:
@@ -172,7 +177,7 @@ def _recorded(run: str, path: Path) -> bool:
         data = Path(path).read_bytes()
     except FileNotFoundError:
         return False
-    return any(isinstance(loaded, dict) and set(loaded) == set(HISTORY_MEMBERS)
+    return any(isinstance(loaded, dict) and set(HISTORY_MEMBERS) <= set(loaded) <= set(HISTORY_MEMBERS) | {"trials"}
                and loaded["run"] == run for loaded in map(_load, data.split(b"\n")))
 
 
