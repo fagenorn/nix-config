@@ -364,9 +364,8 @@ def _refused(reason: str, started: float, ended: tuple[int, ...] = ()) -> Ran:
 def run(table: CommandTable, command: str, subcommand: str | None,
         args: Sequence[tuple[str, object]], *, guard: engine_guard.Hook | engine_guard.Unavailable,
         on_start: Callable[[int], None], timeout: float | None = None,
-        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset(),
-        slot: build_slot.Slot | None = None) -> Ran:
-    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting. Only a `slot` (the heavy step's) reaches the process (`build_slot.with_slot`)."""
+        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset()) -> Ran:
+    """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting."""
     started = time.monotonic()
     try:
         invocation = table.invocation(command, subcommand, args, model)
@@ -409,9 +408,9 @@ def run(table: CommandTable, command: str, subcommand: str | None,
                 process = subprocess.Popen(
                     shlex.split(text), cwd=invocation.cwd,
                     stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
-                    env=build_slot.with_slot({**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"}, slot),
+                    env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
-                    start_new_session=True, pass_fds=() if slot is None else (slot.descriptor,))
+                    start_new_session=True, pass_fds=build_slot.fds())
                 _live[process.pid] = entry
         except OSError:
             if deferred:  # no group to end, but the engine was told to stop
