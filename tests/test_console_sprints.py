@@ -1429,6 +1429,16 @@ def read_through(seq, sprint_id, through):
                  {"sprint_id": sprint_id, "through": through})
 
 
+def fetched(seq, sprint_id, through, covers, confirms=True):
+    return Event(seq, at(seq), event_log.SPRINT_FETCHED, "owner/p00",
+                 {"sprint_id": sprint_id, "through": through, "covers": covers, "confirms": confirms})
+
+
+def read_covering(seq, sprint_id, through, covers):
+    return Event(seq, at(seq), event_log.SPRINT_READ, "owner/p00",
+                 {"sprint_id": sprint_id, "through": through, "covers": covers})
+
+
 def answered(seq, sprint_id, message, reply):
     return Event(seq, at(seq), event_log.SPRINT_ANSWERED, "owner/p00",
                  {"sprint_id": sprint_id, "message": message, "reply": reply})
@@ -1511,6 +1521,25 @@ class MessageFoldTest(unittest.TestCase):
         self.assertEqual([m.message_id for m in sprints.unread(state)], [6])
         self.assertEqual([sprints.message_state(m, None) for m in state.messages],
                          ["picked_up", "picked_up", "sent"])
+
+    def test_a_fetch_marks_nothing_read_and_a_read_with_covers_marks_only_its_messages(self):
+        state = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6])])
+        self.assertEqual([m.message_id for m in sprints.unread(state)], [3, 5, 6])
+        self.assertEqual([(m.fetched_at, m.fetches) for m in state.messages],
+                         [(None, 0), (at(7), 1), (at(7), 1)])
+        twice = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6]), fetched(8, SID, 6, [6])])
+        self.assertEqual([(m.fetched_at, m.fetches) for m in twice.messages],
+                         [(None, 0), (at(7), 1), (at(8), 2)])
+        self.assertEqual([m.message_id for m in sprints.unread(twice)], [3, 5, 6])
+        confirmed = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6]),
+                                      read_covering(8, SID, 6, [5])])
+        self.assertEqual([m.read_at for m in confirmed.messages], [None, at(8), None])
+        self.assertEqual([m.message_id for m in sprints.unread(confirmed)], [3, 6])
+        full = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6]),
+                                 read_covering(8, SID, 6, [5, 6]), fetched(9, SID, 6, [5, 6])])
+        self.assertEqual([(m.read_at, m.fetched_at, m.fetches) for m in full.messages],
+                         [(None, None, 0), (at(8), at(7), 1), (at(8), at(7), 1)])
+        self.assertEqual([m.message_id for m in sprints.unread(full)], [3])
 
     def test_a_nudge_delivers_and_two_failures_in_a_row_are_unreachable(self):
         failing = [*message_rows(), nudged(7, SID, 6, False)]
@@ -1739,6 +1768,12 @@ class UnreadStepTest(unittest.TestCase):
         self.assertEqual([(m.relays, m.relayed_at) for m in state.messages], [(2, at(8))] * 3)
         now = ms(8) + sprints.UNREAD_AGAIN_MS
         self.assertEqual(self.step(rows, now, session="s-1"), sprints.WAKE_UNREAD)
+
+    def test_a_fresh_fetch_is_not_woken_on_the_age_of_an_older_relay(self):
+        rows = message_rows() + [routed(7, SID, 6, True, "relay"), routed(8, SID, 6, True, "relay"),
+                                 fetched(9, SID, 6, [3, 5, 6])]
+        self.assertIsNone(self.step(rows, ms(9) + sprints.UNREAD_AGAIN_MS - 1, session="s-1"))
+        self.assertEqual(self.step(rows, ms(9) + sprints.UNREAD_AGAIN_MS, session="s-1"), sprints.RELAY_AGAIN)
 
     def test_a_read_or_woken_message_needs_no_step(self):
         rows = message_rows() + [routed(7, SID, 6, True, "relay"), routed(8, SID, 6, True, "relay")]

@@ -79,6 +79,7 @@ from typing import Callable, Mapping, Sequence
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.delivery import engine_guard, engine_stop, procedure_terms
+from agent_tools.hosts import build_slot
 from agent_tools.system.siblings import DotnetToolUnset, platform_argv
 
 PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
@@ -409,7 +410,7 @@ def run(table: CommandTable, command: str, subcommand: str | None,
                     stdin=subprocess.DEVNULL if invocation.stdin is None else subprocess.PIPE,
                     env={**os.environ, SESSION_MARKER: os.environ.get(SESSION_MARKER) or "1"},
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE if timeout is not None else None,
-                    start_new_session=True)
+                    start_new_session=True, pass_fds=build_slot.fds())
                 _live[process.pid] = entry
         except OSError:
             if deferred:  # no group to end, but the engine was told to stop

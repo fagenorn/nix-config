@@ -13,6 +13,8 @@ JSON line `{"held": <n>, "mode": <mode>}` to `<log>`, then acts by `<mode>`:
             given open in the sleeper, so a slot the engine leaked would stay held
     pipes   as `orphan`, but the sleeper keeps this process's stdout and stderr open
     killpipes  as `pipes`, but the launcher sends itself SIGKILL instead of replying
+    block   writes its pid to `<log>.pid`, waits (up to 120 seconds) for the file `<log>.release` to exist, then
+            behaves as `reply`
 """
 
 import fcntl
@@ -22,6 +24,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 RESULT = {"type": "result", "subtype": "success", "is_error": False, "duration_ms": 10,
           "num_turns": 1, "result": "drafted", "session_id": "x", "total_cost_usd": 0,
@@ -46,9 +49,16 @@ def held_slots() -> int:
 def main(argv: list[str]) -> int:
     log, mode = argv[0], argv[1]
     sys.stdin.read()
+    if mode == "block":  # before the log line, which a test waits for
+        with open(f"{log}.pid", "w", encoding="utf-8") as handle:
+            handle.write(str(os.getpid()))
     with open(log, "a", encoding="utf-8") as handle:
         handle.write(json.dumps({"held": held_slots(), "mode": mode},
                                 sort_keys=True, separators=(",", ":")) + "\n")
+    if mode == "block":
+        deadline = time.monotonic() + 120
+        while not os.path.exists(f"{log}.release") and time.monotonic() < deadline:
+            time.sleep(0.05)
     if mode == "kill":
         os.kill(os.getpid(), signal.SIGKILL)
     if mode in ("orphan", "pipes", "killpipes"):
