@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import signal
 import stat
@@ -197,6 +198,16 @@ class BuildSlotTest(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+
+    def test_a_slot_names_its_holder_while_held_and_a_later_holder_that_names_none_leaves_no_stale_name(self) -> None:
+        self.slots.mkdir(mode=0o1777)
+        path = self.slots / "slot-0.lock"
+        with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, holder="just test",
+                             repository="owner/repo"):
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                             {"command": "just test", "pid": os.getpid(), "repository": "owner/repo"})
+        with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None):
+            self.assertEqual(path.read_bytes(), b"")
 
     def test_a_slot_file_that_is_a_symlink_is_never_written_through(self) -> None:
         self.slots.mkdir(mode=0o1777)

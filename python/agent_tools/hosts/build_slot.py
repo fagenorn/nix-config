@@ -5,8 +5,11 @@ host that declares none, or has no declaration, has no build bound (None). The m
 outside the engine package `size_caps` measures (ADR-delivery-042, ADR-delivery-028). The slots live in one directory for the
 host, `$BUILD_SLOT_DIR` when set (a seam for tests) else `DEFAULT_SLOT_DIR`, made with mode 1777 with files of mode
 0666, so every account shares them. A slot is an exclusive non-blocking `flock` on `slot-<i>.lock`. The files are
-never removed, hold nothing and are opened as `verify_queue.open_shared` does (no link followed, one regular file, no
-`O_CREAT` on an existing file).
+never removed and are opened as `verify_queue.open_shared` does (no link followed, one regular file, no
+`O_CREAT` on an existing file). A holder that takes a slot writes its record there as a verify slot's holder does
+(`verify_queue.record_holder`: `command`, `pid`, `repository`), or empties the file when it names no holder, so a
+reader of a taken slot (`sprint limits`, #2479) sees who holds it and never a previous holder's name; the record is
+information only and the lock alone decides whether the slot is taken.
 
 `hold` takes a slot for a block and exports `AGENT_BUILD_SLOT=<file>:<descriptor>` to its descendants while it holds.
 The lock belongs to the open file description, so every process that inherits the descriptor (a spawn passes it with
@@ -169,10 +172,24 @@ def _live_waiting(directory: Path) -> bool:
     return False
 
 
+def _name(descriptor: int, holder: str | None, repository: str | None) -> None:
+    """Write the holder's record into the slot, or empty the file when there is none; a failure changes nothing."""
+    try:
+        if holder is None:
+            os.ftruncate(descriptor, 0)
+        else:
+            verify_queue.record_holder(descriptor, repository, holder)
+    except OSError:
+        pass
+
+
 @contextlib.contextmanager
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
-         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False) -> Iterator[None]:
+         wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
+         holder: str | None = None, repository: str | None = None) -> Iterator[None]:
     """Hold one of the host's `count` build slots for the block, waiting for a free one.
+
+    `holder` is the command and `repository` the repository the slot's record names while it is held.
 
     Yields at once when `count` is None or the environment names a descriptor that holds a slot. Raises `NoBuildSlot`
     when `wait_limit` seconds pass with every slot taken, and `WaitStopped` (after `on_waited`) when `stop()` is true on
@@ -214,6 +231,7 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     path, descriptor = taken
     previous = os.environ.get(ENV)
     try:
+        _name(descriptor, holder, repository)
         os.environ[ENV] = f"{path}:{descriptor}"
         if waited:
             on_waited()

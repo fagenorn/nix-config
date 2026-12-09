@@ -654,6 +654,16 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         self.assertTrue(wait_for(ready))
         return holder
 
+    def test_a_build_run_names_its_command_in_the_build_slot_it_holds(self):
+        self.declare(build_slots=1)
+        run = self.start("a", "--build", "--wait-limit", "30")
+        self.assertTrue(wait_for(self.mark("a", "start")))
+        record = json.loads((Path(self.home) / "build-slots/slot-0.lock").read_text(encoding="utf-8"))
+        self.assertTrue(record["command"].startswith(sys.executable))
+        self.assertGreater(record["pid"], 0)
+        self.release("a")
+        self.assertEqual(self.finish(run)[0], 0)
+
     def test_a_build_run_that_gets_no_build_slot_is_recorded_and_reported_with_its_wait(self):
         self.declare(build_slots=1)
         self.hold_build_slot()

@@ -384,6 +384,9 @@ class HostBuildSlotsTest(unittest.TestCase):
         for index in (0, 1):
             start(index)
             wait_for(self, logs[index].exists, f"delivery {index} never launched its session", 60)
+        taken = [json.loads(text)["command"] for path in sorted((shared / "slots").glob("slot-*.lock"))
+                 if (text := path.read_text(encoding="utf-8"))]
+        self.assertEqual(taken, ["engine deliver issue 1512", "engine deliver issue 1513"])  # each slot names its delivery
         start(2)
         third = projects[2][0]
         wait_for(self, lambda: any(e["event"] == "wait_started" for run in third.runs()
