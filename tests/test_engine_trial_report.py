@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -181,6 +182,65 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(arm["spend_usd"], {"median": None, "mean": None})
         self.assertEqual(arm["cut_sessions"], 0)
 
+    def main(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = engine.main(["trial-report", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def write_history(self, *lines: dict) -> None:
+        self.history.write_text("".join(json.dumps(each) + "\n" for each in lines), encoding="utf-8")
+
+    def test_a_history_of_several_projects_is_refused_until_one_is_named(self):
+        other = {**line("5-x", 5, "2026-12-09T10:00:00Z", [step("implement", "implementer", 9.0, 9)], ON),
+                 "project": "example/other"}
+        mine = line("5-y", 5, "2026-12-09T11:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
+        self.write_history(other, mine)
+        arm = f"on=on:{SWITCH}"
+
+        code, out, err = self.main("--history", str(self.history), "--arm", arm)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("--project", err)
+        code, out, err = self.main("--history", str(self.history), "--project", "example/engine", "--arm", arm)
+        self.assertEqual((code, err), (0, ""))
+        found = json.loads(out)["arms"][0]
+        self.assertEqual((found["issues"], found["spend_usd"]["mean"]), (1, 1.0))
+        code, out, err = self.main("--history", str(self.history), "--project", "example/none", "--arm", arm)
+        self.assertEqual((code, err, json.loads(out)["arms"][0]["issues"]), (0, "", 0))
+
+    def test_an_issue_that_stopped_after_a_child_ended_done_never_merged(self):
+        self.write_history(
+            line("7-a-child", 7, "2026-12-09T10:00:00Z", [step("build", "implementer", 1.0, 1)], ON),
+            line("7-a", 7, "2026-12-09T11:00:00Z", [step("review", "reviewer", 1.0, 1)], ON,
+                 end="review-refused"))
+        self.faults.write_text(json.dumps({"issue": 7, "kind": "revert", "at": "2026-12-10T00:00:00Z"}) + "\n")
+
+        self.assertEqual(self.arms(f"on=on:{SWITCH}")["on"]["after_merge_faults"], 0)
+
+    def test_a_step_with_a_malformed_number_counts_as_none_and_a_bad_history_line_is_skipped(self):
+        bad = step("implement", "implementer", 1.0, 1)
+        bad.update(spend_usd="12", turns=[3])
+        self.write_history(
+            line("8-a", 8, "2026-12-09T10:00:00Z", [bad, step("review", "reviewer", 2.0, 4)], ON),
+            line("9-a", [9], "2026-12-09T10:00:00Z", [], ON))
+
+        arm = self.arms(f"on=on:{SWITCH}")["on"]
+
+        self.assertEqual((arm["issues"], arm["spend_usd"]["mean"], arm["turns"]["mean"]), (1, 2.0, 4.0))
+
+    def test_a_diff_that_cannot_be_read_is_a_usage_error_not_a_traceback(self):
+        unreadable = self.diffs / "101.diff"
+        os.chmod(unreadable, 0)
+        self.addCleanup(os.chmod, unreadable, 0o600)
+        if os.access(unreadable, os.R_OK):
+            self.skipTest("the host reads a mode 0 file")
+
+        code, out, err = self.main("--history", str(self.history), "--diffs", str(self.diffs),
+                                   "--arm", f"on=on:{SWITCH}")
+
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("101.diff", err)
+
     def test_a_malformed_arm_is_a_usage_error(self):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -198,9 +258,25 @@ class LoosenedTest(unittest.TestCase):
             "a lowered ceiling": (CEILING_LOWERED, False),
             "code outside every rule table": (PLAIN_CODE, False),
             "a widened allowed list": (
-                "+++ b/python/pyproject.toml\n-ignore = [\"E501\"]\n+ignore = [\"E501\", \"E402\"]\n", True),
+                "+++ b/tests/test_agent_tools_layout.py\n-    \"console\": frozenset({\"a.b\"}),\n"
+                "+    \"console\": frozenset({\"a.b\", \"c.d\"}),\n", True),
             "a narrowed allowed list": (
-                "+++ b/python/pyproject.toml\n-ignore = [\"E501\", \"E402\"]\n+ignore = [\"E501\"]\n", False),
+                "+++ b/tests/test_agent_tools_layout.py\n-    \"console\": frozenset({\"a.b\", \"c.d\"}),\n"
+                "+    \"console\": frozenset({\"a.b\"}),\n", False),
+            "an exemption added to the agnostic lint": (
+                "+++ b/python/agent_tools/delivery/agnostic_lint.py\n"
+                "+    (\"home/common/agent-skills/skills/x/SKILL.md\", \"nix-config\"),\n", True),
+            "a version bump in the project file, which holds no lint rule": (
+                "+++ b/python/pyproject.toml\n-version = \"0.1.0\"\n+version = \"0.2.0\"\n", False),
+            "a package-data file added in the project file": (
+                "+++ b/python/pyproject.toml\n-\"agent_tools.x\" = [\"a.json\"]\n"
+                "+\"agent_tools.x\" = [\"a.json\", \"b.json\"]\n", False),
+            "a ceiling written with an underscore and lowered": (
+                "+++ b/python/agent_tools/delivery/size_caps.py\n-PACKAGE_LINES = 12000\n"
+                "+PACKAGE_LINES = 11_000\n", False),
+            "a ceiling written with an underscore and raised": (
+                "+++ b/python/agent_tools/delivery/size_caps.py\n-PACKAGE_LINES = 12000\n"
+                "+PACKAGE_LINES = 13_000\n", True),
             "a removed exception": (
                 "+++ b/tests/test_agent_tools_layout.py\n-        \"agent_tools.x.y\",  # old\n", False),
             "a comment added to a table": (

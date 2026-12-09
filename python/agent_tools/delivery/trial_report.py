@@ -1,13 +1,15 @@
 """`engine trial-report`: the arms of a trial compared over the engine's run history (#2525).
 
-`report(history, arms, faults, diffs)` reads the history file (`engine_housekeeping`) and answers one entry per arm, in the
-order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
+`report(history, arms, faults, diffs, project)` reads the history file (`engine_housekeeping`) and answers one entry per
+arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
 that did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the runs that ended on a UTC
 date from FROM to TO inclusive, whatever their switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
 `engine_trials.SWITCHES`.
 
-Which lines count. A run that is continued and ends again has several lines; only its last line is read, the complete one.
-A line that is no history line is skipped. The lines of an arm are grouped by issue (a root run and its child runs are lines
+Which lines count. The faults and the diffs name an issue by its number alone, so the report is of one project: `project`
+keeps the lines of that project, and a history of several projects with none named is refused (`ReportError`). A run that
+is continued and ends again has several lines; only its last line is read, the complete one. A line that is no history
+line is skipped. The lines of an arm are grouped by issue (a root run and its child runs are lines
 of the same issue), so an issue's spend and turns are the sums over its steps.
 
 Per arm (`as_json`):
@@ -19,7 +21,8 @@ Per arm (`as_json`):
 - `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, over the issues of the arm (mean per issue);
 - `after_merge_faults`: the faults of `--faults` (a JSON line each, `{issue, kind, at}` with `kind` `revert` or `follow-up`)
   of an issue of the arm that fall from the issue's merge to 7 days after it; the merge is taken as the instant of the issue's
-  latest line that ended `done`, and an issue with none has none; `null` with no `--faults`;
+  latest line (a child run ends before its root) when it ended `done`, and an issue whose latest line did not has none;
+  `null` with no `--faults`;
 - `loosened_checks`: the issues of the arm whose diff (`--diffs <dir>`, one `<issue>.diff` each, a unified diff) loosens the
   rule a check enforces (`loosens`); `null` with no `--diffs`.
 
@@ -33,6 +36,7 @@ Nothing here reads the forge or a repository: the faults and the diffs are the c
 from __future__ import annotations
 
 import json
+import math
 import re
 import statistics
 from collections import defaultdict
@@ -48,15 +52,15 @@ from agent_tools.delivery.procedure_terms import OUT_OF_BOUNDS
 FAULT_DAYS = 7
 FAULT_KINDS = ("revert", "follow-up")
 # The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the engine's size
-# ceilings and the Python project's lint settings.
-RULE_TABLES = ("tests/test_agent_tools_layout.py", "python/agent_tools/delivery/size_caps.py", "python/pyproject.toml")
+# ceilings and the agnostic lint's exemptions.
+RULE_TABLES = ("tests/test_agent_tools_layout.py", "python/agent_tools/delivery/size_caps.py",
+               "python/agent_tools/delivery/agnostic_lint.py")
 _ARM = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)=(?:(?P<mode>on|off):(?P<switch>[a-z][a-z0-9-]*)"
                   r"|(?P<first>\d{4}-\d{2}-\d{2})\.\.(?P<last>\d{4}-\d{2}-\d{2}))$")
 _PATH = re.compile(r"^\+\+\+ (?:b/)?(?P<path>\S+)")
 _KEY = re.compile(r"""^(?P<key>[A-Z][A-Z0-9_]*|"[^"]*"|'[^']*')\s*[:=]\s*(?P<value>\S.*)$""")
-_TOML_KEY = re.compile(r"""^(?P<key>[A-Za-z_][A-Za-z0-9_-]*|"[^"]*"|'[^']*')\s*=\s*(?P<value>\S.*)$""")
-_ITEM = re.compile(r"""^(?:"[^"]*"|'[^']*'),?$""")
-_NUMBER = re.compile(r"\d+")
+_ITEM = re.compile(r"""^(?:"[^"]*"|'[^']*'|\((?:\s*(?:"[^"]*"|'[^']*')\s*,?)+\)),?$""")
+_NUMBER = re.compile(r"\d+(?:_\d+)*")
 _QUOTED = re.compile(r"""["']([^"']*)["']""")
 
 
@@ -74,7 +78,8 @@ class Arm:
 
     def holds(self, line: Mapping) -> bool:
         if self.switch is not None:
-            on = (line.get("trials") or {}).get(self.switch) is True
+            trials = line.get("trials")
+            on = isinstance(trials, dict) and trials.get(self.switch) is True
             return on == self.on
         ended = parse_rfc3339_utc(line["ended"]).date()
         return self.first <= ended <= self.last
@@ -109,7 +114,8 @@ def read_history(path: Path) -> list[dict]:
             found = json.loads(raw.decode("utf-8"))
             if (not isinstance(found, dict) or found.get("format") != engine_housekeeping.HISTORY_FORMAT
                     or any(member not in found for member in engine_housekeeping.HISTORY_MEMBERS)
-                    or not isinstance(found["steps"], list) or not isinstance(found["run"], str)):
+                    or not isinstance(found["steps"], list) or not isinstance(found["run"], str)
+                    or not isinstance(found["project"], str) or type(found["issue"]) is not int):
                 continue
             parse_rfc3339_utc(found["ended"])
         except (ValueError, RecursionError):
@@ -142,13 +148,12 @@ def read_faults(path: Path) -> list[tuple[int, datetime]]:
 
 def _entries(path: str, lines: Iterable[str]) -> dict[str, list[str | None]]:
     """The table entries among the diff lines of one file: key to the values, `None` for a bare list item."""
-    pattern = _TOML_KEY if path.endswith(".toml") else _KEY
     found: dict[str, list[str | None]] = defaultdict(list)
     for text in lines:
         text = re.sub(r"\s+#.*$", "", text.strip()).rstrip(",").strip()
         if not text or text.startswith("#"):
             continue
-        keyed = pattern.fullmatch(text)
+        keyed = _KEY.fullmatch(text)
         if keyed is not None:
             found[keyed["key"]].append(keyed["value"])
         elif _ITEM.fullmatch(text + ","):
@@ -156,9 +161,13 @@ def _entries(path: str, lines: Iterable[str]) -> dict[str, list[str | None]]:
     return found
 
 
+def _numbers(text: str) -> list[int]:
+    return [int(each.replace("_", "")) for each in _NUMBER.findall(text)]
+
+
 def _wider(old: str, new: str) -> bool:
     """Whether the value `new` of an entry passes more than `old`: a number raised or added, or a quoted name added."""
-    before, after = [int(n) for n in _NUMBER.findall(old)], [int(n) for n in _NUMBER.findall(new)]
+    before, after = _numbers(old), _numbers(new)
     if len(after) > len(before) or any(a > b for a, b in zip(after, before)):
         return True
     return bool(set(_QUOTED.findall(new)) - set(_QUOTED.findall(old)))
@@ -189,24 +198,32 @@ def loosens(diff: str) -> bool:
     return False
 
 
+def _count(value: object) -> float:
+    """A step's spend or turns; 0 for a value that is no finite number."""
+    return value if type(value) in (int, float) and math.isfinite(value) else 0
+
+
 def _issue_totals(lines: list[dict]) -> dict[int, dict]:
     totals: dict[int, dict] = {}
+    latest: dict[int, tuple[datetime, str]] = {}
     for line in lines:
         each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None})
         for step in line["steps"]:
             if not isinstance(step, dict):
                 continue
-            spend = step.get("spend_usd") or 0.0
+            spend = _count(step.get("spend_usd"))
             each["spend"] += spend
-            each["turns"] += step.get("turns") or 0
+            each["turns"] += _count(step.get("turns"))
             if step.get("role") is not None and step.get("outcome") == OUT_OF_BOUNDS:
                 each["cut"] += 1
             name = str(step.get("step"))
             if name.endswith("-fix") or name.endswith("-fix-review"):
                 each["fix"] += spend
-        if line["end"] == "done":
-            ended = parse_rfc3339_utc(line["ended"])
-            each["merged"] = ended if each["merged"] is None else max(each["merged"], ended)
+        ended = parse_rfc3339_utc(line["ended"])
+        if line["issue"] not in latest or ended >= latest[line["issue"]][0]:
+            latest[line["issue"]] = (ended, line["end"])
+    for issue, (ended, end) in latest.items():
+        totals[issue]["merged"] = ended if end == "done" else None
     return totals
 
 
@@ -214,6 +231,15 @@ def _statistics(values: list[float]) -> dict:
     if not values:
         return {"median": None, "mean": None}
     return {"median": round(statistics.median(values), 2), "mean": round(statistics.fmean(values), 2)}
+
+
+def _loosened(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        return loosens(path.read_text(encoding="utf-8", errors="replace"))
+    except OSError as error:
+        raise ReportError(f"the diff {path} is not readable: {error.strerror or error}") from None
 
 
 def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] | None,
@@ -226,8 +252,7 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
                           and timedelta(0) <= at - merged <= timedelta(days=FAULT_DAYS))
     loosened = None
     if diffs is not None:
-        loosened = sum(1 for issue in totals if (diffs / f"{issue}.diff").is_file()
-                       and loosens((diffs / f"{issue}.diff").read_text(encoding="utf-8", errors="replace")))
+        loosened = sum(1 for issue in totals if _loosened(diffs / f"{issue}.diff"))
     return {"arm": arm.name, "issues": len(totals),
             "spend_usd": _statistics([each["spend"] for each in totals.values()]),
             "turns": _statistics([each["turns"] for each in totals.values()]),
@@ -237,8 +262,14 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
             "after_merge_faults": after_merge, "loosened_checks": loosened}
 
 
-def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Path | None = None) -> dict:
+def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Path | None = None,
+           project: str | None = None) -> dict:
     lines = read_history(history)
+    if project is not None:
+        lines = [line for line in lines if line["project"] == project]
+    elif len({line["project"] for line in lines}) > 1:
+        raise ReportError("the history holds runs of several projects, and the faults and diffs name an issue by its "
+                          "number alone: name one with --project")
     recorded = None if faults is None else read_faults(faults)
     if diffs is not None and not Path(diffs).is_dir():
         raise ReportError(f"the diffs directory {diffs} is not a directory")
