@@ -228,7 +228,9 @@ class MemberVariable(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("suite-runner: nothing left to run\n", done.stdout)
         self.assertEqual(self.recorded(), [])
-        self.assertEqual(json.loads((self.directory / "out.json").read_text(encoding="utf-8")), {"tests": []})
+        self.assertEqual(json.loads((self.directory / "out.json").read_text(encoding="utf-8")),
+                         {"tests": [{"name": "test_x_on_dotnet.py", "passed": False, "seconds": 0, "ran": False,
+                                     "reason": "MEMBER_TOOL is unavailable (sh -c 'exit 3' exited 3)"}]})
 
     def test_a_command_that_cannot_start_skips_the_matching_members(self):
         done = self.run_with("/nonexistent/tool", "test_plain.py", "test_x_on_dotnet.py")

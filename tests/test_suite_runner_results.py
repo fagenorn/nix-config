@@ -43,14 +43,37 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         (self.directory / "good.py").write_text(GOOD, encoding="utf-8")
         (self.directory / "bad.py").write_text(BAD, encoding="utf-8")
 
-    def run_runner(self, *argv: str) -> subprocess.CompletedProcess[str]:
+    def run_runner(self, *argv: str, member_env: str = "") -> subprocess.CompletedProcess[str]:
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(("GIT_", "SUITE_RUNNER_", "SUITE_PART_"))}
         environment["PYTHONPATH"] = PYTHON_PATH
         environment["SUITE_RUNNER_SCRATCH"] = str(self.scratch)
+        if member_env:
+            environment["SUITE_RUNNER_MEMBER_ENV"] = member_env
         return subprocess.run(
             [sys.executable, "-m", "agent_tools.delivery.suite_runner", *argv],
             cwd=self.directory, env=environment, capture_output=True, text=True, check=False)
+
+    def test_a_member_whose_variable_command_fails_is_a_row_that_ran_nothing_with_the_reason_beside_the_run_ones(self):
+        completed = self.run_runner("--jobs", "1", "--results", "results.json", "good.py", "bad.py",
+                                    member_env="bad.py=TOOL_FOR_BAD=false")
+
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        form = json.loads((self.directory / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual([(row["name"], row["passed"]) for row in form["tests"]], [("good.py", True), ("bad.py", False)])
+        self.assertEqual(form["tests"][1], {"name": "bad.py", "passed": False, "seconds": 0, "ran": False,
+                                            "reason": "TOOL_FOR_BAD is unavailable (false exited 1)"})
+        self.assertNotIn("ran", form["tests"][0])
+
+    def test_when_every_member_is_removed_the_results_still_hold_each_as_a_row_that_ran_nothing(self):
+        completed = self.run_runner("--results", "results.json", "good.py", "bad.py",
+                                    member_env="*.py=TOOL_FOR_ALL=false")
+
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("nothing left to run", completed.stdout)
+        form = json.loads((self.directory / "results.json").read_text(encoding="utf-8"))
+        self.assertEqual([(row["name"], row["ran"], row["reason"]) for row in form["tests"]],
+                         [(name, False, "TOOL_FOR_ALL is unavailable (false exited 1)") for name in ("good.py", "bad.py")])
 
     def test_results_file_is_the_form_fail_proof_reads(self):
         completed = self.run_runner("--jobs", "2", "--results", "out/results.json",

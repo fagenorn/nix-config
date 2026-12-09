@@ -42,6 +42,19 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(admitted(ws, {}, free=2), [W(1, False, "a"), W(2, False, "b")])
         self.assertEqual(place(ws, 3), 3)
 
+    def test_a_ticket_with_an_arrival_stamp_is_served_by_its_stamp_before_its_number_and_a_stamp_is_kept_by_a_reservation(self):
+        ws = [Waiter(1, False, None, "late", arrived=30), Waiter(2, False, None, "early", arrived=10),
+              Waiter(3, False, None, "middle", arrived=20)]
+        self.assertEqual([w.key for w in verify_queue.service_order(ws)], ["early", "middle", "late"])
+        self.assertEqual(place(ws, 1), 3)
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            ticket = join(directory, "k", False, None, 0, arrived=7)
+            self.assertEqual(json.loads(os.pread(ticket.descriptor, 4096, 0))["arrived"], 7)
+            self.assertEqual([w.arrived for w in waiters(directory, ticket, 0)], [7])
+            reserve(ticket, 0)
+            self.assertEqual(json.loads(ticket.path.read_text(encoding="utf-8"))["arrived"], 7)
+
     def test_every_live_waiter_is_served_before_every_ordinary_one(self):
         ws = [W(1, False, "a"), W(2, True, "b"), W(3, True, "c")]
         self.assertEqual(admitted(ws, {}, free=1), [W(2, True, "b")])

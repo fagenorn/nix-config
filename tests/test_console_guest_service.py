@@ -91,7 +91,7 @@ TABLE = {
     "/api/share-colleague": "owner", "/api/share-remove": "owner", "/api/host-alerts-save": "owner",
     "/api/host-alerts-switch": "owner", "/api/host-alerts-chats": "owner", "/api/host-alerts-test": "owner",
     "/api/look-retry": "guest-write", "/api/brief": "owner", "/api/report": "owner", "/api/close": "owner",
-    "/api/inbox": "owner", "/api/message-reply": "owner", "/api/recap": "owner", "/api/ask": "owner",
+    "/api/inbox": "owner", "/api/inbox-confirm": "owner", "/api/message-reply": "owner", "/api/recap": "owner", "/api/ask": "owner",
     "/api/withdraw-question": "owner", "/api/notice": "owner", "/api/notices": "owner",
     "/api/withdraw-notice": "owner", "/api/live-fault": "owner", "/api/picture": "owner", "/api/permit": "owner",
     "/api/hooks": "owner", "/api/readings": "owner", "/api/release-card": "owner",
@@ -548,6 +548,15 @@ class ScopedReadTest(GuestCase):
         status, _, body = self.guest(svc, "GET", "/api/picture/" + p0, headers=headers)
         self.assertEqual((status, body), (404, b"this picture is not known\n"))
 
+    def test_every_view_input_of_a_shared_service_is_classified_for_a_guest(self):
+        self.seed()
+        svc = self.start()
+        with svc._ingest:
+            inputs = svc._view_inputs()
+        kept = guest.scoped(inputs, frozenset({"owner/p01"}))
+        self.assertLessEqual(set(inputs), set(kept))
+        self.assertEqual(self.guest(svc, "GET", "/api/state")[0], 200)
+
     def test_a_guest_reads_the_pictures_of_their_projects_goals_and_no_other_projects(self):
         self.seed()
         svc = self.start()
@@ -715,6 +724,7 @@ class ScopedReadTest(GuestCase):
         self.assertTrue(path.is_dir())
         path.rmdir()
         svc.poll_sessions()
+        svc.poll_clock()
         self.assertEqual(guest.read_numbers(path), {"a-zq1": 1})
 
     def test_a_running_sprint_keeps_its_label_when_its_profile_goes_and_its_account_stays(self):

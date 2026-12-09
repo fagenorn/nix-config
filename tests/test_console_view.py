@@ -3010,7 +3010,7 @@ class SprintViewTest(unittest.TestCase):
             "now_until": None, "now_reason": None, "stated_until": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "turn_to": None, "sign": "moving", "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
-            "manager_state": "none", "manager_until": None, "retry": True, "move": False, "room": False,
+            "manager_state": "none", "manager_until": None, "manager_profile": None, "running": [], "retry": True, "move": False, "room": False,
             "progress": None, "progress_text": None, "status": None, "status_at": None, "work_text": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
             "checks": [], "waits": [], "live_faults": [], "now_titled": False, "legend": None,
@@ -4315,7 +4315,7 @@ class ViewTest(unittest.TestCase):
                 self.assertEqual(self.card(nudged=False, **inputs)[0], shown)
         self.assertEqual(view.no_progress_shown(dataclasses.replace(started(self.SID), no_progress_at=None), 9**15, 9**15), False)
 
-    def test_a_sprint_with_work_moving_beside_an_open_card_signs_moving_and_only_a_paused_one_signs_paused(self):
+    def test_work_moving_beside_a_reading_never_changes_the_sign_its_words_name(self):
         from .test_console_sprint_engine import LIVE, engine_state
 
         base = reported(with_manager(started(A)), R)
@@ -4327,14 +4327,14 @@ class ViewTest(unittest.TestCase):
         delivering = run("s1", "r1", R + 15 * MIN, IssueStage(4, "building"))
         stale = run("s1", "r1", R + MIN, IssueStage(4, "building"))
         table = (
-            ("an open card and a working manager", card, {"sessions": working}, ("owner", "moving")),
+            ("an open card and a working manager", card, {"sessions": working}, ("owner", "owner")),
             ("an open card and a delivery that moved lately", card, {"sessions": idle, "deliveries": delivering},
-             ("owner", "moving")),
-            ("an open card and a run moving", card, {"sessions": idle, "engine_runs": [live]}, ("owner", "moving")),
+             ("owner", "owner")),
+            ("an open card and a run moving", card, {"sessions": idle, "engine_runs": [live]}, ("owner", "owner")),
             ("an open card with nothing moving", card, {"sessions": idle}, ("owner", "owner")),
             ("an open card and a delivery quiet a while", card, {"sessions": idle, "deliveries": stale},
              ("owner", "owner")),
-            ("a stated pause with a run moving", paused, {"sessions": idle, "engine_runs": [live]}, ("moving", "paused")),
+            ("a stated pause with a run moving", paused, {"sessions": idle, "engine_runs": [live]}, ("moving", "moving")),
             ("a stated pause", paused, {"sessions": idle}, ("paused", "paused")),
             ("a stated pause and a working manager", paused, {"sessions": working}, ("paused", "paused")),
             ("a manager out of quota and a working manager", base, {"sessions": working, "capacity": out()},

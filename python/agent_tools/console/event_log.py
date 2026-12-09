@@ -24,6 +24,12 @@ Three kinds record what the owner says to a sprint and what comes of it (#889): 
 `KEPT_KINDS`; `SPRINT_NUDGED` (`sprint.nudged`, the record of an attempt to reach the manager) is
 not, and retention removes it like any other row.
 
+One kind records what a manager's read was handed (#2462, ADR-console-119): `SPRINT_FETCHED`
+(`sprint.fetched`, `{sprint_id, through, covers, confirms}`) is in `KEPT_KINDS`. It marks nothing read: the
+fold sets `fetched_at` and counts a fetch on each covered unread message, and a later `sprint.read` row that
+carries `covers` (the confirmation) is what sets `read_at` and clears `fetched_at` (#2496; `fetches` stays). The delete trigger of a store created before it
+does not name it (the schema stays 13); retention still keeps it, as it reads `KEPT_KINDS`.
+
 Two kinds record a manager turn that ended early on an API error and the console's tries to wake the
 manager again (#2398, ADR-console-116): `SPRINT_TURN_LOST` (`sprint.turn_lost`, `{sprint_id, covers, error}`)
 and `SPRINT_RETRIED` (`sprint.retried`, `{sprint_id, covers, route, ok[, reason]}`), both in `KEPT_KINDS`, so
@@ -283,6 +289,7 @@ SPRINT_CONTINUED = "sprint.continued"
 SPRINT_REPORTED = "sprint.reported"
 SPRINT_MESSAGED = "sprint.messaged"
 SPRINT_READ = "sprint.read"
+SPRINT_FETCHED = "sprint.fetched"
 SPRINT_ANSWERED = "sprint.answered"
 SPRINT_NUDGED = "sprint.nudged"
 SPRINT_TURN_LOST = "sprint.turn_lost"
@@ -354,7 +361,7 @@ SHARING_REMOVED = "sharing.removed"
 KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         BRIEF_SENT, BRIEF_APPROVED, BRIEF_REPLIED,
                         SPRINT_REPORTED,
-                        SPRINT_MESSAGED, SPRINT_READ, SPRINT_ANSWERED,
+                        SPRINT_MESSAGED, SPRINT_READ, SPRINT_FETCHED, SPRINT_ANSWERED,
                         SPRINT_TURN_LOST, SPRINT_RETRIED,
                         QUESTIONS_ASKED, QUESTION_ANSWERED, QUESTION_WITHDRAWN, LOOK_RECORDED,
                         INBOX_ACTIVATED,

@@ -45,7 +45,6 @@
     "pull request merged": 1
   },
   "fresh_steps": {
-    "applies": 1,
     "build": 2,
     "design-review": 1,
     "lite-review": 1,

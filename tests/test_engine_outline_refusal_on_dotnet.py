@@ -177,8 +177,9 @@ class OutlineRefusalTest(OutlineScenario):
     def test_the_outline_reply_has_exactly_the_ruled_members(self):
         schema = json.loads((PROCEDURES / "outline.reply.json").read_text("utf-8"))
         properties = schema["properties"]
-        self.assertEqual(set(properties), {"status", "approach", "rejected", "slices", "criteria", "risks", "questions"})
-        self.assertEqual(properties["status"], {"enum": ["planned", "blocked"]})
+        self.assertEqual(set(properties), {"status", "approach", "rejected", "slices", "criteria", "risks", "questions",
+                                           "obsolete_facts"})
+        self.assertEqual(properties["status"], {"enum": ["planned", "blocked", "no-longer-applies"]})
         slice_schema = properties["slices"]["items"]
         self.assertEqual(set(slice_schema["properties"]), {
             "n", "change", "files", "test", "assertion", "carries", "depends", "decided_in", "extends",
@@ -218,7 +219,7 @@ class OutlineRefusalTest(OutlineScenario):
 
     def test_no_agent_step_of_the_outline_procedures_carries_a_per_step_value(self):
         for name in ("outline", "outline-build", "outline-slice"):
-            allowed = PLAN_MEMBERS | {"worktree"} | ({"max_visits"} if name in ("outline-build", "outline-slice") else set())
+            allowed = PLAN_MEMBERS | {"worktree", "nonblank"} | ({"max_visits"} if name in ("outline-build", "outline-slice") else set())
             for step in procedure_document(name)["steps"]:
                 if step["kind"] == "agent":
                     self.assertLessEqual(set(step), allowed, f"{name}.{step['id']}")

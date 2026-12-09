@@ -63,7 +63,7 @@ class QuestionRoutes(Case):
                                  raw)
 
     def inbox(self, svc, sid):
-        body = json.dumps({"sprint_id": sid, "secret": self.secret(sid)}).encode()
+        body = json.dumps({"sprint_id": sid, "secret": self.secret(sid), "confirms": True}).encode()
         return support.post_page(svc.address, INBOX, JSON, body)
 
     def rows(self, kind):

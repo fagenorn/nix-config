@@ -180,10 +180,10 @@ class NoticeRouteTest(Case):
             with self.subTest(name):
                 got = self.assert_unchanged(svc, lambda: self.notice(svc, a, notice))
                 self.assertEqual((got[0], got[2]), (409, reason.encode() + b"\n"))
-        for _ in range(5):
-            self.posted(svc, a, HEADS_UP)
+        for n in range(5):  # distinct notices: an identical one is answered as a repeat, not stored (ADR-console-122)
+            self.posted(svc, a, {**HEADS_UP, "text": f"{HEADS_UP['text']} {n}"})
         with self.subTest("sixth"):
-            got = self.assert_unchanged(svc, lambda: self.notice(svc, a, HEADS_UP))
+            got = self.assert_unchanged(svc, lambda: self.notice(svc, a, {**HEADS_UP, "text": "a sixth"}))
             self.assertEqual((got[0], got[2]), (409, sprints.NOTICE_LIMIT.encode() + b"\n"))
 
     def test_withdraw_notice_ends_its_own_and_refuses_anothers_or_an_ended_one(self):

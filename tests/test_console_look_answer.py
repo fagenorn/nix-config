@@ -85,7 +85,7 @@ class LookAnswerTest(QuestionRoutes):
         sid = self.approved(svc)
         status, _, body = self.inbox(svc, sid)
         self.assertEqual(status, 200)
-        messages = json.loads(body)["messages"]
+        messages = self.confirmed(svc, sid, json.loads(body)["messages"])
         self.assertEqual([m["kind"] for m in messages], ["approved"])
         status, _, body = self.ask(svc, sid, self.secret(sid), self.look_round(svc, sid))
         self.assertEqual(status, 200, body)
@@ -101,7 +101,14 @@ class LookAnswerTest(QuestionRoutes):
         """Every unread message of the sprint, the stale-card notices (#1260) included."""
         status, _, body = self.inbox(svc, sid)
         self.assertEqual(status, 200)
-        return json.loads(body)["messages"]
+        return self.confirmed(svc, sid, json.loads(body)["messages"])
+
+    def confirmed(self, svc, sid, messages):
+        """The manager's confirmation of a whole fetch (#2462): without it the next read returns the same messages."""
+        if messages:
+            ids = [m["id"] for m in messages]
+            svc.confirm_read(sid, self.secret(sid), ids[-1], ids)
+        return messages
 
     def answers(self, svc, sid):
         return [m for m in self.read(svc, sid) if m["kind"] != "look-moved"]

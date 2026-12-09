@@ -388,6 +388,7 @@ class ManagerServiceTest(ManagerServiceCase):
         self.assertEqual((status, body), (409, b"this sprint has a manager\n"))
         now[0] = NOW + 180
         svc.poll_sessions()
+        svc.poll_clock()
         sprint = self.sprint(svc, sid)
         self.assertEqual((sprint["manager_state"], sprint["retry"]), ("missing", True))
         status, _, body = self.retry(svc, sid)
@@ -1242,6 +1243,7 @@ class ProfileChoiceServiceTest(ManagerServiceCase):
         self.assertEqual(len(self.pin_rows()), 1)
         now[0] = NOW + 200
         svc.poll_sessions()
+        svc.poll_clock()
         entries = view_of(svc)["capacity"]["profiles"]
         self.assertEqual(manager.session_profile(
             {"profiles": [{**e, "pinned": False} for e in entries]}, {}), "work")

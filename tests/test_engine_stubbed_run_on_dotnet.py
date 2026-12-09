@@ -35,13 +35,13 @@ from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_plan_fixtures import PLAN_FINDINGS
 from tests.engine_planned_support import PlannedWalk, asked, planning_setup, revised
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import Replayed, reported
+from tests.engine_route_walk import PREFLIGHT, Replayed, preflighted, reported
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_guards import payloads
 from tests.engine_stubbed_scenario import Landing, Scenario, direct_stubbed_runs, model_of
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
-from tests.test_engine_check import load
+from tests.test_engine_check import SHIPPED_INPUTS, load
 
 TIER = "integration"  # every case builds a repository and runs the engine as a child process
 
@@ -63,7 +63,7 @@ def part_finished() -> None:
 
 STEPS = StepCoverage(PROCEDURES, ("setup",))
 SETUP_WALK = [("contract", "ok"), ("review", "clear"), ("preflight", "clear"), ("existing", "absent"),
-              ("applies", "applies"), ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")]
+              ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")]
 
 
 class StubbedRunTest(Landing):
@@ -97,9 +97,9 @@ class StubbedRunTest(Landing):
         self.assertEqual([r["id"] for r in checks["results"]], FixtureProject.VERIFICATION)
         self.assertEqual([r["status"] for r in checks["results"]], ["pass", "pass"])
         launches = run.launches()
-        self.assertIn(run.title, launches[1]["prompt"])
+        self.assertIn(run.title, launches[0]["prompt"])
         self.assertEqual(model_of(self.launch(run, "implement")), "sonnet")
-        self.assertEqual(self.keys(run), ["applies", "implement", "lite-review"])
+        self.assertEqual(self.keys(run), ["implement", "lite-review"])
         pulls = run.pulls()
         self.assertEqual(len(pulls), 1)
         self.assertEqual(pulls[0]["state"], "MERGED")
@@ -202,14 +202,16 @@ class RefusalTest(SetupWalk):
                 self.assertEqual(self.walked(replay)[-1], "preflight")
                 self.assertFalse({"existing", "acquire", "worktree"} & set(self.walked(replay)))
 
-    def test_setup_refuses_an_issue_that_no_longer_applies_comments_the_evidence_and_makes_no_worktree(self):
-        gone = {"verdict": "no-longer-applies", "details": "d", "evidence": "greet() already returns the greeting."}
+    def test_the_direct_implementer_answering_no_longer_applies_comments_the_facts_and_stops_the_run_for_the_owner(self):
+        facts = "greet() already returns the greeting."
+        gone = {"status": "no-longer-applies", "obsolete_facts": facts}
+        events = preflighted(PREFLIGHT) + reported("implement", "no-longer-applies", gone) + reported("gone-note", "posted")
 
-        replay = self.setup(checked(("existing", "absent"), ("applies", "no-longer-applies", gone), ("note", "posted")))
+        replay = engine_core.replay(load(PROCEDURES, "direct"), {**SHIPPED_INPUTS, "rounds": [], "answers": []}, events)
 
-        self.assertEqual(self.edges(replay)[-2:], [("applies", "no-longer-applies"), ("note", "posted")])
-        self.assertEqual(replay.action, Stop("setup", "owner-decision", "contract"))
-        self.assertFalse({"acquire", "worktree"} & set(self.walked(replay)))
+        self.assertEqual(self.edges(replay)[-2:], [("implement", "no-longer-applies"), ("gone-note", "posted")])
+        self.assertEqual(replay.action, Stop("setup", "owner-decision", "preflight"))
+        self.assertFalse({"prove", "implemented", "lite-group", "lite-publish", "lite-checks"} & set(self.walked(replay)))
 
     def test_a_worktree_path_on_another_branch_stops_at_setup_and_takes_no_claim(self):
         replay = self.setup(checked(("existing", "mismatch")))
@@ -224,14 +226,14 @@ class RefusalTest(SetupWalk):
 
 class ClaimTest(SetupWalk):
     def test_a_claim_held_by_another_holder_stops_at_claimed(self):
-        replay = self.setup(checked(("existing", "absent"), ("applies", "applies"), ("acquire", "held_by")))
+        replay = self.setup(checked(("existing", "absent"), ("acquire", "held_by")))
 
         self.assertEqual(replay.action, Stop("claimed", "owner-decision", "contract"))
         self.assertEqual(self.walked(replay)[-1], "acquire")
         self.assertNotIn("worktree", self.walked(replay))
 
     def test_a_dirty_adopted_worktree_stops_at_dirty_after_the_claim_was_taken(self):
-        replay = self.setup(checked(("existing", "dirty"), ("applies", "applies"), ("acquire", "acquired"),
+        replay = self.setup(checked(("existing", "dirty"), ("acquire", "acquired"),
                                     ("worktree", "dirty")))
 
         self.assertEqual(replay.action, Stop("dirty", "owner-decision", "worktree"))
@@ -239,7 +241,7 @@ class ClaimTest(SetupWalk):
         self.assertLess(self.walked(replay).index("acquire"), self.walked(replay).index("worktree"))
 
     def test_an_incomplete_claim_stops_at_claim_and_a_continued_run_completes_it(self):
-        taken = checked(("existing", "absent"), ("applies", "applies"), ("acquire", "acquired"), ("worktree", "error"))
+        taken = checked(("existing", "absent"), ("acquire", "acquired"), ("worktree", "error"))
         stopped = self.setup(taken)
 
         again = self.setup(taken, [{"type": "continued", "step": stopped.action.reenter, "visit": 1}])
@@ -319,12 +321,12 @@ class StepCoverageTest(Scenario):
         coverage = StepCoverage(PROCEDURES, tuple(sorted(scope)))
         for test_id in test_ids(module):
             coverage.select(test_id)
-        coverage.record(coverage.declared() - {("setup", "note")})
+        coverage.record(coverage.declared() - {("setup", "look")})
 
         with mock.patch.object(module, "STEPS", coverage), self.assertRaises(AssertionError) as raised:
             module.tearDownModule()
 
-        self.assertIn("setup.note", str(raised.exception))
+        self.assertIn("setup.look", str(raised.exception))
 
     def test_each_test_the_runner_selects_is_selected_on_the_module_coverage(self):
         self.assertIn(self.id(), STEPS.selected_ids())
