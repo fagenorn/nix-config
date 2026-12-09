@@ -31,7 +31,12 @@ only when that snapshot shows unread messages. `retain()` re-folds neither mappi
 
 Rebuilds (#2473, ADR-console-121; #2537, ADR-console-125): `_publish` only marks the view stale (the first cause since the last plan,
 the guests ORed in, `clock` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
-stale and no pass pending, runs one rebuild pass through `rebuild_dispatch` (default inline on the releasing thread). The pass
+stale and no pass pending, hands the passes to `rebuild_dispatch`. The default starts one daemon thread named `REBUILD_THREAD`
+(`console-rebuild`) at a time, which keeps passing while the view is stale, so a write answers once its rows are stored and
+folded. A pass starts at once when none has run yet or the last one started `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.0 s)
+ago on `monotonic`, else it waits out the rest through `rebuild_wait` (default `_stop.wait`). After the stop the dispatch runs
+the pass on the releasing thread, the thread skips the wait and drains every stale mark, and `close` joins it before the log
+closes. The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
 to the writes it covers; no derive runs inside `_ingest` unless the key cannot be pickled. A pass is skipped when the arguments of its
 `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the skip derives,
@@ -2430,6 +2435,8 @@ MANAGER_THREAD = "console-manager-launch"
 PROBE_TICK_SECONDS = 15.0
 PROBE_LOOP_THREAD = "console-probe-poll"
 PROBE_THREAD = "console-probe"
+REBUILD_THREAD = "console-rebuild"
+REBUILD_INTERVAL_SECONDS = 1.0  # a pass due sooner than this after the last one started waits out the rest (ADR-console-125)
 TRUST_START_THREAD = "console-trust-start"
 
 
@@ -4983,6 +4990,8 @@ class ConsoleService(ActionPermit):
                  approval_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  probe_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  rebuild_dispatch: Callable[[Callable[[], None]], None] | None = None,
+                 rebuild_interval: float = REBUILD_INTERVAL_SECONDS,
+                 rebuild_wait: Callable[[float], object] | None = None,
                  project_asker: Callable[[project_question.Ask, threading.Event | None],
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
@@ -5271,7 +5280,12 @@ class ConsoleService(ActionPermit):
         self._rebuilding = False  # a pass is pending or running
         self._marked = 0  # the writes that marked the view stale so far
         self._drawn = 0  # the writes the published view covers (set under `_published`)
-        self._rebuild_dispatch = (lambda job: job()) if rebuild_dispatch is None else rebuild_dispatch
+        self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
+        self._rebuild_interval = rebuild_interval
+        self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
+        self._rebuild_thread: threading.Thread | None = None
+        self._rebuild_start = threading.Lock()  # a rebuild thread is started and listed, or refused after the stop, under it
+        self._last_pass_start: float | None = None  # `_monotonic` when the last pass started; in memory
         self._ingest = self._ingest_lock = _IngestLock(self._claim_rebuild)
         self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
@@ -5666,10 +5680,33 @@ class ConsoleService(ActionPermit):
         self._rebuilding = True
         return lambda: self._rebuild_dispatch(self._run_passes)
 
+    def _on_rebuild_thread(self, job: Callable[[], None]) -> None:
+        """The production `rebuild_dispatch`: one daemon thread runs the passes; after the stop `job` runs on the caller."""
+        worker = threading.Thread(target=job, name=REBUILD_THREAD, daemon=True)
+        with self._rebuild_start:
+            # Started and listed under the lock `close` takes after the stop, so it joins every thread started.
+            if not self._stop.is_set():
+                worker.start()
+                self._rebuild_thread = worker
+                return
+        job()
+
+    def _wait_for_interval(self) -> None:
+        """Wait out the rest of the interval since the last pass started, unless it has passed or the stop is set; then note the start."""
+        if self._rebuild_interval <= 0:
+            return
+        last = self._last_pass_start
+        if last is not None and not self._stop.is_set():
+            remaining = self._rebuild_interval - (self._monotonic() - last)
+            if remaining > 0:
+                self._rebuild_wait(remaining)
+        self._last_pass_start = self._monotonic()
+
     def _run_passes(self) -> None:
         """Run passes until no stale mark is left; the end of the last one clears the pending flag (ADR-console-125)."""
         try:
             while True:
+                self._wait_for_interval()
                 self._rebuild_pass()
                 with self._ingest:
                     if self._stale is None:
@@ -13134,6 +13171,10 @@ class ConsoleService(ActionPermit):
         if self._guest_server is not None:
             self._guest_server.server_close()
         manager.reap_stops()
+        with self._rebuild_start:  # no rebuild thread starts once the stop is set and this is taken
+            rebuilder = self._rebuild_thread
+        if rebuilder is not None:
+            rebuilder.join()  # it drains every stale mark before it ends
         with self._ingest:
             while self._grants_running:
                 self._grants_done.wait()

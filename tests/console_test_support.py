@@ -351,6 +351,8 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
             **kwargs):
     kwargs.setdefault("branch_pattern_of", lambda repo: "issue-<num>-<slug>")
     kwargs.setdefault("dispatch", lambda job: job())
+    kwargs.setdefault("rebuild_dispatch", lambda job: job())  # the suite reads the view right after a write (ADR-console-125)
+    kwargs.setdefault("rebuild_interval", 0)
     kwargs.setdefault("peer_reader", OWNER_PEER)
     kwargs.setdefault("ping_log", lambda: None)
     if "engine_runs_root" not in kwargs:

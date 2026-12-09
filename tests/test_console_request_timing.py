@@ -6,7 +6,9 @@ import ast
 import contextlib
 import io
 import json
+import os
 import pathlib
+import queue
 import re
 import threading
 import time
@@ -24,6 +26,10 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 
 TIER = "fast"  # a local service on a free port and its sqlite log
 HOOK_MS = 1_794_000_000_000
+RESET = 4_000_000_000
+READING = {"http_status": 200, "status": "allowed", "reset": RESET, "binding": "7d", "claim": "seven_day",
+           "account": "acc-1", "session_id": "ses-1",
+           "windows": {"7d": {"status": "allowed", "utilization": 0.42, "reset": RESET}}}
 WAITED = 2.5  # the seconds a held request's clock moves on while it waits; over the 2 s threshold
 CALLER_CHECK = 0.25  # the seconds the peer reader stand-in takes; exact in binary
 SLOW_LINE = re.compile(
@@ -302,6 +308,65 @@ class RequestTimingTest(Case):
             self.assertNotEqual(svc.view_bytes, before)
             self.assertEqual(held, [False] * len(held))
             self.assertEqual(svc._drawn, svc._marked)
+
+    def test_a_managers_notice_reply_report_and_inbox_confirm_answer_within_two_seconds_behind_thirty_queued_writes(self):
+        support.write_registry(self.registry, support.entries(2))
+        root = self.store.parents[2]
+        work = root / "accounts/profiles/work"
+        support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1", cwd=str(root), status="busy")
+        (work / ".credentials.json").write_text("cred-secret")
+        clock = SteppingClock()
+        svc = self.start(request_clock=clock, peer_reader=clock.peer_reader, rebuild_dispatch=None,
+                         session_dirs=[work / "sessions"], profile_dirs=[work], session_poll_seconds=3600)
+        sid, secret = self.started(svc)
+        text = svc.send_message("owner/p01", sid, "leave the importer's schema alone")
+        ids = [message["id"] for message in svc.read_inbox(sid, secret, confirms=True)]
+        self.drawn(svc)
+        entered, release = threading.Event(), threading.Event()
+        real_derive = service.derive_view
+
+        def slow(**kwargs):
+            clock.advance(1.6)  # one rebuild takes 1.6 s of the request clock, as on the live console
+            entered.set()
+            self.assertTrue(release.wait(5), "the manager's calls never ended")
+            return real_derive(**kwargs)
+
+        totals = queue.Queue()
+        real_end = request_timing.end
+
+        def recording():
+            ended = real_end()
+            if ended is not None:
+                totals.put(ended[1])
+            return ended
+
+        errors = io.StringIO()
+        self.addCleanup(release.set)  # a rebuild held in the seam never outlives the test
+        with (contextlib.redirect_stderr(errors), mock.patch.object(service, "derive_view", slow),
+              mock.patch.object(request_timing, "end", recording)):
+            for number in range(15):
+                reading = {**READING, "windows": {"7d": {**READING["windows"]["7d"], "utilization": number / 100}}}
+                svc.ingest_reading(json.dumps(reading).encode())
+                if number == 0:
+                    self.assertTrue(entered.wait(5), "no rebuild ran")
+                svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS + number)
+            body = {"sprint_id": sid, "secret": secret}
+            for path, extra in ((service.NOTICE_PATH, {"notice": HEADS_UP}),
+                                (service.MESSAGE_REPLY_PATH, {"message": text, "reply": "kept the schema"}),
+                                (REPORT_PATH, {"report": REPORT}),
+                                (service.INBOX_CONFIRM_PATH, {"through": ids[-1]})):
+                status, _, answer = support.post_page(svc.address, path, JSON, json.dumps({**body, **extra}).encode())
+                self.assertEqual(status, 200, (path, answer))
+                self.assertLess(totals.get(timeout=5), 2.0, path)
+            self.assertNotIn("slow_request", errors.getvalue())
+            release.set()
+            self.drawn(svc)
+        self.assertIn(HEADS_UP["text"], json.dumps(support.published_view(svc)))
+
+    def drawn(self, svc):
+        """Wait until the published view covers every write marked so far."""
+        with svc._published:
+            self.assertTrue(svc._published.wait_for(lambda: svc._drawn >= svc._marked, 5))
 
     def test_recap_notices_and_an_empty_inbox_answer_within_a_second_while_the_view_rebuilds(self):
         support.write_registry(self.registry, support.entries(2))
