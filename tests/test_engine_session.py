@@ -391,7 +391,8 @@ class LaunchTest(unittest.TestCase):
     def test_the_session_environment_drops_the_config_dir_and_the_bare_mode_switch(self):
         given = {"HOME": "/h", "PATH": "/p", "CLAUDE_CONFIG_DIR": "/c", "CLAUDE_CODE_SIMPLE": "1"}
         self.assertEqual(engine_session.session_environment(given), {
-            "HOME": "/h", "PATH": "/p", "CLAUDE_ACCOUNT_HOST_SETTINGS": "required"})
+            "HOME": "/h", "PATH": "/p", "CLAUDE_ACCOUNT_HOST_SETTINGS": "required",
+            "AGENT_BUILD_SLOT_HANDED": "1"})
         self.assertEqual(given["CLAUDE_CONFIG_DIR"], "/c")
         code = ("import json,os; print(json.dumps([os.environ.get(k) for k in "
                 "('CLAUDE_CONFIG_DIR', 'ENGINE_PROBE', 'CLAUDE_ACCOUNT_HOST_SETTINGS', "

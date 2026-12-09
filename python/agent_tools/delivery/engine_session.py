@@ -704,6 +704,7 @@ def session_environment(environ: Mapping[str, str]) -> dict[str, str]:
     env = {key: value for key, value in environ.items()
            if key not in ("CLAUDE_CONFIG_DIR", BARE_SWITCH, build_slot.ENV) and key not in REPOSITORY_ENV}
     env[HOST_SETTINGS_SWITCH] = "required"
+    env[build_slot.HANDED_ENV] = "1"  # a build an agent starts waits in line, not in the engine's slot (ADR-delivery-042)
     return env
 
 

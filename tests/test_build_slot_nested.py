@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import holding, look_shoot, suite_member_env, touched_tests, verification_command
+from agent_tools.delivery import engine_session, holding, look_shoot, suite_member_env, touched_tests, verification_command
 from agent_tools.hosts import build_slot
 from agent_tools.verification import verified_tree, verify_exec
 
@@ -91,6 +91,12 @@ class DotnetServerOffTest(unittest.TestCase):
             held = build_slot.with_slot({"PATH": "/bin"}, slot)
         self.assertEqual({name: held[name] for name in build_slot.DOTNET_ENV}, build_slot.DOTNET_ENV)
         self.assertFalse(set(build_slot.DOTNET_ENV) & set(build_slot.with_slot({"PATH": "/bin"}, None)))
+        # The hand-down marker rides every start of the engine, with a slot or without one.
+        self.assertEqual(held[build_slot.HANDED_ENV], "1")
+        self.assertEqual(build_slot.with_slot({"PATH": "/bin"}, None)[build_slot.HANDED_ENV], "1")
+
+    def test_the_session_environment_carries_the_hand_down_marker(self) -> None:
+        self.assertEqual(engine_session.session_environment({"PATH": "/bin"})[build_slot.HANDED_ENV], "1")
 
 
 class RecipeRunnerSpawnTest(unittest.TestCase):

@@ -62,6 +62,7 @@ from typing import TYPE_CHECKING, Callable, Iterator, Mapping, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import host_admission, procedure_terms, verify_history, verify_queue
+from agent_tools.hosts import slot_ancestry
 
 if TYPE_CHECKING:
     from agent_tools.delivery.engine_ledger import RunState
@@ -69,6 +70,7 @@ if TYPE_CHECKING:
 DEFAULT_SLOT_DIR = "/tmp/agent-build-slots"
 DIR_ENV = "BUILD_SLOT_DIR"
 ENV = "AGENT_BUILD_SLOT"
+HANDED_ENV = "AGENT_BUILD_SLOT_HANDED"
 LIVE_MARKER = "live-waiting.lock"
 POLL_SECONDS = 0.2
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
@@ -433,8 +435,10 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
          key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[Slot | None]:
     """Take one of the host's `count` build slots for the block, waiting in line for a free one, and yield it.
 
-    Yields None at once when `count` is None (no bound), and the inherited `Slot` (`inherited` true) at once when the
-    environment names a descriptor that holds a slot. It never writes to `os.environ`, so threads of one process each
+    Yields None at once when `count` is None (no bound) or when a process above the caller holds a slot and handed nothing
+    down (`slot_ancestry`, applied only when the environment carries no `HANDED_ENV`: the 2493 engine sets it on everything
+    it starts, so only the engine installed before it, which holds one slot for its whole run, is taken for a holder), and
+    the inherited `Slot` (`inherited` true) at once when the environment names a descriptor that holds a slot. It never writes to `os.environ`, so threads of one process each
     take a slot of their own. Waiters are granted slots in arrival order (`join`, `try_admit`, `leave`), a `live` one
     first. `key` names the waiter in the line (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
     tries once and leaves), and `WaitStopped` when `stop()` is true on a poll while no slot came. `on_waited` is called
@@ -449,6 +453,9 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         yield Slot(Path(name), int(number), True)
         return
     directory = slot_dir()
+    if HANDED_ENV not in os.environ and slot_ancestry.held_by_ancestor(directory):
+        yield None  # an ancestor holds a slot it handed nothing down: the block runs in it, taking none
+        return
     deadline = None if wait_limit is None else time.monotonic() + wait_limit
     waited = False
     previous_term = None
@@ -543,6 +550,7 @@ def with_slot(environ: Mapping[str, str], slot: Slot | None) -> dict[str, str]:
     """A copy of `environ` that names `slot` as the held slot (`AGENT_BUILD_SLOT=<file>:<descriptor>`), or no slot when
     None: an inherited value is stripped, so a process holds only the slot its caller passed it (with `pass_fds`)."""
     env = {key: value for key, value in environ.items() if key != ENV}
+    env[HANDED_ENV] = "1"  # the step's descendants are admitted in line, whatever process above them holds a slot
     if slot is not None:
         env[ENV] = f"{slot.path}:{slot.descriptor}"
         env.update(DOTNET_ENV)

@@ -579,6 +579,68 @@ class BuildSlotTest(unittest.TestCase):
         release_second.set()
 
 
+PROBE_TAKE = """
+import sys
+from agent_tools.hosts import build_slot
+try:
+    with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0) as slot:
+        print("none" if slot is None else "slot")
+except build_slot.NoBuildSlot:
+    print("no-slot")
+"""
+
+
+class AncestorHolderTest(unittest.TestCase):
+    """A holder that hands nothing down (the engine installed before 2493) is an ancestor's slot (#2511, ADR-delivery-042)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.procs: list[subprocess.Popen] = []
+        self.addCleanup(self.kill_all)
+        self.env = {**os.environ, "HOME": str(self.tmp), "BUILD_SLOT_DIR": str(self.tmp / "slots"),
+                    "PYTHONPATH": str(REPO_ROOT / "python")}
+        self.env.pop(build_slot.ENV, None)
+        self.env.pop(build_slot.HANDED_ENV, None)
+
+    def kill_all(self) -> None:
+        for process in self.procs:
+            process.kill()
+            process.wait()
+            if process.stdout is not None:
+                process.stdout.close()
+
+    def wait_for(self, condition, message: str) -> None:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not condition():
+            time.sleep(0.05)
+        self.assertTrue(condition(), message)
+
+    def test_a_take_under_an_ancestor_holder_that_hands_nothing_down_takes_none_and_one_marked_handed_or_unrelated_waits(self) -> None:
+        unrelated = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(unrelated)], env=self.env))
+        self.wait_for(unrelated.exists, "the unrelated holder never held a slot")
+        probe = [sys.executable, "-c", PROBE_TAKE]
+
+        def under_holder(name: str, env: dict[str, str]) -> str:
+            ready = self.tmp / f"ready-{name}"
+            holder = subprocess.Popen([sys.executable, str(HOLDER), "--hand-nothing", "2", str(ready), *probe],
+                                      env=env, stdout=subprocess.PIPE, text=True)
+            self.procs.append(holder)
+            output, _ = holder.communicate(timeout=60)
+            return output.strip()
+
+        self.assertEqual(under_holder("plain", self.env), "none")
+        self.assertEqual(under_holder("handed", {**self.env, build_slot.HANDED_ENV: "1"}), "no-slot")
+        # Both slots held again, the second by a holder that has no child: no holder started this probe, so it waits.
+        second = self.tmp / "ready-second"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(second)], env=self.env))
+        self.wait_for(second.exists, "the second holder never held a slot")
+        alone = subprocess.run(probe, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(alone.stdout.strip(), "no-slot")
+
+
 class EnginePackageTest(unittest.TestCase):
     def test_the_engine_package_leaves_out_the_build_slot_and_its_import_chain(self) -> None:
         delivery = REPO_ROOT / "python/agent_tools/delivery"
