@@ -32,6 +32,11 @@ guests'), read at the last rebuild's clock, equal the last rebuild's; the skip d
 `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the clock texts keep the
 `session_poll_seconds` refresh, and it retries a failed account-numbers write.
 
+Caller check once per command (#2473): a 200 answer to a manager route (`MANAGER_ROUTES`) or to `GET /api/sprint-status`
+carries `Keep-Alive: timeout=5` and leaves the connection open for `MANAGER_IDLE_SECONDS`, so the next call of the same
+`sprint` run over it skips `_owner_peer`'s lookup (the verdict lives on the connection, nothing is persisted). A refusal
+still answers `Connection: close`, and a connection idle past the timeout is closed by the handler.
+
 Routes (every response carries `Cache-Control: no-store`, except a picture read's 200, which
 carries `Cache-Control: private`, and `X-Content-Type-Options: nosniff`, and every one but the
 stream `Content-Length`):
@@ -2356,6 +2361,7 @@ MANAGER_ROUTES: frozenset[str] = frozenset({
 ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
                           | {PICTURE_PREFIX})
 SESSION_POLL_SECONDS = 5.0
+MANAGER_IDLE_SECONDS = 5.0  # how long a manager connection kept open after a 200 waits for its next call
 SESSION_THREAD = "console-session-poll"
 TRACKER_SECONDS = 120.0
 TRACKER_THREAD = "console-tracker-poll"
@@ -2438,8 +2444,15 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         for name, value in headers:
             self.send_header(name, value)
+        if status == 200 and not self.close_connection_sent(headers) and self._keepable():
+            self.send_header("Keep-Alive", f"timeout={MANAGER_IDLE_SECONDS:g}")
+            self._kept = True
         self.end_headers()
         self.wfile.write(body)
+
+    @staticmethod
+    def close_connection_sent(headers) -> bool:
+        return any(name.lower() == "connection" for name, _ in headers)
 
     _peer_admitted = False
 
@@ -2507,10 +2520,32 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return None
         return int(length)
 
+    keeps_manager_connection = True  # the guest handler answers and closes
+    _kept = False
+
+    def _keepable(self) -> bool:
+        """Whether this request is a manager call whose 200 answer leaves the connection open (#2473)."""
+        route = self.path.split("?", 1)[0]
+        return self.keeps_manager_connection and (
+            (self.command == "POST" and route in MANAGER_ROUTES)
+            or (self.command == "GET" and route == STATUS_PATH))
+
+    def _keep(self) -> None:
+        """After a 200 answer that said `Keep-Alive`, leave the connection open for the same command's next call.
+
+        The caller check (`_owner_peer`) is made once per connection, so a second call on it skips the
+        lookup (#2473, ADR-console-121). The connection idles out after `MANAGER_IDLE_SECONDS`, so a client
+        that walks away leaves no handler thread blocked; a refusal closed the connection and keeps it so."""
+        if self._kept:
+            self.close_connection = False
+            self.connection.settimeout(MANAGER_IDLE_SECONDS)
+
     def do_POST(self):
         request_timing.begin()
+        self._kept = False
         try:
             self._post()
+            self._keep()
         finally:
             timing = request_timing.end()
             route = self.path.split("?", 1)[0]
@@ -4169,6 +4204,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
 
     def do_GET(self):
+        self._kept = False
         if not self._loopback():
             return
         route, _, query = self.path.partition("?")
@@ -4186,6 +4222,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                          console.delivered)
         elif route == STATUS_PATH:
             self._status_request()
+            self._keep()
         elif route == PROFILE_PATH:
             body = json.dumps(self.server.console.session_answer(query == "all_out=1"),
                               sort_keys=True, separators=(",", ":")).encode()
@@ -4277,6 +4314,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
 class GuestHandler(ConsoleHandler):
     """The guest port's one handler (#1237); it never calls the owner's route methods."""
+
+    keeps_manager_connection = False
 
     handle_expect_100 = http.server.BaseHTTPRequestHandler.handle_expect_100
     snapshot = guest.NO_SNAPSHOT

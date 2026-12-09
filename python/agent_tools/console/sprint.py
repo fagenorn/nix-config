@@ -600,23 +600,47 @@ def ask(port: int, method: str, path: str, body: bytes | None = None,
         raise
 
 
+OPEN_CONNECTIONS: dict[int, http.client.HTTPConnection] = {}
+
+
+def drop_connection(port: int) -> None:
+    connection = OPEN_CONNECTIONS.pop(port, None)
+    if connection is not None:
+        connection.close()
+
+
+def close_connections() -> None:
+    """Close every connection this command run kept open; `main` calls it when the run ends."""
+    for port in list(OPEN_CONNECTIONS):
+        drop_connection(port)
+
+
 def ask_once(port: int, method: str, path: str, body: bytes | None, headers: dict[str, str] | None,
              check: str | None) -> str:
-    """One request over its own connection; see `ask`."""
+    """One request; see `ask`.
+
+    Every call of one command run goes over one connection, so the console's caller check runs once per
+    command (#2473). The connection is kept only when the console's answer says `Keep-Alive` (a console
+    from before this change closes after each answer and says nothing); a refusal, a timeout or any
+    failure closes it, and the next call, a retry included, opens a new one."""
     if headers is None:
         headers = {"Content-Type": "application/json"} if body is not None else {}
-    connection = http.client.HTTPConnection(service.HOST, port, timeout=TIMEOUT_SECONDS)
+    connection = OPEN_CONNECTIONS.get(port)
+    if connection is None:
+        connection = http.client.HTTPConnection(service.HOST, port, timeout=TIMEOUT_SECONDS)
+        OPEN_CONNECTIONS[port] = connection
     try:
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
         text = response.read().decode("utf-8", "replace").strip()
     except (OSError, http.client.HTTPException) as error:
+        drop_connection(port)
         if check is not None and isinstance(error, TimeoutError):
             raise Refused(f"sprint: the console on {service.HOST}:{port} did not answer in "
                           f"{TIMEOUT_SECONDS:g} s and may have taken this send: {check}") from error
         raise Refused(f"sprint: console unreachable on {service.HOST}:{port}: {error}") from error
-    finally:
-        connection.close()
+    if response.will_close or response.status != 200 or response.getheader("Keep-Alive") is None:
+        drop_connection(port)
     if response.status != 200:
         raise Refused(f"sprint: refused {response.status}: {text}")
     return text
@@ -1430,6 +1454,13 @@ def send_picture(args: argparse.Namespace, sprint: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return run(argv)
+    finally:
+        close_connections()
+
+
+def run(argv: list[str] | None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "contract":
         sys.stdout.write(CONTRACT.read_text(encoding="utf-8"))
