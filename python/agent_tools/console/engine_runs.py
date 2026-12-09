@@ -290,8 +290,11 @@ def project_lines(states: Iterable[RunState], now_ms: int | None,
 @dataclass(frozen=True)
 class SprintEngine:
     """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
-    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, and `moving_issues`, the
-    issues whose shown run reads `moving`."""
+    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, `running`, the `(issue, run
+    id, started_at, stage text or wait text, build_wait_since)` of each such run (one waiting in `host-build` before its
+    first step included; `started_at` is the run id's start stamp, which a continue never moves, and `build_wait_since`
+    the `since` of its open `host-build` wait, else None), and `moving_issues`, the issues whose shown run reads
+    `moving`."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
@@ -301,6 +304,12 @@ class SprintEngine:
     stages: tuple[tuple[int, str, str], ...] = ()
     stopped: bool = False
     moving_issues: tuple[int, ...] = ()
+    running: tuple[tuple[int, str, str, str, str | None], ...] = ()
+
+    def running_view(self) -> list[dict]:
+        """`running` as the published sprint entry carries it."""
+        return [{"issue": issue, "run": run, "started_at": started_at, "stage_text": text,
+                 "build_wait_since": since} for issue, run, started_at, text, since in self.running]
 
     @property
     def moves(self) -> bool:
@@ -347,6 +356,12 @@ def sprint_started(states: Iterable[RunState], project: str, is_manager: Callabl
     return {state.issue for state in states if state.project == project and _started(state, is_manager)}
 
 
+def _run_started_at(run: str) -> str:
+    """The UTC start of a run from its id (`<issue>-<yyyymmddThhmmssZ>-<tag>`), as an RFC 3339 time."""
+    stamp = engine_ledger.RUN_ID_RE.fullmatch(run).group(2)  # type: ignore[union-attr]
+    return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}T{stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}Z"
+
+
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
                   now_ms: int | None, is_manager: Callable[[str], bool] | None = None,
                   closed: Collection[int] = ()) -> SprintEngine:
@@ -355,6 +370,7 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
     but its sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
     building: set[int] = set()
+    running: list[tuple[int, str, str, str, str | None]] = []
     for state in states:
         if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
@@ -365,6 +381,11 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
         if kind == "stopped" and state.issue in closed:
             continue
         shown.add(state.issue)
+        if kind in ("moving", "waiting"):
+            queued = kind == "waiting" and state.wait["wait"] == procedure_terms.BUILD_WAIT  # type: ignore[index]
+            words = stage_text(state) or wait_text(state) or ""
+            running.append((state.issue, state.run, _run_started_at(state.run), words,
+                            state.wait["since"] if queued else None))  # type: ignore[index]
         if kind in ("moving", "waiting") and state.stage is not None:
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
@@ -377,7 +398,8 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                 limits.append(state.wait["until"])  # type: ignore[index]
     return SprintEngine(moving, frozenset(waits), frozenset(sessions), frozenset(shown),
                         min(limits, key=lambda until: parse_rfc3339_utc(until), default=None),
-                        tuple(sorted(stages)), stopped, tuple(sorted(building)))
+                        tuple(sorted(stages)), stopped, tuple(sorted(building)),
+                        tuple(sorted(running, key=lambda each: (each[0], each[1]))))
 
 
 @dataclass(frozen=True)
