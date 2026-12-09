@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -725,6 +726,7 @@ class ScopedReadTest(GuestCase):
         path.rmdir()
         svc.poll_sessions()
         svc.poll_clock()
+        support.wait_drawn(svc)  # the pass that writes the numbers may run on another thread (ADR-console-125)
         self.assertEqual(guest.read_numbers(path), {"a-zq1": 1})
 
     def test_a_running_sprint_keeps_its_label_when_its_profile_goes_and_its_account_stays(self):
@@ -1623,6 +1625,19 @@ class AccessWriteTest(GuestCase):
                 self.assertEqual((status, body), (403, text.encode() + b"\n"))
                 self.assertEqual(svc.guest_snapshot.revoked, before + (name == "sharing off"))
                 svc.close()  # the next row listens on the same socket
+
+    def test_a_stream_waits_for_the_view_a_narrowed_snapshot_has_not_drawn_yet(self):
+        """A write that keeps the colleague admitted narrows the snapshot to no view until the pass draws it; the stream waits (#2537)."""
+        access = guest.Access(True, {COLLEAGUE: frozenset({"owner/p01"})})
+        admitted = guest.Snapshot(guest.Policy(access, "name-zq"), {COLLEAGUE: b"first"}, {}, 0)
+        narrowed = guest.Snapshot(guest.Policy(access, "name-zq"), {}, {}, 0)
+        drawn = guest.Snapshot(guest.Policy(access, "name-zq"), {COLLEAGUE: b"second"}, {}, 0)
+        changes = iter([(1, narrowed), (2, drawn)])
+        console = types.SimpleNamespace(wait_for_guest_change=lambda seen, remaining: next(changes))
+        handler = types.SimpleNamespace(server=types.SimpleNamespace(console=console))
+        wait = service.GuestHandler._readmitting(
+            handler, admitted, COLLEAGUE, ["localhost"], ["name-zq"], [COLLEAGUE])
+        self.assertEqual(wait(0), (2, b"second"))
 
     def test_a_pass_planned_before_a_revocation_does_not_reopen_the_door_when_it_publishes(self):
         self.seed()

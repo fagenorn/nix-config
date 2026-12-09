@@ -77,10 +77,22 @@ def wait_rows(store, kind, count):
     raise AssertionError(f"fewer than {count} {kind} rows")
 
 
-def published_view(svc):
-    """The owner's view as a document, read once the ingest that wrote a row has republished it."""
+def wait_drawn(svc, bound=30):
+    """Return once the view covers every write marked so far, whichever thread runs the pass (ADR-console-125).
+
+    The count is read under `_ingest`, so a write another thread is still making is in it, and the wait ends on
+    the `_drawn` mark the pass sets: no sleep, no polling.
+    """
     with svc._ingest:
-        return json.loads(svc.view_bytes)
+        covered = svc._marked
+    with svc._published:
+        svc._published.wait_for(lambda: svc._drawn >= covered, bound)
+
+
+def published_view(svc):
+    """The owner's view as a document, read once the writes marked so far are drawn."""
+    wait_drawn(svc)
+    return json.loads(svc.view_bytes)
 
 
 def wait_until(condition):
@@ -364,6 +376,7 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
             **kwargs):
     kwargs.setdefault("branch_pattern_of", lambda repo: "issue-<num>-<slug>")
     kwargs.setdefault("dispatch", lambda job: job())
+    own_seam = "rebuild_dispatch" in kwargs
     kwargs.setdefault("rebuild_dispatch", lambda job: job())  # the suite reads the view right after a write (ADR-console-125)
     kwargs.setdefault("rebuild_interval", 0)
     kwargs.setdefault("peer_reader", OWNER_PEER)
@@ -374,9 +387,52 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
     svc = console_service.ConsoleService(
         store, registry, port=0, session_dirs=lambda: list(session_dirs),
         profile_dirs=lambda: list(profile_dirs), repo_of=repo_of, **kwargs)
+    if not own_seam:
+        settle_writes(svc)
     svc.start()
     test.addCleanup(svc.close)
     return svc
+
+
+def settle_writes(svc, bound=30):
+    """Make each write return once the rebuild that covers it has drawn, whatever thread runs that pass (ADR-console-125).
+
+    A write only marks the view stale and hands the pass to the `rebuild_dispatch` seam; when a pass is already
+    running on another thread, or the seam runs the job later, the write returns before the view it changed is
+    drawn, and a test that reads the view, the numbers file or any other product of the rebuild right after it
+    races that pass. The release of `_ingest` is given a wait on the `_drawn` mark its own write was counted in
+    (`_marked`, read under the lock): no sleep and no polling, the wait ends when the pass sets the mark. A pass
+    thread never waits for itself, and a test that replaced the seam after the service was built is left to wait
+    for its own pass.
+    """
+    lock = svc._ingest_lock
+    claim = lock._claim
+    seam = svc._rebuild_dispatch
+    passing = threading.local()
+    run_passes = svc._run_passes
+
+    def run_marked_passes():
+        passing.inside = True
+        try:
+            run_passes()
+        finally:
+            passing.inside = False
+
+    def claim_and_wait():
+        job = claim()
+        covered = svc._marked
+        if getattr(passing, "inside", False) or covered <= svc._drawn or svc._rebuild_dispatch is not seam:
+            return job
+
+        def run_then_wait():
+            if job is not None:
+                job()
+            with svc._published:
+                svc._published.wait_for(lambda: svc._drawn >= covered, bound)
+        return run_then_wait
+
+    svc._run_passes = run_marked_passes
+    lock._claim = claim_and_wait
 
 
 def get_page(address, path, headers=None):

@@ -179,6 +179,7 @@ class AnswerRouteTest(Case):
         svc.poll_tracker()
         svc.start()
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def test_the_check_route_maps_refusals(self):

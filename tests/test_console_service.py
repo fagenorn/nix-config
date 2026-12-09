@@ -2641,6 +2641,7 @@ class MovementTest(Case):
             local_reader=local_reader, write_sleep=lambda seconds: None,
             monotonic=lambda: 0.0, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def running_sprint(self, svc):

@@ -124,6 +124,7 @@ class IssueStatesServiceTest(unittest.TestCase):
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
             clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(self.svc.close)
+        support.settle_writes(self.svc)
         return self.svc
 
     def shown(self):
@@ -148,6 +149,7 @@ class IssueStatesServiceTest(unittest.TestCase):
             state_reader=states, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
             clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
 
         def drawn():
@@ -196,6 +198,7 @@ class IssueStatesServiceTest(unittest.TestCase):
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
             clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
 
         def shown():
@@ -240,6 +243,7 @@ class IssueStatesServiceTest(unittest.TestCase):
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
             clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
 
         def shown():
@@ -282,6 +286,7 @@ class IssueStatesServiceTest(unittest.TestCase):
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
             clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
         svc.poll_issue_states()
         self.assertEqual(asked, ["upstream/app"])

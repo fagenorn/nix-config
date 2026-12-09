@@ -72,6 +72,7 @@ class Case(unittest.TestCase):
         kwargs.setdefault("repo_of", lambda cwd: cwd)
         svc = service.ConsoleService(self.store, self.registry, port=0, tracker=tracker, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def kinds(self):
@@ -360,6 +361,7 @@ class OwnerCheckPictureTest(Case):
         kwargs.setdefault("repo_of", lambda cwd: cwd)
         svc = service.ConsoleService(self.store, self.registry, port=0, tracker=tracker, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def served(self, tracker, **kwargs):

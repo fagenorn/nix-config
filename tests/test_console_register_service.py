@@ -320,7 +320,7 @@ class Case(unittest.TestCase):
                 if row[2] == kind]
 
     def view(self):
-        return json.loads(self.svc.view_bytes)
+        return support.published_view(self.svc)
 
     def confirm_cards(self):
         return [i for i in self.view()["inbox"]["open"] if i["reason"] == "register_confirm"]

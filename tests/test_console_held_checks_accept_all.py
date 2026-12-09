@@ -76,6 +76,7 @@ class AcceptAllTest(unittest.TestCase):
             repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             clock=lambda: self.now, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_tracker()
         svc.start()
         self.headers = {"Origin": f"http://127.0.0.1:{svc.address[1]}",

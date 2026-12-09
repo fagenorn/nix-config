@@ -4627,9 +4627,11 @@ class GuestHandler(ConsoleHandler):
                 policy, view = snapshot.policy, snapshot.views.get(login)
                 if (snapshot.revoked != admitted.revoked
                         or guest.admit(policy.access, policy.name, hosts, forwarded_hosts, logins)
-                        != (login, None)
-                        or view is None):
+                        != (login, None)):
                     return version, None
+                if view is None:  # still admitted, the narrowed snapshot has no view yet: wait for the pass that publishes it
+                    seen = version
+                    continue
                 if view == last[0]:
                     seen = version
                     continue

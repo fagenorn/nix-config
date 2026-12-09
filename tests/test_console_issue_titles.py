@@ -64,6 +64,7 @@ class TitlesServiceTest(Case):
             title_reader=title_reader, write_sleep=lambda seconds: None,
             monotonic=lambda: 0.0, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def report(self, rows, phase="running"):

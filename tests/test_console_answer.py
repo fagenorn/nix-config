@@ -334,6 +334,7 @@ class AnswerServiceTest(unittest.TestCase):
             slug_of=lambda root: SLUG, activity=lambda root: time.time(), session_dirs=lambda: [],
             repo_of=lambda cwd: cwd, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def keys(self, svc, section):
@@ -558,6 +559,7 @@ class CheckAnswerServiceTest(unittest.TestCase):
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd,
             branch_pattern_of=lambda repo: "issue-<num>-<slug>", **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def open(self, tracker):
@@ -955,6 +957,7 @@ class ReviewAnswerRouteTest(unittest.TestCase):
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd,
             branch_pattern_of=lambda repo: "issue-<num>-<slug>", **support.SYNC_REBUILD)
         self.addCleanup(self.svc.close)
+        support.settle_writes(self.svc)
         self.svc.poll_tracker()
         self.svc.start()
         self.headers = {"Origin": f"http://127.0.0.1:{self.svc.address[1]}",
