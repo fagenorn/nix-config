@@ -65,8 +65,8 @@ export const meta = {
 // follows a look-checks wait that read every check passed. A landing under a recorded approval ticks the look marker
 // and leaves that criterion out of the hold; a resync that moves the head past the approved one is carried
 // by own files under the lease when only clean syncs moved it (look-carry-own, no local verification); otherwise the
-// lease is released first and the head is verified and carried (look-carry) or shown to the owner again. The program
-// never posts an approval.
+// lease is released first and the head is verified and carried (look-carry) or shown to the owner again; an approval
+// whose pictures this delivery did not take stops at look-pictures for them. The program never posts an approval.
 
 // FOLDS: consecutive clerk steps with no program decision between them share one call. Kept separate, each with a
 // program decision between the two: checks then merge, merge then release, hold then close-out, the push then the lock
@@ -108,11 +108,14 @@ if (LOOK_ANSWER !== null) {
   const held = CONT.look
   const heldLook = !!held && typeof held === 'object' && Number.isInteger(held.pr) && held.pr > 0 && /^[0-9a-f]{40}$/.test(held.head)
   if (LOOK_ANSWER && LOOK_ANSWER.answer === 'approve' && !heldLook) return { stage: 'args', error: 'look approve needs a cont that stopped at awaiting-look' }
+  const shots = LOOK_ANSWER && LOOK_ANSWER.answer === 'pictures' && Array.isArray(LOOK_ANSWER.pictures) ? LOOK_ANSWER.pictures : []
+  const shotsOk = heldLook && /^[0-9a-f]{40}$/.test(held.from) && held.approved === undefined && LOOK_ANSWER.head === held.head && shots.length >= 2 && shots.length <= 8 && ['before', 'after'].every(k => shots.filter(p => !!p && p.kind === k).length === 1) && shots.every(p => !!p && typeof p === 'object' && !Array.isArray(p) && ['before', 'after', 'picture'].includes(p.kind) && typeof p.path === 'string' && /^\/[^\0\r\n]+$/.test(p.path))
+  if (LOOK_ANSWER && LOOK_ANSWER.answer === 'pictures' && !shotsOk) return { stage: 'args', error: 'look pictures needs a cont that stopped at look-pictures and {answer: pictures, head: <its head>, pictures: [{kind, path}]} with one before, one after and up to six unpaired pictures (kind picture), each an absolute path' }
   const wordsOk = typeof (LOOK_ANSWER && LOOK_ANSWER.words) === 'string' && LOOK_ANSWER.words.trim() !== '' && LOOK_ANSWER.words.length <= 2000
   const headOk = typeof (LOOK_ANSWER && LOOK_ANSWER.head) === 'string' && /^[0-9a-f]{40}$/.test(LOOK_ANSWER.head) && (LOOK_ANSWER.message === undefined || (typeof LOOK_ANSWER.message === 'string' && /^[A-Za-z0-9._:\/@+-]+$/.test(LOOK_ANSWER.message)) || (Number.isInteger(LOOK_ANSWER.message) && LOOK_ANSWER.message >= 1))
   const sound = !!LOOK_ANSWER && typeof LOOK_ANSWER === 'object' && !Array.isArray(LOOK_ANSWER) && (LOOK_ANSWER.answer === 'approve' ? headOk
     : LOOK_ANSWER.answer === 'fix' ? headOk && wordsOk
-    : LOOK_ANSWER.answer === 'changes' && wordsOk)
+    : LOOK_ANSWER.answer === 'pictures' ? shotsOk : LOOK_ANSWER.answer === 'changes' && wordsOk)
   if (!sound) return { stage: 'args', error: 'look must be {answer: approve, head, message?}, {answer: fix, head, words, message?} or {answer: changes, words}' }
   if (LOOK_ANSWER.answer === 'fix' && !heldLook) return { stage: 'args', error: 'look fix needs a cont that stopped at awaiting-look' }
 }
@@ -175,7 +178,7 @@ const PLAN_REVIEW = {
   ...FINDINGS,
   properties: {
     ...FINDINGS.properties,
-    findings: { ...FINDINGS.properties.findings, items: { ...FINDINGS.properties.findings.items, properties: { ...FINDINGS.properties.findings.items.properties, rule: { type: 'string', enum: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9'] }, ac: { type: 'string' } } } },
+    findings: { ...FINDINGS.properties.findings, items: { ...FINDINGS.properties.findings.items, properties: { ...FINDINGS.properties.findings.items.properties, rule: { type: 'string', enum: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10'] }, ac: { type: 'string' } } } },
   },
 }
 const CODEX = {
@@ -947,10 +950,14 @@ const LOOK_ACS = MARKED ? acsOf(LOOK.acs) : []
 let lookAcs = CONT && CONT.plan && Array.isArray(CONT.look_acs) ? acsOf(CONT.look_acs) : LOOK_ACS
 const LOOK_REASON = `issue ${ISSUE} needs the owner's look before merge`
 const LOOK_WAYS = `Resume with cont and look {answer: approve, head: <head>, message?} to land on the approval recorded for that head (the owner records it where they answered; this program never posts one, so an approve with none recorded stops), or look {answer: fix, head: <head>, words: <the owner's words>, message?} to approve that head with one fix, or look {answer: changes, words: <the owner's words>} to ask for a change.`
+const PICTURE_WAYS = `Take the pictures of <head> that the approved look card held (its before, its after and each unpaired one) and resume with cont and look {answer: pictures, head: <head>, pictures: [{kind: before, after or picture, path: <absolute path>}, ...]}: the program compares them with the pictures the owner approved and lands when they are identical, or stops at awaiting-look with them.`
+const PICTURE_REASON = `issue ${ISSUE} needs the pictures of the head it names`
+// The refusals a picture comparison can settle (not-merges stays: the CLI repeats it whatever pictures are given).
+const PICTURE_CURES = ['own-files-touched', 'no-look-files', 'picture-input-changed']
 // The head the owner's approval was recorded for (an approved cont carries it); a marked delivery stops at
 // awaiting-look until it holds one. The pull request and head the stop left for the owner ride in cont.look; a resume
 // keeps it only when well formed.
-const lookOf = l => (isEntry(l) && Number.isInteger(l.pr) && l.pr > 0 && typeof l.head === 'string' && SHA_RE.test(l.head) ? { pr: l.pr, head: l.head, ...(typeof l.approved === 'string' && SHA_RE.test(l.approved) ? { approved: l.approved, ...(typeof l.owner === 'string' && SHA_RE.test(l.owner) ? { owner: l.owner } : {}) } : {}) } : null)
+const lookOf = l => (isEntry(l) && Number.isInteger(l.pr) && l.pr > 0 && typeof l.head === 'string' && SHA_RE.test(l.head) ? { pr: l.pr, head: l.head, ...(typeof l.approved === 'string' && SHA_RE.test(l.approved) ? { approved: l.approved, ...(typeof l.owner === 'string' && SHA_RE.test(l.owner) ? { owner: l.owner } : {}) } : typeof l.from === 'string' && SHA_RE.test(l.from) ? { from: l.from, ...(Array.isArray(l.merges) && l.merges.length && l.merges.length <= 20 && l.merges.every(m => typeof m === 'string' && SHA_RE.test(m)) ? { merges: l.merges } : {}) } : {}) } : null)
 let lookAt = lookOf(CONT && CONT.look)
 let approvedHead = lookAt && lookAt.approved ? lookAt.approved : null
 let ownerHead = approvedHead && lookAt.owner ? lookAt.owner : approvedHead
@@ -1020,7 +1027,7 @@ const RULES_FOR = (W, extra = GRANTS) => `${BASE_RULES}
 - No attribution anywhere: commit messages carry no Co-Authored-By trailer and PR bodies no generated-by line, whatever other instructions say. Never bypass commit signing.
 - Never commit the plan, the spec or a review report; they live outside the tree and reviewers read them by path.`
 
-// An unattended evidence run is a command outside the harness's verification ids: it can never complete.
+// The harness's verification ids: the commands an unattended evidence check should run (a declared command outside them is held and asked).
 // Defined before closeOut: a merged-PR resume calls closeOut before the plan section runs.
 const VERIFY_IDS = setup.verification.map(e => e.id)
 // Before a pull request exists, every local verification runs the pre-pull-request list when the contract sets one;
@@ -1034,26 +1041,52 @@ const PRE_PR_EVIDENCE = 'the verification above ran the pre-pull-request list, a
 // With the list set, every step that runs tests names its commands: the same texts in deliver-batch.js. An
 // implementer's pre-commit checks or formatter (FMT) stay in force beside them, so each sentence that limits the
 // commands run says only what this prompt asks before committing stays.
+// verify-slot decides what --build takes: a command the host declares short takes no build slot, and a live run is next for one.
+const SLOT_WAIT_SECONDS = 600
+const SLOT_ATTEMPTS = 12
+const slotted = e => ({ ...e, argv: ['verify-slot', 'run', '--build', '--wait-limit', String(SLOT_WAIT_SECONDS), ...(LANE === 'live' ? ['--live'] : []), '--', ...e.argv] })
+// The pre-pull-request commands a sync or its conflict resolution runs go through the same verify-slot argv as the verify step, and a run that got no slot is run again, so none starts while the host's build slots are held.
+const LOCAL_SLOTTED = JSON.stringify(LOCAL.map(e => slotted({ id: e.id, argv: e.argv, cwd: e.cwd })))
+const SLOT_RETRY = `An attempt that prints verify-slot: no verify slot came free within ${SLOT_WAIT_SECONDS}s; nothing ran and exits 75 ran nothing and is not a result of that command: run the same argv again, up to ${SLOT_ATTEMPTS} attempts in all, and after the last return status blocked with notes naming that command and that no slot came free.`
 const LOCAL_CMDS = JSON.stringify(LOCAL.map(e => ({ id: e.id, argv: e.argv, cwd: e.cwd })))
 const ONLY_PRE_COMMIT = 'only what this prompt says to run before committing'
 const RUN_LATER = `the delivery runs its pre-pull-request commands ${LOCAL_CMDS} itself, and the pull request's checks run the rest`
 const REVIEW_TESTS = `Run only the targeted tests a finding needs and no command the project declares: ${RUN_LATER}.`
 const PLAN_TESTS = `Run no command the project declares: ${RUN_LATER}.`
 const PR_TESTS = `Run no test and no command the project declares: ${RUN_LATER}.`
-const SYNC_TESTS = (wt, int, from) => `For a clean merge that changes none of the pull request's files (no path that git -C ${wt} diff --no-renames --name-only ${from} HEAD prints is among the paths git -C ${wt} diff --no-renames --name-only origin/${int}...HEAD prints), run no test and, of the commands the project declares, ${ONLY_PRE_COMMIT}; for any other, run the pre-pull-request commands ${LOCAL_CMDS} as well.`
-const commandOutside = c => {
-  if (!c || typeof c !== 'object' || c.kind !== 'evidence' || !c.run || typeof c.run !== 'object') return false
-  const command = typeof c.run.command === 'string' ? c.run.command : (c.run.then && typeof c.run.then.command === 'string' ? c.run.then.command : null)
-  return command !== null && !VERIFY_IDS.includes(command)
+const SYNC_TESTS = (wt, int, from) => `For a clean merge that changes none of the pull request's files (no path that git -C ${wt} diff --no-renames --name-only ${from} HEAD prints is among the paths git -C ${wt} diff --no-renames --name-only origin/${int}...HEAD prints), run no test and, of the commands the project declares, ${ONLY_PRE_COMMIT}; for any other, run the pre-pull-request commands ${LOCAL_SLOTTED} as well, each argv with <worktree>/<its cwd> as working directory. ${SLOT_RETRY}`
+// The `command:` part of a criterion's measure clause and its shape, `id` or `prose`, or null when it has none: the port
+// of agent_tools.claims.issue_body.command_clause, whose rows are the shared table tests/fixtures/command_clause_cases.json. Backticks
+// around the whole command are stripped, a trailing period is dropped and `just <id>` is read as `<id>`; the command ends where
+// the next field of the clause (`, threshold:`, `, expiry:`, `, trigger:`, or the same after a semicolon) begins.
+const commandClause = text => {
+  const measure = /\bmeasured?\s*:\s*(.*)$/i.exec(typeof text === 'string' ? text : '')
+  const found = measure ? /\bcommand\s*:\s*(.*)$/i.exec(measure[1].trim()) : null
+  if (!found) return null
+  let command = found[1].replace(/\s*[,;]\s*(?:threshold|expiry|expires|trigger)\s*:.*$/i, '').trim().replace(/\.+$/, '').trim()
+  if (command.length > 1 && command.startsWith('`') && command.endsWith('`')) command = command.slice(1, -1).trim()
+  command = command.split(/\s+/).filter(Boolean).join(' ')
+  if (!command) return null
+  const token = /^(?:just\s+)?([A-Za-z0-9][\p{L}\p{N}_.-]*)$/u.exec(command)
+  return token ? { command: token[1], shape: 'id' } : { command, shape: 'prose' }
 }
+// An evidence criterion whose command is prose: only a person can perform it, so it is held as a kind human ask check
+// and the runner asks the owner once its trigger fires. An undeclared command id is refused by the hold's lint, not here.
+const proseEvidence = a => !!a && a.kind === 'evidence' && (c => c !== null && c.shape === 'prose')(commandClause(a.text))
+const asksOnly = v => !!v && typeof v === 'object' && v.kind === 'human' && !!v.run && typeof v.run === 'object' && Object.prototype.hasOwnProperty.call(v.run, 'ask')
 
+// A criterion only a person settles, held as its own issue when the issue blocks another (R7): a human one, or a prose-command
+// evidence one, whose check must be a kind human ask (an act or a machine check does not settle it).
+const splitKind = a => !!a && (a.kind === 'human' || proseEvidence(a))
+const ownerCheckFor = (a, c) => proseEvidence(a) ? asksOnly(c) : asksOwner(c)
 const OPEN_KINDS = ['evidence', 'human']
 const isOpen = a => !!(a && OPEN_KINDS.includes(a.kind))
 const ACCEPT_KINDS = ['code', 'evidence', 'human', 'note']
 const badKinds = acceptance => acceptance.filter(a => !(a && ACCEPT_KINDS.includes(a.kind))).map(a => (a && a.id) || null)
 const SHA40 = /^[0-9a-f]{40}$/
 const asksOwner = v => !!v && typeof v === 'object' && (v.kind === 'human' || (!!v.run && typeof v.run === 'object' && (Object.prototype.hasOwnProperty.call(v.run, 'ask') || Object.prototype.hasOwnProperty.call(v.run, 'act'))))
-const HUMAN_REFUSED = (ids, issues) => `${ids.join(', ')} ${ids.length === 1 ? 'is a criterion' : 'are criteria'} of kind code or evidence, and a hold never makes one a human check (kind human, an ask or an act run): hold an evidence criterion as a kind evidence check the runner settles by itself (a verification command, a committed script or a probe)` + (issues.length ? `. The verify fence of the hold comment on ${issues.map(n => '#' + n).join(', ')} already holds such a check: remove it from that fence, or delete that comment and remove the needs-verification label, by hand before resuming, since a resume reads the posted fence again` : '') + ', then resume'
+const PROSE_RULE = 'an evidence criterion whose measure clause ends in command: followed by prose (not a command id) is written as a check of kind human with an ask run, a reason from the R3 list and host any, never kind evidence'
+const HUMAN_REFUSED = (ids, issues) => `${ids.join(', ')} ${ids.length === 1 ? 'is a criterion' : 'are criteria'} of kind code or evidence, and a hold never makes one a human check (kind human, an ask or an act run): hold an evidence criterion as a kind evidence check the runner settles by itself (a verification command, a committed script or a probe), or, when its measure clause ends in command: followed by prose, as a kind human ask check` + (issues.length ? `. The verify fence of the hold comment on ${issues.map(n => '#' + n).join(', ')} already holds such a check: remove it from that fence, or delete that comment and remove the needs-verification label, by hand before resuming, since a resume reads the posted fence again` : '') + ', then resume'
 
 // The invocation the runner makes for a check that runs a committed script: the path, the commit it checks out (run.at,
 // else the block's merge) and the ordered args. Two checks run the same script only when all three match.
@@ -1134,11 +1167,12 @@ const closeOut = async (PR, mergeCommit, W, prHead, lock = null) => {
   const openCriteria = acceptance.filter(isOpen)
   const notes = acceptance.filter(a => a && a.kind === 'note')
   const machine = acceptance.filter(a => a && (a.kind === 'code' || a.kind === 'evidence') && typeof a.id === 'string')
-  const machineOf = v => { const a = machine.find(m => upId(m.id) === upId(v)); return a ? a.id : null }
-  const humanFor = checks => [...new Set(checks.filter(c => asksOwner(c)).map(c => machineOf(c.ac)).filter(id => id !== null))]
-  const humans = acceptance.filter(a => a && a.kind === 'human' && typeof a.id === 'string')
-  const humanOf = v => { const a = humans.find(m => upId(m.id) === upId(v)); return a ? a.id : null }
-  const notOwnerFor = checks => [...new Set(checks.filter(c => c && typeof c === 'object' && !asksOwner(c)).map(c => humanOf(c.ac)).filter(id => id !== null))]
+  // The code or evidence criteria an owner check names, bar a kind human ask for an evidence criterion whose command is prose.
+  const humanFor = checks => [...new Set(checks.filter(c => asksOwner(c)).map(c => ({ c, a: machine.find(m => upId(m.id) === upId(c.ac)) })).filter(({ c, a }) => a && !(proseEvidence(a) && asksOnly(c))).map(({ a }) => a.id))]
+  const persons = acceptance.filter(a => a && splitKind(a) && typeof a.id === 'string')
+  const personOf = v => persons.find(m => upId(m.id) === upId(v)) || null
+  // The criteria only a person settles that a check names without being the owner check they need.
+  const notOwnerFor = checks => [...new Set(checks.filter(c => c && typeof c === 'object').map(c => ({ c, a: personOf(c.ac) })).filter(({ c, a }) => a && !ownerCheckFor(a, c)).map(({ a }) => a.id))]
   // Ship regrades the code rows for every plan; a plan with a non-code row is then held by the acceptance-planning
   // rules' "Linting a hold" procedure. A replay of a PR merged indirectly has already resolved the landing commit
   // (landedCommit), so the hold and the look-stale read are given it, not asked to resolve it again.
@@ -1147,8 +1181,8 @@ const closeOut = async (PR, mergeCommit, W, prHead, lock = null) => {
   const indirect = known ? '' : INDIRECT_FOR(PR, 'merge_commit_local false')
   const heldBlock = authorized => noHold ? '' : `
 4. Read the issues this one blocks: gh api repos/${SLUG}/issues/${ISSUE}/dependencies/blocking (their numbers, returned as blocks).
-5. When blocks is non-empty, move each human criterion into its own new issue that blocks no other issue (forge-issue create --repo ${SLUG}, its body naming #${ISSUE}), hold that issue by step 6 with only that criterion's check (no --blocks flag; its once-run uses --issue <child>${answered.length ? `; no child's verify fence may hold a check for ${answered.join(', ')}: when a hold of that child already exists and its fence names any of them, edit that comment in place as step 6 does, before that child's once-run` : ''}), and return one split entry per moved criterion with its issue, block, lint, verify_run and issue_state.
-6. For the criteria left (evidence or human, not split): none left means close #${ISSUE} with a comment naming the evidence and the split issues. Otherwise assemble one hold comment: a line per criterion, then exactly one \`\`\`verify fence holding {"v": 1, "merge": <the merge commit>, "checks": [...]} built from each criterion's verify member with every occurrence of the base sha ${setup.base_sha} replaced by the merge commit (a criterion without a verify member gets one written per ~/.agents/standards/acceptance-planning.md; an unattended evidence command run must be one of ${JSON.stringify(VERIFY_IDS)}, else use a script or a probe). Write it to a file outside any work tree and run verify-pending lint --input <file> --repo-root ${REPO} --pr-head ${prHead || '<the headRefOid read in step 1>'} --pr-branch ${setup.branch} plus one --pr-workflow <name> per distinct workflow of gh pr checks ${PR} --repo ${SLUG} --json workflow and one --blocks <n> per blocked issue. On refusal post nothing and return its verdict as lint. Otherwise, when no hold comment with a verify fence exists yet, gh issue comment ${ISSUE} --repo ${SLUG} --body-file <file> (when one exists, post nothing: write its fence JSON to the file and lint that, so lint is still returned), add the needs-verification label (create it if missing), then run alone, once, even when an earlier attempt ran it: verify-pending run --host ${setup.host} --repo ${SLUG} --issue ${ISSUE}. ${answered.length ? `The owner's look approval answers ${answered.join(', ')}, so no check for it may stand in the verify fence: when a hold comment with a verify fence already exists and its checks name any of them, remove those checks (an id compared ignoring case) from the fence JSON and their lines from the comment text, edit that comment in place (gh api --method PATCH repos/${SLUG}/issues/comments/<comment id> --field body=@<file>), then lint the reduced fence and run the once-run, never before the edit. ` : ''}Return block (the posted JSON, as it stands in the comment after any such edit), lint, verify_run (ran, exit) and issue_state read back from the tracker. The program has built and checked those checks: post exactly the checks of the Checks line below, unchanged, never one of your own; this issue's fence holds those of the criteria not split, a split child's fence only its own criterion's check.
+5. When blocks is non-empty, move each human criterion, and each evidence criterion whose command is prose (its check is a kind human ask), into its own new issue that blocks no other issue (forge-issue create --repo ${SLUG}, its body naming #${ISSUE}), hold that issue by step 6 with only that criterion's check (no --blocks flag; its once-run uses --issue <child>${answered.length ? `; no child's verify fence may hold a check for ${answered.join(', ')}: when a hold of that child already exists and its fence names any of them, edit that comment in place as step 6 does, before that child's once-run` : ''}), and return one split entry per moved criterion with its issue, block, lint, verify_run and issue_state.
+6. For the criteria left (evidence or human, not split): none left means close #${ISSUE} with a comment naming the evidence and the split issues. Otherwise assemble one hold comment: a line per criterion, then exactly one \`\`\`verify fence holding {"v": 1, "merge": <the merge commit>, "checks": [...]} built from each criterion's verify member with every occurrence of the base sha ${setup.base_sha} replaced by the merge commit (a criterion without a verify member gets one written per ~/.agents/standards/acceptance-planning.md; an unattended evidence command run should be one of ${JSON.stringify(VERIFY_IDS)}, else a script or a probe; a command the contract declares outside that list is held and asked of the owner, one it does not declare is refused by the lint; ${PROSE_RULE}). Write it to a file outside any work tree and run verify-pending lint --input <file> --repo-root ${REPO} --pr-head ${prHead || '<the headRefOid read in step 1>'} --pr-branch ${setup.branch} plus one --pr-workflow <name> per distinct workflow of gh pr checks ${PR} --repo ${SLUG} --json workflow and one --blocks <n> per blocked issue. On refusal post nothing and return its verdict as lint. Otherwise, when no hold comment with a verify fence exists yet, gh issue comment ${ISSUE} --repo ${SLUG} --body-file <file> (when one exists, post nothing: write its fence JSON to the file and lint that, so lint is still returned), add the needs-verification label (create it if missing), then run alone, once, even when an earlier attempt ran it: verify-pending run --host ${setup.host} --repo ${SLUG} --issue ${ISSUE}. ${answered.length ? `The owner's look approval answers ${answered.join(', ')}, so no check for it may stand in the verify fence: when a hold comment with a verify fence already exists and its checks name any of them, remove those checks (an id compared ignoring case) from the fence JSON and their lines from the comment text, edit that comment in place (gh api --method PATCH repos/${SLUG}/issues/comments/<comment id> --field body=@<file>), then lint the reduced fence and run the once-run, never before the edit. ` : ''}Return block (the posted JSON, as it stands in the comment after any such edit), lint, verify_run (ran, exit) and issue_state read back from the tracker. The program has built and checked those checks: post exactly the checks of the Checks line below, unchanged, never one of your own; this issue's fence holds those of the criteria not split, a split child's fence only its own criterion's check.
 Checks: ${JSON.stringify(authorized)}`
   // A hold posted before the approval was read (by an earlier landing, or on a child it split) may still check a
   // criterion the approval answers, so it is read before the hold call. A cross-referencing issue counts as a split
@@ -1186,7 +1220,7 @@ Step A. Run git -C ${REPO} fetch origin. Merge commit: ${merged}.${known ? '' : 
 Step B. Read the hold fences already posted, in two reads:
 ${FENCE_READ}
 Return posted: one {issue, merge, checks} per selected fence (its merge member and its checks array as the fence spells them), or [] when none.
-Step C. Write, per ~/.agents/standards/acceptance-planning.md and with every occurrence of the base sha ${setup.base_sha} replaced by the merge commit, one check for each criterion of the line below: a code or evidence criterion gets a check of kind evidence and never an ask or an act run; an unattended evidence command run must be one of ${JSON.stringify(VERIFY_IDS)}, else use a committed script or a probe. Return them as written.
+Step C. Write, per ~/.agents/standards/acceptance-planning.md and with every occurrence of the base sha ${setup.base_sha} replaced by the merge commit, one check for each criterion of the line below: a code or evidence criterion gets a check of kind evidence and never an ask or an act run, bar the prose-command evidence criterion below; an unattended evidence command run should be one of ${JSON.stringify(VERIFY_IDS)}, else a committed script or a probe (a command the contract declares outside that list is held and asked of the owner, one it does not declare is refused by the lint); ${PROSE_RULE}. Return them as written.
 Criteria without a verify member: ${JSON.stringify(openCriteria.filter(a => !(a.verify && typeof a.verify === 'object')))}
 Return complete true only when every read above succeeded and every page was read; when any failed, return complete false and the failure as detail.
 ${RULES_FOR(W || '<worktree>')}`, { label: 'hold-draft', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: HOLD_DRAFT_SCHEMA })
@@ -1195,13 +1229,11 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold-draft', phase: 'Ship', agentTyp
     const mergeSha = known || draft.merge
     const subMerge = v => JSON.parse(JSON.stringify(v).split(setup.base_sha).join(mergeSha))
     authorized = openCriteria.map(a => a.verify && typeof a.verify === 'object' ? subMerge(a.verify) : draft.written.find(c => isEntry(c) && upId(c.ac) === upId(a.id)))
-    const lacking = openCriteria.filter((a, i) => !isEntry(authorized[i]) || (a.kind === 'human' && !asksOwner(authorized[i]))).map(a => a.id)
+    const lacking = openCriteria.filter((a, i) => !isEntry(authorized[i]) || (splitKind(a) && !ownerCheckFor(a, authorized[i]))).map(a => a.id)
     if (lacking.length) return stop('hold', { pr: PR, draft, missing_checks: lacking })
     const ids = [...new Set([...humanFor(authorized), ...posted.flatMap(e => humanFor(e.checks))])]
     const posted_holds = posted.filter(e => humanFor(e.checks).length).map(e => e.issue)
     if (ids.length) return stop('hold', { pr: PR, draft, human_checks: ids, posted_holds, details: HUMAN_REFUSED(ids, posted_holds) })
-    const outsideDrafted = authorized.filter(commandOutside)
-    if (outsideDrafted.length) return stop('hold', { pr: PR, draft, unattended: outsideDrafted.map(c => c.ac) })
     const ownerIds = [...new Set(posted.flatMap(e => notOwnerFor(e.checks)))]
     const ownerIssues = posted.filter(e => notOwnerFor(e.checks).length).map(e => e.issue)
     if (ownerIds.length) return stop('hold', { pr: PR, draft, owner_checks: ownerIds, posted_holds: ownerIssues, details: OWNER_REFUSED(ownerIds, ownerIssues) })
@@ -1232,7 +1264,7 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold-draft', phase: 'Ship', agentTyp
     // criterion may be absent only when a posted fence of another issue for this merge holds it (a split child).
     const parentFence = posted.find(e => e.issue === ISSUE)
     if (parentFence) {
-      const absent = openCriteria.filter(a => !parentFence.checks.some(c => c && upId(c.ac) === upId(a.id)) && !(a.kind === 'human' && posted.some(e => e.issue !== ISSUE && e.merge === mergeSha && e.checks.some(c => c && upId(c.ac) === upId(a.id))))).map(a => a.id)
+      const absent = openCriteria.filter(a => !parentFence.checks.some(c => c && upId(c.ac) === upId(a.id)) && !(splitKind(a) && posted.some(e => e.issue !== ISSUE && e.merge === mergeSha && e.checks.some(c => c && upId(c.ac) === upId(a.id))))).map(a => a.id)
       if (absent.length) return stop('hold', { pr: PR, draft, missing_checks: absent })
     }
   }
@@ -1265,14 +1297,14 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold', phase: 'Ship', agentType: 'cl
     if (!Array.isArray(held.blocks) || !Array.isArray(held.split)) return stop('hold', { pr: PR, hold: held })
     const splitIds = held.split.map(x => x && x.ac)
     if (held.blocks.length) {
-      const missing = acceptance.filter(a => a.kind === 'human' && !splitIds.includes(a.id)).map(a => a.id)
+      const missing = acceptance.filter(a => splitKind(a) && !splitIds.includes(a.id)).map(a => a.id)
       if (missing.length) return stop('hold', { pr: PR, hold: held, missing_split: missing })
     }
     const noteIds = notes.map(a => a.id)
     const splitLook = [...new Set(held.split.flatMap(x => (x && x.block && Array.isArray(x.block.checks) ? x.block.checks : []).filter(c => c && isAnswered(c.ac)).map(c => upId(c.ac))))]
     if (splitLook.length) return stop('hold', { pr: PR, hold: held, look_checks: splitLook })
-    const humanIds = acceptance.filter(a => a.kind === 'human').map(a => upId(a.id))
-    const badSplit = held.split.filter(x => !(x && humanIds.includes(upId(x.ac)) && !noteIds.includes(x.ac) && x.lint && x.lint.ok === true && RUN_OK(x.verify_run) && STATES.includes(x.issue_state) && x.block && Array.isArray(x.block.checks) && covers(x.block.checks, [x.ac]).length === 0 && x.block.checks.some(c => c && upId(c.ac) === upId(x.ac) && asksOwner(c)) && !x.block.checks.some(c => commandOutside(c) || (c && noteIds.includes(c.ac))))).map(x => (x && x.ac) || null)
+    const humanIds = acceptance.filter(splitKind).map(a => upId(a.id))
+    const badSplit = held.split.filter(x => !(x && humanIds.includes(upId(x.ac)) && !noteIds.includes(x.ac) && x.lint && x.lint.ok === true && RUN_OK(x.verify_run) && STATES.includes(x.issue_state) && x.block && Array.isArray(x.block.checks) && covers(x.block.checks, [x.ac]).length === 0 && x.block.checks.some(c => c && upId(c.ac) === upId(x.ac) && ownerCheckFor(acceptance.find(a => upId(a.id) === upId(x.ac)), c)) && !x.block.checks.some(c => c && noteIds.includes(c.ac)))).map(x => (x && x.ac) || null)
     if (badSplit.length) return stop('hold', { pr: PR, hold: held, bad_split: badSplit })
     const remaining = openCriteria.filter(a => !splitIds.includes(a.id))
     if (remaining.length && !closedBefore) {
@@ -1283,10 +1315,8 @@ ${RULES_FOR(W || '<worktree>')}`, { label: 'hold', phase: 'Ship', agentType: 'cl
       if (lookChecks.length) return stop('hold', { pr: PR, hold: held, look_checks: lookChecks })
       const uncovered = covers(held.block.checks, remaining.map(a => a.id))
       if (uncovered.length) return stop('hold', { pr: PR, hold: held, missing_checks: uncovered })
-      const outside = held.block.checks.filter(commandOutside)
-      if (outside.length) return stop('hold', { pr: PR, hold: held, unattended: outside.map(c => c.ac) })
       const ownerOnly = notOwnerFor(held.block.checks)
-      const ownerMissing = remaining.filter(a => a.kind === 'human' && !held.block.checks.some(c => c && upId(c.ac) === upId(a.id) && asksOwner(c))).map(a => a.id)
+      const ownerMissing = remaining.filter(a => splitKind(a) && !held.block.checks.some(c => c && upId(c.ac) === upId(a.id) && ownerCheckFor(a, c))).map(a => a.id)
       if (ownerOnly.length || ownerMissing.length) return stop('hold', { pr: PR, hold: held, owner_checks: [...new Set([...ownerOnly, ...ownerMissing])], posted_holds: [ISSUE], details: OWNER_REFUSED([...new Set([...ownerOnly, ...ownerMissing])], [ISSUE]) })
       const unscripted = remaining.filter(a => wantedRun.has(upId(a.id))).filter(a => {
         const own = held.block.checks.filter(c => c && upId(c.ac) === upId(a.id))
@@ -1504,9 +1534,11 @@ const planRules = p => {
     }
     if (a.kind !== 'evidence' && a.kind !== 'human') continue
     if (!v || typeof v !== 'object') { hit('R4', `no verify block: add one, or ${CODE_FIX}`); continue }
-    if (v.ac !== a.id || v.kind !== a.kind) { hit('R4', `the verify block names another criterion or kind: set its ac and kind to this criterion's`); continue }
-    if (a.kind === 'human' && !HUMAN_REASONS.includes(v.reason)) hit('R3', `the human reason is not one of the listed reasons: ${HUMAN_FIX}`)
-    if (commandOutside(v)) hit('R4', `the unattended command is not a declared verification id and can never complete: use ${VERIFY_IDS.length ? `one of ${JSON.stringify(VERIFY_IDS)}, ` : ''}a committed script or a probe, or ${CODE_FIX}`)
+    // A prose-command evidence criterion is held as a kind human ask check: its verify member may be one.
+    const proseAsk = proseEvidence(a) && asksOnly(v)
+    if (proseEvidence(a) && !proseAsk) { hit('R4', `the criterion's command is prose, so only a person can perform it: ${PROSE_RULE}`); continue }
+    if (v.ac !== a.id || (v.kind !== a.kind && !proseAsk)) { hit('R4', `the verify block names another criterion or kind: set its ac and kind to this criterion's`); continue }
+    if (v.kind === 'human' && !HUMAN_REASONS.includes(v.reason)) hit('R3', `the human reason is not one of the listed reasons: ${HUMAN_FIX}`)
     const l = a.lint
     if (!l || typeof l !== 'object' || typeof l.ok !== 'boolean') { hit('R4', 'the verify block was not linted'); continue }
     if (l.ok) continue
@@ -1553,7 +1585,7 @@ const PROVING_FINDING = `a task that does not name first, before any other test,
 const planPrompt = (extra, pace = PLAN_PACE) => `${PLAN_LOOKUPS(pace)} ${extra ? PLAN_EDITS : PLAN_WRITES}
 ${CTX}
 ${TEST_CASES} ${PROVING_TEST}
-Plan this issue. Read the issue (gh issue view ${ISSUE} --repo ${SLUG} --json title,body,comments) and the code it touches.${SPEC}${FACTS} Use the writing-plans skill for the plan's form only: its file location, size checks and reports do not apply here. Write the plan to ${setup.plan_dir}/plan.md and one task file per task beside it (${setup.plan_dir}/task-<n>.md); never commit them and never write under the project's artifact directories. Also write the code map ${CODE_MAP} for the agents after you, who read it before the code: per area the plan touches, list the files and symbols with line ranges, their tests and fixtures, the callers that matter and the facts you confirmed (for example a library's behaviour, with its source), each with a pointer (a path:line or a URL). Like the plan, it is never committed. On a revision, read it first and keep it true to the plan and the code. Do not build, prototype or run the change; confirming each task's failing test later is the implementers' job. If the issue needs a decision only the user can make (a preference, an irreversible or scope choice not settled by the issue, the spec, the repo's docs or ADRs), return status needs_user, never for an action that R8 of ~/.agents/standards/acceptance-planning.md says the delivery does itself, with questions, each {question, options}: every option one full sentence naming a real choice, a single option for a yes or no, and, when you would choose one option, recommended: its exact text; then stop. Otherwise return status planned with plan_root ${setup.plan_dir}/plan.md, the issue's acceptance criteria (${KIND_GUIDE}) and the task list in execution order with each task's file and a risk: security for authentication, permission or command guards, secrets, CI/CD or deploy config, data migrations; mechanical or low for small contained edits; else standard. When a task commits to a branch other than ${setup.branch}, declare it in branches as {name, worktree, base, head, current, toplevel, common_dir, clean}: only a branch already checked out in its own existing worktree other than ${W}, never ${INT} or ${setup.default_branch}; worktree as git -C <it> rev-parse --show-toplevel prints it, base the ref its changes are measured from, and ${BRANCH_FACTS}, and clean: true only when git -C <its worktree> status --porcelain prints nothing (a worktree with any staged, unstaged or untracked change is not declared); give each task that commits there branch: <name>. Classify and write every acceptance criterion by ~/.agents/standards/acceptance-planning.md (read it); set metric true only on an evidence criterion, never on a note (R9: an owner-designated observation stays a note even when it reads a cost, a time or a rate), whose threshold is a cost, a time or a rate that only a deploy or observation over time shows, and give its verify member mode observe (R5); a bound that a test or a run before merge enforces belongs to a code criterion with metric false (R1). Return no criterion that only restates a declared verification command passing: the verify step proves it. Give every evidence or human criterion a verify member: one check of the verify block grammar with ac its id and kind its kind, writing any sha that will name the merge commit as the base sha ${setup.base_sha} (ship substitutes the merge commit); an unattended evidence command run must be one of ${JSON.stringify(VERIFY_IDS)}, else use a script or a probe. Lint each member alone: write {"v": 1, "merge": "${setup.base_sha}", "checks": [<that member>]} to a file in ${setup.plan_dir} and run verify-pending lint --input <that file> --repo-root ${W} --pr-branch ${setup.branch} plus one --pr-workflow <name> for each CI workflow that runs on this repository's pull requests; return the verdict as that criterion's lint. List in scripts each script path a verify run names that a task of this plan commits. Before you return, check the plan against the review it will get: ${PLAN_RUBRIC}, or ${PROVING_FINDING}; and every rule ${RULE_IDS[0]}-${RULE_IDS[RULE_IDS.length - 1]} of ~/.agents/standards/acceptance-planning.md (read it). ${PLAN_SELF_CHECK}${BEFORE_PR ? ` ${PLAN_TESTS}` : ''}${decisions.length ? `\nThe owner has answered the open decisions for this issue; they are binding: ${decisions.join('\n')} Do not ask them again; record them as decisions in the plan.` : ''}${!extra && priorFindings.length ? `\nAn earlier plan of this issue was dropped at plan review with these findings left on it; write this plan so that none of them recurs: ${JSON.stringify(priorFindings)}` : ''}${extra || ''}
+Plan this issue. Read the issue (gh issue view ${ISSUE} --repo ${SLUG} --json title,body,comments) and the code it touches.${SPEC}${FACTS} Use the writing-plans skill for the plan's form only: its file location, size checks and reports do not apply here. Write the plan to ${setup.plan_dir}/plan.md and one task file per task beside it (${setup.plan_dir}/task-<n>.md); never commit them and never write under the project's artifact directories. Also write the code map ${CODE_MAP} for the agents after you, who read it before the code: per area the plan touches, list the files and symbols with line ranges, their tests and fixtures, the callers that matter and the facts you confirmed (for example a library's behaviour, with its source), each with a pointer (a path:line or a URL). Like the plan, it is never committed. On a revision, read it first and keep it true to the plan and the code. Do not build, prototype or run the change; confirming each task's failing test later is the implementers' job. If the issue needs a decision only the user can make (a preference, an irreversible or scope choice not settled by the issue, the spec, the repo's docs or ADRs), return status needs_user, never for an action that R8 of ~/.agents/standards/acceptance-planning.md says the delivery does itself, with questions, each {question, options}: every option one full sentence naming a real choice, a single option for a yes or no, and, when you would choose one option, recommended: its exact text; then stop. Otherwise return status planned with plan_root ${setup.plan_dir}/plan.md, the issue's acceptance criteria (${KIND_GUIDE}) and the task list in execution order with each task's file and a risk: security for authentication, permission or command guards, secrets, CI/CD or deploy config, data migrations; mechanical or low for small contained edits; else standard. When a task commits to a branch other than ${setup.branch}, declare it in branches as {name, worktree, base, head, current, toplevel, common_dir, clean}: only a branch already checked out in its own existing worktree other than ${W}, never ${INT} or ${setup.default_branch}; worktree as git -C <it> rev-parse --show-toplevel prints it, base the ref its changes are measured from, and ${BRANCH_FACTS}, and clean: true only when git -C <its worktree> status --porcelain prints nothing (a worktree with any staged, unstaged or untracked change is not declared); give each task that commits there branch: <name>. Classify and write every acceptance criterion by ~/.agents/standards/acceptance-planning.md (read it); set metric true only on an evidence criterion, never on a note (R9: an owner-designated observation stays a note even when it reads a cost, a time or a rate), whose threshold is a cost, a time or a rate that only a deploy or observation over time shows, and give its verify member mode observe (R5); a bound that a test or a run before merge enforces belongs to a code criterion with metric false (R1). Return no criterion that only restates a declared verification command passing: the verify step proves it. Give every evidence or human criterion a verify member: one check of the verify block grammar with ac its id and kind its kind, writing any sha that will name the merge commit as the base sha ${setup.base_sha} (ship substitutes the merge commit); an unattended evidence command run should be one of ${JSON.stringify(VERIFY_IDS)}, else a script or a probe (a command the contract declares outside that list is held and asked of the owner, one it does not declare is refused by the lint); ${PROSE_RULE}. Lint each member alone: write {"v": 1, "merge": "${setup.base_sha}", "checks": [<that member>]} to a file in ${setup.plan_dir} and run verify-pending lint --input <that file> --repo-root ${W} --pr-branch ${setup.branch} plus one --pr-workflow <name> for each CI workflow that runs on this repository's pull requests; return the verdict as that criterion's lint. List in scripts each script path a verify run names that a task of this plan commits. Before you return, check the plan against the review it will get: ${PLAN_RUBRIC}, or ${PROVING_FINDING}; and every rule ${RULE_IDS[0]}-${RULE_IDS[RULE_IDS.length - 1]} of ~/.agents/standards/acceptance-planning.md (read it). ${PLAN_SELF_CHECK}${BEFORE_PR ? ` ${PLAN_TESTS}` : ''}${decisions.length ? `\nThe owner has answered the open decisions for this issue; they are binding: ${decisions.join('\n')} Do not ask them again; record them as decisions in the plan.` : ''}${!extra && priorFindings.length ? `\nAn earlier plan of this issue was dropped at plan review with these findings left on it; write this plan so that none of them recurs: ${JSON.stringify(priorFindings)}` : ''}${extra || ''}
 ${RULES}`
 // A planner reply is either questions (the plan is dropped so a resume plans again with decisions) or a well-formed
 // plan. A well-formed plan refused only for its declared branches gets one revise in place first, so a naming fault
@@ -1588,9 +1620,9 @@ const FMT = PRE_COMMIT.length
 const FOCUSED = `${BEFORE_PR ? `Run only the tests covering the files you changed and, of the commands the project declares, ${ONLY_PRE_COMMIT}: the verify step runs the pre-pull-request commands ${LOCAL_CMDS} once later.` : 'Run only the tests covering the files you changed, not the full suite or the declared verification (it runs once later).'} ${FMT}`
 // Whole test files after the task loop: running one class alone missed a failing sibling test.
 const WHOLE = files => BEFORE_PR
-  ? `run in full every test file among or covering ${files} (never a single test class) and the pre-pull-request commands ${LOCAL_CMDS} (each argv with <worktree>/<its cwd> as working directory) and, of the other commands the project declares, ${ONLY_PRE_COMMIT}; return tests: each command and its result`
+  ? `run in full every test file among or covering ${files} (never a single test class) and the pre-pull-request commands ${LOCAL_SLOTTED} (each argv with <worktree>/<its cwd> as working directory; ${SLOT_RETRY}) and, of the other commands the project declares, ${ONLY_PRE_COMMIT}; return tests: each command and its result`
   : `run in full every test file among or covering ${files} (never a single test class) and any fast suite the project declares, not the declared verification; return tests: each command and its result`
-const PUSH_TESTS = (guards, onFailure = 'fix-and-rerun') => `If you made a commit, then before pushing, run in full every test file among or covering the files you changed (never a single test class), the test files of their direct callers and checkers, and the declared cheap guards ${BEFORE_PR ? `(with none declared, the pre-pull-request commands ${LOCAL_CMDS}, each argv with <worktree>/<its cwd> as working directory) and, of the other commands the project declares, ${ONLY_PRE_COMMIT},` : '(with none declared, any fast suite the project declares), not the declared verification,'} as this payload lists them: ${JSON.stringify({ push_tests: { when: 'committed', scopes: ['touched', 'callers', 'guards'], guards, on_failure: onFailure, report: 'tests' } })}. touched: every test file among or covering the files you changed; callers: for each function, constant, option, command or file name the commit changed, added or removed, git grep the tree and take the test files of every file that uses or checks it; guards: each entry's argv, run with <worktree>/<its cwd> as working directory. on_failure fix-and-rerun: fix a run that fails and run it again; report: change nothing and return status blocked with the failing command in notes; either way a failing or unrun commit is never pushed. Then return tests: each command and its result, one entry per command; a commit whose report records no test command is refused`
+const PUSH_TESTS = (guards, onFailure = 'fix-and-rerun') => `If you made a commit, then before pushing, run in full every test file among or covering the files you changed (never a single test class), the test files of their direct callers and checkers, and the declared cheap guards ${BEFORE_PR ? `(with none declared, the pre-pull-request commands ${LOCAL_SLOTTED}, each argv with <worktree>/<its cwd> as working directory; ${SLOT_RETRY}) and, of the other commands the project declares, ${ONLY_PRE_COMMIT},` : '(with none declared, any fast suite the project declares), not the declared verification,'} as this payload lists them: ${JSON.stringify({ push_tests: { when: 'committed', scopes: ['touched', 'callers', 'guards'], guards, on_failure: onFailure, report: 'tests' } })}. touched: every test file among or covering the files you changed; callers: for each function, constant, option, command or file name the commit changed, added or removed, git grep the tree and take the test files of every file that uses or checks it; guards: each entry's argv, run with <worktree>/<its cwd> as working directory. on_failure fix-and-rerun: fix a run that fails and run it again; report: change nothing and return status blocked with the failing command in notes; either way a failing or unrun commit is never pushed. Then return tests: each command and its result, one entry per command; a commit whose report records no test command is refused`
 const tested = f => !!f && Array.isArray(f.tests) && f.tests.some(t => typeof t === 'string' && t.trim() !== '')
 const FIX_TESTS = `The program pushes this fix to the open pull request next. ${PUSH_TESTS(PRE_COMMIT)}. ${FMT}`
 const UNTESTED = 'the fix report records no test command, so its commit is not pushed'
@@ -1633,7 +1665,7 @@ const WITH_STALE = s => ({ ...s, properties: { ...s.properties, stale: { type: '
 const staleOf = ck => (Array.isArray(ck.stale) ? ck.stale.filter(Number.isInteger) : [])
 const CX_USE = 'Use the codex-collaboration skill (invoke it with the Skill tool) to run that Codex'
 const CX_WAIT = 'this step may dispatch the Codex reviewer that skill uses, and must wait for its result in this turn.'
-const CX_NONE = 'If Codex cannot be run, return available false with the reason in raw_summary; never substitute your own review.'
+const CX_NONE = 'If Codex cannot be run because of a usage limit, a missing sign-in or a missing install, follow that skill\'s Fallback reviewer section: the review is run by a fresh Claude reviewer that built and reviewed nothing in the change, on the same packet, and returned with available true and raw_summary opening with the line fallback: Claude reviewer; Codex unavailable: <Codex\'s reason>. If Codex cannot be run for any other reason, return available false with the reason in raw_summary; never substitute your own review.'
 const CX_PROBE = `Pass this rule to Codex as the caller's input, for any probe it runs: ${PROBE_RULE}`
 // A codex-unavailable stop says why (a usage limit and its reset time), so no diagnosis run is needed.
 const codexWhy = r => (!r ? 'the Codex review step returned nothing' : typeof r.raw_summary === 'string' && r.raw_summary.trim() ? r.raw_summary : 'the Codex review step gave no reason')
@@ -2703,15 +2735,12 @@ if (pending.length) {
 phase('Verify')
 const VERIFY = {
   type: 'object',
-  properties: { head: FULL_SHA, clean: { type: 'boolean' }, results: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['pass', 'fail', 'skipped'] }, summary: { type: 'string' }, outside_diff: { type: 'boolean' }, no_slot: { type: 'boolean' } }, required: ['id', 'status', 'summary'] } }, pictures: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['before', 'after'] }, path: { type: 'string' } }, required: ['kind', 'path'] } } },
+  properties: { head: FULL_SHA, clean: { type: 'boolean' }, results: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string', enum: ['pass', 'fail', 'skipped'] }, summary: { type: 'string' }, outside_diff: { type: 'boolean' }, no_slot: { type: 'boolean' } }, required: ['id', 'status', 'summary'] } }, pictures: { type: 'array', items: { type: 'object', properties: { kind: { type: 'string', enum: ['before', 'after', 'picture'] }, path: { type: 'string' } }, required: ['kind', 'path'] } } },
   required: ['head', 'clean', 'results'],
 }
-// The before and after pictures a verification command wrote, kept when well formed.
-const picturesOf = v => (v && Array.isArray(v.pictures) ? v.pictures.filter(p => isEntry(p) && (p.kind === 'before' || p.kind === 'after') && typeof p.path === 'string' && p.path.trim()).map(p => ({ kind: p.kind, path: p.path })) : [])
-const SLOT_WAIT_SECONDS = 600
-const SLOT_ATTEMPTS = 12
-const slotted = e => ({ ...e, argv: ['verify-slot', 'run', '--wait-limit', String(SLOT_WAIT_SECONDS), ...(LANE === 'live' ? ['--live'] : []), '--', ...e.argv] })
-const verifyBodyFor = entries => `Run the project's declared verification once on the worktree head, in the foreground, each command with a Bash timeout of up to 60 minutes: ${JSON.stringify(entries.map(slotted))}. Run each argv with <worktree>/<its cwd> as working directory. Each argv runs its declared command inside one of the host's verify slots: verify-slot run holds the slot while the command runs and gives it back when it ends. An attempt that prints verify-slot: no verify slot came free within ${SLOT_WAIT_SECONDS}s; nothing ran and exits 75 ran nothing and does not count as a run of that command: run the same argv again, up to ${SLOT_ATTEMPTS} attempts in all, and after the last return that id as fail with the summary no verify slot came free in ${SLOT_ATTEMPTS} attempts and no_slot: true (no_slot is true on that result only, never on a command that ran). Every other exit is the command's own result. If an entry has when_changed globs and none of the files changed (git -C ${W} diff --no-renames --name-only ${RANGE}, so a rename lists both paths) match, mark it skipped with its skip_reason. Return head (git -C ${W} rev-parse HEAD, the full sha), clean (git -C ${W} status --porcelain is empty, checked before and after the runs) and one result per id; for failures, summarize the failing tests or errors precisely. On each failure also return outside_diff: true only when no failing test file and no erroring file is in that git diff --name-only list, else false. When a command's output names image files it wrote as before or after pictures of the change, return them as pictures, one {kind: before or after, path: its absolute path} each; otherwise return no pictures. Do not change any file.
+// The pictures a verification command wrote or an owner's resume gave (before, after, unpaired), kept when well formed.
+const picturesOf = v => (v && Array.isArray(v.pictures) ? v.pictures.filter(p => isEntry(p) && ['before', 'after', 'picture'].includes(p.kind) && typeof p.path === 'string' && p.path.trim()).map(p => ({ kind: p.kind, path: p.path })) : [])
+const verifyBodyFor = entries => `Run the project's declared verification once on the worktree head, in the foreground, each command with a Bash timeout of up to 60 minutes: ${JSON.stringify(entries.map(slotted))}. Run each argv with <worktree>/<its cwd> as working directory. Each argv runs its declared command inside one of the host's verify slots: verify-slot run holds the slot while the command runs and gives it back when it ends. An attempt that prints verify-slot: no verify slot came free within ${SLOT_WAIT_SECONDS}s; nothing ran and exits 75 ran nothing and does not count as a run of that command: run the same argv again, up to ${SLOT_ATTEMPTS} attempts in all, and after the last return that id as fail with the summary no verify slot came free in ${SLOT_ATTEMPTS} attempts and no_slot: true (no_slot is true on that result only, never on a command that ran). Every other exit is the command's own result. If an entry has when_changed globs and none of the files changed (git -C ${W} diff --no-renames --name-only ${RANGE}, so a rename lists both paths) match, mark it skipped with its skip_reason. Return head (git -C ${W} rev-parse HEAD, the full sha), clean (git -C ${W} status --porcelain is empty, checked before and after the runs) and one result per id; for failures, summarize the failing tests or errors precisely. On each failure also return outside_diff: true only when no failing test file and no erroring file is in that git diff --name-only list, else false. When a command's output names image files it wrote as before or after pictures of the change, or as further pictures of it, return them as pictures, one {kind: before, after or picture (a further one), path: its absolute path} each; otherwise return no pictures. Do not change any file.
 ${RULES}`
 const noSlot = v => !!v && Array.isArray(v.results) && v.results.some(r => isEntry(r) && r.status === 'fail' && r.no_slot === true)
 const verifyBody = verifyBodyFor(LOCAL)
@@ -2784,12 +2813,14 @@ const rerunOnce = async (v, n) => {
 }
 const FIX_OR_UNRELATED = { ...IMPL, properties: { ...IMPL.properties, outside_diff: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, why: { type: 'string' } }, required: ['file', 'why'] } }, unrelated: { type: 'object', properties: { test: { type: 'string' }, evidence: { type: 'string' } }, required: ['test', 'evidence'] } } }
 let verify = null
-const lookStop = (pr, sha) => {
-  lookAt = { pr, head: sha }
+// With from (the owner's approved head) the stop is look-pictures: the delivery took none of the approved pictures.
+const lookStop = (pr, sha, from = null) => {
+  lookAt = { pr, head: sha, ...(from ? { from, ...(reviewedMerges.length ? { merges: reviewedMerges } : {}) } : {}) }
   // A fix answer stops here before its verify has run: the cont's own verified record stays and speaks for the stop.
   if (verify) verified = { head: verify.head, results: verify.results, contract: VERIFY_CONTRACT, ...branchSnap(), ...(picturesOf(verify).length ? { pictures: picturesOf(verify) } : {}) }
   const shown = picturesOf(verify || verified)
-  return { ...stop('awaiting-look', { issue: ISSUE, pr, head: sha, covers: COVERS, ...(shown.length ? { pictures: shown } : {}), ...(flakySeen.length ? { flaky: flakySeen } : {}), ...(outsideFixes.length ? { outside_fixes: outsideFixes } : {}), ways: LOOK_WAYS }), reason: lookWhy ? `${lookWhy}; ${LOOK_REASON}` : LOOK_REASON }
+  const asked = from ? PICTURE_REASON : LOOK_REASON
+  return { ...stop(from ? 'look-pictures' : 'awaiting-look', { issue: ISSUE, pr, head: sha, ...(from ? { from } : {}), covers: COVERS, ...(shown.length ? { pictures: shown } : {}), ...(flakySeen.length ? { flaky: flakySeen } : {}), ...(outsideFixes.length ? { outside_fixes: outsideFixes } : {}), ways: from ? PICTURE_WAYS : LOOK_WAYS }), reason: lookWhy ? `${lookWhy}; ${asked}` : asked }
 }
 // The minutes a checks poll waits for the first check to be reported on a head (gh pr checks --watch returns at once
 // while none is, so quick pending answers would spend the pending waits before the runs register); TRAIN_NO_CHECKS_MIN
@@ -3092,6 +3123,7 @@ let leftAt = false
 let lockSyncs = 0
 // True while every head change since the approved head was a clean sync merge: no conflict, no fix, no commit on top.
 let cleanSince = true
+let reviewedMerges = lookAt && lookAt.merges ? lookAt.merges : [] // sync merges resolved and reviewed here
 // The head a verified carry already ran for after leaving the queue: a second needed at it stops, never carries again.
 let carriedAt = null
 let relocks = 0
@@ -3137,6 +3169,7 @@ const shipFix = async ({ stage, label, reviewLabel, fixPrompt, reviewPrompt, reb
   return { fix, review, moved, ok: true }
 }
 const prOpen = (reusePr = null) => reusePr !== null ? `Then reuse the open pull request #${reusePr} of this branch: the owner approved its head ${expected}, which is already pushed, so push nothing, open no pull request and edit none. Return pr (${reusePr}) and head (git -C ${W} rev-parse HEAD, the full sha).` : `Then open the pull request for this branch. Push the branch (git -C ${W} push origin ${setup.branch}). If an open PR with head ${setup.branch} already exists (a resumed delivery), reuse it; else open one against ${INT}. Title: a short summary of the issue. Body, plain prose, no single or double quotes, dollar signs, backticks or backslashes: sections Why, What changes, Acceptance (a table with one row per criterion: id, criterion, kind, and the test or command that shows it; criteria ${ACS}), Evidence (verification ${JSON.stringify(verify.results)}${BEFORE_PR ? `; ${PRE_PR_EVIDENCE}` : ''}${outsideFixes.length ? `; verification fixes outside the branch's diff, each with its cause: ${JSON.stringify(outsideFixes)}` : ''}; ${taskLog.length} tasks reviewed; ${LANE === 'direct' ? 'direct-lane review' : LANE === 'live' ? 'live-fault lane review: one reviewer, no plan' : 'final review ' + (chunked ? 'chunked' : 'whole')}${REVIEW_CODE ? ' plus the configured independent review' : ''}${LANE === 'live' && LIVE_REC ? `; the Evidence section also holds, on a line of its own, exactly: ${LIVE_LINE()}` : ''}), Merge danger; then the line ${closesLine} as the last line, with no attribution or generated-by line. Never attach or link the plan or the spec. Return pr (number) and head (full sha of the pushed head).`
+const LOOK_LATEST_SCHEMA = { type: 'object', properties: { verdict: { type: 'string' }, pr: { type: 'integer' }, head: { type: 'string' }, comment_id: { type: 'integer' }, detail: { type: 'string' } }, required: ['verdict'] }
 const LOOK_STATUS_SCHEMA = { type: 'object', properties: { verdict: { type: 'string' }, kept_from: { type: ['string', 'null'] }, detail: { type: 'string' } }, required: ['verdict'] }
 // A landing resync that moved a marked head past the owner's approved head. LOOK_CARRY_VERIFY adds merge_only to the
 // verification reply; the carry command's JSON line is LOOK_CARRY_SCHEMA.
@@ -3149,7 +3182,7 @@ const CARRY_REASONS = ['no-approval', 'source-differs', 'pictures-unreadable', '
 const CARRY_RULES = ['pictures', 'look-files', 'own-files']
 const USABLE_PICTURE = /^\/[^\0\r\n]+$/
 const CLEAN_MERGE = `a clean two-parent merge, meaning git -C ${W} merge-tree --write-tree <merge>^1 <merge>^2 exits 0 and prints the tree id that git -C ${W} rev-parse <merge>^{tree} gives (a conflict resolved by hand, or an octopus merge, gives a different tree; never judge this from git show --cc, which omits a hunk where the merge keeps one parent unchanged)`
-const onlyMerges = (from, to) => `git -C ${W} rev-list --no-merges ${from}..${to} ^origin/${INT} prints nothing, and every merge in git -C ${W} rev-list --merges ${from}..${to} ^origin/${INT} is ${CLEAN_MERGE}`
+const onlyMerges = (from, to, kept = []) => `git -C ${W} rev-list --no-merges ${from}..${to} ^origin/${INT} prints nothing, and every merge in git -C ${W} rev-list --merges ${from}..${to} ^origin/${INT} is ${kept.length ? `one of the merges this delivery resolved and its sync review passed (${kept.join(', ')}) or ` : ''}${CLEAN_MERGE}`
 // A sync that moved the head without touching any file of the pull request needs no new local verification: the
 // reply says so with merge_only and untouched together, and the earlier results then carry to the new head, named
 // by carried_from, and so do the pictures the earlier verification wrote: the owner still has them to look at.
@@ -3162,59 +3195,52 @@ const carriedTo = head => ({ head, clean: true, results: verify.results.map(r =>
 // is clean merges of the integration branch past the owner's head, so a commit nobody here reviewed never reads as a
 // reviewed one.
 const carryLook = async (pr, H, since = ownerHead, how = 'the landing', outside = false) => {
-  const S = ownerHead
+  // A merge this delivery resolved and reviewed counts as a merge; with it, or earlier pictures (a shared stylesheet
+  // can change the look), H is verified afresh, no untouched skip.
+  const S = ownerHead, fresh = reviewedMerges.length > 0 || picturesOf(verify).length > 0
   // The results carry from the head they were verified at, so the untouched diff starts there.
   const from = verify && SHA_RE.test(verify.head) ? verify.head : since
   // With the verified head not the owner's, the check reaches back to whichever of the two is earlier.
-  const merges = sameSha(since, S) ? `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds, ${onlyMerges(S, H)}; else false.`
-    : `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds and one of these holds: (a) git -C ${W} merge-base --is-ancestor ${since} ${S} succeeds (the verified head is at or before the owner's head, so the check reaches back to it), and ${onlyMerges(since, H)}; (b) otherwise, git -C ${W} merge-base --is-ancestor ${S} ${since} succeeds (the verified head is past the owner's head: the worktree already holds the merge, or ${S} is an earlier kept head), and ${onlyMerges(S, H)}; else false.`
+  const merges = sameSha(since, S) ? `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds, ${onlyMerges(S, H, reviewedMerges)}; else false.`
+    : `merge_only is true only when git -C ${W} merge-base --is-ancestor ${S} ${H} succeeds and one of these holds: (a) git -C ${W} merge-base --is-ancestor ${since} ${S} succeeds (the verified head is at or before the owner's head, so the check reaches back to it), and ${onlyMerges(since, H, reviewedMerges)}; (b) otherwise, git -C ${W} merge-base --is-ancestor ${S} ${since} succeeds (the verified head is past the owner's head: the worktree already holds the merge, or ${S} is an earlier kept head), and ${onlyMerges(S, H, reviewedMerges)}; else false.`
   const lv = await call(`${CTX}
 The owner approved head ${S} of PR #${pr}; ${how} brought it to ${H}. Run only git commands and the declared verification, in this order:
 1. git -C ${W} fetch origin. When git -C ${W} rev-parse HEAD is not ${H} and git -C ${W} merge-base --is-ancestor HEAD ${H} succeeds, run git -C ${W} merge --ff-only ${H}; never any other merge, reset, checkout or push. When HEAD is then not ${H}, run nothing more and return head (git -C ${W} rev-parse HEAD), clean, results [] and merge_only false.
 2. ${merges}
-3. ${UNTOUCHED(from, H)} Otherwise, whatever merge_only is: ${verifyBody}`, { label: 'look-carry-verify', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_VERIFY })
+3. ${fresh ? `Run the declared verification, whatever merge_only is: ${verifyBody}` : `${UNTOUCHED(from, H)} Otherwise, whatever merge_only is: ${verifyBody}`}`, { label: 'look-carry-verify', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_VERIFY })
   // A worktree that could not be brought to H (a force-push replaced the head with one the worktree does not contain)
   // answers with its own head, merge_only false and no results: H was never verified, so the owner is asked for a look
   // at it.
-  if (complete(lv, LOOK_CARRY_VERIFY) && SHA_RE.test(lv.head) && !sameSha(lv.head, H) && lv.merge_only === false && lv.results.length === 0) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: the worktree head ${lv.head} cannot be brought to it`
-    return lookWaitStop(pr, H)
-  }
+  if (complete(lv, LOOK_CARRY_VERIFY) && SHA_RE.test(lv.head) && !sameSha(lv.head, H) && lv.merge_only === false && lv.results.length === 0) { lookWhy = `the approval of ${S} does not carry to ${H}: the worktree head ${lv.head} cannot be brought to it`; return lookWaitStop(pr, H) }
   if (!complete(lv, LOOK_CARRY_VERIFY) || !SHA_RE.test(lv.head) || !sameSha(lv.head, H)) return stop('look-carry', { pr: pr, head: H, details: `the verification of ${H} returned no usable reply for it`, result: lv })
-  const skipped = skipsVerify(lv, from)
+  const skipped = !fresh && skipsVerify(lv, from)
   if (skipped) {
-    log(`look-carry-verify: the sync to ${H} changes none of the pull request's files; the verification at ${verify.head} carries to it`)
-    verify = carriedTo(fuller(H, lv.head))
+    log(`look-carry-verify: the sync to ${H} changes none of the pull request's files; the verification at ${verify.head} carries to it`); verify = carriedTo(fuller(H, lv.head))
   } else {
     if (verifyProblems(lv).length) return stop('look-carry', { pr: pr, head: H, problems: verifyProblems(lv) })
     if (!outside || lv.merge_only === true) verify = { head: fuller(H, lv.head), clean: true, results: lv.results, ...(picturesOf(lv).length ? { pictures: picturesOf(lv) } : {}) }
   }
-  if (lv.merge_only !== true) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: it adds commits that are not clean merges of ${INT}`
-    return lookWaitStop(pr, H)
-  }
+  if (lv.merge_only !== true) { lookWhy = `the approval of ${S} does not carry to ${H}: it adds commits that are not clean merges of ${INT}`; return lookWaitStop(pr, H) }
   const pics = skipped ? picturesOf(verify) : picturesOf(lv)
-  if (pics.some(x => !USABLE_PICTURE.test(x.path))) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: the verification wrote no pictures it can compare`
-    return lookWaitStop(pr, H)
-  }
+  if (pics.some(x => !USABLE_PICTURE.test(x.path))) { lookWhy = `the approval of ${S} does not carry to ${H}: the verification wrote no pictures it can compare`; return lookWaitStop(pr, H) }
+  return askCarry(pr, H, S, pics)
+}
+// The look-carry call and its verdicts, for the pictures given; with onMoved a pull request past H answers 'moved'.
+const askCarry = async (pr, H, S, pics, onMoved = false) => {
   const reply = await call(`${CTX}
 Record whether the owner's look approval of issue #${ISSUE} of ${SLUG} carries from ${S} to the head ${H} of PR #${pr}. Run alone and exactly: look-approval carry --repo ${SLUG} --issue ${ISSUE} --pr ${pr} --from ${S} --head ${H}${pics.map(x => ` --${x.kind} ${shq(x.path)}`).join('')}
 It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
 ${RULES}`, { label: 'look-carry', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
-  if (isEntry(reply) && reply.verdict === 'approved') {
-    log(`look-carry: the owner approved ${H} itself; nothing to carry`)
-    ownerHead = H
-    return null
-  }
+  if (onMoved && isEntry(reply) && reply.verdict === 'moved') return 'moved'
+  if (isEntry(reply) && reply.verdict === 'approved') { log(`look-carry: the owner approved ${H} itself; nothing to carry`); ownerHead = H; return null }
   if (isEntry(reply) && reply.verdict === 'carried' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0 && CARRY_RULES.includes(reply.rule) && (pics.length > 0 || reply.rule === 'look-files' || reply.rule === 'own-files')) {
-    log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`)
-    return null
+    log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`); return null
   }
-  if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) {
-    lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`
-    return lookWaitStop(pr, H)
+  // A delivery that took no pictures stops for them, not for the owner, on a refusal only pictures can settle.
+  if (isEntry(reply) && reply.verdict === 'needed' && pics.length === 0 && reply.rule === 'own-files' && PICTURE_CURES.includes(String(reply.reason).split(': ')[0])) {
+    lookWhy = `the approval of ${S} may carry to ${H} when the pictures of ${H} are identical to the ones the owner approved, which this delivery did not take (${reply.reason})`; return lookStop(pr, H, S)
   }
+  if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) { lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`; return lookWaitStop(pr, H) }
   return stop('look-carry', { pr: pr, head: H, result: reply })
 }
 // Under the lease, with only clean syncs since the approved head: the owner's approval of ownerHead carries to H when
@@ -3227,10 +3253,7 @@ const carryOwn = async (pr, H) => {
 ${lockHeld ? `${LEASE_BEAT(lockSha)}Then run` : 'Run'} alone and exactly: look-approval carry --repo ${SLUG} --issue ${ISSUE} --pr ${pr} --from ${S} --head ${H} --own-files
 It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
 ${RULES}`, { label: 'look-carry-own', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
-  if (isEntry(reply) && reply.verdict === 'approved') {
-    ownerHead = H
-    return { landed: true }
-  }
+  if (isEntry(reply) && reply.verdict === 'approved') { ownerHead = H; return { landed: true } }
   if (isEntry(reply) && reply.verdict === 'carried' && reply.rule === 'own-files' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0) {
     log(`look-carry-own: the approval of ${S} carried to ${H} by the own-files rule (comment ${reply.comment_id})`)
     return { landed: true }
@@ -3238,65 +3261,66 @@ ${RULES}`, { label: 'look-carry-own', phase: 'Ship', agentType: 'clerk', model: 
   if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) return null
   return { row: stop('look-carry', { pr: pr, head: H, result: reply }) }
 }
-// The owner's approve answer is always validated here, never from a cached approval: the answer clears it, the pull
-// request head is read, and the approval is read back (look-approval status; this program never posts one) for the head
-// the owner saw. When that is not the verified head it is verified first (look-verify) and recorded only when it gained
-// nothing but clean merges of the integration branch and its verification passes. A head that moved outside the
-// delivery is verified and carried under the landing's carry rules. Anything else merges nothing and stops naming the
-// approved head and the head found.
-if (MARKED && LOOK_ANSWER && LOOK_ANSWER.answer === 'approve') {
-  const A = LOOK_ANSWER.head
+// The owner's approve answer (or, with none, the approval the console recorded) is always validated here, never from a
+// cached approval: the answer clears it, the pull request head is read, and the approval is read back (look-approval
+// status; this program never posts one) for the head the owner saw. When that is not the verified head it is verified
+// first (look-verify) and recorded only when it gained nothing but clean merges of the integration branch and its
+// verification passes. A head that moved outside the delivery is verified and carried under the landing's carry rules.
+// Anything else merges nothing and stops naming the approved head and the head found.
+const settleApproval = async (A, answer, pictures) => {
   const V0 = verify.head
   const P = lookAt.pr
   const NOT_RECORDED = `the approval of ${A} was not recorded`
   approvedHead = null
-  lookAt = { pr: P, head: lookAt.head }
-  const hd = await recall(() => call(`${CTX}
+  const S = answer === 'pictures' ? lookAt.from : null
+  lookAt = S ? lookAt : { pr: P, head: lookAt.head } // a pictures answer keeps from: its cont takes it again
+  // The head of PR P as { hd }, or { row } for a stop; a failed read reports the read, never a missing approval.
+  const headRead = async () => {
+    const hd = await recall(() => call(`${CTX}
 ${RENEW_FIRST}
 Then read the head of PR #${P}, changing nothing: run ${UNSET}gh pr view ${P} --repo ${SLUG} --json state,headRefOid and return state and head (headRefOid, the full sha). Run nothing else.
 ${RULES}`, { label: 'look-head', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: withRenew(LOOK_HEAD_SCHEMA) }), r => r.renew)
-  // A failed read says nothing about whether the owner recorded the approval: report the read, never a missing
-  // approval.
-  const UNREAD = { details: `the approval of ${A} could not be checked: PR #${P}'s head could not be read; the verified head is ${V0}`, result: hd }
-  if (!hd) return stop('look-approve', UNREAD)
-  const lostLook = renewed(hd.renew, 'look-approve')
-  if (lostLook) return lostLook
-  if (!complete(hd, LOOK_HEAD_SCHEMA) || !SHA_RE.test(hd.head)) return stop('look-approve', UNREAD)
-  if (hd.state !== 'OPEN') return stop('look-approve', { details: `${NOT_RECORDED}: PR #${P} is ${hd.state}, not open, at head ${hd.head}` })
+    const UNREAD = { details: `the approval of ${A} could not be checked: PR #${P}'s head could not be read; the verified head is ${V0}`, result: hd }
+    if (!hd) return { row: stop('look-approve', UNREAD) }
+    const lostLook = renewed(hd.renew, 'look-approve'); if (lostLook) return { row: lostLook }
+    if (!complete(hd, LOOK_HEAD_SCHEMA) || !SHA_RE.test(hd.head)) return { row: stop('look-approve', UNREAD) }
+    return hd.state === 'OPEN' ? { hd } : { row: stop('look-approve', { details: `${NOT_RECORDED}: PR #${P} is ${hd.state}, not open, at head ${hd.head}` }) }
+  }
+  let { hd, row: unread } = await headRead()
+  if (unread) return unread
   const lookRead = () => call(`${CTX}
 Read the owner's look approval of issue #${ISSUE} of ${SLUG}; it was recorded where the owner answered, so post nothing. Run alone and exactly: look-approval status --repo ${SLUG} --issue ${ISSUE} --pr ${P} --head ${A}
 It prints one JSON line. Return its verdict, kept_from and any detail. Run nothing else.
 ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_STATUS_SCHEMA })
   const answeredOf = read => `look-approval status answered ${read ? (read.verdict || 'no verdict') : 'nothing'}${read && present(read.detail) ? `: ${read.detail}` : ''}`
+  // A pictures answer at the head it names: its pictures are compared with the approved ones, and the approval lands
+  // only once look-approval status reads it back (a carry line is never an approval). A head that moved meanwhile is
+  // read again. The pictures belong to this head alone (verify is restored): a later resync never carries them on.
+  if (S && sameSha(hd.head, A)) {
+    const V = verify; verify = { ...verify, pictures: pictures.map(p => ({ kind: p.kind, path: p.path })) }; ownerHead = S
+    const row = await askCarry(P, A, S, picturesOf(verify), true)
+    if (row && row !== 'moved') return row
+    verify = V
+    if (row) { ({ hd, row: unread } = await headRead()); if (unread) return unread }
+  }
   if (!sameSha(hd.head, A)) {
-    // Only a stop for a new look says the approval was not recorded: a read that failed, a carry and every later stop
-    // speak for themselves.
+    // Only a stop for a new look says the approval was not recorded; a failed read, a carry or a later stop does not.
     const MOVED = `${NOT_RECORDED}: PR #${P}'s head is now ${hd.head}`
     // The live lane lands only the commit its one reviewer read: a moved head is never read or carried there.
-    if (LANE === 'live') {
-      lookWhy = MOVED
-      return lookWaitStop(P, hd.head)
-    }
-    // The approval is read for A; a head moved outside the delivery (a merge made by hand) is verified, then carried
-    // under the landing's rules.
-    const read = await lookRead()
+    if (LANE === 'live') { lookWhy = MOVED; return lookWaitStop(P, hd.head) }
+    // A head moved outside the delivery is verified, then carried under the landing's rules (from S for pictures).
+    const read = S ? { verdict: 'approved', kept_from: S } : await lookRead()
     const answered = answeredOf(read)
     if (!read || typeof read.verdict !== 'string' || read.verdict === 'error') return stop('look-approve', { details: `the approval of ${A} could not be checked: PR #${P}'s head is now ${hd.head} and ${answered}`, result: read })
-    if (read.verdict === 'needed') {
-      lookWhy = MOVED
-      return lookWaitStop(P, hd.head)
-    }
+    if (read.verdict === 'needed') { lookWhy = MOVED; return lookWaitStop(P, hd.head) }
     if (read.verdict !== 'approved') return stop('look-approve', { details: `${MOVED} and ${answered}`, result: read })
     ownerHead = typeof read.kept_from === 'string' && SHA_RE.test(read.kept_from) ? read.kept_from : A
     const row = await carryLook(P, hd.head, V0, 'a merge made outside this delivery', true)
     if (row) return row
-    expected = verify.head
-    head = expected
-    approvedHead = expected
+    expected = verify.head; head = expected; approvedHead = expected
     lookAt = approvedLook(P, expected)
   } else {
-    // The live lane lands only the commit its one reviewer read: an approved head that moved (an integration merge, a
-    // push) is never verified, recorded or merged here.
+    // The live lane lands only the commit its one reviewer read: a moved approved head is never verified or merged.
     if (LANE === 'live' && !sameSha(A, liveCommit())) return liveBound(`the owner approved ${A}, not the delivered commit ${liveCommit()}, and landing it would merge a commit the live review never read`)
     let recordable = sameSha(A, V0)
     if (!recordable) {
@@ -3317,9 +3341,7 @@ ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK
         return stop('look-approve', { details: `${NOT_RECORDED}: its verification failed, so the verified head stays ${V0}`, problems: verifyProblems(lv) })
       } else {
         verify = skipsVerify(lv, V0) ? carriedTo(fuller(A, lv.head)) : { head: fuller(A, lv.head), clean: true, results: lv.results, ...(picturesOf(lv).length ? { pictures: picturesOf(lv) } : {}) }
-        expected = verify.head
-        head = expected
-        recordable = true
+        expected = verify.head; head = expected; recordable = true
       }
     }
     if (recordable) {
@@ -3330,11 +3352,35 @@ ${RULES}`, { label: 'look-read', phase: 'Ship', agentType: 'clerk', model: CLERK
       if (!read || typeof read.verdict !== 'string' || read.verdict === 'error') return stop('look-approve', { details: `the approval of ${A} could not be checked: the verified head was ${V0} and ${answered}`, result: read })
       if (read.verdict !== 'approved') return stop('look-approve', { details: `${NOT_RECORDED}: the verified head was ${V0} and ${answered}`, result: read })
       approvedHead = A
-      ownerHead = A
+      ownerHead = S && SHA_RE.test(read.kept_from) ? read.kept_from : A
       lookAt = approvedLook(P, approvedHead)
     }
   }
   LOOK_STOP = MARKED && approvedHead === null
+  return null
+}
+if (MARKED && LOOK_ANSWER && (LOOK_ANSWER.answer === 'approve' || LOOK_ANSWER.answer === 'pictures')) {
+  const row = await settleApproval(LOOK_ANSWER.head, LOOK_ANSWER.answer, LOOK_ANSWER.pictures)
+  if (row) return row
+} else if (MARKED && approvedHead === null && !LOOK_ANSWER && lookAt && !lookAt.from) {
+  // A resume that holds no approved head and no answer reads the approval the owner recorded for this pull request
+  // (look-approval latest, one read). An approval at a full sha of that pull request takes the path an approve
+  // answer at that head takes, so the carry rules are the answer's; any other reply leaves the look stop as it was.
+  const latest = await call(`${CTX}
+Read the newest look approval recorded for issue #${ISSUE} of ${SLUG} and PR #${lookAt.pr}; post nothing. Run alone and exactly: look-approval latest --repo ${SLUG} --issue ${ISSUE} --pr ${lookAt.pr}
+It prints one JSON line. Return its verdict, pr, head, comment_id and any detail. Run nothing else.
+${RULES}`, { label: 'look-latest', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_LATEST_SCHEMA }).catch(() => null)
+  // A read that failed or a reply that cannot be trusted stores nothing: lookWhy names it on the stop, and the next
+  // resume reads the recorded approvals again. 'none' is an answer, not a failure, and says nothing.
+  const read = isEntry(latest) ? latest : null
+  if (read && read.verdict === 'approved' && typeof read.head === 'string' && SHA_RE.test(read.head) && read.pr === lookAt.pr) {
+    const row = await settleApproval(read.head, 'approve', null)
+    if (row) return row
+  } else if (read && read.verdict === 'approved' && Number.isInteger(read.pr) && read.pr !== lookAt.pr) {
+    lookWhy = `the recorded approval is for PR #${read.pr}, not PR #${lookAt.pr}: look-approval latest named another pull request`
+  } else if (!read || read.verdict !== 'none') {
+    lookWhy = `the recorded approval could not be read: look-approval latest answered ${read ? (typeof read.verdict === 'string' && read.verdict ? read.verdict : 'no verdict') : 'nothing'}${read && present(read.detail) ? `: ${read.detail}` : ''}`
+  }
 }
 const landBody = async () => {
   const prR = await recall(() => LOOK_STOP ? call(`${CTX}
@@ -3466,6 +3512,7 @@ ${lockHeld ? LEASE_BEAT(lockSha) : ''}Review the conflict resolution in merge co
       if (!sr) return stop('sync-review', { pr: PR, review: sr })
       // Only the review's own proof accepts a head that is not the merge commit; a missing answer is no proof.
       if (followup && sr.descends !== true) return stop('sync', { pr: PR, sync: merge, details: `the resolution names the head ${merge.head} and the merge commit ${mc}, and the head does not descend from it: only a reviewed merge commit lands` })
+      if (!findingsOf(sr).length) reviewedMerges.push(mc)
       if (findingsOf(sr).length) {
         if (syncFixes >= 1) return stop('sync-review', { pr: PR, review: sr })
         syncFixes++
@@ -3868,4 +3915,3 @@ try {
   released = await unlock()
 }
 return finished.stage === 'done' ? { ...finished, chunked, syncs, verify: verify.results, ...(flakySeen.length ? { flaky: flakySeen } : {}), ...(outsideFixes.length ? { outside_fixes: outsideFixes } : {}), ...released } : { ...finished, ...released }
-// suppress-standard:B17 one Workflow script that cannot import a module: the program's phases share module state (setup, verify, the look loop), and the green-first lease gate and the own-files carry stay in it

@@ -13,8 +13,10 @@ no assertion depends on how long anything took (D9). The one exception is
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
+import math
 import os
 import re
 import signal
@@ -22,14 +24,19 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
+import tomllib
 import unittest
 from unittest import mock
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import suite_runner
+from agent_tools.delivery import engine_stop, suite_member_env, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
+from agent_tools.hosts import build_slot
+from tests.process_liveness import process_alive
+from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EVAL_TREE_SCRIPT = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
@@ -38,8 +45,8 @@ EVAL_TREE_SCRIPT = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
 # refreshed from: https://github.com/fagenorn/nix-config/actions/runs/45752397931
 # (job `Agent Workflow Tests`, head f4376726d). A refresh from a newer run replaces both.
 SLOW_ON_LAST_FULL_RUN: tuple[str, ...] = (
-    "tests/test_engine_stubbed_run.py",
-    "tests/test_engine_land_recovery.py",
+    "tests/test_engine_stubbed_run_on_dotnet.py",
+    "tests/test_engine_land_recovery_on_dotnet.py",
     "tests/test_engine_verify_rounds.py",
     "tests/test_landing.py",
     "tests/test_engine_check.py",
@@ -49,9 +56,9 @@ SLOW_ON_LAST_FULL_RUN: tuple[str, ...] = (
     "tests/test_verified_tree.py",
     "tests/test_verify_pending_owner.py",
     "tests/test_console_sprint_command.py",
-    "tests/test_release_driver.py",
+    "tests/test_release_driver_on_dotnet.py",
     "tests/test_release_lock.py",
-    "tests/test_release_sync.py",
+    "tests/test_release_sync_on_dotnet.py",
     "tests/test_engine_stubbed_world.py",
     "tests/test_guard_policy.py",
     "tests/test_console_capacity_check.py",
@@ -371,6 +378,34 @@ CACHE_MEMBER = textwrap.dedent('''\
                 "beside": (Path(__file__).parent / "__pycache__").exists()}))
 ''')
 
+# A member that reports the build slot directory it is given, whether it inherited a slot, and whether it can take
+# one of a single slot at once (issue 2492).
+SLOT_PROBE_MEMBER = textwrap.dedent('''\
+    import json
+    import os
+    import unittest
+    from pathlib import Path
+
+    from agent_tools.hosts import build_slot
+
+    BARRIER = Path(os.environ["SUITE_RUNNER_TEST_BARRIER"])
+    NAME = Path(__file__).name
+
+
+    class Member(unittest.TestCase):
+        def test_member(self):
+            record = {"dir": os.environ.get(build_slot.DIR_ENV),
+                      "inherited_slot": os.environ.get(build_slot.ENV)}
+            try:
+                with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                    record["held"] = True
+                    record["slot"] = os.environ.get(build_slot.ENV)
+            except build_slot.NoBuildSlot:
+                record["held"] = False
+            record["dir_exists"] = Path(record["dir"]).is_dir()
+            (BARRIER / "seen" / NAME).write_text(json.dumps(record))
+''')
+
 RUNNER_LINE = re.compile(r"^suite-runner: ")
 START = re.compile(r"^suite-runner: start (\S+)$")
 END = re.compile(r"^suite-runner: end (\S+) (passed|failed) exit=(\S+) \d+\.\ds$")
@@ -538,10 +573,102 @@ class ScheduleOrderTest(RunnerCase):
         self.assertEqual(failed, ["test_m0.py", "test_m2.py"])
 
 
+class AloneMemberTest(RunnerCase):
+    def test_an_alone_member_runs_after_the_parallel_members_with_no_other_member_running(self):
+        # Each member logs its start and end instants (`time.time()`, one file per member). The four
+        # ordinary members each leave a token and hold until all four are live, so they overlap by
+        # construction, not by a sleep; the alone member leaves none and holds nothing. No member is
+        # recorded, so without the hold-back the first listed, the alone ones, start first. Two members are
+        # marked alone and each holds 0.3 s between its instants: run at the pool's width they would overlap.
+        stamp = f'"{sys.executable}" -c "import time; print(repr(time.time()))"'
+        source = (f'name="$(basename "$0")"\n'
+                  f'{stamp} > "$SUITE_RUNNER_TEST_BARRIER/seen/$name.start"\n'
+                  'case "$name" in alone*.sh) sleep 0.3 ;; esac\n'
+                  'if [ "${name#alone}" = "$name" ]; then\n'
+                  '  touch "$SUITE_RUNNER_TEST_BARRIER/live/$name"\n'
+                  '  waited=0\n'
+                  '  while [ "$(ls "$SUITE_RUNNER_TEST_BARRIER/live" | wc -l)" -lt 4 ]; do\n'
+                  '    sleep 0.01; waited=$((waited + 1))\n'
+                  '    [ "$waited" -gt 6000 ] && { echo "$name: the barrier was not met" >&2; exit 1; }\n'
+                  '  done\n'
+                  'fi\n'
+                  f'{stamp} > "$SUITE_RUNNER_TEST_BARRIER/seen/$name.end"\n')
+        names = ["alone.sh", "alone2.sh", "a.sh", "b.sh", "c.sh", "d.sh"]
+        alone_names = ["alone.sh", "alone2.sh"]
+        for name in names:
+            self.member(name, source)
+        alone_file = self.work / "alone.json"
+        alone_file.write_text(json.dumps([*alone_names, "absent.sh"]), encoding="utf-8")
+        self.assertEqual(suite_runner.load_alone(alone_file), [*alone_names, "absent.sh"])
+        results_path = self.work / "results.json"
+        out = io.BytesIO()
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_TEST_BARRIER": str(self.barrier)}):
+                # The list is read by the runner's own default loading, as a normal invocation reads it.
+                with mock.patch.object(suite_runner.load_alone, "__defaults__", (alone_file,)):
+                    code = suite_runner.run_suite(names, jobs=4, out=out, results_path=results_path)
+        finally:
+            os.chdir(cwd)
+        text = out.getvalue().decode()
+        self.assertEqual(code, 0, text)
+
+        def instant(name: str, edge: str) -> float:
+            return float((self.barrier / "seen" / f"{name}.{edge}").read_text())
+
+        others = [name for name in names if name not in alone_names]
+        first, second = sorted(alone_names, key=lambda name: instant(name, "start"))
+        self.assertGreater(instant(first, "start"), max(instant(n, "end") for n in others))
+        self.assertGreaterEqual(instant(second, "start"), instant(first, "end"))
+        self.assertTrue(all(instant(n, "start") <= instant(n, "end") for n in names))
+        # The others still ran side by side: the hold-back takes nothing from the pool.
+        self.assertLess(max(instant(n, "start") for n in others),
+                        min(instant(n, "end") for n in others))
+        for name in alone_names:
+            self.assertRegex(self.block(text, name)[1], r" passed exit=0 ")
+            self.assertTrue(any(ROW.match(line) and line.endswith(f" {name}")
+                                for line in text.splitlines()))
+        results = json.loads(results_path.read_text(encoding="utf-8"))
+        self.assertEqual([row["name"] for row in results["tests"]], names)
+        self.assertTrue(all(row["passed"] for row in results["tests"]))
+
+    def test_a_damaged_run_alone_list_is_a_usage_error_never_an_empty_list(self):
+        for text in (None, "{", "{}", '["a.sh", 3]', '"a.sh"'):
+            with self.subTest(text=text):
+                path = self.work / "damaged.json"
+                if text is not None:
+                    path.write_text(text, encoding="utf-8")
+                with self.assertRaises(suite_runner.UsageError) as caught:
+                    suite_runner.load_alone(path)
+                self.assertIn(str(path), str(caught.exception))
+
+    def test_a_member_is_alone_by_the_file_it_runs_however_the_path_is_spelled(self):
+        cwd = self.work
+        alone = ["tests/test_x.py"]
+        for member in ("tests/test_x.py", "./tests/test_x.py", "tests/../tests/test_x.py",
+                       "tests/test_x.py::Class", "./tests/test_x.py::Class.method"):
+            with self.subTest(member=member):
+                self.assertTrue(suite_runner.is_alone(member, alone, cwd))
+        for member in ("tests/test_y.py", "./tests/test_y.py::Class", "test_x.py", "tests/test_x.sh"):
+            with self.subTest(member=member):
+                self.assertFalse(suite_runner.is_alone(member, alone, cwd))
+        self.assertTrue(suite_runner.is_alone("tests/test_x.py", ["./tests/test_x.py"], cwd))
+
+
+class AloneListPackagedTest(unittest.TestCase):
+    def test_the_run_alone_list_ships_with_the_module_that_reads_it(self):
+        pyproject = tomllib.loads((REPO_ROOT / "python" / "pyproject.toml").read_text(encoding="utf-8"))
+        shipped = pyproject["tool"]["setuptools"]["package-data"]["agent_tools.delivery"]
+        self.assertIn(suite_runner.ALONE_FILE.name, shipped)
+        self.assertTrue(suite_runner.ALONE_FILE.is_file())
+
+
 class CommittedTimingsTest(unittest.TestCase):
     def test_the_timings_name_every_member_slower_than_35_seconds_on_the_last_full_run(self):
         timings = suite_runner.load_timings()
-        self.assertEqual([m for m in SLOW_ON_LAST_FULL_RUN if m not in timings], [])
+        present = [m for m in SLOW_ON_LAST_FULL_RUN if (REPO_ROOT / m).exists()]
+        self.assertEqual([m for m in present if m not in timings], [])
 
 
 class ShardAssignmentTest(unittest.TestCase):
@@ -698,23 +825,6 @@ class CapTest(RunnerCase):
         self.assertEqual(self.most_open(result.stdout), 2)
         self.assertEqual(sorted(self.seen()), sorted(members))
         self.assertEqual(max(self.seen().values()), 2)
-
-    def test_the_default_cap_follows_the_cpu_count(self):
-        cap = suite_runner.default_jobs(os.cpu_count(), {})
-        members = self.barrier_members(*(f"test_m{n}.py" for n in range(cap + 2)))
-        result = self.run_suite(*members, cap=cap, total=cap + 2,
-                                env={suite_runner.JOBS_ENV: ""})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.most_open(result.stdout), cap)
-        self.assertEqual(SUMMARY.match(result.stdout.splitlines()[-1]).group(4), str(cap))
-
-    def test_help_names_the_command_and_documents_the_default(self):
-        result = self.run_suite("--help")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("usage: agent-workflow-tests "),
-                        result.stdout[:200])
-        self.assertIn("(default: $SUITE_RUNNER_JOBS when set, else min(8, CPUs - 2))",
-                      " ".join(result.stdout.split()))
 
     def test_an_explicit_jobs_wins_over_a_bad_environment_value(self):
         members = self.barrier_members("test_m0.py")
@@ -1002,7 +1112,9 @@ class UsageTest(RunnerCase):
         }
         for name, args in cases.items():
             with self.subTest(name):
-                result = self.run_suite(*args)
+                # `--jobs 1` keeps an invalid installed host declaration from being the cause.
+                given = args if "--jobs" in args else ("--jobs", "1", *args)
+                result = self.run_suite(*given)
                 self.assertEqual((result.returncode, result.stdout), (2, ""), result.stderr)
                 self.assertIn("agent-workflow-tests: error:", result.stderr)
                 self.assertTrue(self.nothing_started())
@@ -1197,14 +1309,92 @@ class MemberEnvironmentTest(unittest.TestCase):
         parent = {**self.parent, "GIT_CONFIG_PARAMETERS": "'user.name'='Inherited'",
                   "PYTHONPYCACHEPREFIX": str(self.scratch / "foreign"),
                   "PYTHONDONTWRITEBYTECODE": "1",
-                  "AGENT_PLATFORM_ROOT": "/nix/store/x-agent-platform/share/agent-platform"}
+                  "AGENT_PLATFORM_ROOT": "/nix/store/x-agent-platform/share/agent-platform",
+                  engine_stop.OWNER_ENV: "inherited-token"}
         before = dict(parent)
         environment = suite_runner.member_environment(parent, self.cache)
         self.assertEqual(parent, before)
+        self.assertNotIn(engine_stop.OWNER_ENV, environment)
         changed = ("GIT_CONFIG_PARAMETERS", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE",
-                   "AGENT_PLATFORM_ROOT")
+                   "AGENT_PLATFORM_ROOT", engine_stop.OWNER_ENV)
         self.assertEqual({key: value for key, value in environment.items() if key not in changed},
                          {key: value for key, value in before.items() if key not in changed})
+
+
+class ForeignOrphanSweepTest(RunnerCase):
+    def test_an_orphan_a_launched_member_leaves_survives_this_process_end_tree_sweep(self):
+        # This process imported `engine_stop`, so its environment holds the token a member would inherit
+        # if the runner launched members with the parent environment; `end_tree` here sweeps the
+        # init-parented orphans that carry it. The runner is started, and its member is running, before
+        # `end_tree` is entered; the member is released during the second walk of the poller, so the orphan
+        # it leaves is new to that walk and its group leader, and no start-up of the runner lies inside the
+        # window `end_tree` waits for.
+        self.assertIn(engine_stop.OWNER_ENV, os.environ)
+        pidfile, ready, release = self.work / "orphan.pid", self.work / "ready", self.work / "release"
+        starter = ("import subprocess, sys; "
+                   "p = subprocess.Popen(['sleep', '3600'], start_new_session=True, stdin=subprocess.DEVNULL, "
+                   "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                   "open(sys.argv[1], 'w').write(str(p.pid))")
+        self.member("daemon.sh", f'touch "{ready}"\n'
+                                 f'while [ ! -e "{release}" ]; do sleep 0.01; done\n'
+                                 f'"{sys.executable}" -c "{starter}" "{pidfile}"\n')
+        runner = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.suite_runner", "daemon.sh"],
+            cwd=self.work, env=self.environment(1, 1, {}), stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def teardown() -> None:
+            # The member waits for `release`: free it first, so a failed assertion above leaves it no runner to hold,
+            # then end the runner inside the allowance and whatever orphan the member published.
+            release.touch()
+            if runner.poll() is None:
+                try:
+                    runner.communicate(timeout=PROCESS_WAIT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    runner.kill()
+                    runner.wait(timeout=PROCESS_WAIT_SECONDS)
+            with contextlib.suppress(OSError, ValueError):
+                subprocess.run(["kill", "-9", str(int(pidfile.read_text()))], capture_output=True, check=False)
+
+        self.addCleanup(teardown)
+        deadline = time.monotonic() + PROCESS_WAIT_SECONDS
+        while not ready.exists():
+            self.assertLess(time.monotonic(), deadline, "the member did not start")
+            self.assertIsNone(runner.poll(), "the runner ended before the member started")
+            time.sleep(0.01)
+        root = subprocess.Popen(["sleep", "3600"], start_new_session=True, stdin=subprocess.DEVNULL)
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", str(root.pid)], capture_output=True, check=False))
+        threading.Thread(target=root.wait, daemon=True).start()  # the root leaves the table once it ends
+        real_walk = engine_stop._walk
+        walks: list[int] = []
+        seen: list[bool] = []
+
+        def walk():
+            # At the second walk the member is released and the walk returns the table that shows its orphan under
+            # init, so the sweep of that walk sees it as new. The wait is for the orphan alone, inside the time
+            # `end_tree` itself waits; the runner's output is read after `end_tree` returns, outside the poller.
+            walks.append(1)
+            if len(walks) != 2:
+                return real_walk()
+            release.touch()
+            stop = time.monotonic() + engine_stop.END_SECONDS
+            while time.monotonic() < stop:
+                table = real_walk()
+                with contextlib.suppress(OSError, ValueError):
+                    if table is not None and table.get(int(pidfile.read_text()), (None,))[0] == 1:
+                        seen.append(True)
+                        return table
+                time.sleep(0.01)
+            return real_walk()
+
+        with mock.patch.object(engine_stop, "_walk", walk):
+            engine_stop.end_tree(root.pid)
+        self.assertEqual(seen, [True], "the orphan never appeared under init during the second walk")
+        output, _ = runner.communicate(timeout=PROCESS_WAIT_SECONDS)
+        self.assertEqual(runner.returncode, 0, output)
+        orphan = int(pidfile.read_text())
+        self.assertEqual(engine_stop._owned({orphan}), set())
+        self.assertTrue(process_alive(orphan))
 
 
 class GitMaintenanceTest(RunnerCase):
@@ -1296,32 +1486,96 @@ class BytecodeCacheTest(RunnerCase):
         self.assert_members_share_one_removed_cache("2")
 
 
+class BuildSlotDirectoryTest(RunnerCase):
+    """Every member gets a throwaway build slot directory the run removes, never the host's (issue 2492)."""
+
+    def test_every_member_takes_a_build_slot_from_a_throwaway_directory_while_every_slot_of_the_inherited_one_is_held(self):
+        held_dir = self.work.parent / "held-slots"
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs), mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(held_dir)}):
+                os.environ.pop(build_slot.ENV, None)
+                for old in (self.barrier / "seen").iterdir():
+                    old.unlink()
+                member = self.member("test_slot_probe.py", SLOT_PROBE_MEMBER)
+                with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None):
+                    result = self.run_suite(
+                        "--jobs", jobs, member,
+                        env={build_slot.DIR_ENV: str(held_dir),
+                             build_slot.ENV: f"{held_dir / 'slot-0.lock'}:99"})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen = json.loads((self.barrier / "seen" / member).read_text(encoding="utf-8"))
+                self.assertNotIn(seen["dir"], (str(held_dir), build_slot.DEFAULT_SLOT_DIR))
+                self.assertTrue(seen["held"], seen)
+                self.assertEqual(Path(seen["slot"].rsplit(":", 1)[0]).parent, Path(seen["dir"]), seen)
+                self.assertTrue(seen["dir_exists"], seen)
+                self.assertIsNone(seen["inherited_slot"], seen)
+                self.assertFalse(Path(seen["dir"]).exists(), seen)
+
+    def test_a_member_variable_naming_a_build_slot_directory_does_not_move_the_probe_to_it(self):
+        real_dir = self.work.parent / "real-slots"
+        real_dir.mkdir()
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs), mock.patch.dict(os.environ):
+                os.environ.pop(build_slot.DIR_ENV, None)
+                os.environ.pop(build_slot.ENV, None)
+                for old in (self.barrier / "seen").iterdir():
+                    old.unlink()
+                member = self.member("test_slot_probe.py", SLOT_PROBE_MEMBER)
+                result = self.run_suite(
+                    "--jobs", jobs, member,
+                    env={suite_member_env.ENV: f"*test_slot_probe.py={build_slot.DIR_ENV}=echo {real_dir}"})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen = json.loads((self.barrier / "seen" / member).read_text(encoding="utf-8"))
+                # The file the probe took its slot from is not under the directory the member variable named.
+                self.assertTrue(seen["held"], seen)
+                self.assertNotEqual(Path(seen["slot"].rsplit(":", 1)[0]).parent, real_dir, seen)
+                self.assertNotEqual(seen["dir"], str(real_dir), seen)
+                self.assertEqual(list(real_dir.iterdir()), [])
+
+    def test_a_member_variable_naming_a_build_slot_variable_neither_skips_the_members_nor_runs_its_command(self):
+        for name in (build_slot.DIR_ENV, build_slot.ENV):
+            for jobs in ("1", "2"):
+                with self.subTest(name=name, jobs=jobs), mock.patch.dict(os.environ):
+                    os.environ.pop(build_slot.DIR_ENV, None)
+                    os.environ.pop(build_slot.ENV, None)
+                    for old in (self.barrier / "seen").iterdir():
+                        old.unlink()
+                    member = self.member("test_slot_probe.py", SLOT_PROBE_MEMBER)
+                    result = self.run_suite(
+                        "--jobs", jobs, member,
+                        env={suite_member_env.ENV: f"*test_slot_probe.py={name}=false"})
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertNotIn("skipped", result.stderr)
+                    self.assertNotIn("nothing left to run", result.stdout)
+                    seen = json.loads((self.barrier / "seen" / member).read_text(encoding="utf-8"))
+                    self.assertTrue(seen["held"], seen)
+
+
 class RecipeWiringTest(unittest.TestCase):
-    def test_the_recipe_hands_its_curated_members_to_the_runner(self):
+    def test_the_recipe_hands_its_member_entries_to_the_runner(self):
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
         start = lines.index("agent-workflow-tests *args:")
-        body = []
-        for line in lines[start + 1:]:
-            if not line.startswith("  "):
-                break
-            body.append(line)
+        end = next((i for i in range(start + 1, len(lines)) if not lines[i].startswith("  ")), len(lines))
+        body = lines[start + 1:end]
         self.assertEqual(
             body[0],
-            '  tools="$(nix build --no-link --print-out-paths \'{{justfile_directory()}}#agent-platform.tools\')"'
+            '  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths \'{{justfile_directory()}}#agent-platform.tools\')"'
             ' && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin"'
             ' PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \\')
         self.assertTrue(all(line.endswith(" \\") for line in body[:-1]), body)
         self.assertFalse(body[-1].endswith("\\"), body[-1])
-        members = [line.strip().removesuffix(" \\") for line in body[1:]]
+        entries = [line.strip().removesuffix(" \\") for line in body[1:]]
         self.assertTrue(all(line.startswith("    ") for line in body[1:]), body)
-        self.assertEqual(members[-1], EVAL_TREE_SCRIPT)
+        self.assertEqual(entries[:2], ["'tests/test_*.py'", "'home/common/agent-skills/tests/test_*.py'"])
+        self.assertIn(EVAL_TREE_SCRIPT, entries)
+        members = suite_runner.suite_members("\n".join(lines), REPO_ROOT)
         self.assertIn("tests/test_suite_runner.py", members)
         suite_runner.validate_members(members, REPO_ROOT)
 
     def recipe_command(self) -> str:
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
         first = lines[lines.index("agent-workflow-tests *args:") + 1]
-        return (first.strip().removesuffix(" \\")
+        return (first.strip().removesuffix(" \\").removeprefix("{{dotnet_env}}; ")
                 .replace("{{justfile_directory()}}", "/repo")
                 .replace("{{agent_tools_path}}", "/repo/python").replace("{{args}}", ""))
 
@@ -1402,6 +1656,25 @@ OWN_TMPDIR_MEMBER = textwrap.dedent('''\
 ''')
 
 
+class FakeClock:
+    """A clock that advances 0.01 per reading and counts the readings."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.calls += 1
+        self.now = 0.01 * self.calls
+        return self.now
+
+
+def writable(root: str) -> None:
+    """Make every directory under `root` writable again, so a failed case can clean up."""
+    for directory, _, _ in os.walk(root, topdown=True):
+        os.chmod(directory, 0o755)
+
+
 class ParallelMemberTmpdirTest(RunnerCase):
     def run_pair(self, env: dict) -> tuple[subprocess.CompletedProcess, dict[str, dict]]:
         seen = self.barrier / f"own-tmpdir-{len(list(self.barrier.iterdir()))}"
@@ -1446,6 +1719,46 @@ class ParallelMemberTmpdirTest(RunnerCase):
         self.assertEqual(code, 1, text)
         self.assertRegex(text, r"member0-\S+ was not removed: .*Permission denied")
         self.assertRegex(text, r"suite-runner: end test_ok\.py failed exit=1 ")
+
+    def test_a_run_start_stops_sweeping_at_the_bound_and_its_member_runs_while_work_is_pending(self):
+        root = self.barrier / "root-bounded"
+        root.mkdir()
+        old = time.time() - 90000
+        for index in range(40):
+            stale = root / f"suite-runner-tmp-old-{index}"
+            stale.mkdir()
+            for number in range(50):
+                (stale / f"file-{number}").write_text("x")
+            os.utime(stale, (old, old))
+        name = self.member("test_pending.py", textwrap.dedent('''\
+            import os
+            import unittest
+
+
+            class PendingTest(unittest.TestCase):
+                def test_sweep_work_is_left(self):
+                    names = os.listdir(os.environ["PENDING_ROOT"])
+                    self.assertTrue(any(entry.startswith(("suite-runner-tmp-old-", "suite-runner-swept-"))
+                                        for entry in names), names)
+            '''))
+        fake = FakeClock()
+        out = io.BytesIO()
+        cwd = os.getcwd()
+        os.chdir(self.work)
+        try:
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_SCRATCH": str(root),
+                                              "PENDING_ROOT": str(root)}), \
+                    mock.patch.object(suite_runner, "sweep_clock", fake), \
+                    mock.patch.object(suite_runner, "SCRATCH_SWEEP_SECONDS", 0.5):
+                code = suite_runner.run_suite([name], jobs=2, out=out)
+        finally:
+            os.chdir(cwd)
+        self.assertEqual(code, 0, out.getvalue().decode())
+        self.assertLessEqual(fake.now, 0.51)
+        pending = [entry for entry in os.listdir(root)
+                   if entry.startswith(("suite-runner-tmp-old-", "suite-runner-swept-"))]
+        left = sum(len(files) for entry in pending for _, _, files in os.walk(root / entry))
+        self.assertTrue(0 < left < 40 * 50, left)  # swept before the member started, but not all of it
 
     def test_each_parallel_member_gets_its_own_empty_tmpdir_removed_after_it_ends(self):
         for name, extra, code in (("passing", {}, 0), ("failing", {"SUITE_RUNNER_TEST_FAIL": "1"}, 1)):
@@ -1519,6 +1832,120 @@ class ScratchRootTest(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(root)),
                              ["other-old", "suite-runner-tmp-file", "suite-runner-tmp-new"])
             suite_runner.sweep_stale_scratch(os.path.join(root, "absent"), now)
+
+    def test_a_sweep_stops_at_its_budget_on_a_fake_clock_and_the_next_sweep_finishes(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = time.time()
+            old = Path(root, "suite-runner-tmp-old")
+            for directory in range(10):
+                (old / f"d{directory}").mkdir(parents=True)
+                for number in range(100):
+                    (old / f"d{directory}" / f"f{number}").write_text("x")
+            os.utime(old, (now - 90000, now - 90000))
+            fake = FakeClock()
+            suite_runner.sweep_stale_scratch(root, now, budget=2.0, clock=fake)
+            names = os.listdir(root)
+            self.assertNotIn("suite-runner-tmp-old", names)
+            swept = [name for name in names if name.startswith("suite-runner-swept-")]
+            self.assertEqual(len(swept), 1, names)
+            left = sum(len(files) for _, _, files in os.walk(os.path.join(root, swept[0])))
+            self.assertGreaterEqual(left, 800)
+            self.assertLessEqual(fake.calls, 201)
+            suite_runner.sweep_stale_scratch(root, now, budget=3600.0, clock=fake)
+            self.assertEqual(os.listdir(root), [])
+
+    def test_the_walk_and_the_renames_also_stop_at_the_budget(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = time.time()
+            for index in range(300):
+                directory = Path(root, f"suite-runner-tmp-old-{index}")
+                directory.mkdir()
+                (directory / "file").write_text("x")
+                os.utime(directory, (now - 90000, now - 90000))
+            fake = FakeClock()
+            suite_runner.sweep_stale_scratch(root, now, budget=1.0, clock=fake)
+            self.assertLessEqual(fake.calls, 101)
+            untouched = [name for name in os.listdir(root)
+                         if name.startswith("suite-runner-tmp-old-")]
+            self.assertGreaterEqual(len(untouched), 200)
+
+    def test_a_walk_that_fills_the_budget_still_removes_the_trees_it_found(self):
+        with tempfile.TemporaryDirectory() as root:
+            now = time.time()
+            for index in range(300):
+                directory = Path(root, f"suite-runner-tmp-old-{index}")
+                directory.mkdir()
+                (directory / "file").write_text("x")
+                os.utime(directory, (now - 90000, now - 90000))
+            suite_runner.sweep_stale_scratch(root, now, budget=1.0, clock=FakeClock())
+            self.assertLessEqual(len(os.listdir(root)), 290)
+
+    def test_a_directory_that_is_a_link_is_not_entered_and_nothing_behind_it_is_removed(self):
+        with tempfile.TemporaryDirectory() as parent:
+            outside = Path(parent, "outside")
+            (outside / "deeper").mkdir(parents=True)
+            (outside / "keep.txt").write_text("x")
+            (outside / "deeper" / "keep.txt").write_text("x")
+            link = Path(parent, "link")
+            link.symlink_to(outside, target_is_directory=True)
+            self.assertIs(suite_runner._empty_tree(str(link), math.inf, time.monotonic), True)
+            self.assertEqual(sorted(p.relative_to(outside).as_posix() for p in outside.rglob("*")),
+                             ["deeper", "deeper/keep.txt", "keep.txt"])
+
+    def test_a_directory_replaced_by_a_link_after_it_was_seen_is_not_entered(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root, outside = Path(parent, "root"), Path(parent, "outside")
+            root.mkdir()
+            outside.mkdir()
+            (outside / "keep.txt").write_text("x")
+            swept = root / "suite-runner-swept-abc"
+            (swept / "sub").mkdir(parents=True)
+            (swept / "sub" / "inner").write_text("x")
+            real_open = os.open
+
+            def replacing(path, flags, *args, **kwargs):
+                if path == "sub" and kwargs.get("dir_fd") is not None and not (swept / "sub").is_symlink():
+                    (swept / "sub" / "inner").unlink()
+                    (swept / "sub").rmdir()
+                    (swept / "sub").symlink_to(outside, target_is_directory=True)
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch.object(suite_runner.os, "open", replacing):
+                suite_runner.sweep_stale_scratch(str(root), time.time())
+            self.assertEqual(os.listdir(outside), ["keep.txt"])
+            self.assertTrue((swept / "sub").is_symlink())
+            suite_runner.sweep_stale_scratch(str(root), time.time())
+            self.assertEqual(os.listdir(root), [])
+            self.assertEqual(os.listdir(outside), ["keep.txt"])
+
+    def test_a_read_only_tree_copied_from_the_nix_store_is_removed(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.addCleanup(writable, root)
+            tree = Path(root, "suite-runner-tmp-ro")
+            (tree / "sub" / "deeper").mkdir(parents=True)
+            (tree / "sub" / "deeper" / "g").write_text("x")
+            (tree / "sub" / "f").write_text("x")
+            os.utime(tree, (time.time() - 90000, time.time() - 90000))
+            for directory in (tree / "sub" / "deeper", tree / "sub", tree):
+                os.chmod(directory, 0o555)
+            suite_runner.sweep_stale_scratch(root, time.time())
+            self.assertEqual(os.listdir(root), [])
+
+    def test_a_swept_folder_is_removed_whatever_its_age_and_no_link_is_followed(self):
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent, "root")
+            outside = Path(parent, "outside")
+            root.mkdir()
+            outside.mkdir()
+            (outside / "keep.txt").write_text("x")
+            swept = root / "suite-runner-swept-abc"
+            swept.mkdir()
+            (swept / "file").write_text("x")
+            (swept / "link").symlink_to(outside)
+            (root / "suite-runner-tmp-new").mkdir()
+            suite_runner.sweep_stale_scratch(str(root), time.time())
+            self.assertEqual(sorted(os.listdir(root)), ["suite-runner-tmp-new"])
+            self.assertTrue((outside / "keep.txt").exists())
 
 
 class ScratchDirectoryTest(RunnerCase):

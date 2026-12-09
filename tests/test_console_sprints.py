@@ -8,6 +8,7 @@ import re
 import stat
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -31,10 +32,17 @@ class ParseTest(unittest.TestCase):
     def test_a_goal_body_is_a_project_and_a_text(self):
         self.assertEqual(
             sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "make the importer resumable"}'),
-            ("owner/p00", "make the importer resumable"))
+            ("owner/p00", "make the importer resumable", ()))
         self.assertEqual(sprints.parse_goal(b'{"project_id": "owner/p00", "goal": ""}'),
-                         ("owner/p00", ""))
+                         ("owner/p00", "", ()))
+        self.assertEqual(
+            sprints.parse_goal(b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAEC", "/w=="]}'),
+            ("owner/p00", "g", (b"\x00\x01\x02", b"\xff")))
         for body in (b"not json", b"[1]", b'{"project_id": "owner/p00"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": "AAEC"}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": [1]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AA EC"]}',
+                     b'{"project_id": "owner/p00", "goal": "g", "pictures": ["AAE"]}',
                      b'{"project_id": "owner/p00", "goal": "g", "x": 1}',
                      b'{"project_id": "", "goal": "g"}',
                      b'{"project_id": 1, "goal": "g"}',
@@ -45,6 +53,16 @@ class ParseTest(unittest.TestCase):
             with self.subTest(body=body[:40]):
                 with self.assertRaises(ValueError):
                     sprints.parse_goal(body)
+
+    def test_a_goal_body_is_parsed_once_and_decodes_no_picture_beyond_the_limit_plus_one(self):
+        body = json.dumps({"project_id": "owner/p00", "goal": "g",
+                           "pictures": ["AAEC"] * (sprints.MAX_PICTURES + 4)}).encode()
+        with mock.patch.object(sprints, "_decoded", wraps=sprints._decoded) as parsed, \
+                mock.patch.object(sprints.base64, "b64decode", wraps=sprints.base64.b64decode) as decoded:
+            _, _, pictures = sprints.parse_goal(body)
+        self.assertEqual(parsed.call_count, 1)
+        self.assertEqual(decoded.call_count, sprints.MAX_PICTURES + 1)
+        self.assertEqual(len(pictures), sprints.MAX_PICTURES + 1)
 
     def test_a_withdraw_body_names_one_sprint_id(self):
         self.assertEqual(
@@ -498,6 +516,11 @@ class ManagerFoldTest(unittest.TestCase):
         self.assertEqual(folded(started, failed, waiting, open_ended),
                          sprints.Manager("waiting", at(5), until=None))
         self.assertIsNone(sprints.sprint_states([goal])[SID].manager)
+        unready = managed(6, SID, MANAGER_WAITING, until=None, reason="no_account")
+        self.assertEqual(folded(started, unready), sprints.Manager("waiting", at(6), reason="no_account"))
+        self.assertEqual(folded(started, unready, open_ended), sprints.Manager("waiting", at(5), until=None))
+        self.assertEqual(folded(started, managed(7, SID, MANAGER_WAITING, until=None, reason=3)),
+                         sprints.Manager("waiting", at(7), until=None))
 
     def test_malformed_manager_rows_change_nothing(self):
         name = "p00 sprint " + SID
@@ -563,15 +586,15 @@ class ManagerStatusTest(unittest.TestCase):
             ("failed", failed, None, False, t_ms, True,
              ("failed", "could not start a manager: this account does not trust the project's folder", True)),
             ("waiting", waiting, None, False, t_ms, True,
-             ("waiting", "waiting on quota until", True)),
+             ("waiting", "its account has no allowance left until", True)),
             ("failed, listed", failed, None, True, t_ms, True,
              ("failed", "could not start a manager: this account does not trust the project's folder", False)),
             ("failed, briefed", failed, brief, False, t_ms, True,
              ("failed", "could not start a manager: this account does not trust the project's folder", False)),
             ("waiting, listed", waiting, None, True, t_ms, True,
-             ("waiting", "waiting on quota until", False)),
+             ("waiting", "its account has no allowance left until", False)),
             ("waiting, briefed", waiting, brief, False, t_ms, True,
-             ("waiting", "waiting on quota until", False)),
+             ("waiting", "its account has no allowance left until", False)),
             ("none past the limit", None, None, False, t_ms + 120_001, True, no_manager),
             ("none at the limit", None, None, False, t_ms + 120_000, True, ("none", None, False)),
             ("none, listed", None, None, True, t_ms + 600_000, True, ("none", None, False)),
@@ -1406,6 +1429,16 @@ def read_through(seq, sprint_id, through):
                  {"sprint_id": sprint_id, "through": through})
 
 
+def fetched(seq, sprint_id, through, covers, confirms=True):
+    return Event(seq, at(seq), event_log.SPRINT_FETCHED, "owner/p00",
+                 {"sprint_id": sprint_id, "through": through, "covers": covers, "confirms": confirms})
+
+
+def read_covering(seq, sprint_id, through, covers):
+    return Event(seq, at(seq), event_log.SPRINT_READ, "owner/p00",
+                 {"sprint_id": sprint_id, "through": through, "covers": covers})
+
+
 def answered(seq, sprint_id, message, reply):
     return Event(seq, at(seq), event_log.SPRINT_ANSWERED, "owner/p00",
                  {"sprint_id": sprint_id, "message": message, "reply": reply})
@@ -1488,6 +1521,58 @@ class MessageFoldTest(unittest.TestCase):
         self.assertEqual([m.message_id for m in sprints.unread(state)], [6])
         self.assertEqual([sprints.message_state(m, None) for m in state.messages],
                          ["picked_up", "picked_up", "sent"])
+
+    def test_a_fetch_marks_nothing_read_and_a_read_with_covers_marks_only_its_messages(self):
+        state = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6])])
+        self.assertEqual([m.message_id for m in sprints.unread(state)], [3, 5, 6])
+        self.assertEqual([(m.fetched_at, m.fetches) for m in state.messages],
+                         [(None, 0), (at(7), 1), (at(7), 1)])
+        twice = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6]), fetched(8, SID, 6, [6])])
+        self.assertEqual([(m.fetched_at, m.fetches) for m in twice.messages],
+                         [(None, 0), (at(7), 1), (at(8), 2)])
+        self.assertEqual([m.message_id for m in sprints.unread(twice)], [3, 5, 6])
+        confirmed = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6]),
+                                      read_covering(8, SID, 6, [5])])
+        self.assertEqual([m.read_at for m in confirmed.messages], [None, at(8), None])
+        self.assertEqual([m.message_id for m in sprints.unread(confirmed)], [3, 6])
+        full = message_state_of([*message_rows(), fetched(7, SID, 6, [5, 6]),
+                                 read_covering(8, SID, 6, [5, 6]), fetched(9, SID, 6, [5, 6])])
+        self.assertEqual([(m.read_at, m.fetched_at, m.fetches) for m in full.messages],
+                         [(None, None, 0), (at(8), None, 1), (at(8), None, 1)])
+        self.assertEqual([m.message_id for m in sprints.unread(full)], [3])
+
+    def test_a_confirmation_clears_the_fetched_mark_so_the_row_never_reads_not_confirmed(self):
+        rows = [*message_rows(), fetched(7, SID, 6, [6]), fetched(8, SID, 6, [6]),
+                read_covering(9, SID, 6, [6])]
+        (_, _, last) = message_state_of(rows).messages
+        self.assertEqual((last.fetched_at, last.fetches, last.read_at), (None, 2, at(9)))
+        self.assertEqual(sprints.message_state(last, None), sprints.PICKED_UP)
+        lost = Event(10, at(10), event_log.SPRINT_TURN_LOST, "owner/p00",
+                     {"sprint_id": SID, "covers": [6], "error": "server_error"})
+        (_, _, last) = message_state_of([*rows, lost]).messages
+        self.assertEqual(sprints.message_state(last, None), sprints.NOT_ANSWERED)
+        (_, _, last, _) = message_state_of([*rows, lost, messaged(11, SID, "again")]).messages
+        self.assertEqual((last.fetched_at, last.read_at, last.lost_at), (None, None, None))
+        self.assertNotEqual(sprints.message_state(last, None), sprints.NOT_CONFIRMED)
+
+    def test_a_confirmation_resets_the_unconfirmed_nudges_so_a_later_message_is_not_unreachable(self):
+        cap = [fetched(7, SID, 6, [6]), nudged(8, SID, 6, True), fetched(9, SID, 6, [6]),
+               nudged(10, SID, 6, True)]
+        state = message_state_of([*message_rows(), *cap])
+        self.assertEqual((state.messages[-1].unconfirmed_nudges, sprints.unreachable(state)),
+                         (sprints.UNCONFIRMED_NUDGE_LIMIT, True))
+        lost = Event(12, at(12), event_log.SPRINT_TURN_LOST, "owner/p00",
+                     {"sprint_id": SID, "covers": [6], "error": "server_error"})
+        rows = [*message_rows(), *cap, read_covering(11, SID, 6, [6]), lost, messaged(13, SID, "again")]
+        state = message_state_of(rows)
+        self.assertEqual(state.messages[-2].unconfirmed_nudges, 0)
+        self.assertFalse(sprints.unreachable(state))
+
+    def test_a_message_a_pre_confirmation_read_returned_carries_repeat_when_a_lost_turn_returns_it(self):
+        lost = Event(8, at(8), event_log.SPRINT_TURN_LOST, "owner/p00",
+                     {"sprint_id": SID, "covers": [6], "error": "server_error"})
+        (_, _, last) = message_state_of([*message_rows(), read_through(7, SID, 6), lost]).messages
+        self.assertEqual(sprints.inbox_entry(last)["repeat"], 1)
 
     def test_a_nudge_delivers_and_two_failures_in_a_row_are_unreachable(self):
         failing = [*message_rows(), nudged(7, SID, 6, False)]
@@ -1716,6 +1801,12 @@ class UnreadStepTest(unittest.TestCase):
         self.assertEqual([(m.relays, m.relayed_at) for m in state.messages], [(2, at(8))] * 3)
         now = ms(8) + sprints.UNREAD_AGAIN_MS
         self.assertEqual(self.step(rows, now, session="s-1"), sprints.WAKE_UNREAD)
+
+    def test_a_fresh_fetch_is_not_woken_on_the_age_of_an_older_relay(self):
+        rows = message_rows() + [routed(7, SID, 6, True, "relay"), routed(8, SID, 6, True, "relay"),
+                                 fetched(9, SID, 6, [3, 5, 6])]
+        self.assertIsNone(self.step(rows, ms(9) + sprints.UNREAD_AGAIN_MS - 1, session="s-1"))
+        self.assertEqual(self.step(rows, ms(9) + sprints.UNREAD_AGAIN_MS, session="s-1"), sprints.RELAY_AGAIN)
 
     def test_a_read_or_woken_message_needs_no_step(self):
         rows = message_rows() + [routed(7, SID, 6, True, "relay"), routed(8, SID, 6, True, "relay")]
@@ -2230,12 +2321,23 @@ class RoundParseTest(unittest.TestCase):
             return json.dumps({"sprint_id": SID, "secret": "s3cret", "round": ROUND,
                                **changes}).encode()
 
-        self.assertEqual(sprints.parse_ask_request(ask()), (SID, "s3cret", ROUND, False))
+        self.assertEqual(sprints.parse_ask_request(ask()),
+                         (SID, "s3cret", ROUND, False, None))
         self.assertEqual(sprints.parse_ask_request(ask(dry_run=True)),
-                         (SID, "s3cret", ROUND, True))
+                         (SID, "s3cret", ROUND, True, None))
+        ids = ["a" * 64, "b" * 64]
+        self.assertEqual(sprints.parse_ask_request(ask(dry_run=True, uploading=ids)),
+                         (SID, "s3cret", ROUND, True, frozenset(ids)))
+        self.assertEqual(sprints.parse_ask_request(ask(dry_run=True, uploading=[])),
+                         (SID, "s3cret", ROUND, True, frozenset()))
         withheld = json.dumps({"sprint_id": SID, "secret": "s3cret"}).encode()
         for body in (withheld, ask(round=[]), ask(round={**ROUND, "why": 1}), ask(sprint_id="ABC"),
                      ask(secret=5), ask(extra=1),
+                     ask(uploading=ids), ask(dry_run=True, uploading="a" * 64),
+                     ask(dry_run=True, uploading={"a" * 64: 1}), ask(dry_run=True, uploading=[5]),
+                     ask(dry_run=True, uploading=["A" * 64]), ask(dry_run=True, uploading=["a" * 63]),
+                     ask(dry_run=True, uploading=[ids[0], ids[0]]),
+                     ask(dry_run=True, uploading=[[ids[0]]]), ask(dry_run=True, uploading=[{"a": 1}]),
                      ask(dry_run=False), ask(dry_run=1), ask(dry_run="true"), ask(dry_run=None),
                      b'{"sprint_id": "' + SID.encode() + b'", "secret": "a", "secret": "b", '
                      b'"round": {}}'):
@@ -3350,13 +3452,13 @@ class NoticeParseTest(unittest.TestCase):
                     sprints.parse_withdraw_notice_request(bad)
 
 
-LOOK = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this head"}
+LOOK = {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"}
 PAIR = [{"picture": "1" * 64, "line": "before", "pair": "before"},
         {"picture": "2" * 64, "line": "after", "pair": "after"}]
 LOOK_QUESTION = {"question": "Does the settings page look right?",
                  "blocks": "the settings slice",
-                 "options": ["Approve this head", "Ask for changes"],
-                 "recommended": "Approve this head", "look": LOOK, "pictures": PAIR}
+                 "options": ["Approve this version", "Ask for changes"],
+                 "recommended": "Approve this version", "look": LOOK, "pictures": PAIR}
 LOOKED = {"issue": 7, "pr": 12, "head": "a" * 40, "repo": "owner/p00"}
 
 
@@ -3367,8 +3469,8 @@ def row(seq, kind, payload):
 
 def look_answer(seq, **changes):
     payload = {"goal": "one", "round": 5, "index": 0, "question": LOOK_QUESTION["question"],
-               "answer": "Approve this head", "chosen": "Approve this head",
-               "recommended": "Approve this head", "differs": False, "look": LOOKED}
+               "answer": "Approve this version", "chosen": "Approve this version",
+               "recommended": "Approve this version", "differs": False, "look": LOOKED}
     payload.update(changes)
     return row(seq, event_log.QUESTION_ANSWERED,
                {key: value for key, value in payload.items() if value is not ...})
@@ -3396,7 +3498,7 @@ class LookCardTest(unittest.TestCase):
         return question
 
     def test_a_look_member_is_checked_and_kept(self):
-        padded = dict(LOOK_QUESTION, look=dict(LOOK, approve=" Approve this head "))
+        padded = dict(LOOK_QUESTION, look=dict(LOOK, approve=" Approve this version "))
         for limits in (True, False):
             with self.subTest(limits=limits):
                 result = sprints.checked_round({"questions": [padded]}, limits=limits)
@@ -3416,7 +3518,7 @@ class LookCardTest(unittest.TestCase):
         self.assertEqual(str(caught.exception), sprints.LOOK_APPROVE.format(n=1))
 
     def test_a_look_card_whose_approving_option_needs_words_is_refused(self):
-        for needs in (["Approve this head"], [" Approve this head ", "Ask for changes"]):
+        for needs in (["Approve this version"], [" Approve this version ", "Ask for changes"]):
             with self.subTest(needs=needs), self.assertRaises(sprints.Refused) as caught:
                 sprints.checked_round({"questions": [dict(LOOK_QUESTION, needs_words=needs)]})
             self.assertEqual(str(caught.exception), sprints.LOOK_APPROVE_WORDS.format(n=1))
@@ -3487,7 +3589,7 @@ class LookCardTest(unittest.TestCase):
 
     def test_a_folded_question_keeps_its_look(self):
         self.assertEqual(self.look_question(self.state()).look,
-                         sprints.QuestionLook(7, 12, "a" * 40, "Approve this head"))
+                         sprints.QuestionLook(7, 12, "a" * 40, "Approve this version"))
 
     def test_an_approving_answer_is_held_until_the_look_is_posted(self):
         state = self.state(look_answer(6))

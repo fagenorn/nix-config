@@ -1,8 +1,7 @@
 """Lint a repo's CONTEXT-MAP.md against its area glossaries.
 
 Checks that every term in the map's term table resolves to an area file that
-actually defines it, that every file is inside its budget, that every governs:
-glob matches something real, and that every relative link in the map resolves.
+actually defines it, that every governs: glob matches something real, and that every relative link in the map resolves.
 A .cs file under the solution root that no area's governs glob matches is a
 finding, and only those files are read for it. A governs glob under the
 solution root may match nothing yet.
@@ -15,7 +14,10 @@ four-digit id survives, and the docs root stays clean. Repos on a legacy layout
 have no docs/areas/, so none of that applies to them.
 
 The decision-record rules (size and form) are the never-rise check's, in
-`agent_tools.delivery.record_lint`; this command neither prints nor fails on them.
+`agent_tools.delivery.record_lint`; this command neither prints nor fails on them. The map's
+`MAP_BUDGET` and each area file's front-matter `budget:` are size measures that report, under
+rule B26 of the never-rise check (`agent_tools.delivery.standards_lint`); this command neither
+prints nor fails on them, and an area file with no front-matter is still a finding.
 
 A repository that owns its context-map lint, with its own rules and budgets,
 declares it as the `context-map-lint` entry of its project contract's
@@ -262,9 +264,6 @@ def check(root: Path, map_path: Path) -> list[str]:
     text = map_path.read_text()
     rel_map = rel(map_path)
 
-    if line_count(text) > MAP_BUDGET:
-        errors.append(f"{rel_map}: {line_count(text)} lines, budget {MAP_BUDGET} — the map is an index, not a store")
-
     # Relative links in the map must resolve.
     for target in LINK_RE.findall(text):
         target = target.split("#", 1)[0].strip()
@@ -329,11 +328,8 @@ def check(root: Path, map_path: Path) -> list[str]:
             continue
         area_text = area_file.read_text()
         rel_area = rel(area_file)
-        budget = budget_of(area_text)
-        if budget is None:
+        if budget_of(area_text) is None:
             errors.append(f"{rel_area}: missing front-matter (needs `area:` and `budget:`)")
-        elif line_count(area_text) > budget:
-            errors.append(f"{rel_area}: {line_count(area_text)} lines, budget {budget} — consolidate or split")
         defined[area_file] = {term.strip() for term in TERM_DEF_RE.findall(area_text)}
 
     # Terms table: every term resolves to an area that defines it.

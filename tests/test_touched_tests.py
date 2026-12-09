@@ -3,7 +3,7 @@
 `agent_tools.delivery.touched_tests` selects the agent workflow suite's members a branch
 touches, builds the host first when a build input changed, and runs the selection through
 the suite runner. `SelectTest` and `BuildTriggerTest` run the pure functions on fixtures,
-`SelectionTableTest` pins the selection each kind of diff gets, `MainTest` runs `main` against a real temporary git repository with a recording stub for
+`SelectionTableTest` pins the selection each kind of diff gets, `TouchedTestsTest` runs `main` against a real temporary git repository with a recording stub for
 every command it would start, and `RecipeTest` reads the repository's justfile.
 """
 
@@ -22,17 +22,20 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import comment_lint
+from agent_tools.delivery import touched_tests as touched_tests_module
+from agent_tools.delivery.local_suite import load_online_only, local_members
 from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
-    SELECTION_ENV, build_trigger, default_capture, default_execute, main, parse_assignments,
-    select, selection)
+    BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
+    parse_assignments, compare, select, selection, unmatched_globs, without_online_only)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
-    DotnetSelection, dotnet_selection, exact_changed_paths, recipe_change, row_change)
+    DotnetSelection, dotnet_relevant, dotnet_selection, exact_changed_paths, recipe_change,
+    row_change)
 
-TIER = "integration"  # MainTest builds a git repository
+TIER = "integration"  # TouchedTestsTest builds a git repository
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # Real module paths are assembled from this prefix, never spelled out whole: the selector
@@ -161,6 +164,51 @@ class SelectionTableTest(unittest.TestCase):
                               build_globs=["*.nix"]),
                     {"changed": changed, "full": full, "full_because": because,
                      "selected": selected})
+
+
+class CoverTableTest(unittest.TestCase):
+    TABLE = {"steps": {"land": {"sources": ["procs/land*", "src/landing.py"],
+                                "members": ["tests/test_land_*.py"]},
+                       "look": {"sources": ["procs/look*", "src/landing.py"],
+                                "members": ["tests/test_look_*.py"]}},
+             "catch_all": {"sources": ["src/motor*.py"], "members": ["tests/test_motor_*.py"]}}
+    MEMBERS = ["tests/test_motor_core.py", "tests/test_motor_misc.py",
+               "tests/test_land_attempt.py", "tests/test_look_scene.py",
+               "tests/test_unrelated.py"]
+
+    def selected(self, *changed):
+        return select(list(changed), self.MEMBERS, reader({}), cover_table=self.TABLE)
+
+    def test_a_step_source_selects_only_its_step_and_an_unnamed_engine_file_selects_every_engine_test(self):
+        self.assertEqual(self.selected("procs/land-attempt.json"), ["tests/test_land_attempt.py"])
+        self.assertEqual(self.selected("src/motor_brand_new.py"),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py"])
+        self.assertEqual(self.selected("src/other.json"), [])
+
+    def test_a_path_matching_several_steps_selects_the_union_of_their_members(self):
+        self.assertEqual(self.selected("src/landing.py"),
+                         ["tests/test_land_attempt.py", "tests/test_look_scene.py"])
+
+    def test_a_step_source_is_not_also_caught_by_the_catch_all(self):
+        table = {**self.TABLE, "catch_all": {"sources": ["procs/*"], "members": ["tests/test_motor_*.py"]}}
+        self.assertEqual(select(["procs/land-x.json"], self.MEMBERS, reader({}), cover_table=table),
+                         ["tests/test_land_attempt.py"])
+        self.assertEqual(select(["procs/other.json"], self.MEMBERS, reader({}), cover_table=table),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py"])
+
+    def test_each_path_is_resolved_on_its_own(self):
+        self.assertEqual(self.selected("procs/land-x.json", "src/motor_core.py"),
+                         ["tests/test_motor_core.py", "tests/test_motor_misc.py",
+                          "tests/test_land_attempt.py"])
+
+    def test_the_table_never_selects_a_non_member_and_the_selection_takes_it(self):
+        chosen = selection(["procs/land-x.json"], self.MEMBERS, reader({}), cover_table=self.TABLE)
+        self.assertEqual(chosen["selected"], ["tests/test_land_attempt.py"])
+        self.assertEqual(select(["procs/land-x.json"], ["tests/test_other.py"], reader({}),
+                                cover_table=self.TABLE), [])
+
+    def test_no_table_selects_as_before(self):
+        self.assertEqual(select(["procs/land-x.json"], self.MEMBERS, reader({})), [])
 
 
 JUST_BASE = r"""set shell := ["bash", "-c"]
@@ -366,7 +414,7 @@ class BuildTriggerTest(unittest.TestCase):
         self.assertIsNone(build_trigger(["docs/a.md"], ["*.nix", "data/*"]))
 
 
-class MainTest(unittest.TestCase):
+class FixtureRepoCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -425,6 +473,62 @@ class MainTest(unittest.TestCase):
                         capture=capture or self.capturing())
         return code, out.getvalue(), err.getvalue()
 
+
+class OnlineOnlyTest(FixtureRepoCase):
+    def test_an_online_only_member_is_left_out_of_a_selection_and_a_full_run_but_not_of_the_suite(self):
+        members = ["tests/test_alpha.py", "tests/test_beta.py"]
+        read = reader({})
+        for changed, build in ((["tests/test_beta.py"], []), (["hosts/m.nix"], ["*.nix"])):
+            with self.subTest(changed=changed):
+                chosen = selection(changed, members, read, build_globs=build)
+                self.assertEqual(without_online_only(chosen["selected"], ["tests/test_b*.py"], members),
+                                 ["tests/test_alpha.py"] if build else [])
+                self.assertEqual(selection(changed, members, read, build_globs=build)["selected"],
+                                 members if build else ["tests/test_beta.py"])
+
+    def test_an_online_only_glob_leaves_a_pair_target_outside_the_suite_selected(self):
+        members = ["tests/test_alpha.py"]
+        chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]})
+        self.assertEqual(without_online_only(chosen["selected"], ["tests/test_*.py"], members),
+                         ["tests/test_guard.py"])
+        full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"],
+                         pairs={"hosts/m.nix": ["tests/test_guard.py"]})
+        self.assertEqual(without_online_only(full["selected"], ["tests/test_*.py"], members),
+                         ["tests/test_guard.py"])
+
+    def test_main_runs_no_online_only_member_a_change_selects(self):
+        code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                     "--online-only", "tests/test_alpha.py")
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertIn("no suite member is touched", out)
+
+    def test_a_retry_carrying_an_online_only_member_runs_only_its_eligible_members(self):
+        out = self.root / "selection.json"
+        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                       "--online-only", "tests/test_beta.py")
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py"])
+
+    def test_main_filters_the_selection_once_after_every_merge(self):
+        out = self.root / "selection.json"
+        retry = ["tests/test_alpha.py", "tests/test_beta.py"]
+        filtered = []
+        real = touched_tests_module.without_online_only
+
+        def counting(selected, online_only, members):
+            filtered.append(list(selected))
+            return real(selected, online_only, members)
+
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}), \
+                mock.patch.object(touched_tests_module, "without_online_only", counting):
+            self.run_main("--base", "HEAD~1", "--source-root", "python", "--online-only", "tests/test_beta.py")
+        self.assertEqual([["tests/test_alpha.py", "tests/test_beta.py"]], filtered)
+
+
+class TouchedTestsTest(FixtureRepoCase):
     def test_the_cli_runs_the_selected_members_through_the_suite_runner(self):
         code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
                                    execute=self.stub({"runner": 3}))
@@ -439,13 +543,54 @@ class MainTest(unittest.TestCase):
         self.assertIn("hosts/m.nix", err)
         self.assertEqual(code, 0)
 
+    def test_main_runs_no_member_an_online_only_file_lists(self):
+        self.write("online.json", json.dumps(["tests/test_alpha.py"]))
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
+                                       "--build-command", "just build", "--build-when", "*.nix",
+                                       "--online-only-file", "online.json")
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls],
+                         [["just", "build"], [*RUNNER, "tests/test_beta.py"]])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_beta.py"])
+
+    def test_a_missing_or_malformed_online_only_file_is_a_usage_error(self):
+        self.write("list.json", "{")
+        self.write("object.json", "{}")
+        for name in ("absent.json", "list.json", "object.json"):
+            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as raised:
+                main(["--base", "HEAD~1", "--root", str(self.root), "--online-only-file", name])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("--online-only-file", err.getvalue())
+            self.assertIn(name, err.getvalue())
+
     def test_main_writes_the_selection_to_the_file_the_variable_names(self):
         out = self.root / "selection.json"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
             self.run_main("--base", "HEAD~1", "--source-root", "python")
         self.assertEqual(json.loads(out.read_text()),
                          {"base": "HEAD~1", "changed": ["hosts/m.nix", "python/pkg/alpha.py"],
-                          "full": False, "full_because": [], "selected": ["tests/test_alpha.py"]})
+                          "full": False, "full_because": [], "selected": ["tests/test_alpha.py"],
+                          "rules": {"build_when": [], "covers": {}, "dotnet_inputs": {},
+                                    "dotnet_tests": False, "pairs": {}, "source_roots": ["python"],
+                                    "suite_file": "justfile"}, "unmatched": []})
+
+    def test_the_selection_file_carries_the_rules_exactly_as_the_flags_gave_them(self):
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            self.run_main("--base", "HEAD~1", "--source-root", "python", "--source-root", "lib",
+                          "--pair", "a.py=tests/test_a.py", "--pair", "a.py=tests/test_b.py",
+                          "--cover", "src/*=tests/test_*.py", "--build-when", "*.nix",
+                          "--build-command", "just build", "--suite-file", "justfile",
+                          "--dotnet-tests", "--dotnet-input", "fx/*.json=dotnet/A.Tests/A.Tests.csproj")
+        self.assertEqual(json.loads(out.read_text())["rules"],
+                         {"build_when": ["*.nix"], "covers": {"src/*": ["tests/test_*.py"]},
+                          "dotnet_inputs": {"fx/*.json": ["dotnet/A.Tests/A.Tests.csproj"]},
+                          "dotnet_tests": True,
+                          "pairs": {"a.py": ["tests/test_a.py", "tests/test_b.py"]},
+                          "source_roots": ["python", "lib"], "suite_file": "justfile"})
 
     def table_world(self, justfile, nix):
         """A base commit holding the fixture tables and a head commit holding `justfile` and `nix`."""
@@ -531,11 +676,129 @@ class MainTest(unittest.TestCase):
             main(["--base", "HEAD", "--root", str(self.root), "--cover", "a.py"])
         self.assertEqual(raised.exception.code, 2)
 
+    TABLE = {"steps": {"land": {"sources": ["python/pkg/alpha.py"], "members": ["tests/test_beta.py"]}},
+             "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_alpha.py"]}}
+
+    def table_file(self, text=None):
+        path = self.root / "table.json"
+        path.write_text(json.dumps(self.TABLE) if text is None else text, encoding="utf-8")
+        return str(path)
+
+    def test_the_cover_table_flag_selects_by_the_table_and_is_recorded_in_the_selection(self):
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, _ = self.run_main("--base", "HEAD~1", "--cover-table", self.table_file())
+        document = json.loads(out.read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(document["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        self.assertEqual(document["rules"]["cover_table"], self.TABLE)
+
+    def test_a_cover_table_glob_that_matches_no_file_is_reported_unmatched_and_the_selection_succeeds(self):
+        table = {"steps": {"land": {"sources": ["python/pkg/alpha.py", "python/pkg/gone_*.py"],
+                                    "members": ["tests/test_beta.py", "tests/test_gone_*.py"]}},
+                 "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_alpha.py"]}}
+        out = self.root / "selection.json"
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out)}):
+            code, _, err = self.run_main("--base", "HEAD~1", "--cover-table",
+                                         self.table_file(json.dumps(table)))
+        document = json.loads(out.read_text())
+        self.assertEqual(code, 0)
+        self.assertEqual(document["unmatched"], ["python/pkg/gone_*.py", "tests/test_gone_*.py"])
+        self.assertEqual(document["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        self.assertIn("python/pkg/gone_*.py", err)
+
+    def test_a_missing_bad_or_malformed_cover_table_is_a_usage_error(self):
+        malformed = [json.dumps({"steps": {}}),
+                     json.dumps({**self.TABLE, "steps": {"land": {"sources": ["a"]}}}),
+                     json.dumps({**self.TABLE, "catch_all": {"sources": [], "members": ["t"]}}),
+                     json.dumps({**self.TABLE, "steps": {"land": {"sources": "a", "members": ["t"]}}}),
+                     json.dumps([])]
+        texts = {"missing": None, "bad json": "{",
+                 **{f"malformed {i}": text for i, text in enumerate(malformed)}}
+        for name, text in texts.items():
+            with self.subTest(table=name), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as raised:
+                argument = str(self.root / "absent.json") if text is None else self.table_file(text)
+                main(["--base", "HEAD", "--root", str(self.root), "--cover-table", argument])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("--cover-table", err.getvalue())
+
+    def test_a_non_ascii_changed_path_is_selected_by_the_table_through_its_exact_name(self):
+        self.write("python/pkg/café.py", "VALUE = 1\n")
+        self.commit("fixture")
+        table = {"steps": {}, "catch_all": {"sources": ["python/pkg/caf*.py"],
+                                            "members": ["tests/test_beta.py"]}}
+        self.write("python/pkg/café.py", "VALUE = 2\n")
+        self.commit("change")
+        code, _, _ = self.run_main("--base", "HEAD~1", "--cover-table", self.table_file(json.dumps(table)))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_beta.py"], self.root)])
+
     def test_the_commands_main_starts_do_not_see_the_selection_variable(self):
         probe = "import os, sys; sys.exit(3 if 'VERIFIED_TREE_SELECTION' in os.environ else 0)"
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(self.root / "selection.json")}):
             code = default_execute([sys.executable, "-c", probe], self.root)
         self.assertEqual(code, 0)
+
+    def later_suite(self):
+        """A third commit that registers a third member, then a fourth that edits `tests/test_beta.py`."""
+        self.write("suite.just", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                                 "    tests/test_alpha.py \\\n    tests/test_beta.py \\\n    tests/test_gamma.py\n")
+        self.write("tests/test_gamma.py", "import json\n")
+        self.commit("third")
+        self.write("tests/test_beta.py", "import json\nimport os\n")
+        self.commit("fourth")
+
+    def test_the_base_override_selects_only_what_changed_since_it_and_adds_the_named_members(self):
+        self.later_suite()
+        out = self.root / "selection.json"
+        flags = ("--base", "HEAD~3", "--source-root", "python", "--suite-file", "suite.just")
+        self.run_main(*flags)
+        self.assertEqual(self.calls[-1][0], [*RUNNER, "tests/test_alpha.py", "tests/test_beta.py", "tests/test_gamma.py"])
+        self.calls.clear()
+        with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), BASE_ENV: "HEAD~1",
+                                          MEMBERS_ENV: json.dumps(["tests/test_gamma.py", "tests/gone.py"])}):
+            code, _, _ = self.run_main(*flags)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_beta.py", "tests/test_gamma.py"]])
+        document = json.loads(out.read_text())
+        self.assertEqual((document["base"], document["members"], document["selected"]),
+                         ("HEAD~1", ["tests/test_gamma.py", "tests/gone.py"],
+                          ["tests/test_beta.py", "tests/test_gamma.py"]))
+        self.assertEqual(document["changed"], ["tests/test_beta.py"])
+
+    def test_a_members_override_adds_a_pair_target_outside_the_suite_but_not_an_unknown_name(self):
+        self.later_suite()
+        guard = "tests/guard_outside_suite.py"
+        flags = ("--base", "HEAD~1", "--source-root", "python", "--suite-file", "suite.just",
+                 "--pair", f"python/pkg/other.py={guard}")
+        with mock.patch.dict(os.environ, {MEMBERS_ENV: json.dumps([guard, "tests/gone.py"])}):
+            code, _, _ = self.run_main(*flags)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_beta.py", guard]])
+
+    def test_an_empty_base_override_leaves_the_flag_in_force_and_names_it_when_nothing_is_touched(self):
+        with mock.patch.dict(os.environ, {BASE_ENV: ""}):
+            self.run_main("--base", "HEAD~1", "--source-root", "python")
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
+        with mock.patch.dict(os.environ, {BASE_ENV: "HEAD"}):
+            code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python")
+        self.assertEqual((code, out), (0, "test-touched: no suite member is touched by HEAD...HEAD\n"))
+
+    def test_a_members_override_that_is_not_a_json_list_of_strings_is_a_failure(self):
+        for text in ("not json", '{"a": 1}', "[1]"):
+            with self.subTest(text=text), mock.patch.dict(os.environ, {MEMBERS_ENV: text}):
+                code, _, err = self.run_main("--base", "HEAD~1", "--source-root", "python")
+                self.assertEqual(code, 2)
+                self.assertIn(MEMBERS_ENV, err)
+        self.assertEqual(self.calls, [])
+
+    def test_the_commands_main_starts_do_not_see_the_override_variables(self):
+        probe = ("import os, sys; "
+                 "sys.exit(3 if 'VERIFIED_TREE_BASE' in os.environ or 'VERIFIED_TREE_MEMBERS' in os.environ else 0)")
+        with mock.patch.dict(os.environ, {BASE_ENV: "HEAD", MEMBERS_ENV: "[]"}):
+            self.assertEqual(default_execute([sys.executable, "-c", probe], self.root), 0)
+            self.assertEqual(default_capture([sys.executable, "-c", probe], self.root)[0], 0)
 
     def test_the_hermetic_environment_drops_the_selection_variable(self):
         env = hermetic_env({"VERIFIED_TREE_SELECTION": "x", "GIT_DIR": "y", "HOME": "h"})
@@ -631,6 +894,49 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 3)
         self.assertEqual(len([a for a, _ in self.calls if a[:3] == RUNNER]), 2)
 
+    AFTER_BUILD = ("--env-after-build", "TOOL=just tool")
+
+    def looking_up(self, tool="/built/tool\n", code=0):
+        def capture(argv, cwd):
+            self.calls.append((argv, cwd))
+            self.environments.append(None)
+            if argv == ["just", "tool"]:
+                return code, tool
+            return 0, self.ENV_OUTPUT
+        return capture
+
+    def test_a_variable_after_the_build_is_looked_up_once_the_build_is_done_and_reaches_every_run(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--build-when", "*.nix", *self.AFTER_BUILD,
+                                   capture=self.looking_up())
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls],
+                         [["just", "build"], ["just", "env"], ["just", "tool"],
+                          [*RUNNER, "tests/test_beta.py"], [*RUNNER, "tests/test_alpha.py"]])
+        self.assertEqual(self.environments[3], {"TOOL": "/built/tool"})
+        self.assertEqual(self.environments[4], {"TOOL": "/built/tool", "FIRST_PATH": "/store/first",
+                                                "SECOND_PATH": "/store/second"})
+
+    def test_a_variable_after_the_build_is_looked_up_even_when_nothing_is_built(self):
+        self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD, capture=self.looking_up())
+        self.assertEqual(self.calls, [(["just", "tool"], self.root), ([*RUNNER, "tests/test_alpha.py"], self.root)])
+        self.assertEqual(self.environments[1], {"TOOL": "/built/tool"})
+
+    def test_a_variable_the_environment_already_has_is_kept_and_not_looked_up(self):
+        with mock.patch.dict(os.environ, {"TOOL": "/given/tool"}):
+            self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD, capture=self.looking_up())
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_alpha.py"], self.root)])
+        self.assertEqual(self.environments, [None])
+
+    def test_a_lookup_that_prints_nothing_sets_no_variable(self):
+        self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD, capture=self.looking_up(" \n"))
+        self.assertEqual(self.environments[1:], [None])
+
+    def test_a_failed_lookup_stops_before_the_suite(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", *self.AFTER_BUILD,
+                                   capture=self.looking_up("/built/tool\n", 6))
+        self.assertEqual(code, 6)
+        self.assertEqual([argv for argv, _ in self.calls], [["just", "tool"]])
+
     @staticmethod
     def report(member, seconds, passed):
         return {"version": 1, "members": 1, "passed": int(passed), "failed": int(not passed),
@@ -686,6 +992,148 @@ class MainTest(unittest.TestCase):
         self.assertEqual((code, out), (0, "A=1\n"))
 
 
+class MemberEnvTest(FixtureRepoCase):
+    FLAGS_FULL = ("--build-command", "just build", "--build-when", "*.nix")
+    ENTRY = ("--member-env", "tests/test_a*.py=TOOL=just tool")
+
+    def making(self, code=0, output=""):
+        def capture(argv, cwd):
+            self.calls.append((argv, cwd))
+            self.environments.append(None)
+            return (code, output) if argv == ["just", "tool"] else (0, "")
+        return capture
+
+    def runs(self):
+        return [(argv, env) for (argv, _), env in zip(self.calls, self.environments) if argv[:3] == RUNNER]
+
+    def test_a_member_variable_reaches_only_the_members_its_glob_matches(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                   capture=self.making(0, "/built/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls].count(["just", "tool"]), 1)
+        self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py"], {"TOOL": "/built/tool"}),
+                                       ([*RUNNER, "tests/test_beta.py"], None)])
+
+    def test_a_failing_command_skips_its_members_and_the_rest_decide(self):
+        code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                     capture=self.making(4, ""))
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.runs()], [[*RUNNER, "tests/test_beta.py"]])
+        self.assertIn("test-touched: skipped 1: TOOL is unavailable (just tool exited 4): tests/test_alpha.py\n", err)
+        self.assertIn("test-touched: running 1: tests/test_beta.py\n", err)
+
+    def test_a_skip_does_not_hide_another_members_failure(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                   execute=self.stub({"just": 0, "runner": 3}), capture=self.making(4, ""))
+        self.assertEqual(code, 3)
+
+    def test_a_command_that_prints_nothing_skips_its_members(self):
+        code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                     capture=self.making(0, " \n"))
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: skipped 1: TOOL is unavailable (just tool printed nothing): tests/test_alpha.py\n",
+                      err)
+        self.assertFalse(any("tests/test_alpha.py" in argv for argv, _ in self.runs()))
+
+    def test_a_variable_the_environment_has_is_kept_and_not_made(self):
+        with mock.patch.dict(os.environ, {"TOOL": "/given"}):
+            code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                         capture=self.making(4, ""))
+        self.assertEqual(code, 0)
+        self.assertNotIn(["just", "tool"], [argv for argv, _ in self.calls])
+        self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"], None)])
+        self.assertNotIn("skipped", err)
+
+    def test_an_empty_variable_counts_as_none_and_is_made(self):
+        with mock.patch.dict(os.environ, {"TOOL": ""}):
+            code, _, _ = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY,
+                                       capture=self.making(0, "/built/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.calls].count(["just", "tool"]), 1)
+        self.assertEqual(self.runs(), [([*RUNNER, "tests/test_alpha.py"], {"TOOL": "/built/tool"}),
+                                       ([*RUNNER, "tests/test_beta.py"], None)])
+
+    def test_a_command_that_cannot_start_skips_its_members_and_the_rest_run(self):
+        def capture(argv, cwd):
+            self.calls.append((argv, cwd))
+            self.environments.append(None)
+            if argv == ["just", "tool"]:
+                raise FileNotFoundError(2, "No such file or directory", "just")
+            return 0, ""
+        code, _, err = self.run_main("--base", "HEAD~1", *self.FLAGS_FULL, *self.ENTRY, capture=capture)
+        self.assertEqual(code, 0)
+        self.assertEqual([argv for argv, _ in self.runs()], [[*RUNNER, "tests/test_beta.py"]])
+        self.assertIn("test-touched: skipped 1: TOOL is unavailable (just tool could not start: ", err)
+        self.assertIn("tests/test_alpha.py\n", err)
+
+    def test_no_matching_member_runs_no_command(self):
+        self.run_main("--base", "HEAD~1", "--source-root", "python",
+                      "--member-env", "tests/test_b*.py=TOOL=just tool", capture=self.making(0, "/built/tool\n"))
+        self.assertEqual(self.calls, [([*RUNNER, "tests/test_alpha.py"], self.root)])
+
+    def test_skipping_every_selected_member_passes_with_empty_results(self):
+        code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", *self.ENTRY,
+                                     "--results", "out/results.json", capture=self.making(1, ""))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.runs(), [])
+        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
+        self.assertNotIn("no suite member is touched", out)
+
+    def test_a_malformed_member_env_is_a_usage_error(self):
+        cases = [["tests/x.py"], ["tests/x.py=TOOL"], ["tests/x.py=TOOL="], ["=TOOL=cmd"],
+                 ["tests/x.py=not a name=cmd"], ["a=TOOL=x", "b=TOOL=y"]]
+        for values in cases:
+            flags = [word for value in values for word in ("--member-env", value)]
+            with self.subTest(values=values), contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit) as raised:
+                main(["--base", "HEAD", "--root", str(self.root), *flags])
+            self.assertEqual(raised.exception.code, 2)
+
+
+class ResultsTest(FixtureRepoCase):
+    ENV_FLAGS =("--source-root", "python", "--build-command", "just build",
+                 "--env-from", "tests/test_alpha.py=just env", "--build-when", "*.nix")
+
+    def writing(self, failing):
+        def execute(argv, cwd, env=None):
+            self.calls.append((argv, cwd))
+            if argv[:3] != RUNNER:
+                return 0
+            members = [word for word in argv[3:] if word.endswith(".py")]
+            path = Path(argv[argv.index("--results") + 1])
+            path.write_text(json.dumps({"tests": [
+                {"name": member, "passed": member != failing, "seconds": 2.5 if member == failing else 1.25}
+                for member in members]}), encoding="utf-8")
+            return 3 if failing in members else 0
+        return execute
+
+    def test_the_results_of_every_run_of_a_selection_are_merged_into_one_common_form(self):
+        code, _, _ = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--results", "out/results.json",
+                                   execute=self.writing("tests/test_beta.py"),
+                                   capture=self.capturing("TOOL=/store/tool\n"))
+        merged = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertEqual(code, 3)
+        self.assertEqual(len([argv for argv, _ in self.calls if argv[:3] == RUNNER]), 2)
+        self.assertEqual(sorted(merged["tests"], key=lambda row: row["name"]),
+                         [{"name": "tests/test_alpha.py", "passed": True, "seconds": 1.25},
+                          {"name": "tests/test_beta.py", "passed": False, "seconds": 2.5}])
+        self.assertEqual(list(merged), ["tests"])
+
+    def test_a_selection_that_runs_nothing_writes_an_empty_results_form(self):
+        self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
+        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
+
+    def test_a_results_file_that_cannot_be_written_is_named_and_leaves_the_exit_status_alone(self):
+        (self.root / "out").write_text("a file, so out/results.json cannot be made", encoding="utf-8")
+        code, _, err = self.run_main("--base", "HEAD~1", *self.ENV_FLAGS, "--results", "out/results.json",
+                                     execute=self.writing(None), capture=self.capturing("TOOL=/store/tool\n"))
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
+        code, _, err = self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
+        self.assertEqual(code, 0)
+        self.assertIn("test-touched: cannot write the results", err)
+
+
 class DotnetSelectionTest(unittest.TestCase):
     def test_each_dotnet_diff_selects_its_row(self):
         s = SOLUTION_ROOT
@@ -713,6 +1161,25 @@ class DotnetSelectionTest(unittest.TestCase):
                 self.assertEqual(
                     dotnet_selection(changed, projects),
                     DotnetSelection(whole_because=whole, test_projects=tests))
+
+    def test_a_declared_input_selects_its_test_project(self):
+        s = SOLUTION_ROOT
+        claims_tests = f"{s}/Claims.Tests/Claims.Tests.csproj"
+        projects = [f"{s}/Claims/Claims.csproj", claims_tests, f"{s}/Other/Other.csproj"]
+        inputs = {"tests/fixtures/forge-*.json": [claims_tests], "docs/missing.md": [f"{s}/Gone.Tests/Gone.Tests.csproj"]}
+        rows = [
+            (["tests/fixtures/forge-issue-dependencies.json"], ((), (claims_tests,))),
+            (["tests/fixtures/forge-issue-dependencies.json", f"{s}/Claims/A.cs"], ((), (claims_tests,))),
+            (["tests/fixtures/other.json"], ((), ())),
+            (["docs/missing.md"], (("docs/missing.md",), ())),
+        ]
+        for changed, (whole, tests) in rows:
+            with self.subTest(changed=changed):
+                self.assertEqual(
+                    dotnet_selection(changed, projects, inputs),
+                    DotnetSelection(whole_because=whole, test_projects=tests))
+        self.assertTrue(dotnet_relevant("tests/fixtures/forge-issue-dependencies.json", inputs))
+        self.assertFalse(dotnet_relevant("tests/fixtures/forge-issue-dependencies.json"))
 
     def test_an_ambiguous_project_or_test_project_selects_the_whole_set(self):
         s = SOLUTION_ROOT
@@ -827,6 +1294,28 @@ class DotnetMainTest(unittest.TestCase):
                                         f"{s}/Planted.Tests/Planted.Tests.csproj"], self.root)])
         self.assertEqual(code, 0)
 
+    def test_a_changed_fixture_declared_as_an_input_runs_its_test_project(self):
+        s = SOLUTION_ROOT
+        self.write("tests/fixtures/planted.json", "{}\n")
+        self.commit("fixture")
+        self.change("tests/fixtures/planted.json")
+        flag = f"tests/fixtures/planted.json={s}/Planted.Tests/Planted.Tests.csproj"
+
+        code, out, _ = self.run_main("--dotnet-tests")
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertIn("no suite member is touched", out)
+
+        code, _, _ = self.run_main("--dotnet-tests", "--dotnet-input", flag)
+        self.assertEqual(self.calls, [(["/tools/bin/dotnet", "test", f"{s}/Planted.Tests/Planted.Tests.csproj"], self.root)])
+        self.assertEqual(code, 0)
+
+    def test_a_dotnet_input_without_a_target_is_a_usage_error(self):
+        for value in ("tests/fixtures/planted.json", "=x", "x="):
+            with self.subTest(value=value), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    self.run_main("--dotnet-tests", "--dotnet-input", value)
+                self.assertEqual(raised.exception.code, 2)
+
     def test_a_python_only_diff_never_lists_the_dotnet_projects(self):
         self.change("python/pkg/alpha.py")
         with mock.patch("agent_tools.delivery.touched_tests.sources",
@@ -877,7 +1366,8 @@ class DotnetMainTest(unittest.TestCase):
     def test_a_shared_build_file_runs_the_whole_dotnet_test_set(self):
         s = SOLUTION_ROOT
         for name in ("Directory.Build.props", "Directory.Packages.props",
-                     "Planted/packages.lock.json", "deps.json"):
+                     "Planted/packages.lock.json", "deps.json", "BannedSymbols.txt",
+                     ".editorconfig"):
             with self.subTest(name=name):
                 self.calls.clear()
                 self.change(f"{s}/{name}")
@@ -894,9 +1384,13 @@ class DotnetMainTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {SELECTION_ENV: str(target)}):
                 self.run_main(*flags)
             self.assertEqual(self.calls, [([*RUNNER, "tests/test_alpha.py"], self.root)])
-            documents.append(target.read_bytes())
+            documents.append(json.loads(target.read_text()))
+        self.assertEqual(documents[0]["rules"]["dotnet_tests"], False)
+        self.assertEqual(documents[1]["rules"]["dotnet_tests"], True)
+        for document in documents:
+            del document["rules"]
         self.assertEqual(documents[0], documents[1])
-        self.assertNotIn("dotnet", json.loads(documents[1]))
+        self.assertNotIn("dotnet", documents[1])
         self.assertEqual(self.tools_asked, [])
 
     def test_a_non_ascii_python_path_selects_what_the_base_selected(self):
@@ -982,6 +1476,316 @@ class DotnetMainTest(unittest.TestCase):
         self.assertEqual(code, 0)
 
 
+class CompareTest(unittest.TestCase):
+    RULES = {"build_when": [], "covers": {}, "dotnet_tests": False, "pairs": {},
+             "source_roots": ["python"], "suite_file": "justfile"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        patcher = mock.patch.dict(os.environ, hermetic_env(os.environ), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.git("init", "-q", "-b", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_alpha.py \\\n    tests/test_beta.py\n")
+        self.write("tests/test_alpha.py", "from pkg import alpha\n")
+        self.write("tests/test_beta.py", "import json\n")
+        self.write("python/pkg/alpha.py", "VALUE = 1\n")
+        self.write("notes.txt", "one\n")
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "branch")
+        self.write("python/pkg/alpha.py", "VALUE = 2\n")
+        self.commit("branch change")
+        self.git("checkout", "-q", "main")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                       capture_output=True, text=True)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+
+    def main_moves(self, name, text):
+        self.write(name, text)
+        self.commit(f"main moves {name}")
+        self.git("checkout", "-q", "branch")
+
+    def test_main_moving_only_an_unrelated_file_has_no_overlap_and_moving_a_selected_test_overlaps(self):
+        self.main_moves("notes.txt", "two\n")
+        unrelated = compare(self.root, "main", self.RULES)
+        self.assertEqual(unrelated["overlap"], [])
+        self.assertFalse(unrelated["full"])
+        self.assertEqual(unrelated["branch"]["selected"], ["tests/test_alpha.py"])
+        self.assertEqual(unrelated["moved"]["changed"], ["notes.txt"])
+        self.git("checkout", "-q", "main")
+        self.main_moves("tests/test_alpha.py", "from pkg import alpha\nimport json\n")
+        selected = compare(self.root, "main", self.RULES)
+        self.assertEqual(selected["moved"]["changed"], ["notes.txt", "tests/test_alpha.py"])
+        self.assertEqual(selected["overlap"], ["tests/test_alpha.py"])
+
+    def test_an_online_only_member_both_sides_pick_still_overlaps_because_landing_runs_it_in_ci(self):
+        self.main_moves("tests/test_beta.py", "import json\nPATH = 'notes.txt'\n")
+        self.write("notes.txt", "branch\n")
+        self.commit("branch changes the file the member reads")
+        self.assertEqual(compare(self.root, "main", self.RULES)["overlap"], ["tests/test_beta.py"])
+        rules = {**self.RULES, "online_only": ["tests/test_beta.py"]}
+        self.assertEqual(compare(self.root, "main", rules)["overlap"], ["tests/test_beta.py"])
+
+    def test_compare_replays_the_cover_table_the_rules_carry_and_an_older_record_without_one_selects_as_before(self):
+        self.main_moves("notes.txt", "two\n")
+        table = {"steps": {}, "catch_all": {"sources": ["notes.txt"], "members": ["tests/test_beta.py"]}}
+        replayed = compare(self.root, "main", {**self.RULES, "cover_table": table})
+        self.assertEqual(replayed["moved"]["selected"], ["tests/test_beta.py"])
+        older = compare(self.root, "main", self.RULES)
+        self.assertEqual(older["moved"]["selected"], [])
+
+    def test_a_full_side_counts_as_overlap(self):
+        self.main_moves("flake.nix", "{ }\n")
+        rules = {**self.RULES, "build_when": ["*.nix"]}
+        result = compare(self.root, "main", rules)
+        self.assertTrue(result["full"])
+        self.assertEqual(result["overlap"], ["tests/test_alpha.py", "flake.nix"])
+
+    def test_a_non_ascii_nix_path_main_moved_still_makes_that_side_full(self):
+        rules = {**self.RULES, "build_when": ["*.nix"]}
+        self.main_moves("hôtes/café.nix", "{ }\n")
+        result = compare(self.root, "main", rules)
+        self.assertTrue(result["full"])
+        self.assertIn("hôtes/café.nix", result["overlap"])
+
+    def test_a_test_main_added_that_imports_a_module_the_branch_changed_overlaps(self):
+        self.main_moves("tests/test_alpha_new.py", "from pkg import alpha\n")
+        self.git("checkout", "-q", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_alpha.py \\\n    tests/test_alpha_new.py \\\n"
+                               "    tests/test_beta.py\n")
+        self.commit("register the new test")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertIn("tests/test_alpha_new.py", result["overlap"])
+
+    def test_a_test_main_rewrote_to_import_a_module_the_branch_changed_overlaps(self):
+        self.main_moves("tests/test_beta.py", "from pkg import alpha\n")
+        result = compare(self.root, "main", self.RULES)
+        self.assertIn("tests/test_beta.py", result["overlap"])
+
+    def test_a_branch_changed_caller_and_a_main_changed_helper_it_imports_overlap_though_their_tests_differ(self):
+        self.git("checkout", "-q", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_caller.py \\\n    tests/test_helper.py\n")
+        self.write("python/pkg/helper.py", "HELP = 1\n")
+        self.write("python/pkg/caller.py", "from pkg import helper\n")
+        self.write("tests/test_caller.py", "from pkg import caller\n")
+        self.write("tests/test_helper.py", "from pkg import helper\n")
+        self.commit("caller and helper")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("python/pkg/caller.py", "from pkg import helper\nCALL = 2\n")
+        self.commit("branch changes the caller")
+        self.git("checkout", "-q", "main")
+        self.write("python/pkg/helper.py", "HELP = 2\n")
+        self.commit("main changes the helper")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["selected"], ["tests/test_caller.py"])
+        self.assertEqual(result["moved"]["selected"], ["tests/test_helper.py"])
+        self.assertIn("tests/test_caller.py", result["overlap"])
+        self.assertIn("python/pkg/caller.py", result["overlap"])
+
+    def register(self, *members):
+        """Make `members` the suite on `main`, then branch off it again as `branch` with no change yet."""
+        self.git("checkout", "-q", "main")
+        listing = " \\\n".join(f"    {m}" for m in members)
+        self.write("justfile", f"agent-workflow-tests *args:\n  runner {{{{args}}}} \\\n{listing}\n")
+
+    def test_a_branch_changed_test_and_a_moved_helper_outside_the_source_roots_it_imports_overlap(self):
+        self.register("tests/test_foo.py")
+        self.write("tests/test_foo.py", "from tests.helper_world import X\nassert X == 1\n")
+        self.write("tests/helper_world.py", "X = 1\n")
+        self.commit("a test and its helper")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("tests/test_foo.py", "from tests.helper_world import X\nassert X == 1, 'one'\n")
+        self.commit("branch changes the test")
+        self.git("checkout", "-q", "main")
+        self.write("tests/helper_world.py", "X = 2\n")
+        self.commit("main moves the helper")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["moved"]["dependents"], ["tests/test_foo.py"])
+        self.assertIn("tests/test_foo.py", result["overlap"])
+
+    def test_a_branch_changed_caller_and_a_helper_main_deleted_overlap(self):
+        self.register("tests/test_caller.py", "tests/test_helper.py")
+        self.write("python/pkg/helper.py", "HELP = 1\n")
+        self.write("python/pkg/caller.py", "from pkg import helper\n")
+        self.write("tests/test_caller.py", "from pkg import caller\n")
+        self.write("tests/test_helper.py", "import json\n")
+        self.commit("caller and helper")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("python/pkg/caller.py", "from pkg import helper\nCALL = 2\n")
+        self.commit("branch changes the caller")
+        self.git("checkout", "-q", "main")
+        self.git("rm", "-q", "python/pkg/helper.py")
+        self.commit("main deletes the helper")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertIn("tests/test_caller.py", result["overlap"])
+
+    def test_a_test_the_branch_selects_that_main_rewrote_to_drop_the_import_that_selected_it_overlaps(self):
+        self.git("checkout", "-q", "main")
+        self.write("tests/test_beta.py", "from pkg import alpha\n")
+        self.commit("beta imports alpha")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("python/pkg/alpha.py", "VALUE = 3\n")
+        self.commit("branch changes alpha")
+        self.git("checkout", "-q", "main")
+        self.write("tests/test_beta.py", "import json\n")
+        self.commit("main drops the import")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
+        self.assertIn("tests/test_beta.py", result["overlap"])
+
+    def test_a_branch_changed_test_that_relatively_imports_a_module_main_changed_overlaps(self):
+        self.register("tests/test_foo.py", "tests/test_helper.py")
+        self.write("tests/test_foo.py", "from .test_helper import Maker\n")
+        self.write("tests/test_helper.py", "class Maker:\n    pass\n")
+        self.commit("a test and the test module it relatively imports")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write("tests/test_foo.py", "from .test_helper import Maker\nassert Maker\n")
+        self.commit("branch changes the importing test")
+        self.git("checkout", "-q", "main")
+        self.write("tests/test_helper.py", "class Maker:\n    value = 2\n")
+        self.commit("main changes the imported class")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["selected"], ["tests/test_foo.py"])
+        self.assertEqual(result["moved"]["selected"], ["tests/test_helper.py"])
+        self.assertEqual(result["moved"]["dependents"], ["tests/test_foo.py"])
+        self.assertIn("tests/test_foo.py", result["overlap"])
+
+    def test_a_test_main_deleted_and_unregistered_that_the_branch_selected_overlaps(self):
+        self.git("checkout", "-q", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_beta.py\n")
+        self.git("rm", "-q", "tests/test_alpha.py")
+        self.commit("main deletes and unregisters the alpha test")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["selected"], ["tests/test_alpha.py"])
+        self.assertIn("tests/test_alpha.py", result["overlap"])
+
+
+class CompareDotnetTest(unittest.TestCase):
+    RULES = {"build_when": [], "covers": {}, "dotnet_tests": True, "pairs": {},
+             "source_roots": ["python"], "suite_file": "justfile"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        patcher = mock.patch.dict(os.environ, hermetic_env(os.environ), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        s = SOLUTION_ROOT
+        self.git("init", "-q", "-b", "main")
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n"
+                               "    tests/test_beta.py\n")
+        self.write("tests/test_beta.py", "import json\n")
+        for name in ("Hosts/Hosts.csproj", "Hosts/Program.cs", "Hosts.Tests/Hosts.Tests.csproj"):
+            self.write(f"{s}/{name}", "x\n")
+        listing = "".join(f'  <Project Path="{p}" />\n'
+                          for p in ("Hosts/Hosts.csproj", "Hosts.Tests/Hosts.Tests.csproj"))
+        self.write(f"{s}/AgentTools.slnx", f"<Solution>\n{listing}</Solution>\n")
+        self.commit("base")
+        self.git("checkout", "-q", "-b", "branch")
+        self.write(f"{s}/Hosts/Program.cs", "changed\n")
+        self.commit("branch change")
+        self.git("checkout", "-q", "main")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.root), *args], check=True,
+                       capture_output=True, text=True)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+
+    def test_a_solution_and_a_test_project_it_lists_overlap(self):
+        self.write(f"{SOLUTION_ROOT}/Directory.Build.props", "<Project />\n")
+        self.commit("main changes the shared build props")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["dotnet"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
+        self.assertEqual(result["moved"]["dotnet"], [f"{SOLUTION_ROOT}/AgentTools.slnx"])
+        self.assertEqual(result["overlap"], [f"{SOLUTION_ROOT}/Hosts.Tests/Hosts.Tests.csproj"])
+
+    def test_a_solution_the_branch_selected_and_main_edited_overlap(self):
+        s = SOLUTION_ROOT
+        self.git("checkout", "-q", "branch")
+        self.write(f"{s}/Directory.Build.props", "<Project />\n")
+        self.commit("branch changes the shared build props")
+        self.git("checkout", "-q", "main")
+        self.write(f"{s}/AgentTools.slnx", "<Solution />\n")
+        self.commit("main edits the solution")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["dotnet"], [f"{s}/AgentTools.slnx"])
+        self.assertIn(f"{s}/AgentTools.slnx", result["overlap"])
+
+    def test_a_change_to_a_project_that_a_changed_project_references_overlaps_though_their_test_projects_differ(self):
+        s = SOLUTION_ROOT
+        reference = '<Project><ItemGroup><ProjectReference Include="..\\{}\\{}.csproj" /></ItemGroup></Project>\n'
+        self.write(f"{s}/Core/Core.csproj", "<Project />\n")
+        self.write(f"{s}/Core.Tests/Core.Tests.csproj", reference.format("Core", "Core"))
+        self.write(f"{s}/App/App.csproj", reference.format("Core", "Core"))
+        self.write(f"{s}/App.Tests/App.Tests.csproj", reference.format("App", "App"))
+        self.commit("an app that references a core, each with its test project")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write(f"{s}/App/App.csproj", reference.format("Core", "Core") + "<!-- branch -->\n")
+        self.commit("branch changes the app project")
+        self.git("checkout", "-q", "main")
+        self.write(f"{s}/Core/Core.csproj", "<Project><!-- main --></Project>\n")
+        self.commit("main changes the core project")
+        self.git("checkout", "-q", "branch")
+        result = compare(self.root, "main", self.RULES)
+        self.assertEqual(result["branch"]["dotnet"], [f"{s}/App.Tests/App.Tests.csproj"])
+        self.assertEqual(result["moved"]["dotnet"], [f"{s}/Core.Tests/Core.Tests.csproj"])
+        self.assertIn(f"{s}/Core/Core.csproj", result["overlap"])
+
+    def test_a_fixture_one_side_changes_and_code_the_other_changes_overlap_through_the_recorded_inputs(self):
+        s = SOLUTION_ROOT
+        fixture = "tests/fixtures/greeting.json"
+        tests = f"{s}/Hosts.Tests/Hosts.Tests.csproj"
+        rules = {**self.RULES, "dotnet_inputs": {fixture: [tests]}}
+        self.write(fixture, "{}\n")
+        self.commit("main adds the fixture")
+        self.git("checkout", "-q", "-B", "branch")
+        self.write(f"{s}/Hosts/Program.cs", "changed\n")
+        self.commit("branch changes the hosts code")
+        self.git("checkout", "-q", "main")
+        self.write(fixture, '{"a": 1}\n')
+        self.commit("main changes the fixture")
+        self.git("checkout", "-q", "branch")
+        bare = compare(self.root, "main", self.RULES)
+        self.assertNotIn("dotnet", bare["moved"])
+        result = compare(self.root, "main", rules)
+        self.assertEqual(result["moved"]["dotnet"], [tests])
+        self.assertEqual(result["branch"]["dotnet"], [tests])
+        self.assertEqual(result["overlap"], [tests])
+
+
 class RecipeTest(unittest.TestCase):
     def setUp(self):
         self.justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
@@ -991,6 +1795,28 @@ class RecipeTest(unittest.TestCase):
 
     def test_the_recipe_runs_the_dotnet_tests_a_change_touches(self):
         self.assertIn("--dotnet-tests", shlex.split(self.recipe.splitlines()[-1]))
+
+    def test_the_testing_standard_names_the_online_only_list_file_the_recipe_passes(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        files = [words[i + 1] for i, word in enumerate(words) if word == "--online-only-file"]
+        self.assertTrue(files, "the recipe passes no --online-only-file")
+        self.assertTrue([g for f in files for g in load_online_only(REPO_ROOT / f)], "the recipe's online-only list is empty")
+        standard = (REPO_ROOT / "docs" / "standards" / "testing.md").read_text(encoding="utf-8")
+        sections = [part for part in standard.split("\n### ") if part.lstrip("# ").startswith("P15.")]
+        self.assertEqual(len(sections), 1, "the testing standard has no single P15 section")
+        section = sections[0]
+        self.assertIn("--online-only-file", section)
+        self.assertIn("Agent Workflow Tests", section)
+        for file in files:
+            self.assertIn(file, section)
+
+    def test_the_recipe_selects_the_claims_tests_for_their_fixture(self):
+        fixture = "tests/fixtures/forge-issue-dependencies.json"
+        project = "dotnet/Claims.Tests/Claims.Tests.csproj"
+        words = shlex.split(self.recipe.splitlines()[-1])
+        self.assertEqual(words[words.index("--dotnet-input") + 1], f"{fixture}={project}")
+        self.assertTrue((REPO_ROOT / fixture).is_file())
+        self.assertTrue((REPO_ROOT / project).is_file())
 
     def test_the_recipe_pairs_the_lifecycle_guard_with_its_adversarial_table(self):
         guard = "home/common/claude-code/lifecycle_guard.py"
@@ -1012,6 +1838,14 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("--build-when '*.nix'", self.recipe)
         self.assertIn("--build-when flake.lock", self.recipe)
         self.assertIn("build target_host=hostname", self.justfile)
+
+    def test_the_recipe_gives_a_fresh_dotnet_build_to_the_on_dotnet_members(self):
+        words = shlex.split(self.recipe.splitlines()[-1])
+        self.assertEqual(words[words.index("--member-env") + 1],
+                         "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}")
+        self.assertNotIn("--env-after-build", words)
+        self.assertRegex(self.justfile, r"\ndotnet_build := .* ' agent-tools-dotnet-build'\n")
+        self.assertNotIn("{{dotnet_env}}", self.recipe)
 
     def test_the_recipe_runs_the_guard_test_with_the_variables_a_fresh_build_gives(self):
         guard_test = "tests/test_claude_permission_guard.py"
@@ -1050,74 +1884,160 @@ class RecipeTest(unittest.TestCase):
                          {"CLAUDE_SETTINGS_PATH": listing[1],
                           "CLAUDE_GUARD_BASE_POLICY_PATH": listing[2]})
 
-    def test_the_recipe_covers_the_engine_with_its_tier(self):
-        for source in [f"{DELIVERY}/engine*.py",
-                       f"{DELIVERY}/host_admission.py",
-                       f"{DELIVERY}/procedure_check.py",
-                       f"{DELIVERY}/procedure_terms.py",
-                       f"{DELIVERY}/size_caps.py",
-                       f"{DELIVERY}/lane_rule.py",
-                       f"{DELIVERY}/rule_reader.py",
-                       f"{DELIVERY}/procedures/*",
-                       "tests/engine_*.py", "tests/fixtures/engine-*"]:
-            self.assertIn(f"--cover '{source}=tests/test_engine_*.py'", self.recipe)
-        self.assertTrue(any(fnmatch.fnmatchcase(m, "tests/test_engine_*.py")
-                            for m in suite_members(self.justfile)))
+    def recipe_words(self) -> list[str]:
+        return shlex.split(self.recipe.splitlines()[-1])
 
-    def test_the_recipe_covers_every_engine_module_with_the_engine_tier(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        covers = [words[i + 1].split("=", 1) for i, w in enumerate(words) if w == "--cover"]
+    def recipe_values(self, flag: str) -> list[str]:
+        words = self.recipe_words()
+        return [words[i + 1] for i, w in enumerate(words) if w == flag]
+
+    def recipe_table_path(self) -> Path:
+        return REPO_ROOT / DELIVERY / "step_covers.json"
+
+    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
+        pairs, covers = {}, {}
+        for flag, table in (("--pair", pairs), ("--cover", covers)):
+            for value in self.recipe_values(flag):
+                source, member = value.split("=", 1)
+                table.setdefault(source, []).append(member)
+        paths = self.recipe_values("--cover-table")
+        cover_table = json.loads((REPO_ROOT / paths[0]).read_text(encoding="utf-8")) if paths else None
+        members = suite_members(self.justfile, REPO_ROOT)
+        chosen = selection(
+            changed, members,
+            lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
+            source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
+            cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
+        return without_online_only(chosen["selected"], self.recipe_online_only(), members)
+
+    def recipe_online_only(self) -> list[str]:
+        return [*self.recipe_values("--online-only"),
+                *(g for f in self.recipe_values("--online-only-file")
+                  for g in load_online_only(REPO_ROOT / f))]
+
+    def engine_tests(self) -> set[str]:
+        """The engine test members the recipe runs: the ones its online-only list does not leave out."""
+        members = suite_members(self.justfile, REPO_ROOT)
+        return {m for m in local_members(members, self.recipe_online_only())
+                if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")}
+
+    def step_members(self, *steps: str) -> set[str]:
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
+        return {m for m in self.engine_tests() for step in steps
+                if any(fnmatch.fnmatchcase(m, g) for g in table["steps"][step]["members"])}
+
+    def test_a_land_procedure_selects_the_land_tests_and_not_the_verify_look_or_outline_ones(self):
+        selected = set(self.selected_by_the_recipe([f"{DELIVERY}/procedures/land-attempt.json"]))
+        land = self.step_members("land")
+        self.assertGreater(len(land), 3)
+        self.assertEqual(land - selected, set())
+        self.assertEqual(selected & self.step_members("verify", "outline"), set())
+        self.assertEqual((selected & self.step_members("look")) - land, set())
+        self.assertLess(selected & self.engine_tests(), self.engine_tests())
+
+    def test_a_land_procedure_selects_the_land_members_of_a_table_whatever_the_files_are_called(self):
+        """The routing the shipped table relies on, over a fixture: a test file renamed in the repository changes the
+        table's globs, not this requirement (issue 1999, AC10)."""
+        table = {"steps": {"land": {"sources": [f"{DELIVERY}/procedures/land-attempt.json"],
+                                    "members": ["tests/test_engine_land_*.py", "tests/test_engine_look_land*.py"]},
+                           "verify": {"sources": [f"{DELIVERY}/procedures/verify.json"],
+                                      "members": ["tests/test_engine_verify_*.py"]}},
+                 "catch_all": {"sources": ["hosts/*"], "members": ["tests/test_engine_everything.py"]}}
+        members = ["tests/test_engine_land_a.py", "tests/test_engine_look_land_b.py", "tests/test_engine_look_c.py",
+                   "tests/test_engine_verify_d.py", "tests/test_engine_everything.py"]
+
+        chosen = selection([f"{DELIVERY}/procedures/land-attempt.json"], members, lambda path: "",
+                           cover_table=table)["selected"]
+
+        self.assertEqual(sorted(chosen), ["tests/test_engine_land_a.py", "tests/test_engine_look_land_b.py"])
+
+    def test_the_engine_core_and_a_new_engine_file_select_every_engine_test(self):
+        engine_tests = self.engine_tests()
+        self.assertGreater(len(engine_tests), 50)
+        for changed in (f"{DELIVERY}/engine_core.py", f"{DELIVERY}/engine_brand_new.py"):
+            with self.subTest(changed=changed):
+                self.assertEqual(engine_tests - set(self.selected_by_the_recipe([changed])), set())
+
+    def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
+        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"])
+        self.assertIn("tests/test_engine_" + "stubbed_run_on_dotnet.py", selected)
+
+    def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
         caps = importlib.import_module("agent_tools.delivery.size_caps")
         modules = [p.relative_to(REPO_ROOT).as_posix()
-                   for p in caps.engine_modules(REPO_ROOT / "python/agent_tools/delivery")]
+                   for p in caps.engine_modules(REPO_ROOT / DELIVERY)]
         self.assertIn(f"{DELIVERY}/procedure_terms.py", modules)
+        groups = [*table["steps"].values(), table["catch_all"]]
         for module in modules:
             with self.subTest(module=module):
                 self.assertTrue(any(fnmatch.fnmatchcase(module, source)
-                                    and fnmatch.fnmatchcase("tests/test_engine_*.py", member)
-                                    for source, member in covers))
+                                    for group in groups for source in group["sources"]))
 
-    def test_an_engine_diff_selects_the_engine_tier_and_not_this_file(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
-        pairs, covers = {}, {}
-        for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
-                source, member = value.split("=", 1)
-                table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile)
-        engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
-        for name in ["engine_slots", "engine_core", "host_admission", "procedure_check"]:
-            with self.subTest(module=name):
-                result = selection(
-                    [f"{DELIVERY}/{name}.py", f"tests/test_{name}.py"], members,
-                    lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-                    source_roots=values("--source-root"), pairs=pairs, covers=covers,
-                    build_globs=values("--build-when"))
-                self.assertNotIn("tests/test_touched_tests.py", result["selected"])
-                self.assertEqual(set(engine_tier) - set(result["selected"]), set())
+    def test_a_change_to_the_step_table_selects_the_tests_of_the_selector(self):
+        self.assertIn("tests/test_touched_tests.py",
+                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"]))
+
+    def test_the_step_rules_live_in_a_table_next_to_the_suite_patterns_not_in_the_recipe(self):
+        covered = [v for v in self.recipe_values("--cover")
+                   if fnmatch.fnmatchcase(v.split("=", 1)[1], "tests/test_engine_*.py")
+                   or fnmatch.fnmatchcase("tests/test_engine_*.py", v.split("=", 1)[1])]
+        self.assertEqual(covered, [])
+        paths = self.recipe_values("--cover-table")
+        self.assertEqual(len(paths), 1)
+        self.assertTrue((REPO_ROOT / paths[0]).is_file())
+        self.assertEqual((REPO_ROOT / paths[0]).parent, REPO_ROOT / DELIVERY)
+        self.assertTrue((REPO_ROOT / DELIVERY / "suite_patterns.py").is_file())
+
+    def test_a_step_table_glob_that_matches_no_file_is_reported_not_failed(self):
+        table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
+        tests = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").rglob("*")
+                 if p.is_file() and "__pycache__" not in p.parts]
+        tracked = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        existing = sorted(set(tracked) | set(tests))
+        groups = [*table["steps"].values(), table["catch_all"]]
+        globs = dict.fromkeys(g for group in groups for kind in ("sources", "members") for g in group[kind])
+        found = {g for g in globs if any(fnmatch.fnmatchcase(p, g) for p in existing)}
+        reported = unmatched_globs(table, existing)
+        self.assertEqual(reported, [g for g in globs if g not in found])
 
     def test_a_diff_to_any_engine_tier_member_does_not_select_this_file(self):
-        words = shlex.split(self.recipe.splitlines()[-1])
-        values = lambda flag: [words[i + 1] for i, w in enumerate(words) if w == flag]
-        pairs, covers = {}, {}
-        for flag, table in (("--pair", pairs), ("--cover", covers)):
-            for value in values(flag):
-                source, member = value.split("=", 1)
-                table.setdefault(source, []).append(member)
-        members = suite_members(self.justfile)
-        engine_tier = [m for m in members if fnmatch.fnmatchcase(m, "tests/test_engine_*.py")]
-        for member in engine_tier:
+        for member in sorted(self.engine_tests()):
             with self.subTest(member=member):
-                result = selection(
-                    [member], members,
-                    lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
-                    source_roots=values("--source-root"), pairs=pairs, covers=covers,
-                    build_globs=values("--build-when"))
-                self.assertNotIn("tests/test_touched_tests.py", result["selected"])
+                self.assertNotIn("tests/test_touched_tests.py", self.selected_by_the_recipe([member]))
+
+    def test_a_change_to_a_step_coverage_member_or_a_procedure_selects_the_check_that_every_step_is_judged(self):
+        judged = "tests/test_step_coverage_judged.py"
+        for changed in ("tests/test_engine_" + "land_conflict_review.py", "tests/engine_step_coverage.py",
+                        f"{DELIVERY}/procedures/land-attempt.json"):
+            with self.subTest(changed=changed):
+                self.assertIn(judged, self.selected_by_the_recipe([changed]))
+
+    def test_a_change_to_the_shared_scenario_selects_the_test_of_the_run_helper_guard(self):
+        self.assertIn("tests/test_stubbed_run_guard.py",
+                      self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
+
+    def test_a_change_under_the_dotnet_solution_leaves_out_the_online_only_tools_path_test(self):
+        member = "tests/test_dotnet_tools_path.py"
+        changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
+        members = suite_members(self.justfile, REPO_ROOT)
+        def read(path):
+            return (REPO_ROOT / path).read_text(encoding="utf-8")
+        self.assertIn(member, members)
+        self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
+        self.assertNotIn(member, self.selected_by_the_recipe(changed))
+        self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
+
+    def test_a_change_to_the_solution_copy_helper_selects_the_fast_copy_tests(self):
+        helper = "tests/dotnet_solution_copy.py"
+        copy_tests = "tests/test_dotnet_solution_copy.py"
+        self.assertIn(copy_tests, suite_members(self.justfile, REPO_ROOT))
+        self.assertIn(copy_tests, self.selected_by_the_recipe([helper]))
+        self.assertNotIn("tests/test_dotnet_tools_path.py", self.selected_by_the_recipe([helper]))
 
     def test_this_test_is_a_suite_member(self):
-        self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile))
+        self.assertIn("tests/test_touched_tests.py", suite_members(self.justfile, REPO_ROOT))
 
 
 if __name__ == "__main__":

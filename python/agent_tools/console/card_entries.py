@@ -10,7 +10,7 @@ is None for a card without one. `view` documents both entries in its module docs
 The held-sprint card: a running sprint is held when its ball is `nobody`, no stop is requested, its manager's profile is
 not out of usage and not recorded waiting on quota (a sprint waiting on a reset waits on no
 person), no check card names its issues, no engine run of its issues is stopped needing the owner
-(that run is already one counted item), its report names an issue not landed, held, dropped or
+(that run shows on its project's run line, and its manager's `sprint ask` is the card, #2303), its report names an issue not landed, held, dropped or
 closed out, and nothing has moved for `HELD_AFTER_MS`, the one movement reading the quiet state and the
 ball already use, restarted when the sprint's last open question is answered or taken back, and read with every
 session associated with the sprint (`view.sprint_sessions_of`), not only the manager's own by name. A sprint named
@@ -26,7 +26,10 @@ in `inbox_items` and the headline:
      "waiting_since": "<time the sprint last moved>"}
 
 `HELD_SENTENCE` says what the page offers and is used only when held cards are all that is counted;
-`HELD_MIXED_SENTENCE` replaces the tracker sentence beside a held card, which has no tracker link.
+`HELD_MIXED_SENTENCE` replaces the tracker sentence beside a held card, which has no tracker link. Each is a template for
+one held sprint, naming its title, with a `_MANY` form for several, counting them (`view.named_sentence`); `ACCOUNT_OUT_SENTENCE` is the same for account-out cards.
+
+A held card also carries `to` and `to_owner_at`, the addressee of its sprint's starter (`view.derive_view`, ADR-console-118).
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -39,8 +42,12 @@ from agent_tools.console.sprints import (
 
 HELD_AFTER_MS = 3_600_000
 HELD_HEADLINE = "{title} is holding work and has asked nobody for it"
-HELD_SENTENCE = "Tell the manager what to do from its sprint, or drop the sprint."
-HELD_MIXED_SENTENCE = "Tracker cards link to the tracker; a held sprint is answered from its sprint."
+HELD_SENTENCE = "Tell {title}'s manager what to do from its sprint, or drop it."
+HELD_SENTENCE_MANY = "Tell a manager what to do from its sprint, or drop it, in each of {n} sprints."
+HELD_MIXED_SENTENCE = "Answer a GitHub card on GitHub through its link, and {title} in its own sprint below."
+HELD_MIXED_SENTENCE_MANY = "Answer a GitHub card on GitHub through its link, and {n} sprints held, each in its own sprint below."
+ACCOUNT_OUT_SENTENCE = "Optional: {title}'s card has a step that gets it going sooner; otherwise it resumes by itself."
+ACCOUNT_OUT_SENTENCE_MANY = "Optional: each of {n} sprints has a card with a step that gets it going sooner; otherwise each resumes by itself."
 NOTICE_KIND_TEXT = {"claim": "Files in use", "heads-up": "Heads-up", "hand-off": "Hand-off"}
 NOTICE_UNTIL_TEXT = "until {until}"
 NOTICE_OWNER_TEXT = "for you"

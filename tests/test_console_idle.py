@@ -86,12 +86,35 @@ class IdleStepTest(unittest.TestCase):
                 state = replace(ON, idle_nudges=1, idle_nudged_at=iso(at_ms))
                 self.assertEqual(step(state, now=now), expected)
 
-    def test_a_fourth_due_nudge_is_a_give_up_and_an_open_item_holds_everything(self):
+    def test_a_fourth_due_nudge_is_a_give_up_and_a_marked_sprint_gives_none_at_the_limit_and_a_nudge_below_it(self):
         now = IDLE_AT + 30 * MIN
         self.assertEqual(step(replace(ON, idle_nudges=2), now=now), idle.NUDGE)
         self.assertEqual(step(replace(ON, idle_nudges=3), now=now), idle.GIVE_UP)
-        held = replace(ON, idle_nudges=3, no_progress_at=iso(R))
-        self.assertIsNone(step(held, now=now))
+        marked = replace(ON, idle_nudges=3, no_progress_at=iso(R))
+        self.assertIsNone(step(marked, now=now))
+        self.assertEqual(step(replace(marked, idle_nudges=2), now=now), idle.NUDGE)
+
+    def test_a_manager_that_answered_the_last_nudge_is_nudged_again_not_given_up(self):
+        now = IDLE_AT + 60 * MIN
+        nudged = now - 50 * MIN  # a run after it is still over RUN_STILL_MS old
+        state = replace(ON, idle_nudges=idle.LIMIT, idle_nudged_at=iso(nudged))
+
+        def decide(answered=None, run=None, moved=None):
+            return idle.next_step(state, 0, session(), None, False, now, run_ms=run, answered_ms=answered, moved_ms=moved)
+
+        for label, answered, run, expected, *moved in (
+                ("answered after the nudge", nudged + MIN, None, idle.NUDGE),
+                ("a run moved after the nudge", None, nudged + MIN, idle.NUDGE),
+                ("both after the nudge", nudged + MIN, nudged + 2 * MIN, idle.NUDGE),
+                ("an issue's delivery moved after the nudge", None, None, idle.NUDGE, nudged + MIN),
+                ("an issue's delivery moved only before the nudge", None, None, idle.GIVE_UP, nudged - MIN),
+                ("neither", None, None, idle.GIVE_UP),
+                ("both before the nudge", nudged - MIN, nudged - 2 * MIN, idle.GIVE_UP),
+                ("at the nudge", nudged, nudged, idle.GIVE_UP)):
+            with self.subTest(label):
+                self.assertEqual(decide(answered, run, *moved), expected)
+        fewer = replace(state, idle_nudges=idle.LIMIT - 1)
+        self.assertEqual(idle.next_step(fewer, 0, session(), None, False, now), idle.NUDGE)
 
     def test_out_of_quota_sends_nothing(self):
         now = IDLE_AT + 30 * MIN

@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import math
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,7 +82,11 @@ def open_reading():
 
 
 def event(seq, kind, payload, project=None):
-    return Event(seq, f"t{seq}", kind, project, payload)
+    return Event(seq, iso(T + seq), kind, project, payload)
+
+
+def throughs(state):
+    return {name: stretch.through for name, stretch in state.out_through.items()}
 
 
 class ProfileCapacityTest(unittest.TestCase):
@@ -285,15 +290,76 @@ class CapacityStateTest(unittest.TestCase):
             event(4, READING, {"profile": "bad", "status": "Nope"}),
             event(5, READING, {**third, "profile": "play"}),
             event(6, READING, {**report(), "profile": "bare"}),
+            event(7, READING, {**report(http_status=429, status="rejected", binding="7d",
+                                        windows={"7d": window("rejected", 1.0, T + 3600)}), "profile": "hit"}),
         ]
         whole = capacity_state(events)
-        self.assertEqual(sorted(whole.readings), ["bare", "play", "work"])
+        self.assertEqual(sorted(whole.readings), ["bare", "hit", "play", "work"])
+        self.assertEqual(throughs(whole), {"hit": T + 3600})
         self.assertEqual(whole.readings["work"].reset, T + 2)
-        self.assertEqual((whole.readings["work"].seq, whole.readings["work"].at), (2, "t2"))
+        self.assertEqual((whole.readings["work"].seq, whole.readings["work"].at), (2, iso(T + 2)))
         self.assertEqual(whole.accounts, {"acct-1": "work", "acct-2": "play"})
         step = capacity_state(events[:2])
+        self.assertEqual(throughs(step), {})
         self.assertEqual(capacity_state(events[2:], step), whole)
         self.assertEqual(step.readings["work"].reset, T + 2)
+
+    def test_a_reading_that_is_not_out_ends_an_out_stretch_that_had_a_reset_ahead(self):
+        out = {**report(http_status=429, status="rejected", binding="7d",
+                        windows={"7d": window("rejected", 1.0, T + 3600)}), "profile": "work"}
+        room = {**report(windows={"7d": window("allowed", 0.1, T + 3600)}), "profile": "work"}
+        table = [
+            ("out, then room before its reset", [event(50, READING, out), event(100, READING, room)], T + 100),
+            ("out, room, then out again", [event(50, READING, out), event(100, READING, room),
+                                           event(150, READING, out)], T + 3600),
+            ("out through a reset that has passed, then room", [event(50, READING, out),
+                                                                 event(4000, READING, room)], T + 3600),
+            ("out until later, then out again until an earlier reset", [
+                event(50, READING, {**out, "windows": {"7d": window("rejected", 1.0, T + 7200)}}),
+                event(100, READING, out)], T + 3600),
+        ]
+        for name, events, through in table:
+            with self.subTest(name):
+                self.assertEqual(throughs(capacity_state(events)), {"work": through})
+
+
+class AccountOutThroughTest(unittest.TestCase):
+    """`account_out_through` (issue 2400, ADR-console-117): the latest moment the readings show an account out."""
+    OUT = report(http_status=429, status="rejected", binding="7d", windows={"7d": window("rejected", 1.0, None)})
+    ROOM = report(windows={"7d": window("allowed", 0.1, T + 9999)})
+
+    def through(self, readings, signins, profile="b"):
+        events = [event(seq, READING, {**document, "profile": name}) for seq, name, document in readings]
+        state = capacity_state(events)
+        view = capacity_view(sorted(signins), state, T + 1000, signins)
+        return capacity.account_out_through(view, state, signins, profile)
+
+    def test_a_room_reading_closes_an_alias_out_stretch_at_its_first_time_not_its_latest(self):
+        signins = {"a": S("acct"), "b": S("acct")}
+        readings = [(50, "a", self.OUT), (100, "b", self.ROOM), (200, "b", self.ROOM)]
+        self.assertEqual(self.through(readings, signins), T + 100)
+        self.assertEqual(self.through(readings[:2], signins), T + 100)
+        self.assertEqual(self.through(readings[:1], signins), math.inf)
+
+    def test_a_room_reading_taken_before_the_profile_joined_the_account_does_not_hide_its_later_one(self):
+        """b read room on another account (seq 60), joined `acct` (account_seq 70) and read room again (seq 100):
+        the reading at 100 is the first that belongs to `acct`, so it closes a's stretch."""
+        joined = SignIn("signed_in", None, "t", True, "acct", 70, "other", None)
+        signins = {"a": S("acct"), "b": joined}
+        readings = [(50, "a", self.OUT), (60, "b", self.ROOM), (100, "b", self.ROOM), (200, "b", self.ROOM)]
+        self.assertEqual(self.through(readings, signins), T + 100)
+
+    def test_an_out_reading_of_the_account_a_profile_left_still_counts_for_that_account(self):
+        left = SignIn("signed_in", None, "t", True, "acct-new", 50, "acct", None)
+        signins = {"a": left, "b": S("acct")}
+        with self.subTest("no reading of the account since"):
+            self.assertEqual(self.through([(50, "a", self.OUT)], signins), math.inf)
+        with self.subTest("a reading with room closes it"):
+            self.assertEqual(self.through([(50, "a", self.OUT), (100, "b", self.ROOM)], signins), T + 100)
+        with self.subTest("an out reading before the profile joined its account is not that account's"):
+            joined = SignIn("signed_in", None, "t", True, "acct", 60, "acct-old", None)
+            self.assertIsNone(self.through([(50, "a", self.OUT), (100, "b", self.ROOM)],
+                                           {"a": joined, "b": S("acct")}))
 
 
 class CapacityViewTest(unittest.TestCase):
@@ -372,7 +438,7 @@ class CapacityViewTest(unittest.TestCase):
         self.assertEqual(view["capacity"]["resumes_at"], iso(T + 50))
         self.assertEqual(view["statement"]["sentence"], ALL_OUT_SENTENCE)
         self.assertEqual(view["statement"]["inbox_items"], 1)
-        self.assertEqual(view["statement"]["headline"], "1 thing needs you")
+        self.assertEqual(view["statement"]["headline"], "1 card needs you")
         stale = derive_view([project], {}, {"p": ReadState(False, None)}, capacity=view_of)
         self.assertEqual(stale["statement"]["headline"], ALL_OUT_HEADLINE)
         self.assertEqual(stale["statement"]["sentence"], ALL_OUT_SENTENCE)
@@ -413,7 +479,7 @@ class SigninCapacityTest(unittest.TestCase):
         self.assertEqual(by_name["spare"]["signin"], {
             "state": "unknown", "ends_at": None, "days_left": None, "ask": False, "since": None,
             "ever_signed_in": False})
-        self.assertEqual(list(shown), ["tight", "all_out", "resumes_at", "no_reading", "profiles"])
+        self.assertEqual(list(shown), ["tight", "all_out", "resumes_at", "no_reading", "profiles", "words"])
 
     def test_a_signed_out_profile_is_not_a_profile_with_no_reading(self):
         signins = {"default": SignIn("signed_out", None, "t1")}
@@ -638,7 +704,8 @@ class AccountIdentityCapacityTest(unittest.TestCase):
         self.assertEqual((by["p2"]["state"], by["p3"]["state"]), ("out", "out"))
         self.assertEqual(by["p3"]["out_until"], iso(T + 100))
         self.assertEqual(by["p1"]["state"], "ok")
-        self.assertEqual(by["p1"]["read_at"], "t5")
+        self.assertEqual(by["p1"]["read_at"], iso(T + 5))
+        self.assertEqual(throughs(capacity_state(events)), {"p2": T + 5})
 
     def test_the_left_reading_is_the_oldest_one_taken_after_the_boundary(self):
         a_reading = owned(open_reading_of("p"), self.X, 10)
@@ -757,6 +824,40 @@ class ExclusionCapacityTest(unittest.TestCase):
         alone = capacity_view(["work"], covered, T, excluded={"work"})
         self.assertIs(alone["all_out"], False)
         self.assertIs(alone["tight"], False)
+
+
+class CapacityWordsTest(unittest.TestCase):
+    """The fixed capacity phrases have one owner, and a view carries them (#1799, ADR-console-033)."""
+
+    WORDS = {
+        "account": "account",
+        "out_until": "no allowance left until",
+        "out_unknown": "no allowance left, reset time unknown",
+        "signed_out": "signed out",
+        "excluded": "excluded",
+        "every_excluded": "every account excluded",
+        "need_one": "1 account needs signing in",
+        "need_many": "{n} accounts need signing in",
+        "pool_out_until": "No account has allowance left until",
+        "pool_out_unknown": "No account has allowance left; when one comes back is unknown.",
+    }
+
+    def test_the_table_holds_the_issues_phrases(self):
+        self.assertEqual(dict(capacity.CAPACITY_WORDS), self.WORDS)
+
+    def test_a_capacity_view_and_the_empty_one_carry_the_table(self):
+        state = CapacityState({"work": open_reading()}, {})
+        self.assertEqual(capacity_view(["work"], state, T)["words"], self.WORDS)
+        self.assertEqual(capacity_view([], CapacityState({}, {}), T)["words"], self.WORDS)
+        self.assertEqual(capacity.EMPTY["words"], self.WORDS)
+
+    def test_the_guest_pool_passes_the_table_on(self):
+        from agent_tools.console import guest
+        self.assertEqual(guest.pool_view(capacity.EMPTY, {})["words"], self.WORDS)
+
+    def test_a_view_owns_its_copy_of_the_table(self):
+        capacity_view([], CapacityState({}, {}), T)["words"]["account"] = "changed"
+        self.assertEqual(capacity.EMPTY["words"]["account"], "account")
 
 
 if __name__ == "__main__":

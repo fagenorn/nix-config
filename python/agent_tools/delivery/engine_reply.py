@@ -14,14 +14,12 @@ The subset. The root is an object node. A node is one of:
   optional `required` list of distinct strings that are each a property. An object is closed:
   `additionalProperties: false` is required, and a member outside `properties` is a problem.
 
-Anything else (`number`, `null`, a type list, `const`, `oneOf`, `$ref`, `description`,
-`pattern`, ...) is outside the subset. `reply_problem` fails closed on such a node: it
-returns a problem, never `None`.
+Anything else (`number`, `null`, a type list, `const`, `oneOf`, `$ref`, `description`, `pattern`, ...) is outside the
+subset. `reply_problem` fails closed on such a node: it returns a problem, never `None`.
 
 The engine blanks a finding's rule id that no standards layer defines when it stores the reply:
 `cites_rules` says whether a reply cites any rule and `without_unknown_rules` is the
-reply with each unknown id set to `""`. This module imports nothing from the engine.
-"""
+reply with each unknown id set to `""`. This module imports nothing from the engine."""
 
 from __future__ import annotations
 

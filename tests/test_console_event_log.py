@@ -521,9 +521,10 @@ class RetentionTest(unittest.TestCase):
             "goal.stated", "goal.withdrawn",
             "brief.sent", "brief.approved", "brief.replied",
             "sprint.reported",
-            "sprint.messaged", "sprint.read", "sprint.answered",
+            "sprint.messaged", "sprint.read", "sprint.fetched", "sprint.answered",
+            "sprint.turn_lost", "sprint.retried",
             "questions.asked", "question.answered", "question.withdrawn", "look.recorded",
-            "notice.posted", "notice.withdrawn",
+            "inbox.activated", "notice.posted", "notice.withdrawn",
             "sprint.closed", "sprint.stop_requested", "manager.stopped",
             "project_question.deleted", "fault.declared", "fault.withdrawn"}))
         self.assertEqual(event_log.QUESTION_WITHDRAWN, "question.withdrawn")
@@ -1022,6 +1023,49 @@ class RetentionTest(unittest.TestCase):
         self.assertEqual(self.retain_at(log, NOW), 8)
         self.assertEqual([(r[0], r[2], r[3]) for r in rows(self.store)], [(2, "inbox.changed", "o/a")])
         self.assertEqual(json.loads(rows(self.store)[0][4])["wait"]["what"], "y")
+        self.assertEqual(self.retain_at(log, NOW), 0)
+
+    def test_a_pass_keeps_the_newest_row_of_an_inbox_item_that_still_has_open_blockers(self):
+        log = self.open()
+        self.now = OLD
+        row = lambda kind, project, key, **more: (kind, project, {"key": key, **more})
+        log.append([row("inbox.seen", "o/a", "k1", blocked_by=[40])])
+        log.append([row("inbox.changed", "o/a", "k1", blocked_by=[40, 41])])
+        log.append([row("inbox.seen", "o/a", "k2", blocked_by=[40])])
+        log.append([row("inbox.changed", "o/a", "k2", blocked_by=[])])
+        log.append([row("inbox.seen", "o/a", "k3", blocked_by=[40])])
+        log.append([row("inbox.gone", "o/a", "k3")])
+        log.append([row("inbox.seen", "o/b", "k4", blocked_by=[40])])
+        log.append([("project.unregistered", "o/b", {})])
+        log.append([row("inbox.seen", "o/a", "k5", blocked_elsewhere=["other/repo#7"])])
+        log.append([row("inbox.seen", "o/a", "k6", blocked_elsewhere=["other/repo#7"])])
+        log.append([row("inbox.changed", "o/a", "k6", blocked_elsewhere=[])])
+        log.append([row("inbox.seen", "o/a", "k7", blocked_elsewhere=[7])])
+        log.append([row("inbox.seen", "o/a", "k8", blocked_elsewhere=["other/repo#7", 7])])
+        self.assertEqual(self.retain_at(log, NOW), 11)
+        self.assertEqual([(r[0], r[2], r[3]) for r in rows(self.store)],
+                         [(2, "inbox.changed", "o/a"), (9, "inbox.seen", "o/a")])
+        self.assertEqual(json.loads(rows(self.store)[0][4])["blocked_by"], [40, 41])
+        self.assertEqual(json.loads(rows(self.store)[1][4])["blocked_elsewhere"], ["other/repo#7"])
+        self.assertEqual(self.retain_at(log, NOW), 0)
+
+    def test_a_pass_keeps_the_row_a_closed_act_card_is_marked_on_and_removes_the_rest(self):
+        from agent_tools.console import view
+        log = self.open()
+        self.now = OLD
+        row = lambda kind, key, **more: (kind, "o/a", {"key": key, **more})
+        log.append([row("inbox.seen", "k1", comment_id=11)])
+        log.append([row("inbox.changed", "k1", comment_id=11, held_work=2)])
+        log.append([row("inbox.seen", "k2", comment_id=21)])
+        log.append([row("inbox.activated", "k1", comment_id=11, merge="m", revision="r")])
+        log.append([row("inbox.changed", "k1", comment_id=11, held_work=3)])
+        log.append([row("inbox.seen", "k3", comment_id=31)])
+        log.append([row("inbox.activated", "k3", comment_id=32, merge="m", revision="r")])
+        self.assertEqual(self.retain_at(log, NOW), 4)
+        self.assertEqual([(r[0], r[2]) for r in rows(self.store)],
+                         [(2, "inbox.changed"), (4, "inbox.activated"), (7, "inbox.activated")])
+        marked = view.inbox_records(log.events())
+        self.assertIsNotNone(marked[("o/a", "k1")].activated_at)
         self.assertEqual(self.retain_at(log, NOW), 0)
 
     def test_a_pass_keeps_the_assignment_in_force_of_a_session_with_a_hook_in_the_window(self):

@@ -71,9 +71,7 @@ summary { min-height: 24px; }
 .top-in { max-width: 1360px; margin: 0 auto; padding: 8px 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; min-height: 56px; }
 .top-in > [hidden] { display: none; }
 .top-who { color: var(--sub0); font-size: .8125rem; }
-.guest-items { list-style: none; display: grid; gap: 10px; margin-top: 10px; }
-.guest-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--sub0); }
-.guest-kind { display: inline-flex; gap: 7px; font-weight: 600; color: var(--lav); }
+.card > .guest-wait, .row > .guest-wait, .row-head + .guest-wait { display: block; margin-top: 8px; color: var(--sub0); }
 .brand { font-weight: 600; color: var(--sub1); white-space: nowrap; letter-spacing: -.005em; }
 .conn { color: var(--ov2); font-size: .8125rem; }
 .nav { color: var(--sub0); font-size: .8125rem; text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; min-height: 24px; }
@@ -101,7 +99,11 @@ summary { min-height: 24px; }
 .acct-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; font-size: .8125rem; }
 .acct-remove-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; margin-top: 6px; font-size: .8125rem; color: var(--sub1); }
 #accounts .account-add { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--hair); }
-.share-open { flex: 0 0 auto; }
+.share-open, .alerts-open { flex: 0 0 auto; }
+.alerts-line, .alerts-problem, .alerts-chats-text, .alerts-result { margin-top: 6px; }
+.alerts-find-row, .alerts-form, .alerts-test-row, .alerts-switch, .alerts-chats { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; }
+.alerts-switch { padding-top: 10px; border-top: 1px solid var(--hair); }
+.alerts-refused { color: var(--sub0); }
 .share-name, .share-line, .share-outside, .share-last, .share-none { margin-top: 6px; }
 .share-switch, .share-form { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--hair); }
 .share-people { list-style: none; }
@@ -125,7 +127,7 @@ summary { min-height: 24px; }
 .more { font-size: .8125rem; color: var(--ov2); }
 .card .more { display: block; margin-top: 4px; }
 .card .context { margin-top: 8px; font-size: .9375rem; line-height: 1.5; color: var(--sub0); overflow-wrap: anywhere; }
-.action-command { margin: 6px 0 0; direction: ltr; unicode-bidi: bidi-override; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: .875rem; }
+.action-command { margin: 6px 0 0; padding-left: 2ch; text-indent: -2ch; overflow-x: auto; direction: ltr; unicode-bidi: bidi-override; white-space: pre-wrap; overflow-wrap: normal; font-family: ui-monospace, monospace; font-size: .875rem; } .action-word { white-space: nowrap; } /* Each run of non-spaces is one nowrap .action-word, so the exact command wraps only at a space; a continued line hangs 2ch in, and a word wider than the card scrolls (#1715). */
 .card .look-line, .card .action-line { margin-top: 8px; font-size: .9375rem; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .card .opts { margin-top: 6px; padding-left: 18px; list-style: disc; color: var(--sub0); font-size: .84375rem; }
 .rest .opts, .done .opts { flex-basis: 100%; margin: 0; padding-left: 18px; list-style: disc; color: var(--sub0); font-size: .84375rem; }
@@ -170,6 +172,7 @@ summary { min-height: 24px; }
 .done-item summary::-webkit-details-marker, .check-more summary::-webkit-details-marker { display: none; }
 .done-item summary:hover, .check-more summary:hover { background: rgba(202, 211, 245, .05); }
 .done-item > :not(summary) { margin-top: 4px; }
+.done-item.coming[open] > summary > * { overflow: visible; text-overflow: clip; white-space: normal; overflow-wrap: anywhere; }
 .check-more { margin-top: 6px; }
 .abox { flex-basis: 100%; margin-top: 6px; }
 .abox .meta { margin-top: 6px; }
@@ -181,16 +184,18 @@ summary { min-height: 24px; }
 .abox textarea { resize: vertical; }
 .opt .ot { font-size: 1.0625rem; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
 .seg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
-.opt .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
-.goal-bar { position: relative; flex: 1 1 12rem; min-width: 12rem; max-width: 440px; }
+.abox .opts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--sub0); }
+.opt .rec, .abox .opts li .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.goal-bar { position: relative; width: 100%; max-width: 720px; margin-inline: auto; margin-bottom: 24px; }
+.goal-bar[hidden] { display: none; }
 .goal-in { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 0 10px 0 12px; background: var(--mantle); border: 1px solid var(--s0); border-radius: 12px; transition: border-color .16s; }
 .goal-in:hover { border-color: var(--s1); }
 .goal-in:focus-within { border-color: var(--lav); }
-.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 38px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
+.goal-in .goal-text { flex: 1 1 auto; min-width: 0; height: 82px; min-height: 82px; max-height: 234px; padding: 7px 0; font: inherit; line-height: 22px; color: var(--text); background: none; resize: none; overflow: hidden; text-overflow: ellipsis; }
 .goal-in .goal-text::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .goal-key { margin-top: 9px; }
 .goal-bar.open .goal-in { padding-bottom: 20px; background: var(--base); border-color: var(--lav); }
-.goal-bar.open .goal-text { height: 82px; overflow: auto; }
+.goal-bar.open .goal-text { overflow: auto; }
 .goal-box { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: min(600px, calc(100vw - 32px)); max-height: calc(100vh - 14rem); overflow-y: auto; padding: 12px; background: var(--base); border: 1px solid var(--lav); border-radius: 12px; box-shadow: 0 28px 48px -24px rgba(8, 9, 16, .9); }
 .goal-filter { min-width: 0; }
 .goal-filter, .reply-text { width: 100%; }
@@ -206,11 +211,42 @@ summary { min-height: 24px; }
 .goal-projects li { min-width: 0; max-width: 100%; }
 .goal-project { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .goal-status:empty { display: none; }
+.goal-pictures { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
+.goal-pictures:empty { display: none; }
+.goal-picture { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.goal-picture-img { display: block; max-width: 96px; max-height: 96px; object-fit: contain; border: 1px solid var(--hair); border-radius: 6px; }
 .goal-count { display: none; position: absolute; right: 12px; bottom: 4px; font-size: .75rem; line-height: 14px; color: var(--ov2); font-variant-numeric: tabular-nums; pointer-events: none; }
 .goal-bar.open .goal-count { display: block; }
 .goal-count.over { color: var(--red); font-weight: 600; }
 .goal-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .goal-hint { font-size: .8125rem; color: var(--sub0); }
+.turn-count { margin: 12px 0 0; color: var(--sub0); }
+.lane-top { margin-top: 12px; }
+.lane-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 0; padding: 0; font-size: .75rem; color: var(--sub0); }
+.lane-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.lane-swatch { display: block; width: 12px; height: 8px; border-radius: 2px; flex: none; }
+.lane-axis { position: relative; height: 16px; margin-top: 8px; font-size: .75rem; color: var(--ov2); font-variant-numeric: tabular-nums; }
+.lane-tick { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; }
+.lane-tick.lane-now { transform: translateX(-100%); }
+.lane-sentence { margin: 6px 0 0; color: var(--text); }
+.sp-lane { grid-column: 1 / -1; margin-top: 6px; }
+.lane-track { position: relative; height: 16px; border-radius: 4px; background: var(--mantle); overflow: hidden; }
+.lane-stretch { position: absolute; top: 0; bottom: 0; display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; padding: 0 4px; overflow: hidden; white-space: nowrap; font-size: .6875rem; line-height: 1; color: var(--crust); cursor: pointer; }
+.lane-big .lane-track { height: 28px; }
+.lane-big .lane-stretch { font-size: .75rem; }
+/* A word in a stretch shows whole or not at all: the empty first item holds line one, so a word wider than the stretch wraps onto a second line the stretch clips; the hover title and the legend still carry it. */
+.lane-stretch::before { content: ""; flex: none; width: 0; height: 100%; }
+.lane-label, .lane-end { flex: none; white-space: nowrap; }
+.lane-note { margin: 4px 0 0; font-size: .75rem; color: var(--sub1); }
+.lane-work.lane-build { background: var(--green); }
+.lane-work.lane-review { background: #4fbfae; }
+.lane-work.lane-checks { background: #3d9a55; }
+.lane-merge { background: #8aadf4; }
+.lane-lead { background: #c6a0f6; }
+.lane-idle { background: var(--s2); }
+.lane-owner { background: var(--peach); }
+.lane-stretch.lane-pause, .lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 3px, var(--s0) 3px 6px); color: var(--text); }
+.lane-pause > .lane-label, .lane-pause > .lane-end { background: var(--s0); border-radius: 3px; padding: 0 3px; margin: 0 -3px; } /* margin cancels padding: fit is unchanged */
 .sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
@@ -218,12 +254,19 @@ summary { min-height: 24px; }
 .sp-project { font-size: .75rem; color: var(--ov2); }
 .sp-now, .finished-line .wrap-up { flex: 1 0 100%; grid-column: 2 / -1; color: var(--text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 .sp-work { flex: 1 0 100%; grid-column: 2 / -1; min-width: 0; color: var(--text); }
+.sp-done { flex: 1 0 100%; grid-column: 2 / -1; margin: 0; color: var(--text); }
+.sprint-report { flex: 1 0 100%; }
+.report-group { margin: 4px 0 0; }
+.report-label, .report-task { display: block; }
+.report-label { color: var(--ov2); }
+.sprint-detail .report-notes { margin: 4px 0 0; color: var(--ov2); }
+.report-issue { color: var(--lav); font-size: .75rem; text-underline-offset: 3px; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; }
 .work-line { display: flex; min-width: 0; white-space: pre; }
 .work-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .sprint .title-line { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .sprint-goal-full { color: var(--text); overflow-wrap: anywhere; }
 .sprint .age, .sprint .manager, .sprint .until, .sprint .status-age { color: var(--ov2); }
-.sp-head { flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) fit-content(40%); column-gap: 12px; row-gap: 2px; align-items: start; }
+.sp-head { cursor: pointer; flex: 1 0 100%; display: grid; grid-template-columns: 16px minmax(0, 1fr) max-content; column-gap: 12px; row-gap: 2px; align-items: start; }
 .sp-status { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 0 8px; }
 .sp-prog { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; font-size: .8125rem; color: var(--sub0); }
 .pips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; padding-top: 3px; }
@@ -234,7 +277,8 @@ summary { min-height: 24px; }
 .pip.pip-delivery { border: 1.5px solid var(--green); background: var(--green); box-shadow: inset 0 0 0 1.5px var(--base); }
 .pip.pip-queued { border: 1.5px solid var(--s2); }
 .pip.pip-held { background: linear-gradient(90deg, var(--yellow) 0 3.5px, transparent 3.5px 5.5px, var(--yellow) 5.5px 9px); border-radius: 1.5px; }
-.sprint-ball { font-weight: 600; }
+.sprint-ball { font-weight: 600; white-space: nowrap; }
+.sp-faults { grid-column: 2 / -1; margin: 0; color: var(--red); }
 .st-go { color: var(--green); }
 .st-wait { color: var(--yellow); }
 .st-dim { color: var(--ov2); }
@@ -244,7 +288,7 @@ summary { min-height: 24px; }
 .sprint-check { padding: 2px 0; font: inherit; font-size: .8125rem; color: var(--ov2); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .sprint-detail { flex: 1 0 100%; font-size: .8125rem; }
 .sprint-detail > summary { cursor: pointer; color: var(--ov2); }
-.sprint-detail ul { margin-top: 2px; padding: 0 0 0 16px; }
+.sprint-detail ul:not(.sprint-checks) { margin-top: 2px; padding: 0 0 0 16px; }
 .sprint-detail li { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--sub0); }
 .sprint-detail p { color: var(--sub0); }
 .sprint-detail .tracker { display: inline-flex; align-items: center; min-height: 24px; color: var(--lav); text-underline-offset: 3px; }
@@ -275,6 +319,9 @@ summary { min-height: 24px; }
 .manager-line .message-reply { flex: 1 1 auto; padding-left: 0; }
 .message-action { flex: 1 0 100%; padding-left: 16px; color: var(--sub0); }
 .sprint-exchange { flex: 1 0 100%; }
+.sprint-thread { flex: 1 0 100%; font-size: .8125rem; }
+.sprint-thread > summary { cursor: pointer; color: var(--ov2); }
+.sprint-thread > summary .message-new { margin-left: 10px; }
 .sprint-earlier { flex: 1 0 100%; font-size: .8125rem; }
 .sprint-earlier summary { cursor: pointer; color: var(--ov2); }
 .message-new { font-weight: 600; color: var(--text); }
@@ -288,6 +335,10 @@ summary { min-height: 24px; }
 .sprint-checks .wait { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .sprint-checks .live-fault { margin: 0; padding: 2px 0; font-size: .8125rem; max-width: none; }
 .live-fault-text { color: var(--red); overflow-wrap: anywhere; }
+.live-fault-evidence { font-size: .8125rem; }
+.live-fault-evidence > summary { cursor: pointer; color: var(--ov2); }
+.live-fault-evidence > p { margin: 0; color: var(--sub0); overflow-wrap: anywhere; }
+.sprint-checks .live-fault-withdraw { display: block; }
 .notice code { font: 500 .8125rem/1.4 ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace; padding: 0 4px; background: var(--mantle); border-radius: 4px; white-space: nowrap; }
 .tell-hint { color: var(--ov2); font-size: .8125rem; }
 .finished-messages { padding: 0 0 8px 16px; }
@@ -347,7 +398,7 @@ summary { min-height: 24px; }
 .line summary::-webkit-details-marker { display: none; }
 .line summary:hover { background: rgba(202, 211, 245, .05); }
 .line summary > .sess-sum, .line summary > .run-sum { flex-basis: 100%; }
-.line.project { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 4px 10px; }
+.line.project { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .line.project > details { flex: 1 1 0; min-width: 0; }
 .line-acts { flex: none; margin-left: auto; display: inline-flex; gap: 8px; }
 .run-sum { font-size: .8125rem; color: var(--sub0); }
@@ -441,6 +492,9 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .quietfold summary b { font-weight: 600; color: var(--sub0); }
 .quietfold ul { margin-top: 4px; padding: 0 0 0 22px; }
 .line .untouched { font-size: .8125rem; }
+.line.project > .suite-time { flex: 1 1 100%; order: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .8125rem; color: var(--ov2); }
+.spark { flex: none; width: 96px; height: 20px; fill: none; stroke: var(--lav); stroke-width: 1.5; stroke-linejoin: round; }
+.suite-figs { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; padding: 0; list-style: none; }
 .outside { font-size: .8125rem; margin-top: 4px; }
 .outside h3 { font-size: .8125rem; font-weight: 600; color: var(--sub0); }
 .outside ul { margin-top: 2px; padding: 0 0 0 16px; }
@@ -450,6 +504,7 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .run .stage { color: var(--sub0); }
 .outside li.engine .stage { flex: 1 1 0; min-width: 0; }
 .run .moved { color: var(--ov2); }
+.run .tests-note { color: var(--ov2); font-size: .8125rem; }
 .sp-spend { flex: 1 0 100%; margin: 0; font-size: .8125rem; color: var(--ov2); }
 a.spend { color: var(--ov2); text-decoration: none; display: inline-flex; align-items: center; min-height: 24px; }
 a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
@@ -506,7 +561,8 @@ a.spend:hover { color: var(--sub0); text-decoration-line: underline; }
 .pic-thumb img[hidden] { display: none; }
 .pic-failed { display: block; padding: 10px; font-size: .8125rem; color: var(--ov2); cursor: default; }
 .pic-line { margin-top: 4px; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
-.pic-missing { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
+.pic-missing, p.check-part { margin: 8px 0 0; font-size: .84375rem; color: var(--sub0); overflow-wrap: anywhere; }
+p.check-steps { white-space: pre-line; }
 p.reading { margin: 10px 0 0; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
 .pic-label { display: block; margin-bottom: 4px; font-size: .8125rem; color: var(--ov2); }
 html:has(#viewer:not([hidden])) { overflow: hidden; }
@@ -532,12 +588,13 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
-  .goal-bar { order: 3; flex: 1 0 100%; max-width: none; }
   .side { margin-top: 48px; }
   .statement h1 { font-size: 2.375rem; letter-spacing: -.022em; }
   .statement .sub { font-size: 1rem; }
 }
 @media (max-width: 480px) {
+  .lane-tick:not(.lane-mark-first):not(.lane-mark-middle):not(.lane-mark-last) { display: none; }
+  .sp-head .sp-lane { min-width: 0; }
   .pic-pair { flex-direction: column; align-items: stretch; }
   .viewer-pair { flex-direction: column; }
   .viewer-bar { padding: 8px 12px; }
@@ -548,9 +605,13 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .desk-grid { padding: 24px 16px 48px; }
   .statement h1 { font-size: 2rem; }
   .top-in { flex-wrap: wrap; }
-  .cap { margin-left: 0; }
+  .cap { margin-left: 0; } .done-item.coming summary { flex-wrap: wrap; } .done-item.coming summary > * { flex: 1 0 100%; white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
   .sprint-check { display: flex; align-items: flex-start; min-height: 44px; }
   .sprint-checks .wait { min-height: 44px; }
+  .report-task { min-height: 44px; }
+  .wait:has(a.wait-issue) { padding: 12px 0; min-height: 44px; }
+  .report-issue, a.wait-issue { position: relative; }
+  .report-issue::after, a.wait-issue::after { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px 0 0 -22px; }
   .sprint-checks .live-fault { min-height: 44px; }
   .sprint-acts .tell-open, #inbox :is(.card, .row) :is(button, a, summary):is(.btn-primary, .btn-quiet, .btn-danger, .btn-option):not(.btn-bare) { min-height: 44px; }
 }
@@ -560,9 +621,10 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="desk-grid">
 <main>
+<div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div>
 <div class="statement" id="statement"></div>
 <section id="promoted" aria-label="Capacity"></section>
 <section class="reading" id="reading" aria-label="Question" hidden></section>
@@ -591,6 +653,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <template id="stop-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><rect class="f" x="3.5" y="3.5" width="9" height="9" rx="2"/></svg></template>
 <template id="tick-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.6l3.2 3.1L13 4.4"/></svg></template>
 <template id="lines-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg></template>
+<template id="suite-icon"><svg class="spark" viewBox="0 0 96 20" aria-hidden="true"><polyline/></svg></template>
 <template id="label-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h5.2l5.8 5.8-4.2 4.2-6.8-6.8z"/><circle cx="5.4" cy="6.2" r=".9"/></svg></template>
 <script>
 "use strict";
@@ -719,6 +782,9 @@ function spendLine(kind, id) {
 function engineUntil(run) {
   return typeof run.wait_until === "string" ? [" until ", timeEl("weekday", run.wait_until, "now-until")] : [];
 }
+function testsNote(run) {
+  return run.tests_measured === false ? [el("span", "tests-note", "tests not measured: " + (run.tests_reason || ""))] : [];
+}
 function lineFold(key, nameNode, words, outside, root, engineRuns) {
   const fold = el("details");
   fold.dataset.key = key;
@@ -731,7 +797,7 @@ function lineFold(key, nameNode, words, outside, root, engineRuns) {
   fold.appendChild(el("span", "root", root));
   if (engineRuns.length > 0) {
     const engineList = el("ul");
-    for (const run of engineRuns) engineList.appendChild(phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage", run.text, ...engineUntil(run)), spendFigure("run", run.run_id, run.spend || null)));
+    for (const run of engineRuns) engineList.appendChild(phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage", run.text, ...engineUntil(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null)));
     fold.appendChild(phrase("div", "outside", el("h3", "", "Work running outside a sprint"), engineList));
   }
   if (outside.sessions.length === 0) return fold;
@@ -772,18 +838,47 @@ function permissionNote(sprint) {
   if (typeof sprint.permission_text !== "string") return null;
   return el("p", "permission", "Permission mode " + sprint.permission_text);
 }
-function sprintDetail(sprint) {
+// The report by group: a label, then each task as its title with its issue number as a small link inside the running text.
+function reportGroups(groups) {
+  const report = el("div", "sprint-report");
+  for (const group of groups) {
+    const block = el("p", "report-group");
+    block.appendChild(el("span", "report-label", group.text));
+    for (const task of group.issues) {
+      const line = el("span", "report-task");
+      if (typeof task.title === "string") line.appendChild(el("span", "report-title", task.title + " "));
+      const link = el("a", "report-issue", "#" + task.issue);
+      link.rel = "noreferrer";
+      if (isHttps(task.url)) link.href = task.url;
+      line.appendChild(link);
+      block.appendChild(line);
+    }
+    report.appendChild(block);
+  }
+  return report;
+}
+function sprintDetail(sprint, lead = [], thread = []) {
   const fold = el("details", "sprint-detail");
   fold.dataset.key = "sprint:" + sprint.sprint_id;
   const reported = typeof sprint.status === "string";
   // A sprint whose closing report arrived while it is still stopping has no ended_at yet: its fold keeps the report.
   const closed = sprint.closing !== null && typeof sprint.closing === "object";
   fold.appendChild(el("summary", "", reported || closed ? "Show the report" : "Show the goal"));
-  if (reported) fold.appendChild(el("p", "report-status", sprint.status));
+  for (const node of lead) fold.appendChild(node);
+  const grouped = Array.isArray(sprint.report_groups) ? reportGroups(sprint.report_groups) : null;
+  // The manager's note lines (status, Next, Task list) sit together under their own label; the report's pictures follow Next, or the whole block.
+  const task = typeof sprint.milestone === "string" ? el("p", "milestone", "Task list: " + sprint.milestone) : null;
+  const notes = [reported ? el("p", "report-status", sprint.status) : null, typeof sprint.next === "string" ? el("p", "next", "Next: " + sprint.next) : null];
+  const labelled = grouped !== null && sprint.report_groups.length > 0 && (task !== null || notes.some((n) => n !== null));
+  const pics = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
+  const label = labelled ? el("p", "report-notes", "The manager's notes") : null;
+  for (const node of [grouped, label, ...notes, ...(labelled ? [task, pics] : [pics, task])]) if (node !== null) fold.appendChild(node);
   fold.appendChild(el("p", "sprint-goal-full", sprint.goal));
+  const goalPictures = pictureGallery("goal/" + sprint.sprint_id, sprint.goal_pictures);
+  if (goalPictures !== null) fold.appendChild(goalPictures);
   const mode = permissionNote(sprint);
   if (mode !== null) fold.appendChild(mode);
-  if (reported) {
+  if (reported && grouped === null) {
     const list = el("ul", "sprint-issues");
     for (const issue of sprint.issues || []) {
       const row = el("li");
@@ -804,12 +899,7 @@ function sprintDetail(sprint) {
     }
     fold.appendChild(list);
   }
-  if (typeof sprint.next === "string") fold.appendChild(el("p", "next", "Next: " + sprint.next));
-  const reportPictures = pictureGallery("report/" + sprint.sprint_id + "@" + sprint.status_at, sprint.pictures);
-  if (reportPictures !== null) fold.appendChild(reportPictures);
-  if (typeof sprint.milestone === "string") {
-    fold.appendChild(el("p", "milestone", "Task list: " + sprint.milestone));
-  }
+  for (const node of thread) fold.appendChild(node);
   if (closed) {
     fold.appendChild(closingReport(sprint));
     return fold;
@@ -830,6 +920,15 @@ function ballLook(sprint) {
   if (look === undefined) throw new Error("unknown sprint ball " + JSON.stringify(sprint.ball));
   return guestDoor && look.tone === "needs" ? { ...look, tone: "st-wait" } : look;
 }
+// The row's icon comes from its sign (#2399), not from its turn: the play icon for work that moves, even beside a card that waits on the owner, the pause icon only for a pause, the owner's wait and the lead's, dashed when nobody holds the ball. The turn label and its tone stay on the turn.
+const SIGN_BALLS = { moving: "manager", paused: "paused", owner: "owner", lead: "waiting", nobody: "nobody" };
+const TURN_BALLS = { owner: "owner", lead: "waiting", paused: "paused" };
+function turnLook(sprint) {
+  const turnBall = TURN_BALLS[sprint.turn] || (sprint.ball === "nobody" ? "nobody" : "manager");
+  const sign = sprint.sign === undefined ? turnBall : SIGN_BALLS[sprint.sign];
+  if (sign === undefined) throw new Error("unknown sprint sign " + JSON.stringify(sprint.sign));
+  return { ...ballLook({ ball: sign }), tone: ballLook({ ball: turnBall }).tone };
+}
 function pipGroup(stage) {
   return stage === "landed" || stage === "held" || stage === "queued" ? stage : "delivery";
 }
@@ -837,6 +936,7 @@ const withdrawals = new Map();
 const stops = new Map();
 const retries = new Map();
 const faultWithdrawals = new Map();
+const evidenceOpen = new Set();
 const latestSprints = new Map();
 const latestFinished = new Map();
 const tellDrafts = new Map();
@@ -908,6 +1008,7 @@ function messageList(messages) {
     const row = el("li", "message");
     row.appendChild(el("span", "message-text", messageSays(message)));
     row.appendChild(el("span", "message-state", message.state_text));
+    if (typeof message.state_until === "string") row.appendChild(timeEl("weekday", message.state_until, "message-until"));
     if (message.new === true) row.appendChild(el("span", "message-new", "new"));
     if (typeof message.action_text === "string") {
       row.appendChild(el("p", "message-action", message.action_text));
@@ -1028,9 +1129,12 @@ function openCheckCard(check) {
   focusCard(inboxCards.get(check.project_id + "#" + check.key));
 }
 // A sprint the colleague started that holds one of their own open cards: the two texts naming "you" are true for them.
-function steersHere(sprint) {
+// A tracker card carries no sprint id: it is the sprint's when the sprint names its issue in the card's project.
+// A card member addressed to the owner (`to` null, as after the three days) waits on the owner, whoever may steer it.
+function steersHere(sprint, project) {
   return guestDoor && sprint.steer === true && lastView !== null && lastView.inbox !== undefined
-    && lastView.inbox.open.some((open) => open.steer === true && open.sprint_id === sprint.sprint_id);
+    && withMembers(lastView.inbox.open).some((open) => open.steer === true && open.to !== null && (open.sprint_id === sprint.sprint_id
+      || (open.sprint_id === undefined && open.project_id === project && (sprint.issues || []).some((i) => i.issue === open.issue))));
 }
 // The card the sprint's `now_text` speaks of: its brief, or its first unanswered question (the order the view reads).
 function nowSteers(sprint) {
@@ -1042,25 +1146,121 @@ function nowSteers(sprint) {
   return cards.length > 0 && cards[0].steer === true;
 }
 const YOURS_NOW = ["waiting for your approval of the brief", "waiting for your answer: "];
+// A row that reads "waits on <login>" (#2402) names that login in its sentence where the sentence says "you" or "your": it is read before `ownerWords`, which would turn the same words into the owner's.
+function toWords(sprint, text) {
+  if (typeof sprint.turn_to !== "string" || sprint.turn_text !== "waits on " + sprint.turn_to || typeof text !== "string") return text;
+  const [lead, ...rest] = text.split(": ");
+  return [lead.replace(/\byour\b/g, sprint.turn_to + "'s").replace(/\byou\b/g, sprint.turn_to), ...rest].join(": ");
+}
 function nowWords(text, acts) {
   return acts && typeof text === "string" && YOURS_NOW.some((lead) => text.startsWith(lead)) ? text : ownerWords(text);
 }
-function ballWords(text, acts) {
-  return acts && text === "waiting on you" ? text : ownerWords(text);
+// The sprint lanes (#1795): drawn only while the view carries `time`, from `lane` of each running sprint. One shared axis runs over the same 24 hours the server places (`LANE_HOURS` in view.py) up to now, its marks on local multiples of six hours; a stretch is placed on it by its from and to, and time no stretch covers stays empty.
+const LANE_FAMILY = {
+  "working-build": "lane-work lane-build", "working-review": "lane-work lane-review", "working-checks": "lane-work lane-checks",
+  "merge-line": "lane-merge", owner: "lane-owner", lead: "lane-lead", idle: "lane-idle", pause: "lane-pause",
+};
+const LANE_HOURS = 24;
+const LANE_TICK_HOURS = 6;
+let laneFigures = null;
+function laneAxisStart(now) {
+  return now - LANE_HOURS * 3600000;
+}
+function laneClock(stamp) {
+  const at = new Date(stamp);
+  return pad(at.getHours()) + ":" + pad(at.getMinutes());
+}
+function lanePercent(part) {
+  return String(+(part * 100).toFixed(2)) + "%";
+}
+// The legend, the shared axis and the biggest-wait sentence, which sit above the rows.
+function drawLaneTop(time, now) {
+  const top = el("div", "lane-top");
+  const legend = el("ul", "lane-legend");
+  for (const entry of Array.isArray(time.legend) ? time.legend : []) {
+    if (LANE_FAMILY[entry.bucket] === undefined) continue;
+    const key = el("li", "lane-key");
+    key.appendChild(el("i", "lane-swatch " + LANE_FAMILY[entry.bucket]));
+    key.appendChild(el("span", "", String(entry.words)));
+    legend.appendChild(key);
+  }
+  top.appendChild(legend);
+  const start = laneAxisStart(now);
+  const axis = el("div", "lane-axis");
+  const marks = [];
+  const tick = new Date(start);
+  tick.setMinutes(0, 0, 0);
+  while (tick.getTime() <= start || tick.getHours() % LANE_TICK_HOURS !== 0) tick.setHours(tick.getHours() + 1);
+  for (; tick.getTime() < now - (now - start) * 0.06; tick.setHours(tick.getHours() + LANE_TICK_HOURS)) {
+    if (tick.getTime() < start + (now - start) * 0.06) continue;
+    const mark = el("span", "lane-tick", laneClock(tick.getTime()));
+    mark.style.left = lanePercent((tick.getTime() - start) / (now - start));
+    marks.push(mark);
+  }
+  const end = el("span", "lane-tick lane-now", "now");
+  end.style.left = "100%";
+  marks.push(end);
+  // A phone keeps three marks: the first, the middle one and now (CSS hides the rest).
+  for (const [i, cls] of [[0, "lane-mark-first"], [Math.floor((marks.length - 1) / 2), "lane-mark-middle"], [marks.length - 1, "lane-mark-last"]]) marks[i].className += " " + cls;
+  for (const mark of marks) axis.appendChild(mark);
+  top.appendChild(axis);
+  top.appendChild(el("p", "lane-sentence", String(time.text)));
+  return top;
+}
+// One sprint's lane: a stretch per placed stretch, hatched with its end for a pause; a tap shows the stretch's words and times where a hover cannot. An opened row's lane is the enlarged one (`big`), each long stretch labelled with its words and local start time.
+function drawLane(lane, now, big = false) {
+  const start = laneAxisStart(now);
+  const box = el("div", big ? "sp-lane lane-big" : "sp-lane");
+  const track = el("div", "lane-track");
+  const note = el("p", "lane-note");
+  for (const part of Array.isArray(lane.stretches) ? lane.stretches : []) {
+    const from = Date.parse(part.from);
+    const to = Date.parse(part.to);
+    const low = Math.max(from, start);
+    const high = Math.min(to, now);
+    if (LANE_FAMILY[part.bucket] === undefined || !Number.isFinite(from) || !Number.isFinite(to) || high <= low) continue;
+    const node = el("span", "lane-stretch " + LANE_FAMILY[part.bucket]);
+    node.style.left = lanePercent((low - start) / (now - start));
+    node.style.width = lanePercent((high - low) / (now - start));
+    const words = String(part.words) + ", " + laneClock(from) + " to " + laneClock(to);
+    node.setAttribute("title", words);
+    node.setAttribute("tabindex", "0");
+    if (big && typeof part.label === "string") node.appendChild(el("span", "lane-label", part.label + ", since " + laneClock(from)));
+    else if (part.bucket === "pause") {
+      // A pause still running names its stated deadline, one that has ended its own end.
+      const stated = Date.parse(part.until);
+      if (Number.isFinite(stated) && stated > to) node.appendChild(el("span", "lane-end", "until " + laneClock(stated)));
+      else if (to < now - 60000) node.appendChild(el("span", "lane-end", "until " + laneClock(to)));
+    }
+    node.addEventListener("click", (event) => {
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      if (note.parentNode === box && note.textContent === words) box.removeChild(note);
+      else {
+        note.textContent = words;
+        if (note.parentNode !== box) box.appendChild(note);
+      }
+    });
+    track.appendChild(node);
+  }
+  box.appendChild(track);
+  return box;
 }
 function drawSprint(item, entry, sprint) {
   const state = withdrawals.get(sprint.sprint_id);
-  const yours = steersHere(sprint);
+  const yours = steersHere(sprint, entry.project_id);
   latestSprints.set(sprint.sprint_id, { entry, sprint });
   item.dataset.sprintId = sprint.sprint_id;
   const before = Array.from(item.children).find((c) => c.className === "sprint-detail");
   const wasOpen = before !== undefined && before.open === true;
-  const moreBefore = before === undefined ? undefined : Array.from(before.children).find((c) => c.className === "sprint-more");
-  const moreWasOpen = moreBefore !== undefined && moreBefore.open === true;
-  const earlierBefore = Array.from(item.children).find((c) => c.className === "sprint-earlier");
-  const earlierWasOpen = earlierBefore !== undefined && earlierBefore.open === true;
+  const kept = (cls) => before === undefined ? undefined : Array.from(before.children).find((c) => c.className === cls);
+  const moreWasOpen = kept("sprint-more") !== undefined && kept("sprint-more").open === true;
+  const threadWas = kept("sprint-thread");
+  const threadWasOpen = threadWas !== undefined && threadWas.open === true;
+  const earlierWas = threadWas === undefined ? undefined : Array.from(threadWas.children).find((c) => c.className === "sprint-earlier");
+  const earlierWasOpen = earlierWas !== undefined && earlierWas.open === true;
   item.replaceChildren();
-  const look = ballLook(sprint);
+  // The closed row is the head: project, title, one turn label, one sentence and the red faults line. Every other part is appended unchanged to the fold.
+  const look = turnLook(sprint);
   const head = el("div", "sp-head");
   const mark = el("span", "sic " + look.mark + " " + look.tone);
   mark.appendChild(icon(look.icon));
@@ -1069,6 +1269,27 @@ function drawSprint(item, entry, sprint) {
   who.appendChild(el("span", "sp-project", entry.project_id));
   who.appendChild(el("span", "title-line", sprint.title));
   head.appendChild(who);
+  const turnText = yours && sprint.turn === "owner" ? sprint.turn_text : ownerWords(sprint.turn_text);
+  head.appendChild(typeof sprint.turn_until === "string"
+    ? phrase("span", "sprint-ball " + look.tone, turnText + " ", timeEl("weekday", sprint.turn_until, "until"))
+    : el("span", "sprint-ball " + look.tone, turnText));
+  const titled = sprint.now_titled === true;
+  const nowText = nowWords(toWords(sprint, titled ? String(sprint.now_text).split("\n")[0] : sprint.now_text), nowSteers(sprint));
+  const nowWhy = typeof sprint.now_reason === "string" ? ": " + sprint.now_reason : null;
+  const now = typeof sprint.now_until === "string"
+    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"), nowWhy)
+    : el("p", "sp-now", nowText);
+  now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
+  head.appendChild(now);
+  if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
+  const laned = laneFigures !== null && sprint.lane !== null && typeof sprint.lane === "object";
+  if (laned) head.appendChild(drawLane(sprint.lane, Date.now(), wasOpen));
+  item.appendChild(head);
+  const moved = [];
+  // The opened row reads: just finished, next, the tasks done with its grid, the status, Tell, the problems, then the report.
+  const finishing = [sprint.finished_text, sprint.next_text].filter((t) => typeof t === "string");
+  if (finishing.length > 0) moved.push(workLines(el("p", "sp-work"), finishing.join("\n")));
+  if (typeof sprint.done_text === "string") moved.push(el("p", "sp-done", sprint.done_text));
   const progress = sprint.progress;
   if (progress !== null && typeof progress === "object" && progress.total > 0) {
     const prog = el("span", "sp-prog");
@@ -1079,20 +1300,9 @@ function drawSprint(item, entry, sprint) {
     prog.appendChild(pips);
     const key = (sprint.legend || []).map((p) => phrase("span", "legend-item", el("i", "pip pip-" + p.group), p.text));
     prog.appendChild(phrase("span", "pip-legend", ...key));
-    head.appendChild(prog);
+    moved.push(prog);
   }
-  const titled = sprint.now_titled === true;
-  const work = titled ? sprint.now_text : sprint.work_text;
-  if (typeof work === "string") head.appendChild(workLines(el("p", "sp-work"), work));
-  const nowText = nowWords(sprint.now_text, nowSteers(sprint));
-  const now = typeof sprint.now_until === "string"
-    ? phrase("p", "sp-now", nowText + " ", timeEl("weekday", sprint.now_until, "now-until"))
-    : el("p", "sp-now", nowText);
-  now.setAttribute("title", typeof sprint.now_until === "string"
-    ? nowText + " " + timeWords("weekday", sprint.now_until) : nowText);
-  if (!titled) head.appendChild(now);
   const words = el("p", "sp-status");
-  words.appendChild(el("span", "sprint-ball " + look.tone, ballWords(sprint.ball_text, yours)));
   if (typeof sprint.state_until === "string") words.appendChild(timeEl("weekday", sprint.state_until, "until"));
   if (typeof sprint.status_at === "string") words.appendChild(phrase("span", "status-age", "reported ", timeEl("ago", sprint.status_at, "")));
   const age = el("span", "age");
@@ -1101,10 +1311,33 @@ function drawSprint(item, entry, sprint) {
   words.appendChild(age);
   if (typeof sprint.started_by === "string") words.appendChild(el("span", "started-by", "started by " + sprint.started_by));
   if (guestDoor && typeof sprint.account_label === "string") words.appendChild(el("span", "sprint-account", "on " + sprint.account_label));
-  head.appendChild(words);
-  item.appendChild(head);
+  moved.push(words);
   const spendBox = spendLine("sprint", sprint.sprint_id);
-  if (spendBox !== null) item.appendChild(spendBox);
+  if (spendBox !== null) moved.push(spendBox);
+  if (sprint.manager_text !== null && sprint.manager_text !== undefined) moved.push(el("span", "manager", sprint.manager_text));
+  if (typeof sprint.manager_until === "string") moved.push(timeEl("weekday", sprint.manager_until, "until"));
+  // Tell the manager keeps one place, directly under the status lines, in the fold.
+  const controls = el("div", "sprint-acts");
+  const hasControls = !guestDoor || sprint.steer === true;
+  if (hasControls) {
+    controls.appendChild(tellBox(item, entry, sprint));
+    if (guestDoor) controls.dataset.steer = "1";
+    moved.push(controls);
+  }
+  const retrying = retries.get(sprint.sprint_id);
+  const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
+    : sprint.move === true ? ["move", "Move to another account"] : [null, null];
+  // Retry or Move follows Tell the manager inside the same row of controls.
+  const after = hasControls ? controls : { appendChild: (node) => moved.push(node) };
+  if (verb !== null && !guestDoor) {
+    const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
+    if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
+    markBusy(again, retrying !== undefined && retrying.phase === "sending");
+    after.appendChild(again);
+  }
+  if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
+    after.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
+  }
   const checks = sprint.checks || [];
   const waits = Array.isArray(sprint.waits) ? sprint.waits : [];
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
@@ -1117,57 +1350,67 @@ function drawSprint(item, entry, sprint) {
       list.appendChild(line);
     }
     for (const wait of waits) list.appendChild(waitLine(wait, "li"));
-    item.appendChild(list);
+    moved.push(list);
   }
-  if (sprint.manager_text !== null && sprint.manager_text !== undefined) item.appendChild(el("span", "manager", sprint.manager_text));
-  if (typeof sprint.manager_until === "string") item.appendChild(timeEl("weekday", sprint.manager_until, "until"));
-  // Tell the manager keeps one place, directly under the status lines, open report or closed.
-  const controls = el("div", "sprint-acts");
-  const hasControls = !guestDoor || sprint.steer === true;
-  if (hasControls) {
-    controls.appendChild(tellBox(item, entry, sprint));
-    if (guestDoor) controls.dataset.steer = "1";
-    item.appendChild(controls);
+  // The stopping controls wait for the End the sprint fold, last in the row, and never sit beside Tell.
+  const stopping = [];
+  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(stopping, item, entry, sprint) : null;
+  if (typeof sprint.stop_text === "string") (guestDoor ? moved : stopping).push(el("span", "stop-fail", sprint.stop_text));
+  const exchange = el("div", "sprint-life");
+  messageLife(exchange, sprint, earlierWasOpen);
+  // The messages sit last in the fold under their own closed fold, after the report and before the tracker link.
+  const thread = [];
+  if (exchange.children.length > 0) {
+    const messages = el("details", "sprint-thread");
+    messages.dataset.key = "thread:" + sprint.sprint_id;
+    if (threadWasOpen) messages.open = true;
+    const summary = el("summary", "", "Messages");
+    if (hasNewReply(sprint)) summary.appendChild(el("span", "message-new", "new reply"));
+    messages.appendChild(summary);
+    for (const node of Array.from(exchange.children)) messages.appendChild(node);
+    thread.push(messages);
   }
-  const retrying = retries.get(sprint.sprint_id);
-  const [verb, label] = sprint.retry === true ? ["retry", "Retry"]
-    : sprint.move === true ? ["move", "Move to another account"] : [null, null];
-  if (verb !== null && !guestDoor) {
-    const again = actionButton(verb + " btn-quiet", label, () => retry(item, entry, sprint));
-    if (retrying !== undefined && retrying.phase === "sending") again.setAttribute("disabled", "");
-    markBusy(again, retrying !== undefined && retrying.phase === "sending");
-    item.appendChild(again);
-  }
-  if (verb !== null && retrying !== undefined && retrying.phase === "failed") {
-    item.appendChild(el("span", "fail", "Could not " + verb + ": " + retrying.reason));
-  }
-  const stopButton = sprint.stoppable === true && !guestDoor ? stopControls(item, entry, sprint) : null;
-  if (typeof sprint.stop_text === "string") item.appendChild(el("span", "stop-fail", sprint.stop_text));
-  const fold = sprintDetail(sprint);
+  const fold = sprintDetail(sprint, moved, thread);
   if (wasOpen) fold.open = true;
   item.appendChild(fold);
+  // Opening the row swaps its lane for the enlarged one, and closing it swaps the closed lane back: the row never holds both.
+  const sizeLane = () => {
+    const shown = Array.from(head.children).find((c) => c.className.split(" ").includes("sp-lane"));
+    if (!laned || shown === undefined || shown.className.split(" ").includes("lane-big") === fold.open) return;
+    shown.remove();
+    head.appendChild(drawLane(sprint.lane, Date.now(), fold.open));
+  };
+  fold.addEventListener("toggle", sizeLane);
+  // A tap on the row's head (its title, status or problem count) opens or closes the fold like its summary; a tap on a control or link inside the head keeps its own meaning.
+  head.addEventListener("click", (event) => {
+    const hit = event !== undefined && event !== null ? event.target : null;
+    if (hit && typeof hit.closest === "function" && hit.closest("a, button, summary, input, textarea, select")) return;
+    fold.open = !fold.open;
+    sizeLane();
+  });
   if (state !== undefined && state.phase === "failed") {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }
-  messageLife(item, sprint, earlierWasOpen);
   if (typeof sprint.reach_text === "string") item.appendChild(el("span", "unreachable", sprint.reach_text));
   if (guestDoor) return;
   const more = el("details", "sprint-more");
   more.dataset.key = "more:" + sprint.sprint_id;
-  if (moreWasOpen) more.open = true;
+  const stopAsked = stops.get(sprint.sprint_id);
+  if (moreWasOpen || (stopAsked !== undefined && (stopAsked.phase === "confirming" || stopAsked.phase === "sending"))) more.open = true;
   more.appendChild(el("summary", "more-open btn-quiet", "End the sprint"));
   if (stopButton !== null) more.appendChild(stopButton);
+  for (const node of stopping) more.appendChild(node);
   const button = actionButton("withdraw btn-danger", "Drop the sprint", () => withdraw(item, entry, sprint));
   if (state !== undefined && state.phase === "sending") button.setAttribute("disabled", "");
   markBusy(button, state !== undefined && state.phase === "sending");
   more.appendChild(button);
   fold.appendChild(more);
 }
-function stopControls(item, entry, sprint) {
+function stopControls(into, item, entry, sprint) {
   const id = sprint.sprint_id;
   const state = stops.get(id);
   const asking = state !== undefined && (state.phase === "confirming" || state.phase === "sending");
-  // The Stop and report button sits under "End the sprint", inside the sprint's fold, beside Drop the sprint; the confirmation it opens stays on the sprint's line.
+  // The Stop and report button and the confirmation it opens sit under "End the sprint", before Drop the sprint.
   let button = null;
   if (!asking) {
     button = actionButton("stop btn-quiet", "Stop and report", () => {
@@ -1175,22 +1418,22 @@ function stopControls(item, entry, sprint) {
       refillRows(id);
     });
   } else {
-    item.appendChild(el("span", "stop-ask",
+    into.push(el("span", "stop-ask",
       "Stop this sprint? The manager finishes what is mid-merge, starts nothing new and reports."));
     const confirm = actionButton("stop-confirm btn-quiet", "Stop and report", () => stop(item, entry, sprint));
     if (state.phase === "sending") confirm.setAttribute("disabled", "");
     markBusy(confirm, state.phase === "sending");
-    item.appendChild(confirm);
+    into.push(confirm);
     const cancel = actionButton("stop-cancel btn-quiet", "Cancel", () => {
       stops.delete(id);
       refillRows(id);
     });
     if (state.phase === "sending") cancel.setAttribute("disabled", "");
     markBusy(cancel, state.phase === "sending");
-    item.appendChild(cancel);
+    into.push(cancel);
   }
   if (state !== undefined && state.phase === "failed") {
-    item.appendChild(el("span", "fail", "Could not stop: " + state.reason));
+    into.push(el("span", "fail", "Could not stop: " + state.reason));
   }
   return button;
 }
@@ -1336,13 +1579,23 @@ function redrawSprint(id) {
     if (row.dataset.sprintId === id) fillSprint(row, latest.entry, latest.sprint);
   }
 }
-// A sprint's declared live faults as the first lines of a sprint-checks list: the sentence, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
+// A sprint's declared live faults as the first lines of a sprint-checks list: one sentence (`Users hit: ...`) with its closed evidence fold, and for the owner a Withdraw. redraw runs when a withdraw starts and when it ends.
 function liveFaultLines(list, sprint, projectId, redraw) {
   const faults = Array.isArray(sprint.live_faults) ? sprint.live_faults : [];
   for (const fault of faults) {
     const state = faultWithdrawals.get(sprint.sprint_id + "#" + fault.id);
     const line = el("li", "live-fault");
-    line.appendChild(el("span", "live-fault-text", fault.text));
+    line.appendChild(el("span", "live-fault-text", fault.hit_text));
+    const evidence = el("details", "live-fault-evidence");
+    evidence.dataset.key = "evidence:" + sprint.sprint_id + "#" + fault.id;
+    if (evidenceOpen.has(evidence.dataset.key)) evidence.open = true;
+    evidence.addEventListener("toggle", () => {
+      if (evidence.open) evidenceOpen.add(evidence.dataset.key);
+      else evidenceOpen.delete(evidence.dataset.key);
+    });
+    evidence.appendChild(el("summary", "", "Evidence"));
+    evidence.appendChild(el("p", "", fault.evidence_text));
+    line.appendChild(evidence);
     if (!guestDoor) {
       const sending = state !== undefined && state.phase === "sending";
       const withdraw = actionButton("live-fault-withdraw btn-quiet", "Withdraw", () => withdrawLiveFault(sprint, projectId, fault, redraw));
@@ -1415,6 +1668,17 @@ function stallHeaders() {
 function stallBody(item) {
   return JSON.stringify({ project_id: item.project_id, sprint_id: item.sprint_id });
 }
+// The three posts the account-out card (issue 2400) shares with the cards that already make them.
+function postRetryManager(item) {
+  return fetch("/api/retry-manager", { method: "POST", headers: stallHeaders(), body: stallBody(item) });
+}
+function postContinue(item) {
+  return fetch("/api/continue", { method: "POST", headers: stallHeaders(), body: stallBody(item) });
+}
+function postAccountSignout(profile, sprintId) {
+  const body = sprintId === undefined ? { profile } : { profile, sprint_id: sprintId };
+  return fetch("/api/account-signout", { method: "POST", headers: stallHeaders(), body: JSON.stringify(body) });
+}
 function stallAct(pairs) {
   const act = el("div", "act");
   for (const [button, state] of pairs) {
@@ -1431,18 +1695,17 @@ function stallAct(pairs) {
 function stallCard(item) {
   const card = el("article", "card stall");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(el("span", "reason", item.last_reason));
   const again = stallPosts.get("again\n" + item.sprint_id);
   const away = stallPosts.get("withdraw\n" + item.sprint_id);
   const retry = actionButton("try-again btn-primary", "Try again",
-    () => stallPost(item, "again", "Could not try again: ", () => fetch("/api/retry-manager", {
-      method: "POST", headers: stallHeaders(), body: stallBody(item),
-    })));
+    () => stallPost(item, "again", "Could not try again: ", () => postRetryManager(item)));
   const withdrawn = actionButton("stall-withdraw btn-danger", "Drop the sprint",
     () => stallPost(item, "withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
   return card;
 }
 function isFailedStart(item) {
@@ -1451,6 +1714,7 @@ function isFailedStart(item) {
 function failedStartCard(item) {
   const card = el("article", "card failed-start");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(el("span", "reason", item.last_reason));
   const again = stallPosts.get("start-retry\n" + item.sprint_id);
   const away = stallPosts.get("start-withdraw\n" + item.sprint_id);
@@ -1462,7 +1726,7 @@ function failedStartCard(item) {
     () => stallPost(item, "start-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[retry, again], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[retry, again]] : [[retry, again], [withdrawn, away]]));
   return card;
 }
 function isProgress(item) {
@@ -1604,13 +1868,13 @@ function commandSummary(summary) {
   if (!readable) { line("summary-unread", "The console could not read what this command does: read it in full below before you answer."); return box; }
   if (summary.runs.length > 0) line("summary-runs", "Runs " + summaryList(summary.runs));
   line("summary-writes", summary.writes.length > 0 ? "Writes or deletes " + summaryList(summary.writes) : "No write the console recognises");
-  for (const script of summary.scripts) line("summary-script", "Runs a " + script.program + " script of " + script.lines + (script.lines === 1 ? " line" : " lines") + " the console does not read" + (script.paths.length > 0 ? "; it names " + summaryList(script.paths) : ""));
+  for (const script of summary.scripts) line("summary-script", script.lines === null ? "Runs a " + script.program + " script whose text the console does not know" : "Runs a " + script.program + " script of " + script.lines + (script.lines === 1 ? " line" : " lines") + " the console does not read" + (script.paths.length > 0 ? "; it names " + summaryList(script.paths) : ""));
   if (summary.outside.length > 0) line("summary-outside", "Outside its own copy of the project: " + summaryList(summary.outside));
   return box;
 }
 function permissionCard(item) {
   const card = el("article", "card permission");
-  card.appendChild(el("p", "q", item.headline)); card.appendChild(el("p", "words", item.words));
+  card.appendChild(el("p", "q", item.headline)); partLines(card, item.card_parts, item.steps_missing === true, item.waits_on); card.appendChild(el("p", "words", item.words));
   const command = el("pre", "cmd", item.command);
   if (typeof item.summary !== "object" || item.summary === null) card.appendChild(command);
   else {
@@ -1651,24 +1915,63 @@ function adoptionNotice(key, state) {
 function progressCard(item) {
   const card = el("article", "card progress");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   if (typeof item.last_status === "string") card.appendChild(el("span", "reason", item.last_status));
   const going = stallPosts.get("continue\n" + item.sprint_id);
   const away = stallPosts.get("progress-withdraw\n" + item.sprint_id);
   const onward = actionButton("continue btn-primary", "Continue",
-    () => stallPost(item, "continue", "Could not continue: ", () => fetch("/api/continue", {
-      method: "POST", headers: stallHeaders(), body: stallBody(item),
-    })));
+    () => stallPost(item, "continue", "Could not continue: ", () => postContinue(item)));
   const withdrawn = actionButton("progress-withdraw btn-danger", "Drop the sprint",
     () => stallPost(item, "progress-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
       method: "POST", headers: stallHeaders(), body: stallBody(item),
     })));
-  card.appendChild(stallAct([[onward, going], [withdrawn, away]]));
+  card.appendChild(stallAct(guestDoor ? [[onward, going]] : [[onward, going], [withdrawn, away]]));
+  return card;
+}
+function isAccountOut(item) { return item.reason === "account_out"; }
+// The account-out card (issue 2400): its card parts, the reset and one button for the step it names, which posts to the
+// endpoint that step already has: the move by sprint, Sign out by profile.
+const ACCOUNT_OUT_STEPS = {
+  move: ["Move to another account", "Could not move: ", postRetryManager],
+  signout: ["Sign out", "Could not sign out: ", (item) => postAccountSignout(item.profile, item.sprint_id)],
+};
+function accountOutCard(item) {
+  const card = el("article", "card account-out");
+  card.appendChild(el("p", "q", item.headline));
+  partLines(card, item.card_parts, item.steps_missing === true);
+  if (typeof item.until === "string") card.appendChild(phrase("p", "meta", "resets ", timeEl("weekday", item.until, "until")));
+  const step = ACCOUNT_OUT_STEPS[item.action];
+  if (step === undefined) return card;
+  const state = stallPosts.get("account-out\n" + item.sprint_id);
+  const button = actionButton("account-out-step btn-primary", step[0],
+    () => stallPost(item, "account-out", step[1], () => step[2](item)));
+  card.appendChild(stallAct([[button, state]]));
+  return card;
+}
+function isUnwakeable(item) {
+  return item.reason === "unwakeable";
+}
+// A manager whose turns ended early and could not be woken again (#2398, ADR-console-116): the sprint, since when, the step, and a Drop.
+function unwakeableCard(item) {
+  const card = el("article", "card unwakeable");
+  card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
+  card.appendChild(phrase("p", "meta", "not answered for ", timeEl("since", item.waiting_since, "")));
+  card.appendChild(el("p", "reason", item.what));
+  card.appendChild(el("p", "unwakeable-steps", item.steps));
+  const away = stallPosts.get("unwakeable-withdraw\n" + item.sprint_id);
+  const withdrawn = actionButton("unwakeable-withdraw btn-danger", "Drop the sprint",
+    () => stallPost(item, "unwakeable-withdraw", "Could not drop: ", () => fetch("/api/withdraw", {
+      method: "POST", headers: stallHeaders(), body: stallBody(item),
+    })));
+  card.appendChild(stallAct(guestDoor ? [] : [[withdrawn, away]]));
   return card;
 }
 function isHeldSprint(item) { return item.reason === "held_sprint"; }
 function heldSprintCard(item) {
   const card = el("article", "card held-sprint");
   card.appendChild(el("p", "q", item.headline));
+  afterHeadline(card, item);
   card.appendChild(el("span", "reason", item.last_status));
   card.appendChild(phrase("p", "meta", "nothing has moved since ", timeEl("since", item.waiting_since, "")));
   return card;
@@ -1747,11 +2050,7 @@ async function signOutAccount(p) {
   redrawAccounts();
   let reason = null;
   try {
-    const response = await fetch("/api/account-signout", {
-      method: "POST",
-      headers: { "X-Console-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({profile: p.profile}),
-    });
+    const response = await postAccountSignout(p.profile);
     if (response.status !== 204) {
       reason = (await response.text()).trim() || "HTTP " + response.status;
     }
@@ -2195,6 +2494,23 @@ function signinCard(item) {
   card.appendChild(signinAct(item));
   return card;
 }
+// The project's suite time (issue 2140): the week's change in words, a line of its weekly seconds, and the figures as text for a screen reader.
+function suiteTime(reading) {
+  if (reading === undefined || reading === null || !Array.isArray(reading.weeks) || reading.weeks.length === 0 || typeof reading.text !== "string") return null;
+  const weeks = reading.weeks;
+  const low = Math.min(...weeks);
+  const high = Math.max(...weeks);
+  const block = el("span", "suite-time");
+  block.appendChild(el("span", "", reading.text));
+  const spark = icon("suite-icon");
+  const point = (week, i) => (weeks.length < 2 ? 48 : 2 + i * 92 / (weeks.length - 1)).toFixed(1) + "," + (high === low ? 10 : 18 - (week - low) / (high - low) * 16).toFixed(1);
+  spark.firstElementChild.setAttribute("points", weeks.map(point).join(" "));
+  block.appendChild(spark);
+  const figures = el("ul", "suite-figs");
+  for (const week of weeks) figures.appendChild(el("li", "suite-fig", Math.round(week) + " s"));
+  block.appendChild(figures);
+  return block;
+}
 function projectLine(entry) {
   const line = el("li", entry.quiet ? "line project quiet" : "line project");
   line.dataset.project = entry.project_id;
@@ -2223,10 +2539,12 @@ function projectLine(entry) {
     acts.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openAsk(entry.project_id)));
     buttons += 1;
   }
+  const suite = suiteTime(entry.suite_time);
+  if (suite !== null) line.appendChild(suite);
   if (buttons > 0) line.appendChild(acts);
   return line;
 }
-function waitLine(wait, tag) {
+function waitLine(wait, tag, plain) {
   const line = el(tag, "wait");
   if (typeof wait.until === "string") {
     line.appendChild(el("span", "", "Waiting until "));
@@ -2235,7 +2553,7 @@ function waitLine(wait, tag) {
   } else {
     line.appendChild(el("span", "", ownerWords(wait.text, true) + " "));
   }
-  if (isHttps(wait.url)) {
+  if (isHttps(wait.url) && plain !== true) {
     const link = el("a", "wait-issue", "#" + wait.issue);
     link.href = wait.url;
     link.rel = "noreferrer";
@@ -3175,9 +3493,10 @@ function phrase(tag, cls, ...parts) {
   for (const part of parts) if (part !== null) node.appendChild(typeof part === "string" ? el("span", "", part) : part);
   return node;
 }
-function outWords(p, cls) {
-  if (p.out_until === null || p.out_until === undefined) return phrase("span", cls, "out, reset unknown");
-  return phrase("span", cls, "out until ", timeEl("weekday", p.out_until, ""));
+// The words are the view's own (#1799, capacity.CAPACITY_WORDS); the page adds only the reset time, formatted in the browser's zone.
+function outWords(p, cls, words) {
+  if (p.out_until === null || p.out_until === undefined) return phrase("span", cls, words.out_unknown);
+  return phrase("span", cls, words.out_until + " ", timeEl("weekday", p.out_until, ""));
 }
 function lapsedReset(p) {
   const stamp = p.state === "out" ? p.out_until : p.next_reset;
@@ -3273,11 +3592,11 @@ function renderCapacity(view) {
     const state = el("span", "cap-state " + tone);
     state.appendChild(icon(mark));
     if (cap.all_out && typeof cap.resumes_at === "string" && Number.isFinite(Date.parse(cap.resumes_at))) {
-      state.appendChild(phrase("span", "", "out until ", timeEl("weekday", cap.resumes_at, "")));
-    } else state.appendChild(el("span", "", word));
+      state.appendChild(phrase("span", "", cap.words.out_until + " ", timeEl("weekday", cap.resumes_at, "")));
+    } else state.appendChild(el("span", "", cap.all_out ? cap.words.out_unknown : word));
     nodes.push(state);
   } else if (cap.profiles.some(excludedProfile) && cap.profiles.every((p) => excludedProfile(p) || signedOut(p))) {
-    nodes.push(el("span", "cap-none", "every profile excluded"));
+    nodes.push(el("span", "cap-none", cap.words.every_excluded));
   } else if (need === 0) {
     // Only signed-out profiles stand in the pool (a colleague's, since the owner's would count in need): the pool waits on a sign-in, it is not unread.
     const standing = cap.profiles.filter((p) => counted(p) && !excludedProfile(p));
@@ -3286,12 +3605,11 @@ function renderCapacity(view) {
       : cap.profiles.some(counted) ? "no reading yet" : "no accounts"));
   }
   if (need > 0) {
-    nodes.push(el("span", "cap-need", (nodes.length ? ", " : "") + need + (need === 1 ? " needs sign-in" : " need sign-in")));
+    nodes.push(el("span", "cap-need", (nodes.length ? ", " : "") + (need === 1 ? cap.words.need_one : cap.words.need_many.replace("{n}", String(need)))));
   }
   box.replaceChildren(...nodes);
 }
 let accountsOpen = false;
-let accountsReturn = null;
 function accountRow(shown, view) {
   const p = settled(shown);
   const known = (v) => v !== null && v !== undefined;
@@ -3303,14 +3621,14 @@ function accountRow(shown, view) {
   row.appendChild(who);
   const owner = ownerMark("acct-owner", p);
   if (owner !== null) row.appendChild(owner);
-  if (excludedProfile(p)) row.appendChild(el("span", "acct-excl", "excluded"));
+  if (excludedProfile(p)) row.appendChild(el("span", "acct-excl", view.capacity.words.excluded));
   if (pinnedProfile(p)) row.appendChild(el("span", "acct-pin-mark", "pinned"));
   const detail = el("p", "acct-detail");
   const out = p.state === "out";
-  if (signedOut(p)) detail.appendChild(el("span", "acct-week", "signed out"));
+  if (signedOut(p)) detail.appendChild(el("span", "acct-week", view.capacity.words.signed_out));
   else if (p.state === "unknown") detail.appendChild(el("span", "acct-week", "no reading yet"));
   else if (out || p.state === "reset") {
-    detail.appendChild(out ? outWords(p, "acct-week") : el("span", "acct-week", "reset, not yet used"));
+    detail.appendChild(out ? outWords(p, "acct-week", view.capacity.words) : el("span", "acct-week", "reset, not yet used"));
     if (known(p.week_left)) detail.appendChild(el("span", "acct-week-left", p.week_left + "% of the week left"));
   } else detail.appendChild(el("span", "acct-week", known(p.week_left) ? p.week_left + "% of the week left" : "week unknown"));
   if (known(p.five_hour_left)) detail.appendChild(el("span", "acct-five", p.five_hour_left + "% of 5 hours"));
@@ -3401,7 +3719,7 @@ function renderAccounts(view) {
   removeFields = new Map();
   const head = el("div", "acct-head");
   head.appendChild(el("h2", "sec-h", "Accounts"));
-  head.appendChild(actionButton("acct-close btn-quiet", "Close", closeAccounts));
+  head.appendChild(actionButton("acct-close btn-quiet", "Close", () => closeTop("accounts")));
   const list = el("ul", "acct-rows");
   for (const p of cap.profiles) list.appendChild(accountRow(p, view));
   const parts = [head, list];
@@ -3432,38 +3750,59 @@ function anySigninLive() {
   const runs = lastView.signin_runs !== null && typeof lastView.signin_runs === "object" ? lastView.signin_runs : {};
   return Object.values(runs).some((run) => run !== null && typeof run === "object" && run.state === "running");
 }
-function openAccounts() {
+let sharingOpen = false;
+let alertsOpen = false;
+// The three top-bar panels share one open, close, toggle and Escape path: one is open at a time, and focus goes back to where it was.
+// blurLost: a panel opened with no page focus lets go of whatever holds it now (a field the inbox rebuild focused).
+const TOP_PANELS = {
+  accounts: {
+    button: "capacity", panel: "accounts", back: null, blurLost: true,
+    isOpen: () => accountsOpen, set: (on) => { accountsOpen = on; },
+    draw: (view) => {
+      if (anySigninLive()) renderInbox(view);
+      renderAccounts(view);
+    },
+  },
+  sharing: {
+    button: "sharing-open", panel: "sharing", back: null, blurLost: false,
+    isOpen: () => sharingOpen, set: (on) => { sharingOpen = on; }, draw: (view) => renderSharing(view),
+  },
+  alerts: {
+    button: "host-alerts-open", panel: "host-alerts", back: null, blurLost: false,
+    isOpen: () => alertsOpen, set: (on) => { alertsOpen = on; }, draw: (view) => renderHostAlerts(view),
+  },
+};
+function openTop(name) {
   if (lastView === null) return;
-  if (sharingOpen) closeSharing();
-  accountsReturn = document.activeElement;
-  accountsOpen = true;
-  if (anySigninLive()) renderInbox(lastView);
-  renderAccounts(lastView);
-  document.getElementById("accounts").focus();
+  for (const [other, shown] of Object.entries(TOP_PANELS)) if (other !== name && shown.isOpen()) closeTop(other);
+  // The goal picker sits in main, outside the sticky header's stacking context, so it would lie over this panel.
+  if (draft.open) closeGoal();
+  const panel = TOP_PANELS[name];
+  panel.back = document.activeElement;
+  panel.set(true);
+  panel.draw(lastView);
+  document.getElementById(panel.panel).focus();
 }
-function closeAccounts() {
-  accountsOpen = false;
-  if (lastView !== null) {
-    if (anySigninLive()) renderInbox(lastView);
-    renderAccounts(lastView);
-  }
-  const back = accountsReturn;
-  accountsReturn = null;
-  if (back === null || back === document.body) {
-    // The page had no focus at opening: whatever holds it now (a field the inbox rebuild focused) lets go.
+function closeTop(name) {
+  const panel = TOP_PANELS[name];
+  panel.set(false);
+  if (lastView !== null) panel.draw(lastView);
+  const back = panel.back;
+  panel.back = null;
+  if (panel.blurLost && (back === null || back === document.body)) {
     const now = document.activeElement;
     if (now !== null && now !== undefined && now !== document.body) now.blur();
-    document.getElementById("accounts").blur();
+    document.getElementById(panel.panel).blur();
     return;
   }
-  (back.isConnected ? back : document.getElementById("capacity")).focus();
+  (back !== null && back.isConnected ? back : document.getElementById(panel.button)).focus();
 }
-document.getElementById("capacity").addEventListener("click", () => {
-  if (accountsOpen) closeAccounts();
-  else openAccounts();
-});
-let sharingOpen = false;
-let sharingReturn = null;
+for (const [name, panel] of Object.entries(TOP_PANELS)) {
+  document.getElementById(panel.button).addEventListener("click", () => {
+    if (panel.isOpen()) closeTop(name);
+    else openTop(name);
+  });
+}
 let loginDraft = "";
 const sharePicks = new Set();
 const sharePosts = new Map();
@@ -3504,31 +3843,40 @@ function shareLast(r) {
 function shareSwitch(shared) {
   return fetch("/api/share-tailnet", { method: "POST", headers: ownerHeaders(), body: JSON.stringify({ shared }) });
 }
-async function postShare(key, send, done, cls) {
-  const current = sharePosts.get(key);
+// One post at a time per key, for a top-bar panel: its post map, how to redraw it and the class of its refusal line.
+const SHARE_PANEL = { posts: sharePosts, draw: () => renderSharing(lastView), refused: "share-refused" };
+// A post whose answer is 200 with a JSON body (not 204) goes through jsonAnswer, and done receives its synthetic answer.
+async function jsonAnswer(response) {
+  if (response.status !== 200) return response;
+  return { status: 204, json: JSON.parse(await response.text()) };
+}
+async function postPanel(panel, key, send, done, cls) {
+  const current = panel.posts.get(key);
   if (current !== undefined && current.phase === "sending") return;
   const state = { phase: "sending", reason: "", cls };
-  sharePosts.set(key, state);
-  renderSharing(lastView);
+  panel.posts.set(key, state);
+  panel.draw();
   let reason;
+  let answer = null;
   try {
-    reason = await ownerAnswer(await send());
+    answer = await send();
+    reason = await ownerAnswer(answer);
   } catch (error) {
     console.error(error);
     reason = "the console did not answer";
   }
-  if (sharePosts.get(key) !== state) return;
+  if (panel.posts.get(key) !== state) return;
   if (reason === null) {
-    sharePosts.delete(key);
-    done();
+    panel.posts.delete(key);
+    done(answer);
   } else {
     state.phase = "failed";
     state.reason = reason;
   }
-  renderSharing(lastView);
+  panel.draw();
 }
-function shareAct(parent, key, cls, label, onClick, off) {
-  const state = sharePosts.get(key);
+function panelAct(panel, parent, key, cls, label, onClick, off) {
+  const state = panel.posts.get(key);
   const button = actionButton(cls, label, onClick);
   const sending = state !== undefined && state.phase === "sending";
   button.disabled = off;
@@ -3537,7 +3885,7 @@ function shareAct(parent, key, cls, label, onClick, off) {
   markBusy(button, sending && state.cls === cls.split(" ")[0]);
   parent.appendChild(button);
   if (state !== undefined && state.phase === "failed" && state.cls === cls.split(" ")[0]) {
-    parent.appendChild(el("span", "share-refused", "The console refused: " + state.reason + "."));
+    parent.appendChild(el("span", panel.refused, "The console refused: " + state.reason + "."));
   }
 }
 function findShare(node, row, login, cls, project) {
@@ -3571,12 +3919,12 @@ function renderSharing(view) {
   }
   const head = el("div", "acct-head");
   head.appendChild(el("h2", "sec-h", "Sharing"));
-  head.appendChild(actionButton("share-close btn-quiet", "Close", closeSharing));
+  head.appendChild(actionButton("share-close btn-quiet", "Close", () => closeTop("sharing")));
   const row = el("div", "share-switch");
   if (sharing.shared === true) {
-    shareAct(row, "sharing", "share-off btn-danger", "Turn sharing off", () => postShare("sharing", () => shareSwitch(false), () => {}, "share-off"), false);
+    panelAct(SHARE_PANEL, row, "sharing", "share-off btn-danger", "Turn sharing off", () => postPanel(SHARE_PANEL, "sharing", () => shareSwitch(false), () => {}, "share-off"), false);
   } else {
-    shareAct(row, "sharing", "share-on btn-quiet", "Turn sharing on", () => postShare("sharing", () => shareSwitch(true), () => {}, "share-on"), false);
+    panelAct(SHARE_PANEL, row, "sharing", "share-on btn-quiet", "Turn sharing on", () => postPanel(SHARE_PANEL, "sharing", () => shareSwitch(true), () => {}, "share-on"), false);
   }
   const parts = [head];
   if (shareName(sharing) !== null) parts.push(el("p", "share-name", shareName(sharing)));
@@ -3600,7 +3948,7 @@ function renderSharing(view) {
         const field = findShare(body, "", "", "share-login field-line", "");
         if (field !== null) field.focus({ preventScroll: true });
       }));
-      shareAct(item, "login\n" + c.login, "share-remove btn-danger", "Remove", () => postShare("login\n" + c.login, () => fetch("/api/share-remove", {
+      panelAct(SHARE_PANEL, item, "login\n" + c.login, "share-remove btn-danger", "Remove", () => postPanel(SHARE_PANEL, "login\n" + c.login, () => fetch("/api/share-remove", {
         method: "POST", headers: ownerHeaders(), body: JSON.stringify({ login: c.login }),
       }), () => {}, "share-remove"), false);
       list.appendChild(item);
@@ -3626,10 +3974,10 @@ function renderSharing(view) {
   }
   const name = loginDraft.trim().toLowerCase();
   const listed = sharing.colleagues.some((c) => c.login === name);
-  shareAct(form, "login\n" + name, "share-add btn-quiet", listed ? "Save projects" : "Add", () => {
+  panelAct(SHARE_PANEL, form, "login\n" + name, "share-add btn-quiet", listed ? "Save projects" : "Add", () => {
     const sent = loginDraft;
     const picks = [...sharePicks].sort();
-    postShare("login\n" + name, () => fetch("/api/share-colleague", {
+    postPanel(SHARE_PANEL, "login\n" + name, () => fetch("/api/share-colleague", {
       method: "POST", headers: ownerHeaders(), body: JSON.stringify({ login: sent.trim(), projects: picks }),
     }), () => {
       if (loginDraft === sent && [...sharePicks].sort().join("\n") === picks.join("\n")) {
@@ -3646,25 +3994,130 @@ function renderSharing(view) {
     if (again.tagName === "INPUT") again.setSelectionRange(kept.start, kept.end);
   }
 }
-function openSharing() {
-  if (lastView === null) return;
-  if (accountsOpen) closeAccounts();
-  sharingReturn = document.activeElement;
-  sharingOpen = true;
-  renderSharing(lastView);
-  document.getElementById("sharing").focus();
+let alertToken = "";
+let alertChat = null;
+let alertChats = null;
+let alertResult = null;
+const alertPosts = new Map();
+const ALERTS_PANEL = { posts: alertPosts, draw: () => renderHostAlerts(lastView), refused: "alerts-refused" };
+function findAlert(node, cls, chat) {
+  if (node.className === cls && (node.dataset === undefined || (node.dataset.chat || "") === chat)) return node;
+  for (const child of node.children || []) {
+    const found = findAlert(child, cls, chat);
+    if (found !== null) return found;
+  }
+  return null;
 }
-function closeSharing() {
-  sharingOpen = false;
-  if (lastView !== null) renderSharing(lastView);
-  const back = sharingReturn;
-  sharingReturn = null;
-  (back !== null && back.isConnected ? back : document.getElementById("sharing-open")).focus();
+// The Host alerts panel: the typed token lives only in alertToken and the token field's value, and is emptied once a save is answered.
+function renderHostAlerts(view) {
+  const entry = view.host_alerts !== null && typeof view.host_alerts === "object" ? view.host_alerts : null;
+  const body = document.getElementById("host-alerts-body");
+  if (entry === null && alertsOpen) {
+    alertsOpen = false;
+    TOP_PANELS.alerts.back = null;
+  }
+  document.getElementById("host-alerts-open").hidden = entry === null;
+  document.getElementById("host-alerts").hidden = !alertsOpen;
+  document.getElementById("host-alerts-open").setAttribute("aria-expanded", alertsOpen ? "true" : "false");
+  if (!alertsOpen) {
+    alertToken = "";
+    alertChat = null;
+    alertChats = null;
+    alertResult = null;
+    alertPosts.clear();
+    body.replaceChildren();
+    return;
+  }
+  let kept = null;
+  for (let n = document.activeElement; n; n = n.parentNode) {
+    if (n !== body) continue;
+    const at = document.activeElement;
+    kept = { cls: at.className, chat: at.dataset.chat || "", start: at.selectionStart, end: at.selectionEnd };
+    break;
+  }
+  const hasChat = typeof entry.chat_id === "string" && entry.chat_id !== "";
+  const ready = entry.token_set === true && hasChat;
+  const chat = alertChat !== null ? alertChat : typeof entry.chat_id === "string" ? entry.chat_id : "";
+  const head = el("div", "acct-head");
+  head.appendChild(el("h2", "sec-h", "Host alerts"));
+  head.appendChild(actionButton("alerts-close btn-quiet", "Close", () => closeTop("alerts")));
+  const parts = [head,
+    el("p", "alerts-line", entry.token_set === true ? "A bot token is saved." : "No bot token is saved yet."),
+    el("p", "alerts-line", hasChat ? "Alerts go to chat " + entry.chat_id + "." : "No chat is chosen yet."),
+    el("p", "alerts-line", entry.enabled === true ? "Alerts are on." : "Alerts are off: this computer records them in its log only.")];
+  if (typeof entry.problem === "string") parts.push(el("p", "alerts-problem", entry.problem));
+  const token = el("input", "alerts-token field-line");
+  token.type = "password";
+  token.autocomplete = "off";
+  token.spellcheck = false;
+  token.setAttribute("aria-label", "Bot token from BotFather");
+  token.setAttribute("placeholder", entry.token_set === true ? "Saved; type a new one to replace it" : "123456:ABC...");
+  token.value = alertToken;
+  token.addEventListener("input", () => {
+    alertToken = token.value;
+    renderHostAlerts(lastView);
+  });
+  const find = el("div", "alerts-find-row");
+  find.appendChild(token);
+  panelAct(ALERTS_PANEL, find, "chats", "alerts-find btn-quiet", "Find chats", () => {
+    const typed = alertToken.trim();
+    postPanel(ALERTS_PANEL, "chats", () => fetch("/api/host-alerts-chats", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify(typed === "" ? {} : { bot_token: typed }),
+    }).then(jsonAnswer), (answer) => { alertChats = answer.json; }, "alerts-find");
+  }, false);
+  parts.push(find);
+  if (alertChats !== null) {
+    const picks = el("div", "alerts-chats");
+    for (const c of alertChats.chats) {
+      const pick = actionButton("alerts-chat btn-quiet", c.title + " (" + c.id + ")", () => {
+        alertChat = c.id;
+        renderHostAlerts(lastView);
+      });
+      pick.dataset.chat = c.id;
+      pick.setAttribute("aria-pressed", chat.trim() === c.id ? "true" : "false");
+      picks.appendChild(pick);
+    }
+    parts.push(picks);
+    if (typeof alertChats.text === "string") parts.push(el("p", "alerts-chats-text", alertChats.text));
+  }
+  const chatField = accountField("alerts-chat-id field-line", "Chat id", "Chat id");
+  chatField.value = chat;
+  chatField.addEventListener("input", () => {
+    alertChat = chatField.value;
+    renderHostAlerts(lastView);
+  });
+  const save = el("div", "alerts-form");
+  save.appendChild(chatField);
+  panelAct(ALERTS_PANEL, save, "save", "alerts-save btn-quiet", "Save", () => {
+    const sent = alertToken.trim();
+    const sentChat = chat.trim();
+    postPanel(ALERTS_PANEL, "save", () => fetch("/api/host-alerts-save", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify(sent === "" ? { chat_id: sentChat } : { chat_id: sentChat, bot_token: sent }),
+    }), () => { if (alertToken.trim() === sent) alertToken = ""; }, "alerts-save");
+  }, chat.trim() === "" || (alertToken.trim() === "" && entry.token_set !== true));
+  parts.push(save);
+  const test = el("div", "alerts-test-row");
+  panelAct(ALERTS_PANEL, test, "test", "alerts-test btn-quiet", "Send test", () => {
+    postPanel(ALERTS_PANEL, "test", () => fetch("/api/host-alerts-test", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify({}),
+    }).then(jsonAnswer), (answer) => { alertResult = answer.json.text; }, "alerts-test");
+  }, !ready);
+  parts.push(test);
+  if (typeof alertResult === "string") parts.push(el("p", "alerts-result", alertResult));
+  const row = el("div", "alerts-switch");
+  const other = entry.enabled !== true;
+  panelAct(ALERTS_PANEL, row, "switch", other ? "alerts-on btn-quiet" : "alerts-off btn-danger", other ? "Turn alerts on" : "Turn alerts off",
+    () => postPanel(ALERTS_PANEL, "switch", () => fetch("/api/host-alerts-switch", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ enabled: other }),
+    }), () => {}, other ? "alerts-on" : "alerts-off"), !ready);
+  parts.push(row);
+  body.replaceChildren(...parts);
+  const again = kept === null ? null : findAlert(body, kept.cls, kept.chat);
+  if (again !== null) {
+    again.focus({ preventScroll: true });
+    if (again.tagName === "INPUT") again.setSelectionRange(kept.start, kept.end);
+  }
 }
-document.getElementById("sharing-open").addEventListener("click", () => {
-  if (sharingOpen) closeSharing();
-  else openSharing();
-});
 function renderPromoted(view) {
   const box = document.getElementById("promoted");
   const cap = settledCapacity(view.capacity);
@@ -3672,15 +4125,21 @@ function renderPromoted(view) {
   if (!cap.all_out) return;
   const list = el("ul");
   for (const p of cap.profiles.filter(counted)) {
-    if (excludedProfile(p)) list.appendChild(el("li", "cap-excluded", p.profile + " excluded"));
-    else if (signedOut(p)) list.appendChild(el("li", "cap-signed-out", p.profile + " signed out"));
-    else list.appendChild(phrase("li", "cap-out", p.profile + " ", outWords(p, "")));
+    const named = cap.words.account + " " + p.profile + ": ";
+    if (excludedProfile(p)) list.appendChild(el("li", "cap-excluded", named + cap.words.excluded));
+    else if (signedOut(p)) list.appendChild(el("li", "cap-signed-out", named + cap.words.signed_out));
+    else list.appendChild(phrase("li", "cap-out", named, outWords(p, "", cap.words)));
   }
   box.appendChild(el("h2", "sec-h", "Capacity"));
   box.appendChild(list);
 }
-function holds(item) {
-  return item.held_work === 1 ? "holds 1 issue" : "holds " + item.held_work + " issues";
+// What a tracker item holds back, in the words the item carries (#1799); an item stored before it had them says nothing.
+function holdsText(item) {
+  return typeof item.holds_text === "string" && item.holds_text !== "" ? item.holds_text : null;
+}
+// What a check holds back, unless its blocks part already says it by title: it is not said twice.
+function shownHoldsText(item) {
+  return Array.isArray(item.held_check) && item.held_check.some((p) => p.part === "blocks") ? null : holdsText(item);
 }
 function answerLink(item, cls) {
   const a = el("a", cls || "answer", "Answer on the tracker");
@@ -3689,7 +4148,8 @@ function answerLink(item, cls) {
   return a;
 }
 function metaLine(item, tag, cls) {
-  const line = phrase(tag, cls, item.project_id + " \u00b7 waiting ", timeEl("since", item.waiting_since, ""), " \u00b7 " + holds(item));
+  const holdsWords = holdsText(item);
+  const line = phrase(tag, cls, item.project_id + " \u00b7 waiting ", timeEl("since", item.waiting_since, ""), holdsWords === null ? null : " \u00b7 " + holdsWords);
   if (item.stale) {
     line.appendChild(el("span", "", " \u00b7 "));
     line.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
@@ -3707,13 +4167,10 @@ function kindOf(item) {
 }
 function kindWords(item) {
   const [word, id] = kindOf(item);
-  const node = el("span", "kind needs");
+  const node = el("span", readOnly(item) ? "kind" : "kind needs");
   node.appendChild(icon(id));
   node.appendChild(el("span", "", word));
   return node;
-}
-function checkLabel(item) {
-  return typeof item.check_id === "string" && item.check_id !== "" ? el("span", "check-id", item.check_id) : null;
 }
 function isOwnerCheck(item) {
   return typeof item.check_id === "string";
@@ -3746,16 +4203,33 @@ function checkPictures(node, item) {
 function readingLine(item) {
   return typeof item.reading === "string" && item.reading !== "" ? el("p", "reading", "Reading: " + item.reading) : null;
 }
+// The lines of a card's parts (#1791, #1798): one `p.check-part check-<part>` each; with `missing` (the item's `steps_missing`) the steps line also reads `check-missing`.
+// A colleague's card (`waits_on`, #2402) has no why-you part: its line stands where that part would, after the what part.
+function waitsOnLine(item) {
+  return typeof item.waits_on === "string" ? el("p", "check-part check-waits-on", item.waits_on) : null;
+}
+function partLines(node, parts, missing, waitsOn) {
+  if (!Array.isArray(parts)) return;
+  let pending = typeof waitsOn === "string" ? el("p", "check-part check-waits-on", waitsOn) : null;
+  for (const p of parts) {
+    if (pending !== null && p.part !== "what") { node.appendChild(pending); pending = null; }
+    node.appendChild(el("p", "check-part check-" + p.part + (missing === true && p.part === "steps" ? " check-missing" : ""), p.text));
+  }
+  if (pending !== null) node.appendChild(pending);
+}
+function afterHeadline(card, item) {
+  const line = waitsOnLine(item);
+  if (line !== null) card.appendChild(line);
+}
 function checkHead(node, item) {
   const reading = readingLine(item);
   if (reading !== null) node.appendChild(reading);
+  partLines(node, item.held_check);
   checkPictures(node, item);
 }
 function headLine(item) {
   const line = el("p", "head meta");
   line.appendChild(kindWords(item));
-  const label = checkLabel(item);
-  if (label !== null) line.appendChild(label);
   if (!isRegister(item)) line.appendChild(pathWords(el("span", "proj"), item.project_id));
   if (isQuestion(item) || isRegister(item)) line.appendChild(pathWords(el("span", "sprint-title"), item.title));
   line.appendChild(phrase("span", "wait", "waiting ", timeEl("since", item.waiting_since, "")));
@@ -3767,9 +4241,11 @@ function heldLine(item) {
     return typeof item.refusal === "string" ? el("p", "held fail", item.refusal) : null;
   }
   if (isQuestion(item)) return el("p", "held blocks", "Blocks: " + item.blocks + (item.blocker ? " \u00b7 stops all work" : ""));
-  const line = phrase("p", "held", holds(item));
+  const words = shownHoldsText(item);
+  if (words === null && !item.stale) return null;
+  const line = phrase("p", "held", words);
   if (item.stale) {
-    line.appendChild(el("span", "", " \u00b7 "));
+    if (words !== null) line.appendChild(el("span", "", " \u00b7 "));
     line.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
   }
   return line;
@@ -3777,7 +4253,7 @@ function heldLine(item) {
 function detailFold(item) {
   const fold = el("details", "item-detail");
   fold.dataset.key = "detail:" + itemId(item);
-  fold.appendChild(el("summary", "detail-open btn-quiet", "Detail"));
+  fold.appendChild(el("summary", "detail-open btn-quiet", "Where to answer"));
   fold.appendChild(answerLink(item));
   return fold;
 }
@@ -3841,9 +4317,9 @@ function lookOf(item) {
   return isQuestion(item) && item.look !== null && typeof item.look === "object" ? item.look : null;
 }
 function lookLine(node, item) {
-  const look = lookOf(item), action = isQuestion(item) ? item.action : null;
+  const look = lookOf(item), action = isQuestion(item) ? item.action : null, words = (text) => text.split(/( +)/).reduce((pre, part) => (pre.appendChild(el("span", part.startsWith(" ") ? "" : "action-word", part)), pre), el("pre", "action-command"));
   if (look !== null && typeof look.line === "string") node.appendChild(el("p", "look-line", look.line));
-  if (action && typeof action.line === "string" && typeof action.command === "string") [el("p", "action-line", action.line), el("pre", "action-command", action.command)].forEach((part) => node.appendChild(part));
+  if (action && typeof action.line === "string" && typeof action.command === "string") [el("p", "action-line", action.line), words(action.command)].forEach((part) => node.appendChild(part));
 }
 function isLookCard(item) {
   return item.answered === true && lookOf(item) !== null;
@@ -3852,7 +4328,16 @@ function lookCard(item) {
   const card = el("article", "card look-card");
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", "q"), item.headline));
+  partLines(card, item.card_parts, item.steps_missing === true, item.waits_on);
   lookLine(card, item);
+  const who = answeredBy(item);
+  if (who !== null) card.appendChild(who);
+  if (readOnly(item)) {
+    if (typeof item.context === "string") card.appendChild(el("p", "context", item.context));
+    const gallery = pictureGallery(itemId(item), item.pictures);
+    if (gallery !== null) card.appendChild(gallery);
+    card.appendChild(readOnlyOptions(item, false));
+  }
   if (item.look.state === "failed") {
     const again = stallPosts.get("look-retry\n" + itemId(item));
     const sending = again !== undefined && again.phase === "sending";
@@ -4230,7 +4715,12 @@ function briefState(item) {
   }
   return state;
 }
+// A card addressed to a colleague (`to`, #2402) is drawn after every card of its reader's own, whatever its kind, and is never the lead card, the one the key hint sits on or the one Enter answers. On the owner's desk it is any card addressed to a colleague; on a colleague's page, any card that does not wait on the reader (`waits_on_you`), the owner's cards included.
+const toColleague = (item) => guestDoor ? item.waits_on_you !== true : typeof item.to === "string";
 function currentEntry(open) {
+  return pickEntry(open.filter((item) => !toColleague(item)));
+}
+function pickEntry(open) {
   for (const item of open) {
     if (!isBrief(item)) continue;
     const state = briefState(item);
@@ -4282,19 +4772,16 @@ function planBusy(item, state) {
   }
   return false;
 }
-function needsWords(question, index) {
-  return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index);
-}
+function needsWords(question, index) { return Array.isArray(question.needs_words_index) && question.needs_words_index.includes(index); }
 function startQuestion(item, state) {
   const words = draftOf(wordsKey(item)).value;
   const typed = words.trim() !== "";
   const pick = state.picks[0];
   const picked = typeof pick === "number";
   if (!picked && !typed) return false;
-  if (picked && !typed && needsWords(item.questions[0], pick)) {
-    state.notice = WORDS_NEEDED_NOTICE;
-    return true;
-  }
+  const refusal = picked && (typed ? (lookOf(item) || {}).approve_index === pick && LOOK_WORDS_NOTICE
+    : needsWords(item.questions[0], pick) && WORDS_NEEDED_NOTICE);
+  if (refusal) { state.notice = refusal; return true; }
   state.headline = item.headline;
   const answer = {};
   if (picked) answer.choice = pick;
@@ -4345,8 +4832,10 @@ function startCheck(item, state, answer, extra) {
 function dropDrafts(id, names) {
   for (const name of names) drafts.delete(id + "\n" + name);
 }
+// A daily held-checks card (#2276) holds its members as answerable items of their own: every lookup of an item by id reads them too.
+const withMembers = (items) => items.flatMap((i) => i.reason === "held_checks" ? [i, ...i.checks] : [i]);
 function openItem(id) {
-  return lastView === null ? undefined : lastView.inbox.open.find((i) => itemId(i) === id);
+  return lastView === null ? undefined : withMembers([...lastView.inbox.open, ...comingUp(lastView)]).find((i) => itemId(i) === id);
 }
 function withdrawn(id, state) {
   if (!roundWords(state.pending)) return answers.delete(id);
@@ -4376,6 +4865,7 @@ function postPlanAnswer(body) {
 }
 const NO_REASON = "the console did not say why.";
 const WORDS_NEEDED_NOTICE = "Say what to change.";
+const LOOK_WORDS_NOTICE = "Nothing was sent: the approve option takes no words beside it. Clear the words to approve as shown, or choose the fix or changes option to send them.";
 function trackerAnswer(state) {
   return state.pending !== undefined && state.pending !== null
     && !state.pending.retry && !state.pending.plan;
@@ -4393,7 +4883,9 @@ async function sendAnswer(id, state, item) {
   try {
     const headers = { "X-Console-Token": token, "Content-Type": "application/json" };
     const body = JSON.stringify(state.pending.body);
-    const response = state.pending.round
+    const response = state.pending.acceptAll
+      ? await fetch("/api/check-accept-all", { method: "POST", headers, body })
+      : state.pending.round
       ? await fetch("/api/round-answer", { method: "POST", headers, body })
       : state.pending.retry
         ? await fetch("/api/adoption-register", { method: "POST", headers, body })
@@ -4424,8 +4916,11 @@ async function sendAnswer(id, state, item) {
     dropDrafts(id, ["note"]);
     state.phase = "choosing";
     state.notice = "Note sent.";
+  } else if (reason === null && state.pending.body.answer === "fix") {
+    state.phase = "choosing";
+    state.notice = "A fix will be filed and named here.";
   } else if (reason === null) {
-    dropDrafts(id, ["note", "confirm", "words", "draft"]);
+    dropDrafts(id, ["note", "accept", "confirm", "words", "draft"]);
     state.phase = "sent";
     delete state.kept;
   } else {
@@ -4536,14 +5031,14 @@ async function sendReply(rec) {
   }
   redraw();
 }
-function sprintGoal(sprintId) {
+function sprintOf(sprintId) {
   if (lastView === null || !Array.isArray(lastView.entries)) return null;
   for (const entry of lastView.entries) {
     for (const project of entry.type === "quiet_group" ? entry.projects : [entry]) {
       const finished = project.finished_sprints;
       const shown = (project.sprints || []).concat(
         finished !== null && finished !== undefined && Array.isArray(finished.sprints) ? finished.sprints : []);
-      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint.goal;
+      for (const sprint of shown) if (sprint.sprint_id === sprintId && typeof sprint.goal === "string") return sprint;
     }
   }
   return null;
@@ -4555,12 +5050,15 @@ function briefRecord(sprintId) {
     const top = el("p", "head meta");
     const head = el("h2", "q");
     const title = el("p", "title-line");
+    const cardParts = el("div", "card-parts");
     const goalSlot = el("div", "brief-goal-slot");
     const goalFold = el("details", "brief-goal");
     goalFold.dataset.key = "brief-goal:" + sprintId;
     goalFold.appendChild(el("summary", "", "The goal"));
     const goalText = el("p");
     goalFold.appendChild(goalText);
+    const goalPictures = el("div", "brief-goal-pictures");
+    goalFold.appendChild(goalPictures);
     const parts = el("div", "parts");
     const act = el("div", "act");
     const field = el("textarea", "reply-text field-area");
@@ -4572,13 +5070,13 @@ function briefRecord(sprintId) {
     const rowHead = el("summary", "row-head");
     row.appendChild(rowHead);
     rec = {
-      card, top, head, title, goalSlot, goalFold, goalText, parts, act, field, status: el("p", "act"), item: null,
+      card, top, head, title, cardParts, goalSlot, goalFold, goalText, goalPictures, parts, act, field, status: el("p", "act"), item: null,
       row, rowHead, seen: null,
     };
     rec.send = actionButton("reply-send btn-quiet", "Ask for changes", () => sendReply(rec));
     const box = el("div", "reply");
     for (const part of [field, rec.send, rec.status]) box.appendChild(part);
-    for (const part of [top, head, title, goalSlot, parts, act, box]) card.appendChild(part);
+    for (const part of [top, head, title, cardParts, goalSlot, parts, act, box]) card.appendChild(part);
     briefCards.set(sprintId, rec);
   }
   return rec;
@@ -4590,7 +5088,8 @@ function listPart(label, texts) {
   return [el("p", "meta", label), list];
 }
 function drawBrief(rec, item, lead) {
-  const state = briefState(item);
+  const quiet = readOnly(item);
+  const state = quiet ? { phase: "choosing", reason: "", reply: { phase: "idle", reason: "", text: "" } } : briefState(item);
   const parts = item.brief;
   rec.item = item;
   rec.card.className = lead ? "card brief lead" : "card brief";
@@ -4605,6 +5104,7 @@ function drawBrief(rec, item, lead) {
     rec.rowHead.replaceChildren(
       kindWords(item), el("b", "", item.title), pathWords(el("span", "lm"), item.project_id),
       phrase("span", "lw", "waiting ", timeEl("since", item.waiting_since, "")),
+      ...(typeof item.waits_on === "string" ? [el("span", "lm waits-on", item.waits_on)] : []),
     );
     // A row opens itself once per change of its approval or reply phase; the owner's own open or close stands between.
     const pair = state.phase + "/" + state.reply.phase;
@@ -4614,8 +5114,13 @@ function drawBrief(rec, item, lead) {
   }
   rec.head.textContent = item.project_id + " brief, version " + item.version;
   rec.title.textContent = item.title;
-  const goal = sprintGoal(item.sprint_id);
+  rec.cardParts.replaceChildren();
+  partLines(rec.cardParts, item.card_parts, item.steps_missing === true, item.waits_on);
+  const sprint = sprintOf(item.sprint_id);
+  const goal = sprint === null ? null : sprint.goal;
   rec.goalText.textContent = goal === null ? "" : goal;
+  const goalGallery = sprint === null ? null : pictureGallery("brief-goal/" + item.sprint_id, sprint.goal_pictures);
+  rec.goalPictures.replaceChildren(...(goalGallery === null ? [] : [goalGallery]));
   rec.goalSlot.replaceChildren(...(goal === null ? [] : [rec.goalFold]));
   const gallery = pictureGallery(briefId(item), item.pictures);
   rec.parts.replaceChildren(
@@ -4624,7 +5129,7 @@ function drawBrief(rec, item, lead) {
     ...listPart("Risks", parts.risks), ...listPart("What I expect to ask", parts.asks),
     ...(gallery === null ? [] : [gallery]),
   );
-  rec.act.replaceChildren(...approveLine(item, state, lead));
+  rec.act.replaceChildren(...(quiet ? [guestWait(item)] : approveLine(item, state, lead)));
   const reply = state.reply;
   const words = { sending: "Sending\u2026", sent: "Reply sent, waiting for a new brief" };
   const status = reply.phase === "failed"
@@ -4653,17 +5158,14 @@ function approveLine(item, state, lead) {
   nodes.push(approve);
   return nodes;
 }
-function placeBriefCards(section, briefs) {
-  const open = new Set(briefs.map((item) => item.sprint_id));
+function placeBriefCards(section, briefs, later) {
+  const open = new Set([...briefs, ...later].map((item) => item.sprint_id));
   for (const id of [...briefCards.keys()]) {
     const busy = [...answers.values()].some((s) => s.kind === "brief" && s.sprint_id === id && sending(s));
     if (!open.has(id) && !busy) briefCards.delete(id);
   }
   // Moving a focused node blurs it in a browser, so the field is put back.
-  const active = document.activeElement;
-  const field = [...briefCards.values()].some((rec) => rec.field === active) ? active : null;
-  const from = field === null ? 0 : field.selectionStart;
-  const to = field === null ? 0 : field.selectionEnd;
+  const [field, from, to] = typingBrief();
   const wanted = briefs.map((item, i) => {
     const rec = briefRecord(item.sprint_id);
     drawBrief(rec, item, i === 0);
@@ -4671,24 +5173,40 @@ function placeBriefCards(section, briefs) {
     if (rec.card.parentNode !== rec.row) rec.row.appendChild(rec.card);
     return rec.row;
   });
-  const keep = new Set(wanted);
+  // A colleague's brief (#2402) is a row seated by the caller after every other card, so it is kept here and left where it lies.
+  const after = later.map((item) => {
+    const rec = briefRecord(item.sprint_id);
+    drawBrief(rec, item, false);
+    if (rec.card.parentNode !== rec.row) rec.row.appendChild(rec.card);
+    return rec.row;
+  });
+  const keep = new Set([...wanted, ...after]);
   const kept = Array.from(section.children).filter((child) => {
     if (keep.has(child)) return true;
     child.remove();
     return false;
-  });
+  }).filter((child) => !after.includes(child));
   if (kept.every((node, i) => node === wanted[i])) {
     for (const node of wanted.slice(kept.length)) section.appendChild(node);
   } else {
     for (const node of wanted) section.appendChild(node);
   }
-  if (field !== null && field !== document.activeElement) {
-    for (const rec of briefCards.values()) {
-      if (rec.field === field && rec.card.parentNode === rec.row) rec.row.open = true;
-    }
-    field.focus();
-    field.setSelectionRange(from, to);
+  refocusBrief(field, from, to);
+  return after;
+}
+// The reply field of a brief card that holds the focus, with its selection, else `[null, 0, 0]`.
+function typingBrief() {
+  const active = document.activeElement;
+  const field = [...briefCards.values()].some((rec) => rec.field === active) ? active : null;
+  return [field, field === null ? 0 : field.selectionStart, field === null ? 0 : field.selectionEnd];
+}
+function refocusBrief(field, from, to) {
+  if (field === null || field === document.activeElement) return;
+  for (const rec of briefCards.values()) {
+    if (rec.field === field && rec.card.parentNode === rec.row) rec.row.open = true;
   }
+  field.focus();
+  field.setSelectionRange(from, to);
 }
 function actionButton(cls, label, onClick) {
   const button = el("button", cls, label);
@@ -4710,7 +5228,7 @@ function statusLine(act, state, item) {
       const look = lookOf(item);
       if (look === null || look.state !== "moved" || look.line !== state.reason) act.appendChild(el("span", "fail", "Could not send: " + state.reason));
       if (state.again === true && trackerAnswer(state)) {
-        act.appendChild(actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
+        act.appendChild(state.againButton = actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
       }
     }
     if (state.notice) act.appendChild(el("span", "", state.notice));
@@ -4765,6 +5283,7 @@ const ANSWER_LABELS = {
   "paid-approval": { approve: "Approve" },
   "stale-check": { keep: "Keep waiting", drop: "Accept without the host" },
   "owner-review": { passed: "Approve" },
+  "failed-check": { fix: "File a fix", rerun: "Run it again", accept: "Accept as it is" },
 };
 function draftOf(key) {
   return drafts.get(key) || { value: "", start: 0, end: 0 };
@@ -4790,7 +5309,7 @@ function typedArea(cls, label, placeholder) {
 function noteBox(item, state, box) {
   const review = item.kind === "owner-review";
   const area = typedArea("note-text field-area", "Note", review ? "What is not right yet" : "Write a note");
-  const send = actionButton("ans-note btn-quiet", review ? "Not yet" : "Send note", () => {
+  const send = actionButton("ans-note btn-quiet", review ? "Send what is not right" : "Send note", () => {
     const text = area.value;
     if (text.trim() === "") return;
     if (startCheck(item, state, "note", { note: text })) redraw();
@@ -4799,9 +5318,22 @@ function noteBox(item, state, box) {
   send.disabled = area.value.trim() === "";
   return send;
 }
+function acceptBox(item, state, box) {
+  const area = typedArea("accept-text field-area", "Why it can stay as it is", "Why it can stay as it is");
+  const send = actionButton("ans-accept btn-quiet", "Accept as it is", () => {
+    const text = area.value;
+    if (text.trim() === "") return;
+    if (startCheck(item, state, "accept", { note: text })) redraw();
+  });
+  box.appendChild(draftField(area, itemId(item) + "\naccept", (value) => { send.disabled = value.trim() === ""; }));
+  send.disabled = area.value.trim() === "";
+  return send;
+}
 function wordsBox(item, state, box, card) {
   const area = typedArea("words-text field-area", "Answer in your own words", "Answer in your own words");
   box.appendChild(draftField(area, wordsKey(item), () => {
+    // A retry resends the words the failed answer carried, so a changed draft withdraws it: the owner sends the new words with Send.
+    if (state.phase === "failed" && state.again === true) { state.again = false; state.againButton?.remove(); }
     if (card.send !== null) card.send.disabled = questionSendOff(item, state);
   }));
   area.disabled = !choosable(state);
@@ -4849,20 +5381,35 @@ function confirmBox(item, box, approve) {
   box.appendChild(draftField(input, itemId(item) + "\nconfirm", (value) => { approve.disabled = value !== item.confirm; }));
   approve.disabled = input.value !== item.confirm;
 }
+// A colleague sees a card they may not answer in full but reads it only: no option to press, no field, no tracker link (#2155).
+const readOnly = (item) => guestDoor && item.steer !== true;
+function guestWait(item) {
+  const who = "Waiting on " + (typeof item.to === "string" ? item.to : "the owner");
+  return Number.isFinite(Date.parse(item.waiting_since))
+    ? phrase("span", "guest-wait", who + " for ", timeEl("since", item.waiting_since, ""))
+    : el("span", "guest-wait", who);
+}
 function checkBox(item, state, lead) {
   const box = el("div", "abox");
   if (item.paid) box.appendChild(el("p", "meta", "This check costs money."));
-  const approves = item.answers.includes("approve");
+  const quiet = readOnly(item);
+  const approves = item.answers.includes("approve") && !quiet;
   let fold = box;
   if (item.detail || approves) {
     fold = checkFold(item, approves ? "Review and approve" : "Show the check");
     if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
     box.appendChild(fold);
   }
+  if (quiet) {
+    const held = lead ? heldLine(item) : null;
+    if (held !== null) box.appendChild(held);
+    return box;
+  }
   const act = el("div", "act");
   const finish = () => {
     if (lead) {
-      box.appendChild(heldLine(item));
+      const held = heldLine(item);
+      if (held !== null) box.appendChild(held);
       act.appendChild(detailFold(item));
     }
     box.appendChild(act);
@@ -4875,6 +5422,10 @@ function checkBox(item, state, lead) {
   for (const answer of item.answers) {
     if (answer === "note") {
       buttons.push(noteBox(item, state, box));
+      continue;
+    }
+    if (answer === "accept" && item.kind === "failed-check") {
+      buttons.push(acceptBox(item, state, box));
       continue;
     }
     const approve = answer === "approve";
@@ -4891,8 +5442,36 @@ function checkBox(item, state, lead) {
   for (const button of buttons) act.appendChild(button);
   return finish();
 }
-function answerBox(item, state, lead) {
+// The options of a card the colleague may not answer: plain text with the Recommended badge and the chosen answer, never a button.
+function readOnlyOptions(item, lead) {
+  const box = el("div", "abox");
+  if (isApply(item) && Array.isArray(item.lines) && item.lines.length > 0) {
+    const list = el("ul", "apply-lines");
+    for (const line of item.lines) list.appendChild(pathWords(el("li"), line));
+    box.appendChild(list);
+  }
+  item.questions.forEach((q) => {
+    if (item.questions.length > 1) box.appendChild(el("p", "meta", q.question));
+    if (soleOption(item)) return;
+    const list = el("ul", "opts");
+    q.options.forEach((option, oi) => {
+      const row = el("li", option === q.chosen ? "picked" : "");
+      row.appendChild(pathWords(el("span", "ot"), option === q.chosen ? "chosen: " + option : option));
+      if (oi === badgeIndex(q)) row.appendChild(el("span", "rec", "Recommended"));
+      list.appendChild(row);
+    });
+    box.appendChild(list);
+  });
+  if (lead || isQuestion(item) || isRegister(item)) {
+    const held = heldLine(item);
+    if (held !== null) box.appendChild(held);
+  }
+  return box;
+}
+// `keyless` draws the options with no number badge: a guest has no keys, and a Coming up decision is never the one the number keys answer (#1798).
+function answerBox(item, state, lead, keyless = guestDoor) {
   if (check(item)) return checkBox(item, state, lead);
+  if (readOnly(item)) return readOnlyOptions(item, lead);
   const live = choosable(state);
   const now = Math.min(state.q, item.questions.length - 1);
   const box = el("div", "abox");
@@ -4908,11 +5487,11 @@ function answerBox(item, state, lead) {
     if (soleOption(item)) return;
     const list = el("ul", "opts");
     q.options.forEach((option, oi) => {
-      const button = el("button", guestDoor ? "opt btn-option keyless" : "opt btn-option");
+      const button = el("button", keyless ? "opt btn-option keyless" : "opt btn-option");
       button.type = "button";
       if (!live) button.setAttribute("disabled", "");
       markBusy(button, state.phase === "sending");
-      if (!guestDoor) button.appendChild(el("kbd", "", String(oi + 1)));
+      if (!keyless) button.appendChild(el("kbd", "", String(oi + 1)));
       button.setAttribute("aria-pressed", String(state.picks[qi] === oi));
       button.appendChild(pathWords(el("span", "ot"), option === q.chosen ? "chosen: " + option : option));
       if (oi === badgeIndex(q)) button.appendChild(el("span", "rec", "Recommended"));
@@ -4932,23 +5511,87 @@ function answerBox(item, state, lead) {
     if (held !== null) box.appendChild(held);
   }
   const card = { send: null };
-  if (isQuestion(item)) wordsBox(item, state, box, card);
+  if (isQuestion(item) && item.credential !== true) wordsBox(item, state, box, card);
   if (textCard(item)) draftBox(item, state, box);
   box.appendChild(actionLine(item, state, lead, card));
   return box;
 }
 function boxState(item) {
   if (!answerable(item)) return null;
+  // A card the colleague may not answer holds no answer state: nothing a later frame could send.
+  if (readOnly(item)) return { phase: "choosing", picks: [], q: 0 };
   const state = answerState(item);
   if (check(item)) return state;
   // A question has no tracker page to answer on, so every one keeps its box; the keys go to one item only.
   return isQuestion(item) || isRegister(item) || itemId(item) === currentId || state.phase !== "choosing" ? state : null;
 }
+// The daily card of the checks that need a person (#2276): a row per member with its own evidence and answers, then one Accept all.
+let rowSink = null;
+function startAcceptAll(card, state) {
+  if (!choosable(state)) return false;
+  return begin(card, state, { acceptAll: true, words: "Accepted, waiting for the agent to pick them up",
+    body: { project_id: card.project_id, card: card.key, members: card.accept_all.members } });
+}
+function memberRow(member) {
+  const row = el("li", "held-member");
+  row.dataset.key = itemId(member);
+  if (guestDoor && member.steer === true) row.dataset.steer = "1";
+  if (rowSink !== null) rowSink.set(itemId(member), row);
+  const head = el("p", "row-head");
+  head.appendChild(kindWords(member));
+  head.appendChild(el("b", "", member.headline));
+  row.appendChild(head);
+  checkHead(row, member);
+  const colleague = typeof member.to === "string";
+  if (colleague) row.appendChild(phrase("p", "held-with", "With " + member.to + " until ", timeEl("day", member.to_owner_at, "")));
+  // A member the colleague may not answer holds no answer state: nothing a later frame could send.
+  const state = readOnly(member) ? { phase: "choosing", picks: [], q: 0 } : answerState(member);
+  row.appendChild(answerBox(member, state, false));
+  if (readOnly(member) && !colleague) row.appendChild(guestWait(member));
+  return row;
+}
+function heldMembers(card) {
+  const box = el("div", "held-members");
+  const list = el("ul", "held-list");
+  for (const member of card.checks) list.appendChild(memberRow(member));
+  box.appendChild(list);
+  if (card.accept_all === null || card.accept_all === undefined) return box;
+  const state = answerState(card);
+  const act = el("div", "act");
+  const accept = actionButton("ans-accept-all btn-quiet", "Accept all (" + card.accept_all.count + ")", () => {
+    if (!accept.disabled && startAcceptAll(card, state)) redraw();
+  });
+  accept.disabled = ["waiting", "sending", "sent"].includes(state.phase);
+  act.appendChild(accept);
+  box.appendChild(act);
+  const status = el("div", "act");
+  statusLine(status, state, card);
+  box.appendChild(status);
+  return box;
+}
+function heldCard(card, lead) {
+  const node = lead ? el("article", "card lead held-card") : el("li", "row held-card");
+  if (lead) {
+    node.appendChild(headLine(card));
+    node.appendChild(el("h2", "q", card.headline));
+  } else {
+    const head = el("p", "row-head");
+    head.appendChild(kindWords(card));
+    head.appendChild(el("b", "", card.headline));
+    head.appendChild(pathWords(el("span", "lm"), card.project_id));
+    head.appendChild(phrase("span", "lw", "waiting ", timeEl("since", card.waiting_since, "")));
+    node.appendChild(head);
+  }
+  node.appendChild(heldMembers(card));
+  return node;
+}
 function leadItem(item) {
+  if (item.reason === "held_checks") return heldCard(item, true);
   const card = el("article", "card lead");
   card.appendChild(headLine(item));
   card.appendChild(pathWords(el("h2", isRegister(item) ? "q reg" : "q"), item.headline));
   if (isOwnerCheck(item)) checkHead(card, item);
+  if (isQuestion(item)) partLines(card, item.card_parts, item.steps_missing === true, item.waits_on);
   if (isQuestion(item) && typeof item.context === "string") card.appendChild(el("p", "context", item.context));
   lookLine(card, item);
   if (isQuestion(item)) {
@@ -4962,15 +5605,17 @@ function leadItem(item) {
     appendDetail(card, item, true);
     const held = heldLine(item);
     if (held !== null) card.appendChild(held);
-    if (!isQuestion(item) && !isRegister(item)) {
+    if (!isQuestion(item) && !isRegister(item) && !readOnly(item)) {
       const act = el("div", "act");
       act.appendChild(answerLink(item, "answer btn-primary"));
       card.appendChild(act);
     }
   } else card.appendChild(answerBox(item, state, true));
+  if (readOnly(item)) card.appendChild(guestWait(item));
   return card;
 }
 function itemLine(item) {
+  if (item.reason === "held_checks") return heldCard(item, false);
   const line = el("li", "row");
   if (isRegister(item)) {
     line.appendChild(headLine(item));
@@ -4978,10 +5623,9 @@ function itemLine(item) {
   } else {
     const head = el("p", "row-head");
     head.appendChild(kindWords(item));
-    const label = checkLabel(item);
-    if (label !== null) head.appendChild(label);
     head.appendChild(el("b", "", item.headline));
-    const lm = pathWords(el("span", "lm"), item.project_id + " \u00b7 " + (isQuestion(item) ? item.title : holds(item)));
+    const lmWords = isQuestion(item) ? item.title : shownHoldsText(item);
+    const lm = pathWords(el("span", "lm"), item.project_id + (lmWords === null ? "" : " \u00b7 " + lmWords));
     if (item.stale) {
       lm.appendChild(el("span", "", " \u00b7 "));
       lm.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
@@ -4991,6 +5635,7 @@ function itemLine(item) {
     line.appendChild(head);
   }
   if (isOwnerCheck(item)) checkHead(line, item);
+  if (isQuestion(item)) partLines(line, item.card_parts, item.steps_missing === true, item.waits_on);
   if (isQuestion(item) && typeof item.context === "string") line.appendChild(el("p", "context", item.context));
   lookLine(line, item);
   if (isQuestion(item)) {
@@ -5007,26 +5652,61 @@ function itemLine(item) {
       if (held !== null) line.appendChild(held);
     }
   } else line.appendChild(answerBox(item, state, false));
-  if (!isQuestion(item) && !isRegister(item)) line.appendChild(answerLink(item));
+  if (!isQuestion(item) && !isRegister(item) && !readOnly(item)) line.appendChild(answerLink(item));
+  if (readOnly(item)) line.appendChild(guestWait(item));
   return line;
 }
+// Who answered an answered card (#2157): the colleague who started its sprint, named; the owner's own answer reads as before.
+function answeredBy(item) {
+  return typeof item.answered_by === "string" ? el("span", "answered-by", "Answered by " + item.answered_by) : null;
+}
 function answeredLine(item) {
-  const row = el("li");
-  const fold = el("details", "done-item");
+  // A permission card holds no tracker issue, and a colleague gets no tracker link.
+  const plain = isPermission(item) || guestDoor;
+  const fold = phrase("details", "done-item", phrase("summary", "", el("b", "", item.headline), moreWords(item),
+    phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"), answeredBy(item)),
+    plain ? null : metaLine(item, "p", "meta"));
   fold.dataset.key = "answered:" + itemId(item);
-  const summary = el("summary");
-  const label = checkLabel(item);
-  if (label !== null) summary.appendChild(label);
-  summary.appendChild(el("b", "", item.headline));
-  const more = moreWords(item);
-  if (more !== null) summary.appendChild(more);
-  summary.appendChild(phrase("span", "when", "answered ", timeEl("ago", item.answered_at || item.waiting_since, ""), ", waiting for the agent"));
-  fold.appendChild(summary);
-  fold.appendChild(metaLine(item, "p", "meta"));
-  appendDetail(fold, item);
-  fold.appendChild(answerLink(item));
-  row.appendChild(fold);
-  return row;
+  if (!plain) {
+    appendDetail(fold, item);
+    fold.appendChild(answerLink(item));
+  }
+  return phrase("li", "", fold);
+}
+// A card not ready (#1805) is one quiet line: its reason and answers show once it opens; a guest gets no tracker link.
+const comingUp = (view) => view.inbox.coming_up || [];
+const controlsOf = (node) => [...(node.children || [])].flatMap((c) => ["BUTTON", "INPUT", "TEXTAREA", "SELECT"].includes(c.tagName) ? [c] : controlsOf(c));
+// A redraw rebuilds a row's controls, so the one focused is found again by its row and place (else the row's summary), and Enter never falls to the ready card.
+function heldComing(active) {
+  let fold = active;
+  while (fold && !(fold.tagName === "DETAILS" && fold.className.includes("coming"))) fold = fold.parentNode;
+  return fold ? { key: fold.dataset.key, at: controlsOf(fold).indexOf(active) } : null;
+}
+function refocusComing(held) {
+  const fold = [...document.querySelectorAll("#inbox details")].find((f) => f.dataset.key === held.key);
+  if (fold) (controlsOf(fold)[held.at] || fold.children[0]).focus({ preventScroll: true });
+}
+function comingLines(into, items, guest) {
+  const list = el("ul", "done");
+  for (const item of items) {
+    const fold = phrase("details", "done-item coming", phrase("summary", "", el("b", "", "Coming up: " + item.headline), el("span", "", item.not_ready.text)));
+    if (item.reason === "held_checks") {
+      fold.dataset.key = "coming:" + itemId(item);
+      fold.appendChild(heldMembers(item));
+      list.appendChild(el("li")).appendChild(fold);
+      continue;
+    }
+    // A check that also waits keeps its wait-only line: nobody answers it until it is due, blocked or not.
+    const state = answerable(item) && item.not_ready.wait === undefined ? answerState(item) : null; fold.dataset.key = "coming:" + itemId(item);
+    if (item.not_ready.wait) fold.appendChild(waitLine(item.not_ready.wait, "p", guest));
+    if (isOwnerCheck(item)) checkHead(fold, item);
+    if (state === null) appendDetail(fold, item);
+    else if (item.detail) fold.appendChild(el("pre", "detail", item.detail));
+    if (state !== null) fold.appendChild(answerBox(check(item) ? { ...item, detail: "" } : item, state, false, true));
+    if (!guest && item.not_ready.wait === undefined) fold.appendChild(answerLink(item));
+    list.appendChild(el("li")).appendChild(fold);
+  }
+  if (items.length > 0) into.appendChild(list);
 }
 function dropBriefState(id, state, briefs) {
   if (state.phase === "waiting") {
@@ -5064,7 +5744,7 @@ function keyStrip(current, open) {
       entry([el("kbd", "", "Enter")], questions.length > 0 ? " sends your choice or what you typed" : " sends what you typed");
     } else if (picksComplete(current.item, current.state)) entry([el("kbd", "", "Enter")], " send answer");
   }
-  if (open.some((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; })) {
+  if (withMembers(open).some((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; })) {
     entry([el("kbd", "", "Esc")], " undo");
   }
   if (entries.length === 0) return null;
@@ -5093,17 +5773,23 @@ function drawInbox(view, guest = null) {
   const heldCard = [...inboxCards].find(([, card]) => card === active);
   // A permission card's answer button is rebuilt too: its prompt and label find its twin, so Enter never reaches the brief's approve key.
   const heldAnswer = active?.dataset?.held;
+  const heldRow = heldComing(active);
   permissionButtons = new Map();
   fields = new Map();
   const wasOpen = new Set();
   for (const fold of document.querySelectorAll("#inbox details[open]")) wasOpen.add(fold.dataset.key);
-  const open = guest === null ? view.inbox.open : view.inbox.open.filter((item) => item.steer === true);
-  const briefs = open.filter(isBrief);
+  const open = view.inbox.open;
+  const allBriefs = open.filter(isBrief);
+  const briefs = allBriefs.filter((item) => !toColleague(item));
+  const colleagueBriefs = allBriefs.filter(toColleague);
   const stalls = open.filter(isStall);
   const starts = open.filter(isFailedStart);
   const progress = open.filter(isProgress);
+  const accountOuts = open.filter(isAccountOut);
+  const unwakeable = open.filter(isUnwakeable);
   const heldSprints = open.filter(isHeldSprint);
-  const signins = open.filter(isSignin);
+  // A sign-in stays the owner's: the colleague's page draws none.
+  const signins = guest === null ? open.filter(isSignin) : [];
   const signinRuns = guest === null && view.signin_runs !== null && typeof view.signin_runs === "object" ? view.signin_runs : {};
   for (const [profile, run] of Object.entries(signinRuns)) {
     if (run === null || typeof run !== "object" || run.state !== "running" || !Number.isInteger(run.attempt)) continue;
@@ -5113,11 +5799,13 @@ function drawInbox(view, guest = null) {
     signins.push({ type: "inbox_item", reason: "signin", key: "signin/" + profile, project_id: null, profile,
       headline: "Sign in to " + profile, action: "signin", run, signin: null, answered: false, waiting_since: null });
   }
-  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
+  const tracked = open.filter((item) => !isBrief(item) && !isStall(item) && !isFailedStart(item) && !isProgress(item) && !isAccountOut(item) && !isUnwakeable(item) && !isHeldSprint(item) && !isSignin(item) && !isAdoption(item) && !isRelease(item) && !isPermission(item) && !isLookCard(item));
   const looks = open.filter(isLookCard);
   for (const [key, state] of [...stallPosts]) {
     const id = key.split("\n")[1];
     const shown = key.startsWith("look-retry\n") ? looks : key.startsWith("continue\n") || key.startsWith("progress-withdraw\n") ? progress
+      : key.startsWith("account-out\n") ? accountOuts
+      : key.startsWith("unwakeable-withdraw\n") ? unwakeable
       : key.startsWith("start-retry\n") || key.startsWith("start-withdraw\n") ? starts : stalls;
     if (state.phase !== "sending" && !shown.some((item) => item.sprint_id === id || itemId(item) === id)) stallPosts.delete(key);
   }
@@ -5163,13 +5851,20 @@ function drawInbox(view, guest = null) {
   }
   // A sign-in card shown with no inbox item keeps its typed code like any open item's draft.
   // The open panel's rows keep their typed codes the same way.
-  const present = new Set([...open, ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
+  const coming = guest === null ? comingUp(view) : [];
+  const present = new Set([...withMembers(open), ...withMembers(coming), ...signins, ...(accountsOpen ? profiles.map((p) => accountItem(p, view)) : [])].map(stateId));
   // A frame that shows a sent item open again supersedes the page's own "sent"; a redraw of the same view does not.
-  const reopened = new Set(fresh ? tracked.filter(answerable).map(itemId) : []);
+  const reopened = new Set(fresh ? withMembers([...tracked, ...coming]).filter((i) => answerable(i) || (i.reason === "held_checks" && i.accept_all != null)).map(itemId) : []);
   for (const [id, state] of answers) {
     if (state.kind === "brief") {
-      if (!present.has(id)) dropBriefState(id, state, briefs);
+      if (!present.has(id)) dropBriefState(id, state, allBriefs);
       continue;
+    }
+    // A wait that arrives while an answer's undo time runs takes the answer back: nobody answers a check until it is due.
+    if (state.phase === "waiting" && coming.some((c) => itemId(c) === id && c.not_ready.wait !== undefined)) {
+      clearTimeout(state.timer);
+      state.timer = null;
+      state.phase = "choosing";
     }
     // A plan answer still in flight whose question left the view (the plan running again) and came back has its outcome in that frame, which supersedes the late acknowledgment.
     if (state.pending && state.pending.plan && state.phase === "sending") {
@@ -5183,7 +5878,7 @@ function drawInbox(view, guest = null) {
     if (gone || (state.phase === "sent" && reopened.has(id))) answers.delete(id);
   }
   for (const id of [...replaced.keys()]) {
-    if (!briefs.some((b) => b.sprint_id === id)) replaced.delete(id);
+    if (!allBriefs.some((b) => b.sprint_id === id)) replaced.delete(id);
   }
   for (const key of Array.from(drafts.keys())) {
     if (key.startsWith("draft:")) continue;
@@ -5192,16 +5887,31 @@ function drawInbox(view, guest = null) {
     const busy = state !== undefined && (state.phase === "waiting" || state.phase === "sending" || keptWords(state));
     if (!present.has(id) && !busy) drafts.delete(key);
   }
-  const current = currentEntry(open);
+  const current = currentEntry(guest === null ? open : open.filter((item) => item.steer === true));
   currentId = current === null ? null : itemId(current.item);
   // The element that holds each open item's card, so the key hint lands on the card it acts on.
   const cardOf = new Map();
-  placeBriefCards(section, briefs);
-  for (const item of briefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
-  for (const item of stalls) section.appendChild(stallCard(item));
-  for (const item of starts) section.appendChild(failedStartCard(item));
-  for (const item of progress) section.appendChild(progressCard(item));
-  for (const item of heldSprints) section.appendChild(heldSprintCard(item));
+  rowSink = cardOf;
+  const [typing, typedFrom, typedTo] = typingBrief();
+  const after = placeBriefCards(section, briefs, colleagueBriefs);
+  for (const item of allBriefs) cardOf.set(stateId(item), briefRecord(item.sprint_id));
+  const seat = (item, card) => {
+    if (readOnly(item)) card.appendChild(guestWait(item));
+    else if (guest !== null) card.dataset.steer = "1";
+    section.appendChild(card);
+  };
+  // The reader's own cards are drawn first, then each kind again for the colleagues' (`toColleague`).
+  const ownFirst = (items) => items.filter((item) => !toColleague(item));
+  const lastly = (items) => items.filter(toColleague);
+  const seatKinds = (pick) => {
+    for (const item of pick(stalls)) seat(item, stallCard(item));
+    for (const item of pick(starts)) seat(item, failedStartCard(item));
+    for (const item of pick(progress)) seat(item, progressCard(item));
+    for (const item of pick(unwakeable)) seat(item, unwakeableCard(item));
+    for (const item of pick(accountOuts)) seat(item, accountOutCard(item));
+    for (const item of pick(heldSprints)) seat(item, heldSprintCard(item));
+  };
+  seatKinds(ownFirst);
   for (const item of signins) section.appendChild(signinCard(item));
   for (const [id, state] of answers) {
     if (present.has(id) || !keptWords(state)) continue;
@@ -5210,41 +5920,56 @@ function drawInbox(view, guest = null) {
     section.appendChild(kept);
   }
   const adoptions = open.filter(isAdoption);
-  for (const item of adoptions) section.appendChild(adoptionCard(item));
+  for (const item of adoptions) seat(item, adoptionCard(item));
   for (const [key, state] of adoptionMerges) {
     if (state.phase === "failed" && !adoptions.some((item) => item.key === state.plan && item.number === state.number && item.commit === state.commit)) section.appendChild(adoptionNotice(key, state));
   }
   const releases = open.filter(isRelease);
-  for (const item of releases) section.appendChild(releaseCard(item));
+  for (const item of releases) seat(item, releaseCard(item));
   for (const key of [...releaseAnswers.keys()]) {
     if (!releases.some((item) => item.key === key)) releaseAnswers.delete(key);
   }
   const permissions = open.filter(isPermission);
-  for (const item of permissions) section.appendChild(permissionCard(item));
+  for (const item of ownFirst(permissions)) seat(item, permissionCard(item));
   for (const key of [...permissionAnswers.keys()]) {
     if (!permissions.some((item) => item.key === key)) permissionAnswers.delete(key);
   }
-  for (const item of looks) section.appendChild(lookCard(item));
-  if (briefs.length === 0 && tracked.length > 0) {
-    const lead = leadItem(tracked[0]);
-    cardOf.set(stateId(tracked[0]), lead);
+  for (const item of ownFirst(looks)) seat(item, lookCard(item));
+  const trackedOwn = ownFirst(tracked);
+  if (briefs.length === 0 && trackedOwn.length > 0) {
+    const lead = leadItem(trackedOwn[0]);
+    cardOf.set(stateId(trackedOwn[0]), lead);
     section.appendChild(lead);
   }
-  const rows = briefs.length === 0 ? tracked.slice(1) : tracked;
-  if (rows.length > 0) {
+  const seatRows = (items) => {
+    if (items.length === 0) return;
     const rest = el("ul", "rest");
-    for (const item of rows) {
-      const line = itemLine(item);
-      cardOf.set(stateId(item), line);
-      rest.appendChild(line);
+    for (const item of items) {
+      cardOf.set(stateId(item), rest.appendChild(itemLine(item)));
     }
     section.appendChild(rest);
-  }
-  inboxCards = cardOf;
+  };
+  seatRows(briefs.length === 0 ? trackedOwn.slice(1) : trackedOwn);
+  seatKinds(lastly);
+  for (const item of lastly(permissions)) seat(item, permissionCard(item));
+  for (const item of lastly(looks)) seat(item, lookCard(item));
+  seatRows(lastly(tracked));
+  // A colleague's brief goes after every card of the reader's own; a row already last is not moved, and a field the move blurred is focused again.
+  for (const node of after) if (section.lastChild !== node) section.appendChild(node);
+  refocusBrief(typing, typedFrom, typedTo);
+  inboxCards = cardOf; comingLines(section, coming, false);
+  // Only a steerable item's card is stamped: a brief card outlives a render, so a stamp an earlier frame left is taken off.
   if (guest !== null) {
-    for (const host of cardOf.values()) (host.card !== undefined ? host.card : host).dataset.steer = "1";
+    for (const item of open) {
+      const host = cardOf.get(stateId(item));
+      if (host === undefined) continue;
+      const card = host.card !== undefined ? host.card : host;
+      if (item.steer === true) card.dataset.steer = "1";
+      else delete card.dataset.steer;
+    }
   }
-  const answered = guest === null ? view.inbox.answered : [];
+  // A colleague sees the answered cards of their own sprints, each naming who answered it.
+  const answered = guest === null ? view.inbox.answered : view.inbox.answered.filter((item) => item.steer === true);
   if (answered.length > 0) {
     const done = el("ul", "done");
     for (const item of answered) done.appendChild(answeredLine(item));
@@ -5259,7 +5984,7 @@ function drawInbox(view, guest = null) {
   hintHost = null;
   const strip = guest === null ? keyStrip(current, open) : null;
   if (strip !== null) {
-    const owner = current !== null ? current.item : open.find((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; });
+    const owner = current !== null ? current.item : withMembers(open).find((item) => { const s = answers.get(stateId(item)); return s !== undefined && s.phase === "waiting"; });
     const host = owner === undefined ? undefined : cardOf.get(stateId(owner));
     if (host !== undefined) {
       seatHint(strip, host);
@@ -5275,7 +6000,7 @@ function drawInbox(view, guest = null) {
     focusCard(cardOf.get(heldCard[0]));
   } else if (permissionButtons.has(heldAnswer)) {
     permissionButtons.get(heldAnswer).focus({ preventScroll: true });
-  }
+  } else if (heldRow !== null) refocusComing(heldRow);
 }
 function momentLine(moment) {
   const line = el("li");
@@ -5366,6 +6091,10 @@ function closingReport(sprint) {
     if (numbers.length > 0) {
       box.appendChild(el("p", "closing-" + key, label + ": " + numbers.map((n) => "#" + n).join(", ")));
     }
+  }
+  for (const need of Array.isArray(closing.missed_needs) ? closing.missed_needs : []) {
+    if (need === null || typeof need !== "object" || typeof need.question !== "string") continue;
+    box.appendChild(el("p", "closing-missed", "Needs the start missed: #" + need.issue + " " + need.question));
   }
   const mode = permissionNote(sprint);
   if (mode !== null) box.appendChild(mode);
@@ -5557,6 +6286,7 @@ function drawProjects(view) {
     return;
   }
   const { running, ended, endedProjects } = collectSprints(view);
+  laneFigures = view.time !== null && typeof view.time === "object" ? view.time : null;
   const list = el("ul");
   list.id = "list";
   const live = new Set();
@@ -5596,6 +6326,12 @@ function drawProjects(view) {
     if (!live.has(id)) tellOpen.delete(id);
   }
   if (running.length > 0) {
+    // The rows follow whose turn it is (view.turns.order); a sprint the order misses comes last, in view order.
+    const rank = new Map(((view.turns || {}).order || []).map((id, i) => [id, i]));
+    running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
+    const countLine = view.turns ? turnCountText(view.turns.text, running) : "";
+    if (countLine !== "") section.appendChild(phrase("p", "turn-count", countLine + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
+    if (laneFigures !== null) section.appendChild(drawLaneTop(laneFigures, Date.now()));
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
     const after = new Map();
@@ -5644,7 +6380,7 @@ function drawProjects(view) {
       list.appendChild(item);
     } else {
       const waits = Array.isArray(entry.waits) ? entry.waits : [];
-      const drawn = entry.quiet === true || entry.outside_sprints.sessions.length > 0 || waits.length > 0 || (entry.engine_runs || []).length > 0;
+      const drawn = entry.quiet === true || entry.outside_sprints.sessions.length > 0 || waits.length > 0 || (entry.engine_runs || []).length > 0 || entry.suite_time !== undefined;
       if (drawn) list.appendChild(projectLine(entry));
       for (const wait of waits) list.appendChild(waitLine(wait, "li"));
       const notices = noticeFold(entry, drawn);
@@ -5708,7 +6444,11 @@ const GOAL_SPACE = /^[\t\n\v\f\r\x1c-\x20\x85\xa0\u1680\u2000-\u200a\u2028\u2029
 function goalChars(text) {
   return Array.from(text.replace(GOAL_SPACE, "")).length;
 }
-const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0 };
+// `pictures` are the goal's pictures as PNG blobs with their object URLs, kept across closing the box; `note` is the reason a picture was refused.
+// `landed` is every picture that landed in this draft, in landing order, and Remove takes one out only while no Send is in flight (`releaseLanded`); `batch` counts the batches the owner added.
+const draft = { open: false, filter: "", text: "", project: null, phase: "idle", reason: "", rev: 0, pictures: [], landed: [], batch: 0, note: "", refusals: [], queue: Promise.resolve(), gen: 0 };
+const MAX_GOAL_PICTURES = 8;
+const MAX_GOAL_PICTURE_BYTES = 2 * 1024 * 1024;
 let goalUi = null;
 const goalCount = el("span", "goal-count");
 function showGoalLimit() {
@@ -5752,14 +6492,123 @@ function refreshGoalList() {
 function showGoalReason() {
   if (goalUi === null) return;
   goalUi.status.replaceChildren(
+    ...(draft.note === "" ? [] : [el("p", "fail", draft.note)]),
     ...(draft.reason === "" ? [] : [el("p", "fail", "Could not send: " + draft.reason)]),
   );
 }
 function goalEdited() {
   draft.rev += 1;
-  if (draft.reason === "") return;
+  if (draft.reason === "" && draft.note === "") return;
   draft.reason = "";
+  draft.note = "";
   showGoalReason();
+}
+// A removed picture stays in draft.landed only while a Send that began before the removal may still count by its index;
+// once no Send is in flight, landed keeps just the pictures the draft still holds, so removed blobs are not retained.
+function releaseLanded() {
+  if (draft.phase === "sending") return;
+  draft.landed = draft.landed.filter((picture) => draft.pictures.includes(picture));
+}
+// The previews under the text, one per picture of the draft, each with a Remove that revokes its URL.
+function showGoalPictures() {
+  if (goalUi === null) return;
+  goalUi.pictures.replaceChildren(...draft.pictures.map((picture, index) => {
+    const image = el("img", "goal-picture-img");
+    image.src = picture.url;
+    image.setAttribute("alt", "Picture " + (index + 1) + " of the goal");
+    const row = el("div", "goal-picture");
+    row.appendChild(image);
+    row.appendChild(actionButton("goal-picture-remove btn-quiet", "Remove", () => {
+      const at = draft.pictures.indexOf(picture);
+      if (at < 0) return;
+      draft.pictures.splice(at, 1);
+      URL.revokeObjectURL(picture.url);
+      releaseLanded();
+      goalEdited();
+      showGoalPictures();
+    }));
+    return row;
+  }));
+}
+function dropGoalPictures() {
+  for (const picture of draft.pictures) URL.revokeObjectURL(picture.url);
+  draft.pictures = [];
+  draft.landed = [];
+  draft.refusals = [];
+  showGoalPictures();
+}
+// A picture that is not a PNG is converted in the page; it is the PNG the console stores, so the size limit is checked on the result.
+async function pngOf(file) {
+  if (file.type === "image/png") return file;
+  const bitmap = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  canvas.width = bitmap.width;
+  canvas.height = bitmap.height;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  if (typeof bitmap.close === "function") bitmap.close();
+  return await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+// Pictures are converted one batch after another in the order they were added, so overlapping drops keep their order
+// and the limit of eight is checked as each picture lands; Send waits for draft.queue. A batch begun before the draft
+// was replaced (draft.gen) adds nothing.
+async function convertGoalPictures(images, gen, batch) {
+  let note = "";
+  for (const file of images) {
+    if (gen !== draft.gen) return;
+    if (draft.pictures.length >= MAX_GOAL_PICTURES) {
+      note = "A goal has at most " + MAX_GOAL_PICTURES + " pictures";
+      break;
+    }
+    let png = null;
+    try {
+      png = await pngOf(file);
+    } catch (error) {
+      console.error(error);
+    }
+    if (gen !== draft.gen) return;
+    if (png === null || png === undefined) {
+      note = "That picture could not be read";
+      continue;
+    }
+    if (png.size > MAX_GOAL_PICTURE_BYTES) {
+      note = "That picture is still over 2 MiB as a PNG";
+      continue;
+    }
+    const landed = { blob: png, url: URL.createObjectURL(png), batch };
+    draft.pictures.push(landed);
+    draft.landed.push(landed);
+    showGoalPictures();
+  }
+  if (note !== "") {
+    draft.note = note;
+    draft.refusals.push(note);
+    showGoalReason();
+  }
+}
+function addGoalPictures(files) {
+  const images = imageFiles(files);
+  if (images.length === 0) return draft.queue;
+  if (!draft.open) openGoal();
+  // Adding is the owner's edit; a picture landing later is not, so a Send pressed before it keeps the draft clear.
+  goalEdited();
+  draft.batch += 1;
+  const gen = draft.gen;
+  const batch = draft.batch;
+  draft.queue = draft.queue.then(() => convertGoalPictures(images, gen, batch)).catch((error) => {
+    console.error(error);
+    if (gen !== draft.gen) return;
+    draft.note = "That picture could not be read";
+    draft.refusals.push(draft.note);
+    showGoalReason();
+  });
+  return draft.queue;
+}
+// The base64 of a blob's bytes, as a goal's `pictures` member carries it.
+async function base64Of(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
 }
 function closeGoal() {
   draft.open = false;
@@ -5769,24 +6618,57 @@ function closeGoal() {
 async function sendGoal() {
   if (draft.phase === "sending") return;
   if (goalChars(draft.text) > MAX_GOAL) return;
-  const project = chosenProject();
   draft.reason = "";
-  if (project === null) draft.reason = "choose a project";
+  if (chosenProject() === null) draft.reason = "choose a project";
   if (draft.reason !== "") {
     showGoalReason();
     return;
   }
-  draft.phase = "sending";
+  // What is sent is what the owner pressed Send on, read before any wait; a picture still converting from an earlier batch joins it.
+  const project = chosenProject();
+  const goal = draft.text;
   const sentRev = draft.rev;
+  const gen = draft.gen;
+  const queued = draft.queue;
+  const pressed = draft.pictures.slice();
+  const lastBatch = draft.batch;
+  const landedAt = draft.landed.length;
+  const refusedAt = draft.refusals.length;
+  draft.phase = "sending";
   showGoalReason();
   if (goalUi !== null) goalUi.send.disabled = true;
   if (goalUi !== null) markBusy(goalUi.send, true);
+  await queued;
+  const stopped = (why) => {
+    draft.phase = "idle";
+    releaseLanded();
+    if (goalUi !== null) goalUi.send.disabled = false;
+    if (goalUi !== null) markBusy(goalUi.send, false);
+    draft.reason = why;
+    showGoalReason();
+    return true;
+  };
+  const replaced = () => gen !== draft.gen && stopped("");
+  if (replaced()) return;
+  // A picture refused since the press would leave the goal without it, so Send stops. Typing clears draft.note,
+  // so the reason is restored from draft.refusals, which typing never clears.
+  if (draft.refusals.length > refusedAt && stopped("")) {
+    draft.note = draft.refusals[refusedAt];
+    showGoalReason();
+    return;
+  }
+  const sent = pressed.concat(draft.landed.slice(landedAt).filter((picture) => picture.batch <= lastBatch));
+  // Removing a preview after the press frees a slot for a later landing, so the Send can carry more than the box ever showed.
+  if (sent.length > MAX_GOAL_PICTURES && stopped("a goal has at most " + MAX_GOAL_PICTURES + " pictures; previews removed while Send waited still counted, press Send again")) return;
   let reason = null;
   try {
+    const sending = { project_id: project, goal };
+    if (sent.length > 0) sending.pictures = await Promise.all(sent.map((picture) => base64Of(picture.blob)));
+    if (replaced()) return;
     const response = await fetch("/api/goal", {
       method: "POST",
       headers: { "X-Console-Token": token, "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: project, goal: draft.text }),
+      body: JSON.stringify(sending),
     });
     if (response.status !== 204) {
       reason = (await response.text()).trim() || "HTTP " + response.status;
@@ -5796,6 +6678,7 @@ async function sendGoal() {
     reason = "the console did not answer";
   }
   draft.phase = "idle";
+  releaseLanded();
   if (goalUi !== null) goalUi.send.disabled = false;
   if (goalUi !== null) markBusy(goalUi.send, false);
   if (reason === null) {
@@ -5804,8 +6687,10 @@ async function sendGoal() {
       draft.filter = "";
       draft.text = "";
       goalText.value = "";
+      growGoal();
       showGoalLimit();
       draft.project = null;
+      dropGoalPictures();
       if (draft.open) closeGoal();
     } else showGoalReason();
   } else {
@@ -5818,18 +6703,52 @@ goalText.setAttribute("rows", "1");
 goalText.setAttribute("placeholder", "Tell a manager what you want next\u2026");
 goalText.setAttribute("aria-label", "Tell a manager what you want next");
 goalText.setAttribute("aria-keyshortcuts", "g");
+// The field grows with its text between its CSS floor and cap (min-height, max-height); past the cap it scrolls.
+function growGoal() {
+  goalText.style.height = "auto";
+  goalText.style.height = (goalText.scrollHeight + goalText.offsetHeight - goalText.clientHeight) + "px";
+}
+// A narrower or wider page rewraps the text, so the height follows the width and not only the edits.
+if (typeof ResizeObserver === "function") {
+  let goalWidth = null;
+  new ResizeObserver((entries) => {
+    const width = entries[entries.length - 1].contentRect.width;
+    if (width !== goalWidth && goalWidth !== null) growGoal();
+    goalWidth = width;
+  }).observe(goalText);
+}
 goalText.addEventListener("input", (event) => {
   draft.text = event.target.value;
+  growGoal();
   goalEdited();
   showGoalLimit();
 });
 goalText.addEventListener("focus", () => {
-  if (!draft.open) {
-    draft.open = true;
-    renderGoal();
-  }
+  if (!draft.open) openGoal();
 });
+// Image files pasted into the field or dropped on the box or the field become the goal's pictures.
+function imageFiles(list) {
+  // A file with no MIME type (a PNG without an extension) is tried as an image; one that does not decode is reported as unreadable.
+  return Array.from(list || []).filter((file) => typeof file.type === "string" && (file.type === "" || file.type.startsWith("image/")));
+}
+goalText.addEventListener("paste", (event) => {
+  const images = imageFiles(event.clipboardData && event.clipboardData.files);
+  if (images.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(images);
+});
+function takeDrop(event) {
+  const files = event.dataTransfer && event.dataTransfer.files;
+  if (!files || files.length === 0) return;
+  event.preventDefault();
+  addGoalPictures(imageFiles(files));
+}
+function allowDrop(event) {
+  if (event.dataTransfer && Array.from(event.dataTransfer.types || []).includes("Files")) event.preventDefault();
+}
 const goalIn = el("div", "goal-in");
+goalIn.addEventListener("dragover", allowDrop);
+goalIn.addEventListener("drop", takeDrop);
 goalIn.appendChild(goalText);
 goalIn.appendChild(goalCount);
 goalIn.appendChild(el("kbd", "goal-key", "g"));
@@ -6355,6 +7274,9 @@ function buildGoalBox() {
   });
   const list = el("ul", "goal-projects");
   const status = el("div", "goal-status");
+  const pictures = el("div", "goal-pictures");
+  box.addEventListener("dragover", allowDrop);
+  box.addEventListener("drop", takeDrop);
   const send = actionButton("goal-send btn-quiet", "Send", sendGoal);
   const act = el("div", "goal-act");
   const hint = el("span", "goal-hint");
@@ -6364,22 +7286,29 @@ function buildGoalBox() {
   act.appendChild(send);
   act.appendChild(actionButton("goal-cancel btn-quiet", "Cancel", closeGoal));
   act.appendChild(hint);
-  for (const part of [status, filter, list, act]) box.appendChild(part);
+  for (const part of [status, pictures, filter, list, act]) box.appendChild(part);
   goalPanel = box;
-  goalUi = { filter, list, status, send, hint };
+  goalUi = { filter, list, status, pictures, send, hint };
   send.disabled = draft.phase === "sending";
   markBusy(send, draft.phase === "sending");
   refreshGoalList();
   showGoalReason();
+  showGoalPictures();
   showGoalLimit();
   return box;
 }
+// A header panel closes as the picker opens, for the same reason openTop closes the picker.
+function closeTopPanels() {
+  for (const [name, shown] of Object.entries(TOP_PANELS)) if (shown.isOpen()) closeTop(name);
+}
 function openGoal() {
+  closeTopPanels();
   draft.open = true;
   renderGoal();
   goalText.focus();
 }
 function openGoalFor(projectId) {
+  closeTopPanels();
   draft.filter = "";
   draft.project = projectId;
   goalEdited();
@@ -6391,14 +7320,18 @@ function openGoalFor(projectId) {
 }
 function goalFromAnswer(projectId, question) {
   const text = question.question + "\n\n" + question.answer;
+  draft.gen += 1;
+  dropGoalPictures();
   draft.text = text;
   goalText.value = text;
+  growGoal();
   openGoalFor(projectId);
   showGoalLimit();
 }
 function renderGoal() {
   const bar = document.getElementById("goal");
   bar.className = draft.open ? "goal-bar open" : "goal-bar";
+  growGoal();
   if (draft.open) {
     if (goalPanel === null) bar.appendChild(buildGoalBox());
     else refreshGoalList();
@@ -6411,10 +7344,10 @@ function renderGoal() {
 // The register's fold keeps its own state per repository (registerMore), so the key-wide restore below leaves it out.
 const draftMoreKey = "draft-more";
 function render(view) {
-  if (guestDoor) {
-    renderGuest(view);
-    return;
-  }
+  if (guestDoor) return renderGuest(view);
+  const who = document.getElementById("top-who");
+  who.textContent = view.host || "";
+  who.hidden = !view.host;
   holdPictures(() => {
     spendNow = spendIndex(view.spend);
     const wasOpen = new Set();
@@ -6430,6 +7363,7 @@ function render(view) {
     renderInbox(view);
     renderAccounts(view);
     renderSharing(view);
+    renderHostAlerts(view);
     renderDigest(view);
     renderProjects(view);
     renderUnmanaged(view);
@@ -6457,9 +7391,11 @@ setTimeout(tick, TICK_MS);
 const token = document.getElementById("console-token").content;
 const GUEST_TOP = "The owner's console, shared with you";
 const STALE_LEAD = "The tracker could not be read for ";
+// The headline a desk with only deaf sprints reads (`DEAF_HEADLINE`, `DEAF_HEADLINE_MANY`); the sentence names the sprints, so it cannot be matched.
+const DEAF_HEADLINE = /^(A sprint's manager|\d+ sprints' managers) cannot hear the console$/;
 const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check"]);
 const OWNER_PARTS = ["spend-link", "capacity", "accounts", "accounts-body", "account-add", "sharing-open",
-  "sharing", "sharing-body", "promoted", "digest", "unmanaged", "register"];
+  "sharing", "sharing-body", "host-alerts-open", "host-alerts", "host-alerts-body", "promoted", "digest", "unmanaged", "register"];
 const guestDoor = document.getElementById("console-door").content !== "owner";
 if (guestDoor) {
   for (const id of OWNER_PARTS) {
@@ -6479,45 +7415,53 @@ if (guestDoor) {
 function ownerSays(text) {
   return guestDoor ? text.replace(/^You$/, "The owner").replace(/^for you$/, "for the owner") : text;
 }
+// A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); every other owner-turn row, the owner's or another colleague's, is counted in the "waiting, not on you" part (#2402), never dropped.
+const WAITING_NOT_YOU = "waiting, not on you";
+function turnCountText(text, running) {
+  // "waiting, not on you" is true of every reader, so no reading of "you" as the owner touches it.
+  const words = (part) => part.split(WAITING_NOT_YOU).map((piece) => ownerWords(piece)).join(WAITING_NOT_YOU);
+  const found = /^(\d+) waits? on you(.*)$/.exec(text);
+  if (!guestDoor || found === null) return words(text);
+  const total = Number(found[1]);
+  const owners = running.filter(({ sprint }) => sprint.turn === "owner");
+  const mine = Math.min(total, owners.filter(({ entry, sprint }) => steersHere(sprint, entry.project_id)).length);
+  const elsewhere = total - mine;
+  let rest = words(found[2]);
+  if (elsewhere > 0) {
+    const counted = new RegExp("(\\d+) " + WAITING_NOT_YOU).exec(rest);
+    const paused = /, \d+ paused/.exec(rest);
+    if (counted !== null) rest = rest.replace(counted[0], (Number(counted[1]) + elsewhere) + " " + WAITING_NOT_YOU);
+    else if (paused !== null) rest = rest.slice(0, paused.index) + ", " + elsewhere + " " + WAITING_NOT_YOU + rest.slice(paused.index);
+    else rest += ", " + elsewhere + " " + WAITING_NOT_YOU;
+  }
+  const line = (mine > 0 ? mine + (mine === 1 ? " waits on you" : " wait on you") : "") + rest;
+  return mine > 0 ? line : line.replace(/^, /, "");
+}
 function ownerWords(text, whole) {
   if (!guestDoor) return text;
   const [lead, ...rest] = whole ? [text] : text.split(": ");
   return [lead.replace(/\bYour\b/g, "The owner's").replace(/\byour\b/g, "the owner's").replace(/\byou\b/g, "the owner"), ...rest].join(": ");
 }
 function renderGuestStatement(view) {
-  const steer = view.inbox.open.filter((item) => item.steer === true).length;
-  const n = view.statement.inbox_items - steer;
+  // A daily held-checks card counts by its members' addressees, never as the remainder under the owner (#2276).
+  const cards = view.inbox.open.filter((item) => item.reason === "held_checks");
+  // A sprint card is addressed (`to`, #2402): the login's own wait on them, the owner's (`to` null) on the owner, another colleague's on neither.
+  const addressed = view.inbox.open.filter((item) => item.reason !== "held_checks" && typeof item.to === "string");
+  const steer = addressed.filter((item) => item.waits_on_you === true).length + cards.filter((card) => card.waits_on_you === true).length;
+  const n = view.statement.inbox_items - cards.length - addressed.length + cards.filter((card) => card.waits_on_owner === true).length;
   const sentence = view.statement.sentence;
   const stale = typeof sentence === "string" && sentence.startsWith(STALE_LEAD);
   const none = "Nothing " + (stale || view.statement.stale === true ? "known " : "") + "waits on the owner";
-  const nodes = [el("h1", "", n === 0 ? none : n === 1 ? "1 thing waits on the owner" : n + " things wait on the owner")];
+  // A sprint whose manager cannot hear the console is no card (ADR-console-111); the server's headline says so, as it does on the owner page (#1247).
+  const deaf = n === 0 && DEAF_HEADLINE.test(view.statement.headline);
+  const nodes = [el("h1", "", deaf ? view.statement.headline : n === 0 ? none : n === 1 ? "1 thing waits on the owner" : n + " things wait on the owner")];
   if (stale) nodes.push(el("p", "sub", ownerWords(sentence)));
   if (steer > 0) nodes.push(el("p", "sub", steer === 1 ? "1 thing waits on you" : steer + " things wait on you"));
   document.getElementById("statement").replaceChildren(...nodes);
 }
-// The open items the colleague cannot act on, one "Waiting on the owner" row each, after the cards drawInbox drew.
+// The coming-up lines, after the cards drawInbox drew: every open item is a card there, those the colleague may not answer read-only.
 function renderGuestInbox(view) {
-  const rest = view.inbox.open.filter((item) => item.steer !== true);
-  if (rest.length > 0) {
-    const list = el("ul", "guest-items");
-    for (const item of rest) {
-      const row = el("li", "guest-item");
-      const [word, id] = kindOf(item);
-      const kind = el("span", "guest-kind");
-      kind.appendChild(icon(id));
-      kind.appendChild(el("span", "", word));
-      row.appendChild(kind);
-      if (typeof item.project_id === "string") row.appendChild(pathWords(el("span", "proj"), item.project_id));
-      row.appendChild(el("b", "guest-head", isBrief(item) ? item.title : item.headline));
-      row.appendChild(Number.isFinite(Date.parse(item.waiting_since))
-        ? phrase("span", "guest-wait", "Waiting on the owner for ", timeEl("since", item.waiting_since, ""))
-        : el("span", "guest-wait", "Waiting on the owner"));
-      if (item.stale) row.appendChild(phrase("span", "read-at", "read ", timeEl("ago", item.read_at, "")));
-      inboxCards.set(stateId(item), row);
-      list.appendChild(row);
-    }
-    document.getElementById("inbox").appendChild(list);
-  }
+  comingLines(document.getElementById("inbox"), comingUp(view), true);
 }
 function steered(node) {
   for (let n = node; n; n = n.parentNode) {
@@ -6535,6 +7479,10 @@ function sweepGuest() {
     for (const link of document.querySelectorAll("#" + id + " a")) {
       if (!String(link.href).startsWith("https:")) link.remove();
     }
+  }
+  // A read-only card keeps no empty action row once its buttons are swept; a steerable card's rows (a brief's reply status) stay.
+  for (const act of document.querySelectorAll("#inbox .act")) {
+    if (act.children.length === 0 && act.textContent.trim() === "" && !steered(act)) act.remove();
   }
 }
 function poolWindow(cls, left, name, reset) {
@@ -6568,8 +7516,8 @@ function renderPool(view) {
     }
     else if (pool.state === "tight") line.appendChild(el("span", "", "The pool is tight: one account has room."));
     else if (typeof pool.resumes_at === "string") {
-      line.appendChild(phrase("span", "", "Every account is out until ", timeEl("weekday", pool.resumes_at, ""), "."));
-    } else line.appendChild(el("span", "", "Every account is out; when one comes back is unknown."));
+      line.appendChild(phrase("span", "", pool.words.pool_out_until + " ", timeEl("weekday", pool.resumes_at, ""), "."));
+    } else line.appendChild(el("span", "", pool.words.pool_out_unknown));
   } else {
     line.appendChild(el("span", "", pool.accounts.length === 0 ? "No accounts in the pool."
       : !pool.accounts.some((row) => row.in_use === true) ? "No account is in use."
@@ -6583,7 +7531,7 @@ function renderPool(view) {
       const item = el("li", row.label === "yours" ? "pool-account pool-yours" : "pool-account");
       item.appendChild(el("b", "", row.label));
       if (row.in_use !== true) item.appendChild(el("span", "pool-status", "not in use"));
-      else if (row.state === "out") item.appendChild(outWords(row, "pool-status"));
+      else if (row.state === "out") item.appendChild(outWords(row, "pool-status", pool.words));
       else if (row.state === "reset") item.appendChild(el("span", "pool-status", "reset, not yet used"));
       else if (row.state === "unknown") item.appendChild(el("span", "pool-status", "no reading yet"));
       if (row.state !== "unknown") {
@@ -6931,17 +7879,11 @@ document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.repeat || lastView === null) return;
   if (viewerKey(event)) return;
   if (guestDoor) return;
-  if (accountsOpen) {
+  const shown = Object.keys(TOP_PANELS).find((name) => TOP_PANELS[name].isOpen());
+  if (shown !== undefined) {
     if (event.key === "Escape") {
       event.preventDefault();
-      closeAccounts();
-    }
-    return;
-  }
-  if (sharingOpen) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeSharing();
+      closeTop(shown);
     }
     return;
   }
@@ -6967,7 +7909,7 @@ document.addEventListener("keydown", (event) => {
   if (["A", "BUTTON", "SUMMARY", "INPUT", "TEXTAREA", "SELECT", "ARTICLE", "LI"].includes(focused)) return;
   if (event.target && event.target.isContentEditable === true) return;
   if (event.key === "a") {
-    openAccounts();
+    openTop("accounts");
     event.preventDefault();
     return;
   }

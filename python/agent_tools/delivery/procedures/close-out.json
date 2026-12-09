@@ -2,12 +2,17 @@
   "format": 1,
   "inputs": ["holder", "issue", "repo", "repo_root"],
   "stops": {
-    "close-out": {"need": "owner-decision", "reenter": "read"},
-    "hold": {"need": "owner-decision", "reenter": "read"},
-    "code-unmet": {"need": "owner-decision", "reenter": "read"}
+    "close-out": {"need": "owner-decision", "reenter": "read", "answerable": false},
+    "hold": {"need": "owner-decision", "reenter": "read", "answerable": false},
+    "code-unmet": {"need": "owner-decision", "reenter": "read", "answerable": false},
+    "main-red": {"need": "owner-decision", "reenter": "read", "answerable": false}
   },
   "steps": [
-    {"id": "read", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "read", "holds": "live", "in": ["run.repo_root", "run.issue", "run.repo"], "on": {"merged": "hold-facts", "unmerged": "close-out", "error": "close-out", "refused": "close-out"}},
+    {"id": "read", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "read", "holds": "live", "in": ["run.repo_root", "run.issue", "run.repo"], "on": {"merged": "main-run", "unmerged": "close-out", "error": "close-out", "refused": "close-out"}},
+    {"id": "main-run", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "main-run", "holds": "live", "wait": "checks", "in": ["run.repo_root", "run.repo", "read.integration_branch", "read.merge_commit"], "on": {"green": "measures", "pending": "measures", "red": "main-red", "error": "close-out", "refused": "close-out", "out-of-bounds": "close-out"}},
+    {"id": "measures", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "measures", "holds": "live", "in": ["run.repo", "run.issue"], "on": {"none": "hold-facts", "some": "measure-read", "error": "close-out", "refused": "close-out"}},
+    {"id": "measure-read", "stage": "closing out", "kind": "agent", "role": "reviewer", "prompt": "close-measures.md", "reply": "close-measures.reply.json", "outcome_from": "verdict", "holds": "run", "in": ["run.issue", "run.repo", "read.pr", "measures.asked"], "on": {"cited": "measured", "no-reply": "close-out", "out-of-bounds": "close-out"}},
+    {"id": "measured", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "measured", "holds": "live", "in": ["run.repo", "run.issue", "read.pr", "measures.asked", "measure-read.citations"], "on": {"posted": "hold-facts", "missing": "close-out", "error": "close-out", "refused": "close-out"}},
     {"id": "hold-facts", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "hold-facts", "holds": "live", "in": ["run.repo_root", "run.repo", "run.issue", "read.pr", "read.merge_commit"], "on": {"closes": "remove", "open": "hold-look", "bad-kinds": "close-out", "absent-merge": "hold", "error": "hold", "refused": "hold"}},
     {"id": "hold-look", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "hold-look", "holds": "live", "in": ["run.repo", "run.issue", "read.pr", "hold-facts.pr_head", "read.merge_commit", "hold-facts.posted"], "on": {"clear": "hold-draft", "stale": "hold", "error": "hold", "refused": "hold"}},
     {"id": "hold-draft", "stage": "closing out", "kind": "agent", "role": "reviewer", "prompt": "hold-draft.md", "reply": "hold-draft.reply.json", "outcome_from": "verdict", "holds": "run", "in": ["run.issue", "read.merge_commit", "hold-facts.open", "hold-facts.verification", "hold-look.answered"], "on": {"drafted": "hold-gate", "blocked": "hold", "no-reply": "hold", "out-of-bounds": "hold"}},
@@ -18,7 +23,7 @@
     {"id": "split", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "hold-split", "holds": "live", "mutates": true, "check": {"command": "closing", "subcommand": "hold-split-check"}, "in": ["run.repo", "run.issue", "read.pr", "read.merge_commit", "hold-gate.split"], "on": {"split": "hold-post", "none": "hold-post", "error": "hold", "refused": "hold"}},
     {"id": "hold-post", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "hold-post", "holds": "live", "mutates": true, "check": {"command": "closing", "subcommand": "hold-posted"}, "in": ["run.repo", "run.issue", "read.pr", "read.merge_commit", "hold-facts.criteria", "hold-look.answered", "hold-gate.block", "split.children"], "on": {"posted": "hold-label", "closed": "once-run", "error": "hold", "refused": "hold"}},
     {"id": "hold-label", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "hold-label", "holds": "live", "mutates": true, "check": {"command": "closing", "subcommand": "hold-labelled"}, "in": ["run.repo", "run.issue"], "on": {"labelled": "once-run", "error": "hold", "refused": "hold"}},
-    {"id": "once-run", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "hold-run", "holds": "live", "in": ["run.repo", "run.issue", "run.holder", "hold-post.verdict", "split.children"], "on": {"ran": "remove", "failed": "hold", "error": "hold", "refused": "hold"}},
+    {"id": "once-run", "stage": "closing out", "kind": "command", "heavy": true, "command": "closing", "subcommand": "hold-run", "holds": "live", "in": ["run.repo", "run.issue", "run.holder", "hold-post.verdict", "split.children"], "on": {"ran": "remove", "failed": "hold", "error": "hold", "refused": "hold"}},
     {"id": "remove", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "worktree", "holds": "live", "in": ["run.repo_root", "read.worktree_path"], "on": {"removed": "forward", "dirty": "close-out", "error": "close-out", "refused": "close-out"}},
     {"id": "forward", "stage": "closing out", "kind": "command", "command": "closing", "subcommand": "forward", "holds": "live", "in": ["run.repo_root", "read.integration_branch"], "on": {"forwarded": "delete", "skipped": "delete", "error": "close-out", "refused": "close-out"}},
     {"id": "delete", "stage": "closing out", "kind": "command", "command": "branch-delete", "holds": "run", "in": ["run.repo_root", "read.branch"], "on": {"ok": "gone", "failed": "gone", "refused": "close-out"}},

@@ -2,7 +2,7 @@
 
 Runs `agent_tools.hosts.omlx_memory_watch` as a child with a fake `footprint` script: what the
 census records from `footprint -a`'s JSON (footprint's own total, not a sum of processes), and
-which reports it refuses as incomplete or not parseable.
+which reports it refuses as not parseable, and that failing process reads are kept and counted.
 Run: just agent-workflow-tests
 """
 
@@ -46,7 +46,8 @@ TOP_FIVE = [
     {"name": "dotnet", "pid": 5001, "bytes": 3221225472},
     {"name": "node", "pid": 5002, "bytes": 2147483648},
 ]
-FIGURES = ("warnings", "sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes", "processes", "top_owners")
+FIGURES = ("warnings", "sys_footprint_bytes", "process_footprint_bytes", "unowned_bytes", "processes", "top_owners",
+           "skipped_reads")
 
 
 def document(**changes):
@@ -105,6 +106,7 @@ class CensusTest(unittest.TestCase):
         self.assertEqual(found["at"], "2026-11-25T13:00:00+00:00")
         self.assertIsNone(found["error"])
         self.assertEqual(found["warnings"], 0)
+        self.assertEqual(found["skipped_reads"], 0)
         self.assertEqual(found["footprint_exit"], 0)
         self.assertIsInstance(found["seconds"], float)
         self.assertGreaterEqual(found["seconds"], 0)
@@ -161,17 +163,16 @@ class CensusTest(unittest.TestCase):
         self.assertIsNone(found["error"])
         self.assertEqual(found["unowned_bytes"], 9139715584)
 
-    def test_a_report_with_totals_and_process_errors_is_incomplete(self):
-        self.report(document(errors=["pid 4321: could not read its memory"]))
+    def test_a_report_with_failing_process_reads_is_kept_and_counts_them(self):
+        self.report(document(errors=["pid 4321: could not read its memory", "pid 4322: could not read its memory"]))
         done = self.census()
-        text = "footprint census incomplete (errors: 1)"
-        self.assertEqual(done.returncode, 1)
-        self.assertIn(text, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
         found = self.written()
-        self.assertEqual(found["error"], text)
-        for key in ("unowned_bytes", "processes", "top_owners"):
-            with self.subTest(key=key):
-                self.assertIsNone(found[key])
+        self.assertIsNone(found["error"])
+        self.assertEqual(found["sys_footprint_bytes"], 214139715584)
+        self.assertEqual(found["process_footprint_bytes"], 205000000000)
+        self.assertEqual(found["unowned_bytes"], 9139715584)
+        self.assertEqual(found["skipped_reads"], 2)
 
 
 class ParseCensusTest(unittest.TestCase):
@@ -197,7 +198,7 @@ class ParseCensusTest(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaises(ValueError) as caught:
                     omlx_memory_watch.parse_census(found)
-                self.assertNotIsInstance(caught.exception, omlx_memory_watch.CensusIncomplete)
+                self.assertIn("footprint report", str(caught.exception))
 
 
 if __name__ == "__main__":

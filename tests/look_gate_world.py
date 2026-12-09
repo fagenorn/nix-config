@@ -55,7 +55,7 @@ MARKED_BODY = ("## Acceptance criteria\n\n"
                "- [ ] [human] before merge: the page heading at 390 px — measured: the owner, on the console\n")
 UNMARKED_BODY = ("## Acceptance criteria\n\n"
                  "- [ ] [code] the footer reads well — measured: a test\n")
-PR_FIELDS = "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup"
+PR_FIELDS = "state,baseRefName,headRefName,headRefOid,mergeStateStatus,url,statusCheckRollup,isCrossRepository"
 SHA = "a" * 40
 PASS = {"verdict": "pass", "findings": []}
 PLAN = {"status": "planned", "plan_root": "/r/plan.md",
@@ -171,6 +171,7 @@ class LookGateWorld:
         self.forge.respond_json(*view[:1], view[1:] + [PR_FIELDS], {
             "state": pr["state"], "baseRefName": "main", "headRefName": branch, "headRefOid": head,
             "mergeStateStatus": "CLEAN", "url": f"https://github.com/{SLUG}/pull/{number}",
+            "isCrossRepository": False,
             "statusCheckRollup": [{"__typename": "CheckRun", "status": "COMPLETED",
                                    "conclusion": "SUCCESS"}]})
         subjects = self.git("log", "--format=%s", f"main..{branch}", cwd=self.bare).splitlines()

@@ -25,6 +25,7 @@ from unittest import mock
 
 from agent_tools.delivery import engine, engine_ledger, engine_shell
 from agent_tools.delivery.engine_ledger import EVENT_MEMBERS, RUN_ID_RE, LedgerError
+from agent_tools.hosts import build_slot
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROCEDURES = REPO_ROOT / "python/agent_tools/delivery/procedures"
@@ -65,6 +66,8 @@ EXAMPLES = {
                          "session": "s-1", "role": "implementer", "account": "p1"},
     "process_started": {"event": "process_started", "at": AT, "step": "draft", "visit": 1,
                         "pid": 4242, "started": AT},
+    "process_stopped": {"event": "process_stopped", "at": AT, "step": "draft", "visit": 1,
+                        "cause": "request", "ended": [11, 12]},
     "session_resuming": {"event": "session_resuming", "at": AT, "step": "draft", "visit": 1,
                          "session": "s-1", "attempt": 2},
     "session_answered": {"event": "session_answered", "at": AT, "step": "draft", "visit": 1,
@@ -85,6 +88,21 @@ EXAMPLES = {
     "keep_alive_ran": {"event": "keep_alive_ran", "at": AT, "step": "draft", "visit": 1,
                        "attempt": 1, "verdict": "renewed"},
     "run_continued": {"event": "run_continued", "at": AT},
+    "engine_reloading": {"event": "engine_reloading", "at": AT, "from": {"host-declaration.json": "a" * 64,
+                                                                         "platform-revision.json": None},
+                         "to": {"host-declaration.json": "b" * 64, "platform-revision.json": None}},
+    "run_reloaded": {"event": "run_reloaded", "at": AT, "from": {"host-declaration.json": "a" * 64,
+                                                                 "platform-revision.json": None},
+                     "to": {"host-declaration.json": "b" * 64, "platform-revision.json": None}},
+    "claim_handover": {"event": "claim_handover", "at": AT, "claim": 7, "holder": "host/run-1"},
+    "procedure_migrated": {"event": "procedure_migrated", "at": AT, "from": "a" * 64, "to": "b" * 64,
+                           "changed": ["land-attempt/find-pull"]},
+    "procedure_reentered": {"event": "procedure_reentered", "at": AT, "from": "a" * 64, "to": "b" * 64,
+                            "step": "expect", "stood": "push"},
+    "review_round": {"event": "review_round", "at": AT, "stop": "again",
+                     "findings": [{"severity": "major", "summary": "a gap"}]},
+    "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
+    "answer_unread": {"event": "answer_unread", "at": AT, "stop": "again"},
     "run_done": {"event": "run_done", "at": AT},
 }
 
@@ -229,6 +247,13 @@ class ChildRunTest(unittest.TestCase):
 
 
 class EventShapeTest(unittest.TestCase):
+    def test_a_continue_may_carry_an_answer(self):
+        event = {**EXAMPLES["run_continued"], "step": "draft", "answer": "x"}
+        self.assertEqual(engine_ledger.validate_event(dict(event)), event)
+        for bad in ("", 3):
+            with self.subTest(answer=bad), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**event, "answer": bad})
+
     def test_each_event_type_round_trips_and_a_wrong_shape_is_refused(self):
         self.assertEqual(set(EVENT_MEMBERS), set(EXAMPLES))
         for kind, example in EXAMPLES.items():
@@ -262,17 +287,104 @@ class EventShapeTest(unittest.TestCase):
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "until": None})
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "wait": "checks"})
 
+    def test_a_review_round_holds_a_list_of_findings(self):
+        round_ = EXAMPLES["review_round"]
+        self.assertEqual(engine_ledger.validate_event({**round_, "findings": []}),
+                         {**round_, "findings": []})
+        for findings in ("x", [1], {"a": 1}):
+            with self.subTest(findings=findings), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**round_, "findings": findings})
+
+    def test_an_issue_read_holds_an_open_or_closed_state_and_a_sixteen_hex_digest(self):
+        read = EXAMPLES["issue_read"]
+        self.assertEqual(engine_ledger.validate_event({**read, "state": "closed"}), {**read, "state": "closed"})
+        for variant in ({**read, "state": "merged"}, {**read, "digest": "XYZ"}, {**read, "digest": "0123456789ABCDEF"},
+                        {**read, "digest": "0" * 17}, {**read, "state": None}):
+            with self.subTest(variant=variant), self.assertRaises(LedgerError):
+                engine_ledger.validate_event(variant)
+
+    def test_a_transition_and_a_stop_may_name_restated_findings(self):
+        one = {"finding": "lite-rereview:1", "restates": "round-1:1", "file": "a.py:1", "summary": "s"}
+        for kind in ("transition_taken", "stop_reached"):
+            event = EXAMPLES[kind]
+            with self.subTest(kind=kind):
+                self.assertEqual(engine_ledger.validate_event({**event, "named": [one]}), {**event, "named": [one]})
+                for refused in ([], [{k: v for k, v in one.items() if k != "file"}], [{**one, "finding": "x"}],
+                                [{**one, "restates": "Round-1:1"}], [{**one, "summary": 1}], [{**one, "extra": 1}], "x"):
+                    with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                        engine_ledger.validate_event({**event, "named": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "named": [one]})
+
+    def test_a_stop_may_carry_a_head_and_a_continue_the_child_it_carries(self):
+        validate = engine_ledger.validate_event
+        stop, continued, child = EXAMPLES["stop_reached"], EXAMPLES["run_continued"], "1511-20261121T160232Z-c3d4"
+        carry = {"step": "build", "child": child, "seen": 3}
+        for accepted in ({**stop, "head": "a" * 40}, {**continued, "step": "route", "carry": carry},
+                         {**continued, "carry": {**carry, "seen": 0}}):
+            with self.subTest(accepted=accepted):
+                self.assertEqual(validate(dict(accepted)), accepted)
+        for refused in ({**stop, "head": "x"}, {**continued, "carry": {**carry, "extra": 1}},
+                        {**continued, "carry": {"step": "build", "child": child}},
+                        {**continued, "carry": {**carry, "seen": -1}}, {**continued, "carry": {**carry, "seen": True}},
+                        {**continued, "carry": {**carry, "seen": "3"}},
+                        {**continued, "carry": {"step": "build"}}, {**continued, "carry": {**carry, "child": 1}},
+                        {**continued, "carry": {**carry, "step": 1}}, {**continued, "carry": "x"}):
+            with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                validate(dict(refused))
+
+    def test_a_stop_may_carry_repeated_only_as_the_repeat_count(self):
+        stop = EXAMPLES["stop_reached"]
+        self.assertEqual(engine_ledger.validate_event({**stop, "repeated": 3}), {**stop, "repeated": 3})
+        for refused in (True, "3", 2, 4, None, 3.0):
+            with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**stop, "repeated": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "repeated": 3})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            engine_ledger.append_event(run, {**stop, "repeated": 3})
+            (replayed,) = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "stop_reached"]
+            self.assertEqual(replayed["repeated"], 3)
+            with self.assertRaises(LedgerError):
+                engine_ledger.append_event(run, {**stop, "repeated": "3"})
+
+    def test_stop_reached_takes_answerable_only_as_false(self):
+        stop = EXAMPLES["stop_reached"]
+        self.assertEqual(engine_ledger.validate_event({**stop, "answerable": False}), {**stop, "answerable": False})
+        for refused in (True, "no", 0, None):
+            with self.subTest(refused=refused), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**stop, "answerable": refused})
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event({**EXAMPLES["outcome_graded"], "answerable": False})
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            engine_ledger.append_event(run, {**stop, "answerable": False})
+            (replayed,) = [e for e in engine_ledger.replay(run / "events.jsonl") if e["event"] == "stop_reached"]
+            self.assertIs(replayed["answerable"], False)
+            for refused in (True, "no"):
+                with self.assertRaises(LedgerError):
+                    engine_ledger.append_event(run, {**stop, "answerable": refused})
+
     def test_optional_members_round_trip_and_are_checked(self):
         validate = engine_ledger.validate_event
         stored, continued = EXAMPLES["result_stored"], EXAMPLES["run_continued"]
-        for accepted in ({**stored, "head": "a" * 40}, {**stored, "head": "b" * 64},
+        taken, one = EXAMPLES["transition_taken"], {"finding": "full-rereview:1", "criteria": ["AC2"]}
+        for accepted in ({**taken, "dropped": [one]}, {**stored, "head": "a" * 40}, {**stored, "head": "b" * 64},
                          {**stored, "outcome": "failed"},
                          {**stored, "head": "a" * 40, "outcome": "ok"},
                          {**continued, "step": "draft"},
                          {**continued, "step": "draft", "visit": 2}):
             with self.subTest(accepted=accepted):
                 self.assertEqual(validate(dict(accepted)), accepted)
-        for refused in ({**stored, "head": "A" * 40}, {**stored, "head": "a" * 39},
+        for refused in ({**taken, "dropped": []}, {**taken, "dropped": "x"},
+                        {**taken, "dropped": [{**one, "finding": "full-rereview:0"}]},
+                        {**taken, "dropped": [{**one, "finding": "Full:1"}]},
+                        {**taken, "dropped": [{**one, "criteria": []}]},
+                        {**taken, "dropped": [{**one, "criteria": [""]}]},
+                        {**taken, "dropped": [{**one, "extra": 1}]},
+                        {**EXAMPLES["outcome_graded"], "dropped": [one]},
+                        {**stored, "head": "A" * 40}, {**stored, "head": "a" * 39},
                         {**stored, "head": 40}, {**stored, "head": None},
                         {**stored, "outcome": ""}, {**stored, "outcome": 3},
                         {**continued, "step": "draft", "visit": 0},
@@ -368,6 +480,44 @@ class ResultOrderTest(unittest.TestCase):
                              {"verdict": "ok"})
             self.assertEqual(len((run / "events.jsonl").read_text().splitlines()), 1)
 
+    def test_a_stored_result_stages_its_event_before_the_result_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            seen: list[bool] = []
+            real = engine_ledger._write_result
+
+            def spy(path, document):
+                seen.append(engine_ledger.staged_path(run, "scope", 1).exists())
+                real(path, document)
+
+            with mock.patch.object(engine_ledger, "_write_result", side_effect=spy):
+                store(run, outcome="made", head="d" * 40, turns=3)
+            self.assertEqual(seen, [True])
+            (appended,) = engine_ledger.replay(run / "events.jsonl")
+            self.assertEqual(engine_ledger.staged_event(run, "scope", 1), appended)
+
+    def test_a_staged_event_a_cut_left_is_replaced_by_the_next_store(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            left = {**EXAMPLES["result_stored"], "step": "scope", "visit": 1,
+                    "result": "results/scope.1.json", "at": "2026-11-21T16:00:00Z"}
+            engine_ledger._write_staged(engine_ledger.staged_path(run, "scope", 1), left)
+            store(run, outcome="made")
+            (appended,) = engine_ledger.replay(run / "events.jsonl")
+            self.assertEqual(appended["at"], "2026-11-21T16:02:40Z")
+            self.assertEqual(engine_ledger.staged_event(run, "scope", 1), appended)
+
+    def test_a_staged_event_of_another_visit_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            other = {**EXAMPLES["result_stored"], "step": "s", "visit": 2,
+                     "result": "results/s.2.json"}
+            engine_ledger._write_staged(engine_ledger.staged_path(run, "s", 1), other)
+            with self.assertRaises(LedgerError) as raised:
+                engine_ledger.staged_event(run, "s", 1)
+            self.assertIn("s.1.event.json", str(raised.exception))
+            self.assertIsNone(engine_ledger.staged_event(run, "s", 3))
+
     def test_the_ledger_module_imports_no_process_or_socket_module(self):
         tree = ast.parse((DELIVERY / "engine_ledger.py").read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -462,7 +612,7 @@ def state(name: str, probe, *, extra: bytes = b"", lines: list[bytes] | None = N
 
 def expected(**members) -> dict:
     return {"run": RUN["run"], "project": RUN["project"], "issue": RUN["issue"],
-            "engine": None, "engine_alive": False, "fanout": None, **members}
+            "engine": None, "engine_alive": False, "fanout": None, "answer_unread": None, **members}
 
 
 class FoldTableTest(unittest.TestCase):
@@ -529,6 +679,38 @@ class FoldTableTest(unittest.TestCase):
             self.assertIsNone(getattr(folded, member), member)
         self.assertIs(folded.done, False)
         self.assertIs(folded.alive, False)
+
+    def test_a_host_build_wait_after_an_engine_fault_keeps_the_stop(self):
+        def at(kind, **members):
+            return engine_ledger.validate_event({**EXAMPLES[kind], **members})
+        faulted = [at("step_entered", step="scope", visit=1, stage="setup"),
+                   at("stop_reached", step="scope", stop="engine-fault", need="retry")]
+        waited = [*faulted, at("wait_started", wait="host-build", until=None), at("wait_ended", wait="host-build")]
+        walked = [*faulted, at("step_entered", step="draft", visit=1, stage="building")]
+        self.assertEqual(engine_ledger.fold(RUN, waited, never).stop["name"], "engine-fault")
+        self.assertIsNone(engine_ledger.fold(RUN, walked, never).stop)
+
+    def test_a_host_build_wait_shows_its_place_and_an_age_that_grows_with_the_clock(self):
+        since = "2026-11-21T16:00:00Z"
+        started = NOW.replace(minute=0, second=0)
+
+        def state(wait):
+            events = [] if wait is None else [{**EXAMPLES["wait_started"], "at": since, "wait": wait,
+                                               "until": None if wait == "host-build" else AT}]
+            return engine_ledger.fold(RUN, [engine_ledger.validate_event(e) for e in events], never)
+
+        build = state("host-build")
+        with mock.patch.object(build_slot, "place", return_value=2) as line:
+            for seconds in (5, 9):
+                viewed = build_slot.wait_view(build, started + timedelta(seconds=seconds))
+                self.assertEqual(viewed.wait, {**build.wait, "place": 2, "seconds": seconds})
+            line.assert_called_with(build.run)
+            self.assertEqual(build_slot.wait_view(build, started).wait["seconds"], 0)
+            self.assertNotIn("place", build.wait)  # the recorded state is not changed
+            for other in (state("usage-limit"), state(None)):
+                self.assertIs(build_slot.wait_view(other, started + timedelta(seconds=5)), other)
+        with mock.patch.object(build_slot, "place", return_value=None):
+            self.assertIsNone(build_slot.wait_view(build, started).wait["place"])
 
     def test_the_fold_reads_no_file_and_no_clock(self):
         events = engine_ledger.replay(FIXTURES / "orphan.jsonl")
@@ -646,6 +828,14 @@ class ReplayTest(unittest.TestCase):
                        extra=b'{"at":"2026-11-21T16:09:00Z","event":"run_continued"}')
         self.assertEqual(folded.stop, STOP)
 
+    def test_the_fold_puts_answerable_false_on_the_stop(self):
+        lines = fixture_lines("stopped.jsonl")
+        declared = [*lines[:-1], b'{"answerable":false,"at":"2026-11-21T16:02:41Z","event":"stop_reached",'
+                    b'"need":"owner-decision","step":"scope","stop":"needs-owner"}\n']
+
+        self.assertEqual(state("stopped.jsonl", never, lines=declared).stop, {**STOP, "answerable": False})
+        self.assertEqual(state("stopped.jsonl", never).stop, STOP)
+
     def test_a_malformed_middle_line_is_refused(self):
         first, second = fixture_lines("stopped.jsonl")[:2]
         bad_lines = [
@@ -742,28 +932,98 @@ class StatusTest(unittest.TestCase):
             before = tree_digest(Path(tmp) / ".agents")
             result = run_status(tmp, "1511")
             run_dir = root / RUN_ID
-            expected = compact(engine_ledger.fold(
+            fold = engine_ledger.fold(
                 engine_ledger.read_run(run_dir),
                 engine_ledger.replay(run_dir / "events.jsonl"),
                 engine_ledger.process_alive,
-                engine_ledger.read_holder(run_dir)).as_json())
+                engine_ledger.read_holder(run_dir))
+            expected = compact({**fold.as_json(), "strays": []})
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             self.assertEqual(result.stdout, expected)
             printed = json.loads(result.stdout)
             self.assertEqual((printed["stage"], printed["step"]), ("setup", "scope"))
             self.assertEqual(printed["stop"], STOP)
+            self.assertEqual(printed["strays"], [])
             self.assertEqual(tree_digest(Path(tmp) / ".agents"), before)
 
     def test_status_reports_the_lock_holder(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = home_with(tmp, RUN_FIXTURE)
             holder = {"pid": os.getpid(), "started": "2026-11-21T16:00:00Z"}
-            (root / RUN_ID / "lock").write_text(json.dumps(holder))
+            held = engine_ledger.take_run_lock(root / RUN_ID, holder["started"])
+            self.addCleanup(os.close, held)
             code, out, err = main_status(tmp, "status", "1511")
             self.assertEqual((code, err), (0, ""))
             printed = json.loads(out)
             self.assertEqual(printed["engine"], holder)
             self.assertIs(printed["engine_alive"], True)
+
+    def test_status_reads_a_faulted_run_at_engine_fault_and_a_crashed_one_stopped_without_a_record(self):
+        fault = "no value for 'full-mark.began_from'"
+        for events, want in (("faulted.jsonl", {"name": "engine-fault", "need": "retry", "fault": fault}),
+                             ("crashed.jsonl", {"name": "no-record", "need": "retry"})):
+            with self.subTest(events=events), tempfile.TemporaryDirectory() as tmp:
+                newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events=events)
+                home_with(tmp, RUN_FIXTURE, newer)
+                code, out, err = main_status(tmp, "status", "1511")
+                self.assertEqual((code, err), (0, ""))
+                printed = json.loads(out)
+                self.assertEqual(printed["run"], "1511-20261122T090000Z-zzzz")
+                self.assertEqual(printed["stop"], want)
+                self.assertIs(printed["done"], False)
+                self.assertEqual(printed["step"], "full-reprove")
+
+    def test_status_shows_a_live_engine_walking_on_past_a_fault_and_a_crash_shape_as_running(self):
+        for events in ("faulted.jsonl", "crashed.jsonl"):
+            with self.subTest(events=events), tempfile.TemporaryDirectory() as tmp:
+                newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events=events)
+                root = home_with(tmp, RUN_FIXTURE, newer)
+                held = engine_ledger.take_run_lock(root / newer.name, "2026-11-21T16:05:00Z")
+                self.addCleanup(os.close, held)
+                code, out, err = main_status(tmp, "status", "1511")
+                self.assertEqual((code, err), (0, ""))
+                printed = json.loads(out)
+                self.assertIsNone(printed["stop"])
+                self.assertIs(printed["engine_alive"], True)
+
+    def test_a_lock_file_nobody_holds_is_no_engine_though_its_pid_names_a_live_process(self):
+        for events, want in (("crashed.jsonl", {"name": "no-record", "need": "retry"}),
+                             ("faulted.jsonl", {"name": "engine-fault", "need": "retry",
+                                                "fault": "no value for 'full-mark.began_from'"})):
+            with self.subTest(events=events), tempfile.TemporaryDirectory() as tmp:
+                newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events=events)
+                (newer / "lock").write_text(json.dumps({"pid": os.getpid(), "started": "2026-11-21T16:05:00Z"}))
+                home_with(tmp, RUN_FIXTURE, newer)
+                code, out, err = main_status(tmp, "status", "1511")
+                self.assertEqual((code, err), (0, ""))
+                printed = json.loads(out)
+                self.assertEqual(printed["stop"], want)
+                self.assertIs(printed["engine_alive"], False)
+
+    def test_status_shows_the_fault_while_the_faulting_process_own_lock_names_a_live_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events="faulted.jsonl")
+            root = home_with(tmp, RUN_FIXTURE, newer)
+            held = engine_ledger.take_run_lock(root / newer.name, "2026-11-21T16:02:31Z")
+            self.addCleanup(os.close, held)
+            code, out, err = main_status(tmp, "status", "1511")
+            self.assertEqual((code, err), (0, ""))
+            printed = json.loads(out)
+            self.assertEqual(printed["stop"], {"name": "engine-fault", "need": "retry",
+                                               "fault": "no value for 'full-mark.began_from'"})
+            self.assertIs(printed["engine_alive"], True)
+
+    def test_a_done_or_stopped_run_reads_as_it_folds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            newer = sibling_run(tmp, "1511-20261122T090000Z-zzzz", events="done.jsonl")
+            home_with(tmp, newer)
+            code, out, err = main_status(tmp, "status", "1511")
+            printed = json.loads(out)
+            self.assertEqual((code, err, printed["done"], printed["stop"]), (0, "", True, None))
+        with tempfile.TemporaryDirectory() as tmp:
+            home_with(tmp, RUN_FIXTURE)
+            printed = json.loads(main_status(tmp, "status", "1511")[1])
+            self.assertEqual(printed["stop"], STOP)
 
     def test_status_with_no_run_prints_null_and_creates_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -824,6 +1084,16 @@ class StatusTest(unittest.TestCase):
             self.assertEqual((code, out), (2, ""))
             self.assertEqual(len(err.splitlines()), 1)
             self.assertIn("line 2", err)
+
+
+class ReportsTest(unittest.TestCase):
+    def test_a_report_stored_twice_for_the_same_wait_is_listed_once_and_a_different_one_after_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            for visit, report in ((1, "waited 3 minutes"), (2, "waited 3 minutes"), (3, "waited 5 minutes")):
+                store(run, visit=visit, result={"report": report})
+            found = engine_ledger.reports(run, lambda path: json.loads(path.read_text()))
+            self.assertEqual(found, ["waited 3 minutes", "waited 5 minutes"])
 
 
 class ReviewDefectsTest(unittest.TestCase):
@@ -909,7 +1179,39 @@ class ReviewDefectsTest(unittest.TestCase):
             self.assertEqual(json.loads((run / "results/scope.1.json").read_text()),
                              {"verdict": "ok"})
             self.assertEqual(len((run / "events.jsonl").read_text().splitlines()), 1)
-            self.assertEqual([p.name for p in (run / "results").iterdir()], ["scope.1.json"])
+            self.assertEqual(sorted(p.name for p in (run / "results").iterdir()),
+                             ["scope.1.event.json", "scope.1.json"])
+
+    def test_a_second_writer_of_a_visit_waits_for_the_first_and_never_replaces_its_staged_event(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = new_run(tmp)
+            real = engine_ledger._write_result
+            raced: list[threading.Thread] = []
+            failures: list[LedgerError] = []
+
+            def second() -> None:
+                try:
+                    store(run, result={"verdict": "other"}, at="2026-11-21T16:09:09Z", outcome="loser")
+                except LedgerError as error:
+                    failures.append(error)
+
+            def spy(path, document):
+                if not raced:  # the first writer, staged and not yet published: a second writer arrives
+                    raced.append(threading.Thread(target=second))
+                    raced[0].start()
+                    raced[0].join(1.0)
+                real(path, document)
+
+            with mock.patch.object(engine_ledger, "_write_result", side_effect=spy):
+                store(run, outcome="winner")
+            raced[0].join(30)
+
+            self.assertFalse(raced[0].is_alive())
+            self.assertEqual(len(failures), 1)
+            (appended,) = engine_ledger.replay(run / "events.jsonl")
+            self.assertEqual(appended["outcome"], "winner")
+            self.assertEqual(engine_ledger.staged_event(run, "scope", 1), appended)
+            self.assertEqual(json.loads((run / "results/scope.1.json").read_text()), {"verdict": "ok"})
 
     def test_a_writer_uses_its_own_temporary_file(self):
         with tempfile.TemporaryDirectory() as tmp:

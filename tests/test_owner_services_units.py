@@ -153,7 +153,7 @@ class OwnerServices(unittest.TestCase):
             with self.subTest(host=host):
                 got = self.got[host]
                 self.assertLessEqual({"sops-nix", "claude-cache-proxy"}, set(got["homeAgents"]))
-                self.assertEqual(sorted(got["userAgents"]), ["agent-console", "verify-pending"])
+                self.assertEqual(sorted(got["userAgents"]), ["verify-pending"])
                 self.assertEqual(got["plists"], {})
 
     def test_a_boot_host_has_no_gui_domain_secrets_step(self):

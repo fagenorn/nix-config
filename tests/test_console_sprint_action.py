@@ -31,7 +31,8 @@ class SprintActionTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
             1, "", "sprint: refused 409: question 1 names an action, so it must be owner_only\n"))
         owned = self.store.parent / "action-owned.json"
-        owned.write_text(json.dumps({"questions": [{**Q0, "owner_only": True, "action": action}]}))
+        owned.write_text(json.dumps({"questions": [{**Q0, "owner_only": True, "action": action,
+                                                         "steps": "1. Pick the first option"}]}))
         got = run_sprint("ask", *common, "--round-file", owned)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
         (row,) = self.asked_rows()
@@ -45,9 +46,10 @@ class ManagerActionContractTest(unittest.TestCase):
         for sentence in (
             "optional, `{\"command\": \"<the exact Bash command>\", \"approve\": \"<exact text of "
             "one option>\"}`, only on an `owner_only` question: it names the one command the "
-            "owner's answer lets you run.",
+            "owner's, or the sprint starter's, answer lets you run.",
             "A console route with its body is named by the exact command that sends it.",
-            "When the owner picks the `approve` option with no words beside it, run that command, "
+            "When the owner, or the sprint's starter, picks the `approve` option with no words beside it, run that "
+            "command, "
             "spelled exactly as sent, once, within 60 minutes of the answer.",
             "A second run, a run after that, any other spelling, an answer in words alone or with "
             "words beside the option, and a message are no approval.",

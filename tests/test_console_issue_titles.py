@@ -54,13 +54,13 @@ class TitlesServiceTest(Case):
         super().setUp()
         self.now = 1_800_000_000.0
 
-    def open(self, title_reader, **kwargs):
+    def open(self, title_reader, slug="owner/p00", **kwargs):
         support.write_registry(self.registry, [{"project_id": "owner/p00", "root": "/srv/p00"}])
         svc = service.ConsoleService(
             self.store, self.registry, port=0, session_dirs=lambda: [self.sessions],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd,
             branch_pattern_of=lambda repo: "issue-<num>-<slug>", dispatch=lambda job: job(),
-            clock=lambda: self.now, slug_of=lambda root: "owner/p00", pull_reader=None,
+            clock=lambda: self.now, slug_of=lambda root: slug, pull_reader=None,
             title_reader=title_reader, write_sleep=lambda seconds: None,
             monotonic=lambda: 0.0, **kwargs)
         self.addCleanup(svc.close)
@@ -98,6 +98,16 @@ class TitlesServiceTest(Case):
         self.poll(svc)
         self.assertEqual(sprint_entry(svc)["now_text"], "Next: \u201cResume a broken upload\u201d")
         self.assertEqual(titles.calls, [("owner/p00", [858])])
+
+    def test_a_report_link_names_the_repository_the_titles_were_read_from(self):
+        titles = Titles({858: "Resume a broken upload"})
+        svc = self.open(titles, slug="acme/uploader")
+        self.running_sprint(svc)
+        self.assertIsNone(sprint_entry(svc)["report_groups"][0]["issues"][0]["url"])
+        self.poll(svc)
+        (task,) = [t for g in sprint_entry(svc)["report_groups"] for t in g["issues"]]
+        self.assertEqual(task["url"], "https://github.com/acme/uploader/issues/858")
+        self.assertEqual(titles.calls, [("acme/uploader", [858])])
 
     def test_a_known_title_is_not_read_again(self):
         titles = Titles({858: "Resume a broken upload"})
@@ -288,6 +298,11 @@ class TitlesServiceTest(Case):
                               frozenset({"acme/app"}))
         self.assertEqual(scoped["issue_titles"], {"acme/app": {1: "a"}})
 
+    def test_a_guest_sees_only_its_projects_repositories(self):
+        scoped = guest.scoped({"states": [], "issue_repos": {"acme/app": "acme/web", "other/app": "other/web"}},
+                              frozenset({"acme/app"}))
+        self.assertEqual(scoped["issue_repos"], {"acme/app": "acme/web"})
+
     def test_the_live_several_console_names_each_running_sprints_work(self):
         now_s = time.time()
         with tempfile.TemporaryDirectory() as tmp:
@@ -331,14 +346,6 @@ class CommentsNameNoIssueTest(unittest.TestCase):
                 cited += [f"{path}:{number}" for number, text in enumerate(block.texts, block.first)
                           if "1793" in text and comment_lint.references(text, "fagenorn/nix-config")]
         self.assertEqual(cited, [])
-
-
-class ScreenshotsFileSizeTest(unittest.TestCase):
-    """The screenshots module, already over the size budget, does not grow past its merge base's 3,684 lines."""
-
-    def test_the_screenshots_module_is_no_longer_than_its_merge_base(self):
-        text = (Path(__file__).resolve().parent / "console_screenshots.py").read_text(encoding="utf-8")
-        self.assertLessEqual(len(text.splitlines()), 3684)
 
 
 if __name__ == "__main__":

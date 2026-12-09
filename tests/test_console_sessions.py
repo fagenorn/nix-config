@@ -156,7 +156,7 @@ class SessionModelTest(unittest.TestCase):
         result = session_states(events)
         self.assertEqual(result, session_states(events[3:], session_states(events[:3])))
         self.assertEqual(result, {"s1": SessionState(
-            "s1", "/srv/p00", "/srv/p00", "idle", "n1", 4, iso(4000), 4000, None, 4000)})
+            "s1", "/srv/p00", "/srv/p00", "idle", "n1", 4, iso(4000), 4000, None, 4000, None, 4000)})
 
     def test_a_state_keeps_its_own_time_through_a_row_that_leaves_it_as_it_is(self):
         hook = {"session_id": "s1", "cwd": "/srv/p00", "repo": "/srv/p00"}

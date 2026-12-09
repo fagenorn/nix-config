@@ -21,6 +21,23 @@ Tailscale client (ADR-console-078). `self_name(status)` takes the parsed `tailsc
 the raw string is ASCII (checked before any case change, because `str.lower` maps U+212A to an
 ASCII `k`) and the result is exactly `<host>.<tailnet>.ts.net`, two labels before `.ts.net` and no
 more (a name with an extra label admits nothing); every other shape is None.
+The owner's access-list writes (#1237) are three page writes, `POST /api/share-tailnet`, `POST
+/api/share-colleague` and `POST /api/share-remove` (`SHARE_TAILNET_PATH`, `SHARE_COLLEAGUE_PATH`,
+`SHARE_REMOVE_PATH`), each behind the `_page_write` guard and then `_json_body(MAX_SHARE_BYTES)`
+(4096; 411, 415, 411, 413 as every JSON page write). Their bodies are the exactly-keyed objects
+`guest.parse_sharing` (`{"shared": true|false}`), `guest.parse_colleague`
+(`{"login", "projects"}`) and `guest.parse_removal` (`{"login"}`) read; a body they refuse is `400`
+`bad sharing`, `bad colleague` or `bad removal`. A write refused on its merits (`guest.Refused`:
+a project that is not registered, a login that is not listed) is one stderr line `console:
+share_refused <reason>` and `409` with the reason; any other failure is `console: share_failed
+<Type>: <message>` and `500` `share failed`; no stderr line carries a login or a tailnet name.
+Success appends one row under the console's ingest lock, applies it and answers an empty `204`:
+`ConsoleService.set_sharing` a `sharing.tailnet` row (`{"shared"}`), `set_colleague` a `sharing.colleague` row
+that replaces the login's whole project list, `remove_colleague` a `sharing.removed` row. A
+refusal appends nothing and publishes nothing. Each write publishes, and the guest stream
+re-admits on every publish, so a removed colleague's open stream and a switched-off one's end before any further frame
+(a moved or gone name ends one on the Serve thread's publish), and the next guest request is `403`.
+
 `status_reader(path)` is the reader of that status: a callable that runs the client at `path` as
 `status --json` (no shell, no other argument, `SERVE_TIMEOUT_SECONDS`) and returns the parsed JSON,
 or None on a nonzero exit, output that is not JSON, an `OSError` or a timeout; it never raises. The
@@ -65,23 +82,26 @@ Serve must never reach the owner's port, and a forged header gains a local proce
 whether Serve strips it): the `Host` and the forwarded host it saw (each only when exactly one
 arrived), how many of each arrived, and counts and flags only for the logins, never their values.
 
-A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects)`
+A guest sees a scoped copy of the owner's view (`scoped`, `scrub`). `scoped(inputs, projects, own_sprints)`
 takes the keyword inputs of `view.derive_view` and a guest's project ids and returns inputs that
-hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `sprints` and
+hold only those projects: `states`, `records`, `health`, `movement`, `owner_notices`, `suite_time`, `issue_repos`, `sprints` and
 `pending` keep the members of a listed project; `sessions` keep only those whose repository is a
 kept project's root (so no unmanaged entry, no other repository); `deliveries` keep only those of a
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
-card for; `engine_runs` keeps the runs of a listed project, and `engine_lines` is reset so a guest
-sees no engine run line while its sprint reads their movement. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
-empty value whether or not it was given. The input set is closed: a key of none of the three sets
+card for; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, and `engine_lines` is reset so a guest
+sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane, and `unmoved` (the sprints whose listed manager the console cannot move, #2418) is reset like `room`. `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
+empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
+`sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other;
+and `capacity` (issue 2400), which is the empty capacity but for an `out` entry, with its reset, of the profile of each started manager of a kept sprint that the owner's capacity reads out (`_reset_capacity`; None when none is out), so a guest's sprint whose manager waits on its account's reset reads so, with no no-progress card. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
-cannot: the `sharing` member, the unmanaged list, the per-profile session counts, the sign-in,
+cannot: the `sharing` and `host` members (a guest's view carries no `host` key; the page names the owner's
+console to a guest), the unmanaged list, the per-profile session counts, the sign-in,
 account, pin and registration members, the digest, the activation line, the spend view and the
 capacity profiles, and puts in their place the `pool` member (#1341, ADR-console-086). `pool_view`
 builds it from the owner's capacity view: `POOL_MEMBERS` are `state`, `tight`, `all_out`,
-`resumes_at`, `no_reading` and `accounts`; each account row carries exactly `ACCOUNT_MEMBERS`: a
+`resumes_at`, `no_reading`, `words` and `accounts`; each account row carries exactly `ACCOUNT_MEMBERS`: a
 neutral `label` (`Account <n>`, or `yours` on the page of a colleague holding a profile of that
 account, ADR-console-087), the account's `number` (an `int`, the `<n>` of `Account <n>`, and
 the number of a `yours` row's account too: how a guest names an account in a write, #1345), its
@@ -91,7 +111,7 @@ again as another account, so a destructive write sends both and acts only when t
 `next_reset`, `out_until` and `in_use` (not signed out and not excluded). One row stands for one
 account: a profile whose `duplicate_of` is set (signed in to an address another profile counts) has
 no row and shares its account's label. `tight`, `all_out`, `resumes_at` and `no_reading` are the
-capacity view's own; `state` is None while no row in use has a reading, else `out`, `tight` or
+capacity view's own (`words` is its `words` table, the fixed phrases the pool line says, #1799); `state` is None while no row in use has a reading, else `out`, `tight` or
 `fine`. A number belongs to an account, not a profile (`account_numbers`): the accounts that hold a
 number in the previous numbering keep it, those with an address first, then by their smallest
 profile name, and every other account takes the smallest positive integer none holds, so an alias,
@@ -115,16 +135,16 @@ by that profile's account.
 `sprint_labels` gives the label of the account each running sprint's manager is on, a `retired` one
 first (a detached one has none), and `scrub` adds it as `account_label` to
 every sprint node (None for a sprint it does not know) and replaces a sprint's `stop_text` with
-`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` also sets `own_signin`, a copy of its argument or None:
+`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
 the run of the profiles the guest added that his page shows, the newest running one else the newest (`own_signin`: `state`, `at`, `attempt`, never
 a profile name). `profile_labels(numbers, mine)` and `retired_labels(retired, numbers, mine)` apply
 the `yours` rule to a sprint's label as `pool_view` does to a row's, so every profile of a
 colleague's account, counted or duplicate, reads `yours` for him. No profile name, address,
 organisation or
 proxy account id reaches a guest, and `spend` stays None: money is the owner's bill, and a spend
-per account or per project would show work on projects the colleague is not listed for.
+per account or per project would show work on projects the colleague is not listed for. `host_time` (#1796) stays None too: the scoped inputs carry no engine ledger events, and `scrub` clears it, since the host's minutes are the spend page's, the owner's (ADR-console-112).
 `picture_ids(view)` is the set of every picture id in the scoped view, found by walking every list
-stored under a key `pictures`: a picture read is answered to a guest only for an id this walk
+stored under a key `pictures` or `goal_pictures` (a sprint's goal pictures): a picture read is answered to a guest only for an id this walk
 finds in that guest's scoped view.
 
 `reading(access, name, hosts, forwarded_hosts, logins, forwarded, probes)` is what one guest-door request
@@ -179,11 +199,18 @@ refused with `REVOKED_TEXT` even when sharing, the name, the login and the proje
 write admitted before a revocation never lands after the access came back. `Snapshot.epoch` carries the
 count the admitting snapshot was published with. `steer_refusal(login, started_by)` is None
 exactly when the sprint was started by that login (`NOT_YOUR_SPRINT_TEXT`; a sprint with no starter
-is the owner's). A question that carries a before-and-after pair or a `look` is a look before merge
-and stays the owner's (`is_look` for the pair, `OWNER_LOOK_TEXT`; ADR-console-074), as does a question the manager marked `owner_only`
-(`OWNER_ONLY_TEXT`); tracker items (release confirmations, paid approvals,
-production holds) are never steerable. The service answers a write refused on these merits as
-`409`. No text names a project or a login.
+is the owner's). The starter of a sprint answers every question of it: a `brief` or `question` item of a sprint the
+login started is steerable whatever it carries, a look before merge (a before-and-after pair or a `look`) and a question
+the manager marked `owner_only` included, and the answer's row carries `by`. `mark_steer(view, login, own_sprints,
+own_tracker)` marks the items whose `sprint_id` is in `own_sprints` (the ids of the sprints the login started, which the
+service computes for each colleague). The stall, failed-start, no-progress and held-sprint cards (`manager`,
+`failed_start`, `progress`, `held_sprint`) of a sprint the login started are steerable too: Try again, Retry and Continue
+are theirs (`POST /api/retry-manager`, `/api/continue`, whose rows carry `by`), while `/api/stop` and `/api/withdraw`
+stay the owner's. A tracker item (a held check, a release confirmation, a paid approval, a
+production hold) belongs to the newest sprint of its project whose latest report names its issue
+(`tracker_sprint`, an item no sprint names stays the owner's); `own_tracker` is the `(project id, item key)` pairs
+whose sprint the login started, which the service computes with it, and `mark_steer` marks those items steerable too.
+The service answers a write refused on these merits as `409`. No text names a project or a login.
 
 Three more guest writes (#1343, ADR-console-087), `POST /api/guest-account`, `/api/guest-signin-code` and
 `/api/guest-signin-cancel`, let a listed colleague add his own account and sign it in. The first four checks of
@@ -201,11 +228,12 @@ host; `account_reason` names them `not_yours` and `unavailable`) (`account_text`
 other text, such as one that names a profile, to `ACCOUNT_BUSY_TEXT`). No answer names a profile, a login, a
 code or the client's output.
 
-`mark_steer(view, login)` returns a copy of a scrubbed guest view in which every sprint mapping
+`mark_steer(view, login, own_sprints)` returns a copy of a scrubbed guest view in which every sprint mapping
 gains `steer` (started by that login) and every `inbox.open` and `inbox.answered` item gains `steer`
-(a brief or a question started by that login that is neither a look (a before-and-after pair or a
-`look`, ADR-console-074) nor `owner_only`). The marks are the server's and
+(a brief or a question of a sprint in `own_sprints`, the ones that login started: a look and an `owner_only`
+question included; a tracker item in `own_tracker`, the ones of a sprint that login started). The marks are the server's and
 are applied to a scrubbed guest view only; it adds the login nowhere and never mutates its argument.
+A sprint whose `turn_to` is `login` reads `turns.OWNER_TEXT` ("waits on you") in `turn_text` in the copy (#2402).
 A message's `action_text` that is `NUDGE_ACTION_TEXT` reads `NUDGE_ACTION_TEXT_GUEST` ("Tell the
 manager again.") in the copy: a colleague cannot drop a sprint, so the line offers no drop.
 
@@ -232,23 +260,27 @@ from types import MappingProxyType
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console.capacity import EMPTY
+from agent_tools.console.manager import quota_wait
 from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
-    NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)
-from agent_tools.console.view import project_for
+    NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
+from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
+from agent_tools.console import held_checks, turns
+from agent_tools.console.view import project_for, tracker_sprint  # noqa: F401 -- `guest.tracker_sprint` is the service's reader
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
+    "owner_view": False,
     "capacity": None, "digest": None, "spend": None, "activation": None,
     "activation_run": None, "signin_runs": None, "accounts_added": (), "pin": None,
     "pin_launches": (), "registration": None, "adoption_items": (), "release_items": (), "prompt_items": (), "retry_items": (),
     "apply_items": (), "confirm_items": (), "trust_items": (), "failure_items": (),
     "project_questions": None, "sharing": None, "engine_lines": False,
-    "moves": None})
+    "moves": None, "room": (), "unmoved": (), "host_alerts": None, "past_records": None})
 PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
-                             "prompted_sprints"})
+                             "issue_repos", "prompted_sprints", "suite_time", "closed_issues"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -270,7 +302,7 @@ OWNER_ONLY_TEXT = "Only the console's owner can do that."
 NUDGE_ACTION_TEXT_GUEST = "Tell the manager again."
 NOT_YOUR_PROJECT_TEXT = "That project is not shared with you."
 NOT_YOUR_SPRINT_TEXT = "You can steer only the sprints you started."
-OWNER_LOOK_TEXT = "Only the console's owner approves how a change looks before it merges."
+MANAGER_ONLY_ENTRY = ("manager_profile", "running")  # `sprint limits` reads these (#2479); a guest never sees them
 REVOKED_TEXT = "Your access changed while you were sending that. Reload the page and try again."
 CONSENT_TEXT = "Tick that you agree before you sign in."
 NO_OWN_SIGNIN_TEXT = "No sign-in of yours is running."
@@ -619,12 +651,32 @@ def whoami(hosts: Sequence[str], forwarded_hosts: Sequence[str], logins: Sequenc
             "probe_login_arrived": len(probes) == 1 and probes[0] in logins}
 
 
-def scoped(inputs: Mapping[str, object], projects: frozenset[str]) -> dict:
+def _reset_capacity(capacity: Mapping | None, sprints: Mapping[str, SprintState], projects: frozenset[str]) -> Mapping | None:
+    """The capacity a guest's derivation reads (issue 2400): the empty one (None when no profile is out), but for an `out` entry, with its reset, of the profile
+    of each started manager of a kept sprint whose profile the owner's `capacity` reads out, so the guest's row, ball and
+    cards read such a sprint as waiting on its account's reset as the owner's do. Nothing else of it, and `scrub` replaces
+    the member in what the guest gets."""
+    if capacity is None:
+        return None
+    waits = {sprint.manager.profile: quota_wait(capacity, sprint.manager.profile)
+             for sprint in sprints.values()
+             if sprint.project_id in projects and sprint.manager is not None and sprint.manager.state == STARTED}
+    out = [{"profile": profile, "state": "out", "out_until": wait.until}
+           for profile, wait in sorted(waits.items()) if wait is not None]
+    return {**EMPTY, "profiles": out} if out else None
+
+
+def scoped(inputs: Mapping[str, object], projects: frozenset[str],
+           own_sprints: frozenset[str] = frozenset()) -> dict:
     for name in inputs:
         if name not in FILTERED_INPUTS | PASSED_INPUTS | OWNER_ONLY_INPUTS.keys():
             raise ValueError(f"unscoped view input {name}")
     result: dict = {name: inputs[name] for name in PASSED_INPUTS if name in inputs}
     result.update(OWNER_ONLY_INPUTS)
+    if "prompt_items" in inputs:
+        result["prompt_items"] = tuple(
+            item for item in inputs["prompt_items"] or ()
+            if item.get("sprint_id") in own_sprints and item.get("project_id") in projects)
     states = [state for state in inputs.get("states") or () if state.project_id in projects]
     kept = {state.project_id: state for state in states}
     sessions = [session for session in inputs.get("sessions") or ()
@@ -639,11 +691,15 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str]) -> dict:
 
     result["states"] = states
     result["sessions"] = sessions
+    result["capacity"] = _reset_capacity(inputs.get("capacity"), inputs.get("sprints") or {}, projects)
     keep("records", lambda key, _: key[0] in projects)
     keep("health", lambda key, _: key in projects)
     keep("movement", lambda key, _: key in projects)
     keep("owner_notices", lambda key, _: key in projects)
     keep("issue_titles", lambda key, _: key in projects)
+    keep("issue_repos", lambda key, _: key in projects)
+    keep("suite_time", lambda key, _: key in projects)
+    keep("closed_issues", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
     keep("deliveries", lambda _, value: value.session_id in session_ids)
@@ -658,10 +714,12 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str]) -> dict:
 
 ACCOUNT_MEMBERS = ("label", "number", "ident", "state", "week_left", "five_hour_left", "week_reset",
                    "five_hour_reset", "next_reset", "out_until", "in_use")
-POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "accounts")
+POOL_MEMBERS = ("state", "tight", "all_out", "resumes_at", "no_reading", "words", "accounts")
 NUMBERS_FILE = "account-numbers.json"
 STOP_FAILED_TEXT = "could not stop the manager; trying again"
 MANAGER_REASON_TEXT = "the owner has the details"
+NOT_READY_ELSEWHERE_GUEST_TEXT = "Not ready yet; an issue of another repository comes first."
+ELSEWHERE_HIDDEN = "another repository"
 UNSTOPPED_TEXT = "The manager of a dropped sprint could not be stopped; trying again"
 
 
@@ -780,7 +838,7 @@ def pool_view(capacity: Mapping, numbers: Mapping[str, int],
              else "tight" if capacity["tight"] else "fine")
     return {"state": state, "tight": capacity["tight"], "all_out": capacity["all_out"],
             "resumes_at": capacity["resumes_at"], "no_reading": capacity["no_reading"],
-            "accounts": rows}
+            "words": dict(capacity["words"]), "accounts": rows}
 
 
 EMPTY_POOL: dict = pool_view(EMPTY, {})
@@ -850,6 +908,15 @@ def write_numbers(path: Path, numbers: Mapping[str, int],
         raise
 
 
+def _hidden_elsewhere(reason: Mapping) -> dict:
+    """A coming-up `not_ready` with the names of the other repositories' blockers hidden: the card stays not ready."""
+    named = reason["elsewhere"]
+    text = reason.get("text")
+    if text == NOT_READY_ELSEWHERE_TEXT.format(blocker=named[0]):
+        text = NOT_READY_ELSEWHERE_GUEST_TEXT
+    return {**reason, "text": text, "elsewhere": [ELSEWHERE_HIDDEN] * len(named)}
+
+
 def scrub(view: Mapping, pool: Mapping | None = None,
           sprint_accounts: Mapping[str, str] | None = None,
           own_signin: Mapping | None = None) -> dict:
@@ -860,36 +927,70 @@ def scrub(view: Mapping, pool: Mapping | None = None,
             result = {key: labelled(member) for key, member in node.items()}
             if node.get("type") == "sprint":
                 result["account_label"] = accounts.get(node.get("sprint_id"))
+                for owner_only in MANAGER_ONLY_ENTRY:
+                    result.pop(owner_only, None)
                 if result.get("stop_text") is not None:
                     result["stop_text"] = STOP_FAILED_TEXT
                 if node.get("manager_state") == "stalled":
                     result["manager_text"] = STALLED_TEXT
             if node.get("type") == "inbox_item" and node.get("reason") == "manager":
                 result["last_reason"] = MANAGER_REASON_TEXT
+            reason = node.get("not_ready")
+            if isinstance(reason, Mapping) and reason.get("elsewhere"):
+                result["not_ready"] = _hidden_elsewhere(reason)
+            if isinstance(node.get("blocked_elsewhere"), list):
+                result["blocked_elsewhere"] = [ELSEWHERE_HIDDEN] * len(node["blocked_elsewhere"])
             return result
         if isinstance(node, list):
             return [labelled(member) for member in node]
         return node
 
-    scrubbed = labelled({name: member for name, member in view.items() if name != "sharing"})
+    scrubbed = labelled({name: member for name, member in view.items()
+                         if name not in ("sharing", "host")})
     scrubbed["unstopped"] = [{**item, "text": UNSTOPPED_TEXT} for item in view.get("unstopped", ())]
     shown = EMPTY_POOL if pool is None else pool
     scrubbed.update({"unmanaged": [], "profile_sessions": {}, "signin_runs": {},
                      "accounts_added": [], "pin": None, "pin_launches": [],
-                     "registration": None, "digest": None, "activation": None, "spend": None,
-                     "capacity": dict(EMPTY),
+                     "registration": None, "digest": None, "activation": None, "spend": None, "host_time": None,
+                     "host_alerts": None, "capacity": dict(EMPTY),
                      "own_signin": None if own_signin is None else dict(own_signin),
                      "pool": {**shown, "accounts": [dict(row) for row in shown["accounts"]]}})
     return scrubbed
 
 
-def mark_steer(view: Mapping, login: str) -> dict:
+SPRINT_REASONS = ("brief", "question", "permission", "manager", "failed_start", "progress",
+                  "held_sprint")
+
+
+def mark_steer(view: Mapping, login: str, own_sprints: frozenset[str],
+               own_tracker: frozenset[tuple[str, str]] = frozenset()) -> dict:
+    """The view with `steer` set: true on the sprints `login` started, on every `brief`, `question`, `permission`, stall (`manager`), `failed_start`, `progress` and `held_sprint` item of a sprint in `own_sprints` and on every tracker item whose `(project_id, key)` is in `own_tracker`.
+
+    A `held_checks` card (#2276), in `open` or `coming_up`, is marked member by member: a member's `steer` is its
+    `(project_id, key)` in `own_tracker`; the card's `steer` is any member's, `waits_on_you` is any member's `to` being
+    `login`, `waits_on_owner` any member's `to` being None, and `accept_all` covers the members addressed to `login`
+    that it may steer (the digest of their `(key, version)` pairs, `held_checks.membership`), None with none. Every other
+    item also gains `waits_on_you`, true when its `to` (a sprint card's addressee, #2402) is `login`."""
     def steers(item: Mapping) -> bool:
-        reason = item.get("reason")
-        return (reason in ("brief", "question") and item.get("started_by") == login
-                and not (reason == "question"
-                         and (item.get("owner_only") is True or item.get("look") is not None
-                              or is_look(picture.get("pair") for picture in item.get("pictures", [])))))
+        if item.get("reason") in SPRINT_REASONS:
+            return item.get("sprint_id") in own_sprints
+        return (item.get("project_id"), item.get("key")) in own_tracker
+
+    def held(item: Mapping) -> dict:
+        checks = [{**check, "steer": (check.get("project_id"), check.get("key")) in own_tracker}
+                  for check in item.get("checks", ())]
+        mine = [check for check in checks if check.get("to") == login and check["steer"]]
+        return {**item, "checks": checks, "steer": any(check["steer"] for check in checks),
+                "waits_on_you": any(check.get("to") == login for check in checks),
+                "waits_on_owner": any(check.get("to") is None for check in checks),
+                "accept_all": ({"members": held_checks.membership([(c["key"], c.get("version")) for c in mine]),
+                                "count": len(mine)} if mine else None)}
+
+    def mark(item: Mapping) -> dict:
+        copied = copy(item)
+        if copied.get("reason") == held_checks.REASON:
+            return held(copied)
+        return {**copied, "steer": steers(item), "waits_on_you": copied.get("to") == login}
 
     def copy(node: object) -> object:
         if isinstance(node, Mapping):
@@ -898,6 +999,8 @@ def mark_steer(view: Mapping, login: str) -> dict:
                 result["action_text"] = NUDGE_ACTION_TEXT_GUEST
             if node.get("type") == "sprint":
                 result["steer"] = node.get("started_by") == login
+                if node.get("turn_to") == login:
+                    result["turn_text"] = turns.OWNER_TEXT
             return result
         if isinstance(node, list):
             return [copy(member) for member in node]
@@ -908,8 +1011,11 @@ def mark_steer(view: Mapping, login: str) -> dict:
     if isinstance(inbox, Mapping):
         for part in ("open", "answered"):
             if part in inbox:
-                marked["inbox"][part] = [
-                    {**copy(item), "steer": steers(item)} for item in inbox[part]]
+                marked["inbox"][part] = [mark(item) for item in inbox[part]]
+        if "coming_up" in inbox:
+            marked["inbox"]["coming_up"] = [
+                held(item) if item.get("reason") == held_checks.REASON else item
+                for item in marked["inbox"]["coming_up"]]
     return marked
 
 
@@ -923,7 +1029,7 @@ def picture_ids(view: object) -> frozenset[str]:
                 if isinstance(identifier, str):
                     found.add(identifier)
             for key, member in node.items():
-                if key == "pictures" and isinstance(member, list):
+                if key in ("pictures", "goal_pictures") and isinstance(member, list):
                     for picture in member:
                         walk(picture, True)
                 else:

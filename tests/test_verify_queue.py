@@ -42,6 +42,19 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(admitted(ws, {}, free=2), [W(1, False, "a"), W(2, False, "b")])
         self.assertEqual(place(ws, 3), 3)
 
+    def test_a_ticket_with_an_arrival_stamp_is_served_by_its_stamp_before_its_number_and_a_stamp_is_kept_by_a_reservation(self):
+        ws = [Waiter(1, False, None, "late", arrived=30), Waiter(2, False, None, "early", arrived=10),
+              Waiter(3, False, None, "middle", arrived=20)]
+        self.assertEqual([w.key for w in verify_queue.service_order(ws)], ["early", "middle", "late"])
+        self.assertEqual(place(ws, 1), 3)
+        with tempfile.TemporaryDirectory() as raw:
+            directory = Path(raw)
+            ticket = join(directory, "k", False, None, 0, arrived=7)
+            self.assertEqual(json.loads(os.pread(ticket.descriptor, 4096, 0))["arrived"], 7)
+            self.assertEqual([w.arrived for w in waiters(directory, ticket, 0)], [7])
+            reserve(ticket, 0)
+            self.assertEqual(json.loads(ticket.path.read_text(encoding="utf-8"))["arrived"], 7)
+
     def test_every_live_waiter_is_served_before_every_ordinary_one(self):
         ws = [W(1, False, "a"), W(2, True, "b"), W(3, True, "c")]
         self.assertEqual(admitted(ws, {}, free=1), [W(2, True, "b")])
@@ -375,6 +388,15 @@ class HolderFileTest(unittest.TestCase):
         self.assertTrue(holder.known)
         self.assertEqual(holder.repository, "o/r")
         self.assertTrue(holder.command.startswith("just xxx"))
+
+    def test_a_memory_admission_is_read_back_and_a_lone_half_of_it_is_ignored(self):
+        descriptor = self.lock("slot-0.lock")
+        record_holder(descriptor, "o/r", "just test", (1700000000.5, 4))
+        self.assertEqual(read_holders(self.dir), [Holder("o/r", "just test", at=1700000000.5, run_gib=4)])
+        os.ftruncate(descriptor, 0)
+        os.pwrite(descriptor, json.dumps({"command": "c", "pid": os.getpid(), "repository": None,
+                                          "at": 5.0}).encode(), 0)
+        self.assertEqual(read_holders(self.dir), [Holder(None, "c")])
 
     def test_a_held_slot_file_describes_its_holder(self):
         fd1 = self.lock("slot-1.lock")

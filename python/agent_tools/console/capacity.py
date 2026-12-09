@@ -30,6 +30,16 @@ profile each id was last seen with (`accounts[account] = profile`, last wins); o
 malformed payloads are ignored. `CapacityState(readings, accounts)` leaves `kept` empty, and a
 profile then holds only its last reading.
 
+`out_through[profile]` (issue 2400, ADR-console-117) is folded the same way: the profile's latest out stretch as an
+`OutStretch`, absent for a profile never read out. A reading is out when `profile_capacity`, at the reading's own time
+(its event's `at`), reads it out; a later out reading replaces the stretch (`through`: its `out_until`, or `math.inf` while
+none is known; `seq`: that reading's) and clears its `closers`. A reading of the profile that is not out ends a stretch
+still open, or with a reset ahead, at its own time (`through`). A room reading of any other profile that finds a stretch
+still open or with a reset ahead is kept beside it as a closer, the first of each run of one proxy account id: the
+profile may share the account, and the first such reading that belongs to it is the moment the account had room.
+`account_out_through` folds the stretches that belong to one account (below). The service reads it to clear a no-progress
+mark at the reset.
+
 `profile_capacity` returns `{"profile", "state", "week_left", "five_hour_left", "week_reset",
 "five_hour_reset", "next_reset", "out_until", "read_at"}`, every time an ISO 8601 UTC string.
 `week_reset` and `five_hour_reset` are each window's effective reset (below) while it is still
@@ -112,12 +122,22 @@ Each entry also carries `"owner"` (#1343, ADR-console-087), always present, afte
 gives the profile, else None. The owner's page shows it beside the row; it changes no aggregate and
 no other member, and without `owners` every entry's `owner` is None.
 
+`capacity_view` also returns `"words"` (#1799, ADR-console-033): a copy of `CAPACITY_WORDS`, the fixed
+phrases the strip, the promoted list, the account rows and the guest pool line say, so the page composes none
+of them. `account` is the prefix of a named row; `out_until` and `out_unknown` say an account has no allowance
+left (with and without a known reset); `signed_out` and `excluded` say why an account is not counted;
+`every_excluded` is the strip's word when every account is excluded; `need_one` and `need_many` (whose `{n}`
+the page fills in) name how many accounts need signing in; `pool_out_until` and `pool_out_unknown` are the
+guest pool's line. The page appends only the reset time, which it formats in the browser's own zone, so
+`EMPTY` carries the table too and `guest.pool_view` passes it on as `pool.words`.
+
 The quota move's choice of target (`room_for_move`, `move_account`, `move_note`) follows the view, below it.
 """
 
+import math
 import re
 from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
 
@@ -150,11 +170,27 @@ class Reading:
     at: str
 
 
+MAX_CLOSERS = 32
+
+
+@dataclass(frozen=True)
+class OutStretch:
+    """A profile's latest out stretch (`CapacityState.out_through`): it counts through `through` (epoch seconds, `math.inf`
+    while open); `seq` is the seq of its latest out reading; `closers` the room readings of each other profile found
+    after it, `profile: ((seq, at seconds, proxy account id), ...)` oldest first, one per run of the same account id
+    (a reading of the id None is always kept), at most `MAX_CLOSERS` (the first and the newest ones)."""
+
+    through: float
+    seq: int
+    closers: Mapping[str, tuple[tuple[int, float, str | None], ...]] = field(default_factory=dict)
+
+
 @dataclass(frozen=True)
 class CapacityState:
     readings: dict[str, Reading]
     accounts: dict[str, str]
     kept: dict[str, dict[str | None, Reading]] = field(default_factory=dict)
+    out_through: dict[str, OutStretch] = field(default_factory=dict)
 
 
 def _token(value: object, name: str) -> str | None:
@@ -251,10 +287,36 @@ def report_entries(report: dict, profile: str) -> list[tuple[str, None, dict]]:
     return entries
 
 
+def _fold_out(held: dict[str, OutStretch], reading: Reading) -> None:
+    """Fold `reading` into `held` (`CapacityState.out_through`): an out reading starts or replaces its profile's stretch;
+    one that is not out shortens its own profile's stretch to its time when that is open or has a reset ahead, and is
+    kept as a closer of every other profile's such stretch (see `OutStretch`)."""
+    at = datetime.fromisoformat(reading.at).timestamp()
+    entry = profile_capacity(reading.profile, reading, at)
+    if entry["state"] == "out":
+        through = math.inf if entry["out_until"] is None else datetime.fromisoformat(entry["out_until"]).timestamp()
+        held[reading.profile] = OutStretch(through, reading.seq)
+        return
+    for name, stretch in list(held.items()):
+        if at >= stretch.through:
+            continue
+        if name == reading.profile:
+            held[name] = replace(stretch, through=at)
+        else:
+            kept = stretch.closers.get(reading.profile, ())
+            if kept and reading.account is not None and kept[-1][2] == reading.account:
+                continue
+            kept = (*kept, (reading.seq, at, reading.account))
+            if len(kept) > MAX_CLOSERS:
+                kept = (kept[0], *kept[-(MAX_CLOSERS - 1):])
+            held[name] = replace(stretch, closers={**stretch.closers, reading.profile: kept})
+
+
 def capacity_state(events: Iterable[Event], state: CapacityState | None = None) -> CapacityState:
     readings = dict(state.readings) if state else {}
     accounts = dict(state.accounts) if state else {}
     kept = {name: dict(held) for name, held in state.kept.items()} if state else {}
+    out_through = dict(state.out_through) if state else {}
     for event in events:
         if event.kind != READING:
             continue
@@ -272,7 +334,8 @@ def capacity_state(events: Iterable[Event], state: CapacityState | None = None) 
         kept.setdefault(profile, {})[report["account"]] = readings[profile]
         if report["account"] is not None:
             accounts[report["account"]] = profile
-    return CapacityState(readings, accounts, kept)
+        _fold_out(out_through, readings[profile])
+    return CapacityState(readings, accounts, kept, out_through)
 
 
 def _iso(seconds: int | None) -> str | None:
@@ -391,6 +454,20 @@ def _of_left(reading: Reading, one: signin_state.SignIn, left: tuple[str, str | 
     return reading.seq == one.account_seq
 
 
+CAPACITY_WORDS = MappingProxyType({
+    "account": "account",
+    "out_until": "no allowance left until",
+    "out_unknown": "no allowance left, reset time unknown",
+    "signed_out": "signed out",
+    "excluded": "excluded",
+    "every_excluded": "every account excluded",
+    "need_one": "1 account needs signing in",
+    "need_many": "{n} accounts need signing in",
+    "pool_out_until": "No account has allowance left until",
+    "pool_out_unknown": "No account has allowance left; when one comes back is unknown.",
+})
+
+
 def capacity_view(profiles: Iterable[str], state: CapacityState, now: float,
                   signins: Mapping[str, signin_state.SignIn] | None = None,
                   excluded: Collection[str] = frozenset(),
@@ -447,20 +524,50 @@ def capacity_view(profiles: Iterable[str], state: CapacityState, now: float,
         "resumes_at": min(until) if all_out and until else None,
         "no_reading": f"{unknown} with no reading yet" if unknown else None,
         "profiles": entries,
+        "words": dict(CAPACITY_WORDS),
     }
 
 
 EMPTY = capacity_view((), CapacityState({}, {}), 0.0)
 
 
+def account_out_through(view: Mapping, state: CapacityState, signins: Mapping[str, signin_state.SignIn],
+                        profile: str) -> float | None:
+    """The latest moment `profile`'s account is shown out (issue 2400, ADR-console-117): the largest `through` of the
+    out stretches that belong to it, each cut at its first closer that belongs to it too; None when there is none.
+
+    The account is the profile and its `same_account_as`, and the profiles that left it (the view credits their readings
+    under it): a reading of a current member counts when it is above the member's `account_seq`, one of a member that
+    left, at or below it."""
+    entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
+    if entry is None:
+        return None
+    current = {profile, *entry["same_account_as"]}
+    left = {name for name, one in signins.items() if name not in current and entry["account"] is not None
+            and (gone := _left(one)) is not None and gone[0] == entry["account"]}
+
+    def belongs(name: str, seq: int) -> bool:
+        boundary = signins[name].account_seq or 0 if name in signins else 0
+        return seq > boundary if name in current else name in left and seq <= boundary
+
+    through = []
+    for name in current | left:
+        stretch = state.out_through.get(name)
+        if stretch is not None and belongs(name, stretch.seq):
+            firsts = (next((at for seq, at, _ in kept if belongs(closer, seq)), None)
+                      for closer, kept in stretch.closers.items())
+            through.append(min([stretch.through, *(at for at in firsts if at is not None)]))
+    return max(through, default=None)
+
+
 # Which profile a quota move may take a manager to: pure functions of the capacity view and the
 # readings the caller passes. They live here, not in `service` or `view`, which are over the size limit.
 UNMATCHED_REASON = ("the session registry lists the manager under the sprint's name, "
                     "but no session the console holds carries that name")
-NO_ROOM_TEXT = f"{sprints.NOW_QUOTA_TEXT}: no other account has room"
-UNMATCHED_TEXT = (f"{sprints.NOW_QUOTA_TEXT}: its move did not start because the console "
+NO_ROOM_TEXT = f"{manager.ACCOUNT_OUT_PREFIX}: no other account has room"
+UNMATCHED_TEXT = (f"{manager.ACCOUNT_OUT_PREFIX}: its move did not start because the console "
                   "could not match its session")
-CALLED_OFF_TEXT = f"{sprints.NOW_QUOTA_TEXT}: its move to an account with room was called off"
+CALLED_OFF_TEXT = f"{manager.ACCOUNT_OUT_PREFIX}: its move to an account with room was called off"
 NO_ROOM_REFUSAL = "no other account has room"
 
 

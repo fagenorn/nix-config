@@ -20,7 +20,9 @@ with `answer` one of `approved`, `changes` or `fix`, `head` the 40-hex head comm
 console message it came from (a `forge_markers.VALUE`). Line 2 is `The owner approved head
 <head[:7]> of pull request <pr> after a look.`, or for `changes` `The owner asked for changes to
 head <head[:7]> of pull request <pr>.` For `fix` line 2 is `The owner approved head <head[:7]> of
-pull request <pr> with one fix.` and line 3 is `The fix: <the owner's words>`.
+pull request <pr> with one fix.` and line 3 is `The fix: <the owner's words>`. A `changes` approval may
+carry the owner's words the same way, as line 3 `The changes: <the owner's words>`; `answer_words` reads the
+words of a `fix` or `changes` marker and nothing else, and an `approved` approval never carries words.
 
 Trust and latest-wins: `look_answer` reads only comments whose `author_association` is in
 `TRUSTED` (OWNER or MEMBER), filtered before parsing so an untrusted `end` marker ends nothing.
@@ -151,6 +153,16 @@ file of any look file set at the base and none of `PICTURE_TOOL_FILES`, the inpu
 `own_file_changed` and `picture_input_changed` name the file that makes it refuse, for the reason `look-approval
 carry` gives.
 
+Released approvals. A release pull request promotes the integration branch into the default branch, so
+an issue it settles was approved on its own pull request, not on the release. `judge` given the
+`integration` branch also passes a marked issue when `released_under_look` holds: one of the issue's other
+pull requests (`look_prs`) merged into `integration` under an approval, as `merged_under_look` reads it at the
+merge commit's first parent, and the judged head holds the merge commit (`compare/<merge commit>...<head>`
+is `ahead` or `identical`). It reads through the carry's `reads`, naming what it lacks in `Kept.need`:
+the pull request, then the merge commit with the containment compare, then the carry's compares. A pull
+request merged indirectly (no `merge_commit_sha`), a `fix` answer and the look files rule (which reads the set
+file at the merge commit's parent, a path the guard does not allow) hold nothing.
+
 This module reads no network of its own, runs no subprocess and reads no clock; `settle` and
 `merged_under_look` read only through the `read` callable they are given.
 """
@@ -163,7 +175,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from agent_tools.claims import forge_markers
+from agent_tools.claims import forge_markers, issue_body
 from agent_tools.delivery.rule_reader import FENCE_OPEN
 
 KIND = "look"
@@ -178,13 +190,18 @@ ANSWERS: tuple[str, ...] = ("approved", "changes", "fix")
 CARRIED: tuple[str, ...] = ("approved", "fix")
 ROLES: tuple[str, ...] = ("before", "after")
 LOOK_FILES_PATH = ".github/look-files.json"
-PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_clock.py")
+PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_clock.py",
+                      "tests/console_screenshot_actions.py", "tests/console_screenshot_coming_up.py",
+                      "tests/console_screenshot_desk_rows.py",
+                      "tests/console_land_queue.py", "tests/console_screenshot_controls.py",
+                      "tests/console_screenshot_held_check.py")
 COMPARE_FILE_LIMIT = 300
 CHAIN_LIMIT = 10
 CARRY_RUNS = 3
 READ_LIMIT = 48
 FILE_STATUSES: tuple[str, ...] = ("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")
 FIX_WORDS_LIMIT = 2000
+WORDS_PREFIX = {"fix": "The fix: ", "changes": "The changes: "}
 
 LINE = re.compile(r"- \[[ xX]\] \[human\] before merge: (?P<what>\S.*?) — measured: (?P<measured>\S.*)")
 HEAD_PATTERN = re.compile(r"[0-9a-f]{40}")
@@ -362,21 +379,36 @@ def approval_fields(issue: int, pr: int, head: str, answer: str, message: str,
 
 def approval_body(issue: int, pr: int, head: str, answer: str, message: str,
                   words: str | None = None, pictures: str | None = None) -> str:
-    """The comment body of a look approval; `words` is the owner's fix and goes with `fix` alone."""
+    """The comment body of a look approval; `words` is the owner's: required with `fix`, optional with `changes`."""
     fields = approval_fields(issue, pr, head, answer, message, pictures)
-    if (answer == "fix") != (words is not None):
+    if words is not None and answer == "approved":
+        raise ValueError("words go with the answers fix and changes")
+    if answer == "fix" and words is None:
         raise ValueError("words go with the answer fix and no other")
+    extra = ""
+    if words is not None:
+        stripped = words.strip()
+        if not stripped or len(stripped) > FIX_WORDS_LIMIT:
+            raise ValueError(f"the words are empty or longer than {FIX_WORDS_LIMIT} characters")
+        extra = f"{WORDS_PREFIX[answer]}{stripped}"
     if answer == "fix":
-        fix = words.strip()
-        if not fix or len(fix) > FIX_WORDS_LIMIT:
-            raise ValueError(f"the fix words are empty or longer than {FIX_WORDS_LIMIT} characters")
         sentence = f"The owner approved head {head[:7]} of pull request {pr} with one fix."
-        return forge_markers.render(KIND, fields, sentence, f"The fix: {fix}")
-    if answer == "approved":
+    elif answer == "approved":
         sentence = f"The owner approved head {head[:7]} of pull request {pr} after a look."
     else:
         sentence = f"The owner asked for changes to head {head[:7]} of pull request {pr}."
-    return forge_markers.render(KIND, fields, sentence)
+    return forge_markers.render(KIND, fields, sentence, extra)
+
+
+def answer_words(marker: forge_markers.Marker | None) -> str | None:
+    """The owner's words of a `fix` or `changes` marker: line 3 on, after its prefix, stripped; else None."""
+    prefix = WORDS_PREFIX.get(marker.fields.get("answer", "")) if marker is not None else None
+    if marker is None or prefix is None:
+        return None
+    lines = marker.body.split("\n", 2)
+    if len(lines) < 3 or not lines[2].startswith(prefix):
+        return None
+    return lines[2][len(prefix):].strip() or None
 
 
 def look_answer(comments: Iterable[Mapping[str, Any]], issue: int, pr: int,
@@ -490,6 +522,12 @@ def marker_lines(body: str | None) -> frozenset[int]:
     return frozenset(n for n, line in body_lines(body) if LINE.fullmatch(line))
 
 
+def look_acs(body: str | None) -> list[str]:
+    """The AC ids of the acceptance criteria whose body line is a look marker `tick_markers` ticks, in body order; none for a null body."""
+    recognized = marker_lines(body)
+    return [issue_body.ac_id(item) for item in issue_body.acceptance_criteria(body or "") if item.line + 1 in recognized]
+
+
 def merged_head(pull: Any) -> str | None:
     """The head commit of a REST pull request read that is merged, else None."""
     if not isinstance(pull, dict) or pull.get("merged") is not True:
@@ -518,12 +556,23 @@ def compare_path(a: str, b: str) -> str:
     return f"compare/{a}...{b}"
 
 
+def pull_path(number: int) -> str:
+    return f"pulls/{number}"
+
+
+def commit_path(sha: str) -> str:
+    return f"commits/{sha}"
+
+
 COMPARE_PATH = re.compile(r"compare/[0-9a-f]{40}\.\.\.[0-9a-f]{40}")
+PULL_PATH = re.compile(r"pulls/[1-9][0-9]*")
+COMMIT_PATH = re.compile(r"commits/[0-9a-f]{40}")
+READ_PATHS = (COMPARE_PATH, PULL_PATH, COMMIT_PATH)
 
 
 def read_path_ok(path: str, base: str) -> bool:
-    """Whether `path` is the set file at `base` or a compare of two full commit shas."""
-    return path == contents_path(base) or COMPARE_PATH.fullmatch(path) is not None
+    """Whether `path` is the set file at `base`, a compare of two full commit shas, a pull request or a commit."""
+    return path == contents_path(base) or any(grammar.fullmatch(path) for grammar in READ_PATHS)
 
 
 def _segment(pattern: str, name: str) -> bool:
@@ -652,6 +701,20 @@ def _look_markers(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) ->
     return [m for m in markers
             if m.kind == KIND and forge_markers.is_live(m, markers)
             and m.fields.get("issue") == str(issue) and m.fields.get("pr") == str(pr)]
+
+
+def latest_approval(comments: Iterable[Mapping[str, Any]], issue: int, pr: int) -> forge_markers.Marker | None:
+    """The newest trusted live look marker of this issue and pull request when it is an approval, else None.
+
+    Its head is whatever the record holds: the caller checks `head_is_full` and names a malformed record."""
+    named = _look_markers(comments, issue, pr)
+    latest = max(named, key=lambda m: m.comment_id, default=None)
+    return latest if latest is not None and latest.fields.get("answer") == "approved" else None
+
+
+def head_is_full(marker: forge_markers.Marker) -> bool:
+    """Whether the marker's head is a full 40-hex sha."""
+    return _sha(marker.fields.get("head"))
 
 
 def carry_candidate(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, head: str) -> Candidate | None:
@@ -1134,11 +1197,81 @@ def merged_under_look(comments: Iterable[Mapping[str, Any]], issue: int, pr: int
     return settle(found, head, first["sha"], read)
 
 
-def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry | None = None) -> Verdict:
+def _merge_commit_parent(commit: Any) -> str | None:
+    parents = commit.get("parents") if isinstance(commit, dict) else None
+    first = parents[0] if isinstance(parents, list) and parents else None
+    sha = first.get("sha") if isinstance(first, dict) else None
+    return sha if _sha(sha) else None
+
+
+def _released_pull(comments: list[Mapping[str, Any]], issue: int, number: int, integration: str, head: str,
+                   reads: Mapping[str, Any]) -> Kept:
+    """Whether the issue's pull request `number` merged into `integration` under an approval and `head` holds it."""
+    path = pull_path(number)
+    if path not in reads:
+        return Kept(False, (path,))
+    pull = reads[path]
+    merged = merged_head(pull)
+    base = pull.get("base") if merged is not None else None
+    sha = pull.get("merge_commit_sha") if merged is not None else None
+    if not (isinstance(base, dict) and base.get("ref") == integration and _sha(sha)):
+        return Kept(False)
+    marker = look_answer(comments, issue, number, merged)
+    candidate = None
+    if marker is not None:
+        if marker.fields.get("answer") != "approved":
+            return Kept(False)
+    else:
+        candidate = carry_candidate(comments, issue, number, merged)
+        # Only an approval kept by an own-files carry line holds: any other candidate (a fix, the look
+        # files rule) is ineligible, and naming its reads would block an eligible pull request's.
+        if candidate is None or candidate.answer != "approved" or candidate.own_line is None:
+            return Kept(False)
+    contained = compare_path(sha, head)
+    wanted = (contained,) if candidate is None else (contained, commit_path(sha))
+    missing = tuple(p for p in wanted if p not in reads)
+    if missing:
+        return Kept(False, missing)
+    compare = reads[contained]
+    if not isinstance(compare, dict) or compare.get("status") not in ("ahead", "identical"):
+        return Kept(False)
+    if candidate is None:
+        return Kept(True)
+    parent = _merge_commit_parent(reads[commit_path(sha)])
+    return Kept(False) if parent is None else own_files_untouched(candidate.head, merged, Carry(parent, reads))
+
+
+def released_under_look(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, integration: str,
+                        head: str, reads: Mapping[str, Any]) -> Kept:
+    """Whether the release pull request `pr`, whose head `head` promotes `integration`, holds an approval of the issue.
+
+    It does when one of the issue's other pull requests merged into `integration` under an approval
+    (`merged_under_look`: exact, or kept by a carry line at the merge commit's first parent) and `head`
+    holds that merge commit. Nothing is read of its own: `reads` holds what earlier runs were told to read.
+    """
+    comments = list(comments)
+    need: list[str] = []
+    for number in look_prs(comments, issue):
+        if number == pr:
+            continue
+        try:
+            found = _released_pull(comments, issue, number, integration, head, reads)
+        except Unreadable:
+            continue
+        if found.kept:
+            return found
+        need.extend(p for p in found.need if p not in need)
+    return Kept(False, tuple(need))
+
+
+def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry | None = None,
+          integration: str | None = None) -> Verdict:
     """Admit the merge, or name the first marked issue (by number) that lacks an approval.
 
     An admit names the marked issues it admitted in `marked`, ascending. A refusal lists the
     candidates of its failing issues when each has one, and their `need` while each is undecided.
+    `integration` names the branch a release pull request promotes: an issue with no approval of
+    this pull request then also passes by `released_under_look`.
     """
     marked = []
     refusal: tuple[int, tuple[str, ...]] | None = None
@@ -1149,6 +1282,7 @@ def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry 
         if not look.marked:
             continue
         marked.append(facts.number)
+        marker = None
         if head is None:
             found = None
         else:
@@ -1165,12 +1299,24 @@ def judge(pr: int, head: str | None, issues: Iterable[IssueFacts], carry: Carry 
             if decided.kept:
                 continue
             need = decided.need or None
+        # The owner's answer on this very head (changes, fix) stands: no historical approval overrides it.
+        if integration is not None and head is not None and marker is None:
+            released = released_under_look(
+                facts.comments, facts.number, pr, integration, head, carry.reads if carry else {})
+            if released.kept:
+                continue
+            need = tuple(sorted({*(need or ()), *released.need})) or None
         if refusal is None:
             refusal = (facts.number, look.covers)
         candidates.append(found)
         needs.append(need)
     if refusal is None:
         return Verdict(True, marked=tuple(marked))
-    listed = tuple(c for c in candidates if c is not None) if all(c is not None for c in candidates) else ()
-    undecided = tuple(sorted({p for n in needs if n for p in n})) if all(needs) else ()
+    # Each failing issue keeps the route it has and the guard goes on only while every failing issue has one:
+    # the candidates are listed when each issue has a candidate or a read to make, the reads when each issue
+    # has one or a candidate not yet run (a release may mix the two routes in one run).
+    listed = tuple(c for c in candidates if c is not None) \
+        if all(c is not None or n for c, n in zip(candidates, needs)) else ()
+    undecided = tuple(sorted({p for n in needs if n for p in n})) \
+        if all(n or (c is not None and carry is None) for c, n in zip(candidates, needs)) else ()
     return Verdict(False, refusal[0], refusal[1], candidates=listed, need=undecided)

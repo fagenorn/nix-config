@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery import router, routing, standards_lint
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
@@ -84,6 +85,11 @@ def project_text(*references: str) -> str:
 
 
 class RouterTest(World):
+    def test_routed_in_process_is_the_document_the_command_prints(self):
+        with mock.patch.dict(os.environ, {"AGENT_PLATFORM_ROOT": str(self.root)}):
+            doc = router.routed(self.repo, "planning", ["tools/run.py", "web/page.html"], self.platform)
+        self.assertEqual(doc, json.loads(self.plan().stdout))
+
     def test_one_extension_and_one_governed_path_route_exactly_the_bar_and_their_two_shards(self):
         done = self.plan()
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -293,6 +299,39 @@ class LiveTreeTest(unittest.TestCase):
             self.assertTrue((stacks / base).is_file(), base)
             for name in route.shards:
                 self.assertTrue((stacks / name).is_file(), name)
+
+    def test_the_mockhttp_and_mcp_traps_reach_only_a_project_referencing_their_package(self):
+        standards = REPO_ROOT / "home/common/agent-skills/standards"
+        platform = routing.load_platform(standards)
+        projects = {
+            "plain": project_text("xunit.v3"),
+            "ef": project_text("Microsoft.EntityFrameworkCore"),
+            "mockhttp": project_text("RichardSzalay.MockHttp"),
+            "mcp": project_text("ModelContextProtocol.AspNetCore"),
+            "mcp-exact": project_text("ModelContextProtocol")}
+        project = routing.read_project(
+            {f"{name}/App.csproj": text.encode() for name, text in projects.items()})
+        mcp_trap = "SerializerOptions"  # in the rule body only, not the shard header or title
+
+        def carried(path: str) -> str:
+            return "".join(platform.files[f"stacks/{shard}"].decode()
+                           for shard in routing.routed_stacks(project, path))
+
+        for name, (mockhttp, mcp) in {"plain": (False, False), "ef": (False, False),
+                                      "mockhttp": (True, False), "mcp": (False, True),
+                                      "mcp-exact": (False, True)}.items():
+            with self.subTest(project=name):
+                text = carried(f"{name}/Widget.cs")
+                self.assertEqual("VerifyNoOutstandingExpectation" in text, mockhttp)
+                self.assertEqual(mcp_trap in text, mcp)
+        solution = f"{SOLUTION_ROOT}/ProjectContract/AgentPlatform.cs"
+        manifests = router.project_files(REPO_ROOT, [solution])
+        self.assertIn(f"{SOLUTION_ROOT}/ProjectContract/ProjectContract.csproj", manifests)
+        solution_project = routing.read_project(manifests)
+        text = "".join(platform.files[f"stacks/{shard}"].decode()
+                       for shard in routing.routed_stacks(solution_project, solution))
+        self.assertNotIn("VerifyNoOutstandingExpectation", text)
+        self.assertNotIn(mcp_trap, text)
 
     def test_a_helper_module_routes_the_bar_the_python_shard_and_the_helper_standards(self):
         standards = REPO_ROOT / "home/common/agent-skills/standards"

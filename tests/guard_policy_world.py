@@ -114,7 +114,8 @@ class GuardPolicyWorld:
         self.env = {**os.environ, "HOME": str(self.home), "GITHUB_TOKEN": "harness-token",
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                     "PYTHONPATH": str(REPO_ROOT / "python"),
-                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+                    "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                    "BUILD_SLOT_DIR": str(self.tmp / "build-slots")}  # never the host's directory (#2447)
 
     def _save(self) -> None:
         (self.state / "identities.json").write_text(json.dumps(self.identities), "utf-8")
@@ -144,6 +145,9 @@ class GuardPolicyWorld:
         contract = json.loads(text.replace(OWN_SLUG, slug))
         # A test declares production rules through `mutate` (#1149): the `release` mutations below would strand a copied `release_profile`.
         contract.pop("production", None)
+        # This repository declares `workflow.tests` and its adapter (issue 2139): a test project starts without them and a test opts in.
+        contract["bindings"]["workflow"].pop("tests", None)
+        contract["bindings"]["commands"].pop("test-proof", None)
         contract["project"] = {"id": project_id, "name": project_id.split("/")[-1]}
         # This checkout configures Codex review; a test project starts without it and a test opts in.
         for capability in ("review.plan", "review.code"):

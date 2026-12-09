@@ -13,6 +13,9 @@
   "closing": {
     "subcommands": {
       "read": ["merged", "unmerged", "error"],
+      "main-run": ["green", "pending", "red", "error"],
+      "measures": ["none", "some", "error"],
+      "measured": ["posted", "missing", "error"],
       "worktree": ["removed", "dirty", "error"],
       "forward": ["forwarded", "skipped", "error"],
       "branch": ["gone", "kept", "error"],
@@ -36,10 +39,16 @@
   "console": null,
   "context-map-lint": null,
   "copied-test-lint": null,
+  "cut-sweep-issue": null,
   "diff-scope": {
     "verdicts": []
   },
   "engine": null,
+  "fail-proof": {
+    "subcommands": {
+      "prove": ["proved", "passing", "unmeasured", "error"]
+    }
+  },
   "fallback-audit": null,
   "fleet-preflight": null,
   "folder-trust": null,
@@ -50,6 +59,11 @@
         "already_held",
         "held_by",
         "lost_to",
+        "error"
+      ],
+      "park": [
+        "parked",
+        "not_held",
         "error"
       ],
       "release": [
@@ -66,6 +80,7 @@
         "free",
         "held_by",
         "stale",
+        "takeover-eligible",
         "error"
       ]
     }
@@ -85,8 +100,80 @@
   "issue-branch": null,
   "issue-setup": {
     "subcommands": {
+      "branch-head": [
+        "read",
+        "error"
+      ],
+      "criteria-form": [
+        "clear",
+        "plain",
+        "undeclared",
+        "no-criteria",
+        "error"
+      ],
       "note": [
         "posted",
+        "error"
+      ],
+      "open-findings": [
+        "read",
+        "error"
+      ],
+      "outline-built": [
+        "built",
+        "error"
+      ],
+      "outline-lane": [
+        "read",
+        "error"
+      ],
+      "outline-lanes": [
+        "one",
+        "several",
+        "conflict",
+        "error"
+      ],
+      "outline-merge": [
+        "merged",
+        "conflict",
+        "error"
+      ],
+      "outline-note": [
+        "posted",
+        "error"
+      ],
+      "outline-note-check": [
+        "posted",
+        "absent",
+        "error"
+      ],
+      "outline-preflight": [
+        "clear",
+        "error"
+      ],
+      "outline-read": [
+        "read",
+        "error"
+      ],
+      "outline-slice": [
+        "read",
+        "built",
+        "error"
+      ],
+      "plan-note": [
+        "posted",
+        "error"
+      ],
+      "plan-preflight": [
+        "clear",
+        "closed",
+        "parked",
+        "duplicate",
+        "open-pr",
+        "error"
+      ],
+      "plan-read": [
+        "read",
         "error"
       ],
       "preflight": [
@@ -99,6 +186,37 @@
       ],
       "read": [
         "read",
+        "error"
+      ],
+      "rereview-brief": [
+        "filled",
+        "empty",
+        "unfillable",
+        "error"
+      ],
+      "stack-landed": [
+        "free",
+        "waiting",
+        "landed",
+        "merged",
+        "conflict",
+        "dropped",
+        "error"
+      ],
+      "integration-sync": [
+        "stacked",
+        "current",
+        "merged",
+        "behind",
+        "unreviewed",
+        "error"
+      ],
+      "stack-sync": [
+        "free",
+        "current",
+        "merged",
+        "conflict",
+        "dropped",
         "error"
       ],
       "worktree": [
@@ -119,28 +237,40 @@
   },
   "landing": {
     "subcommands": {
-      "prepare": ["ready", "unverified", "error"],
+      "prepare": ["ready", "synced", "unreviewed", "unverified", "error"],
       "pushed": ["pushed", "head-moved", "absent", "error"],
-      "pull": ["open", "absent", "error"],
+      "pull": ["open", "absent", "closed", "error"],
+      "looked": ["first", "open", "closed", "moved", "error"],
+      "answer-place": ["placed", "error"],
       "merged": ["merged", "open", "error"],
       "lock": ["held", "contended", "no-pull", "error"],
-      "checks": ["green", "red", "pending", "moved", "error"],
-      "held": ["held", "retaken", "contended", "no-pull", "error"],
+      "checks": ["green", "red", "pending", "moved", "conflicted", "error"],
+      "mergeable": ["clear", "conflicted", "moved", "error"],
+      "required": ["green", "red", "pending", "moved", "closed", "error"],
+      "held": ["held", "retaken", "contended", "no-pull", "look", "look-refused", "error"],
       "pending": ["wait", "spent", "error"],
       "red": ["stale", "presync", "sync", "fix", "checks", "error"],
       "lock-budget": ["again", "spent", "error"],
+      "main": ["green", "red", "fixing", "error"],
+      "main-wait": ["again", "spent", "error"],
+      "move-budget": ["again", "spent", "error"],
+      "unrelated": ["rerun", "rerun-done", "related", "unread", "rerun-seen", "spent", "error"],
       "sync-fixes": ["fix", "spent", "error"],
-      "head": ["clean", "dirty", "error"],
+      "head": ["clean", "dirty", "unreviewed", "error"],
       "probe": ["clean", "behind", "conflicted", "error"],
-      "merge-of": ["clean", "review", "none", "error"],
-      "fixed": ["committed", "untested", "unchanged", "silent", "not-done"],
+      "fresh": ["clean", "disjoint", "behind", "forced", "conflicted", "red", "error"],
+      "forced-wait": ["forced", "none", "error"],
+      "merge-of": ["clean", "review", "moved", "none", "error"],
+      "fixed": ["committed", "untested", "unchanged", "silent", "not-done", "error"],
       "merge-state": ["behind", "blocked", "other", "error"],
       "pr-head": ["pushed", "head-moved", "error"],
-      "free": ["released", "unreleased"],
+      "body": ["refreshed", "unchanged", "error"],
+      "ready": ["ready", "already", "error"],
+      "free": ["released", "unreleased"], "unlock": ["released", "unreleased"],
       "release": [
         "done", "land", "claim-lost", "claim", "head-moved", "checks", "checks-pending", "checks-fix",
         "checks-fix-review", "sync", "sync-contention", "sync-review", "sync-fix", "land-contended", "merge",
-        "unreleased-lock", "unreleased"
+        "unreleased-lock", "awaiting-look", "main-red", "unreleased"
       ]
     }
   },
@@ -151,16 +281,30 @@
         "marked",
         "unmarked",
         "error"
+      ],
+      "status": [
+        "unmarked",
+        "approved",
+        "needed",
+        "error"
       ]
     }
   },
   "look-lint": null,
+  "look-shoot": {
+    "subcommands": {
+      "shoot": ["shot", "failed", "none", "error"]
+    }
+  },
   "memory-floor": null,
   "node-lint": null,
   "omlx-memory-watch": null,
   "owner-actions": null,
   "plan-amend": null,
   "pr-create": {
+    "verdicts": []
+  },
+  "pr-create-draft": {
     "verdicts": []
   },
   "pr-green": null,
@@ -178,12 +322,16 @@
     }
   },
   "router": null,
+  "run-rerun": {
+    "verdicts": []
+  },
   "ruff-lint": null,
   "size-lint": null,
   "skill-lint": null,
   "skipped-test-lint": null,
   "sprint": null,
   "standards-lint": null,
+  "suite-upkeep": null,
   "verified-tree": {
     "subcommands": {
       "run": ["passed", "failed", "dirty", "error"]
@@ -194,8 +342,10 @@
     "subcommands": {
       "round": ["passed", "retest", "fix", "spent", "verify", "error"],
       "round-reviewed": ["passed", "retest", "fix", "spent", "review-spent", "verify", "error"],
-      "fix-range": ["read", "unread", "error"],
-      "retested": ["done", "untested", "dirty", "error"]
+      "fix-range": ["read", "unread", "uncommitted", "error"],
+      "retested": ["done", "untested", "dirty", "cut", "committed", "error"],
+      "early": ["current", "moved", "none", "error"],
+      "verified": ["current", "moved", "none", "error"]
     }
   },
   "verify-slot": null

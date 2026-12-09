@@ -103,6 +103,7 @@ REGISTERED_CHECK_IDS = (
     "verification.conformance_workflow.fresh",
     "verification.context_map.lint",
     "verification.procedures.engine_check",
+    "verification.screenshot.output_untracked",
     "verification.standards.lint",
     "verification.violations.never_rise",
 )
@@ -262,13 +263,13 @@ class AcceptanceDemoTest(ReportAssertions, unittest.TestCase):
     def test_the_doctor_demo_holds_on_a_branch_that_raises_a_never_rise_count(self):
         with fixture() as tmp:
             root = make_root(tmp)
-            (root / "big.py").write_text("x = 1\n" * 1501, encoding="utf-8")
-            commit_all(root, "a file over the size budget")
+            (root / "todo.py").write_text("x = 1\n# TODO: later\n", encoding="utf-8")
+            commit_all(root, "a placeholder comment")
             report, by_id = doctor(self, root, "--offline")
             never_rise = by_id[NEVER_RISE]
             self.assertEqual([never_rise["status"], never_rise["reason_code"]],
                              ["failed", "violation_count_rose"])
-            self.assertIn("B17", never_rise["facts"]["rules"])
+            self.assertIn("B20", never_rise["facts"]["rules"])
             self.assert_doctor_demo(report, by_id, root)
 
     def test_the_doctor_demo_rejects_a_never_rise_check_that_could_not_judge(self):

@@ -8,7 +8,7 @@ every `a[href]` and `summary`, the whole of `TARGET_SELECTOR`):
 - A control under 24 by 24 px fails at every width (`SMALL_TARGETS`), except a link in running
   text (an `a` whose computed display is `inline` and whose parent holds text of its own beside it).
 - While `PHONE_MEDIA` matches, a card answer or Tell the manager (`PHONE_TALL`) under 44 px tall
-  fails (`SMALL_TARGETS`).
+  fails (`SMALL_TARGETS`); Tell sits in the sprint's fold, so it is read in the shots that open it.
 
 `control_report` turns the shots' readings into the command's failure lines.
 """
@@ -64,8 +64,19 @@ SMALL_TARGETS = r"""(() => {
     "__TALL__", json.dumps(PHONE_TALL)).replace("__TARGETS__", json.dumps(TARGET_SELECTOR))
 
 SPRINT_FOLD = "#projects li.sprint details.sprint-detail > summary"
+# Click the summary of every closed sprint fold, so a picture of a desk with several running sprints shows each one's parts.
+OPEN_SPRINT_FOLDS = """(() => {
+  const closed = [...document.querySelectorAll('#projects li.sprint details.sprint-detail:not([open])')];
+  closed.forEach((detail) => detail.querySelector('summary').click());
+  return closed.length;
+})()"""
 END_FOLD = "#projects li.sprint summary.more-open"
 END_OPEN = "#projects li.sprint details.sprint-more[open] button.withdraw"
+
+
+def open_sprint_folds(page) -> int:
+    """Open every closed sprint fold on the desk and return how many it opened."""
+    return page.evaluate(OPEN_SPRINT_FOLDS)
 
 
 def open_end_fold(page) -> None:

@@ -1,6 +1,6 @@
 """The verify-slot short lane: a declared short command runs in its own slots, beside the long lane.
 
-It starts `verify-slot` processes in scratch git repositories and reads the queue store and history.
+It starts `verify-slot` processes in scratch git repositories and reads the queue store and history. One class reads eleven-m5.json.
 
 Run: just agent-workflow-tests
 """
@@ -16,13 +16,18 @@ import termios
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from io import StringIO
+from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery import verify_queue, verify_slot
 from agent_tools.delivery.verify_slot import (
-    DEFERRING_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE, WAITING_LINE)
+    DEFERRING_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE, SLOT_DIR_ENV,
+    WAITING_LINE)
+from agent_tools.verification import verified_tree
 from .test_verify_slot import (
-    CHILD, PLACE_PATTERN, WAITED_PATTERN, SlotHarness, is_place, places, read_place, read_until,
-    wait_for)
+    BUILD_HOLDER, CHILD, PLACE_PATTERN, REPO_ROOT, WAITED_PATTERN, SlotHarness, is_place, places, read_place,
+    read_until, wait_for)
 from .process_liveness import process_alive
 
 TIER = "integration"
@@ -92,6 +97,24 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
         self.procs.append(proc)
         os.close(slave)
         return proc, master
+
+    def test_a_short_command_started_with_build_takes_no_build_slot_while_every_slot_is_held_and_a_long_one_does(self):
+        self.declare_short("lint", build_slots=1)
+        ready = Path(self.home) / "holder-ready"
+        holder = subprocess.Popen([sys.executable, str(BUILD_HOLDER), "1", str(ready)], env=self.env())
+        self.procs.append(holder)
+        self.assertTrue(wait_for(ready))
+        self.release("lint")
+        alpha = self.worktree("alpha")
+        code, err = self.finish(self.start("lint", "--build", "--wait-limit", "1", argv=self.short("lint"),
+                                           cwd=alpha), timeout=15)
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.mark("lint", "start").exists())
+        self.release("suite")
+        code, err = self.finish(self.start("suite", "--build", "--wait-limit", "1", cwd=alpha),
+                                timeout=15)
+        self.assertEqual(code, verify_slot.NO_SLOT_EXIT, err)
+        self.assertFalse(self.mark("suite", "start").exists())
 
     def test_a_short_command_of_a_repository_that_holds_its_slot_starts_at_once(self):
         self.declare_short("lint", verify_slots=1)
@@ -254,6 +277,23 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
         self.assertGreaterEqual(line["held_seconds"], 1.0)
         self.assertEqual(verify_queue.read_holders(self.slots, verify_queue.SHORT_LANE), [])
 
+    def test_the_report_of_a_short_command_ended_at_its_bound_names_the_bound_and_its_own_124_does_not(self):
+        own = [*self.short("own"), "124"]
+        self.declare(verify_short_lane={
+            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [self.short("lint"), own]}})
+        alpha = self.worktree("alpha")
+        report = self.marks / "bound-report.json"
+        code, err = self.finish(
+            self.start("lint", "--report", str(report), argv=self.short("lint"), cwd=alpha), timeout=20)
+        self.assertEqual(code, verify_slot.BOUND_EXIT, err)
+        self.assertEqual(json.loads(report.read_text())["bound_seconds"], 1)
+        self.release("own")
+        report = self.marks / "own-report.json"
+        code, err = self.finish(
+            self.start("own", "--report", str(report), argv=own, cwd=alpha), timeout=20)
+        self.assertEqual(code, verify_slot.BOUND_EXIT, err)
+        self.assertNotIn("bound_seconds", json.loads(report.read_text()))
+
     def test_a_short_command_with_its_own_bound_is_ended_at_that_bound_not_the_lane_bound(self):
         self.declare(verify_short_lane={
             "slots": 1, "bound_seconds": 30,
@@ -414,6 +454,103 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
         self.assertTrue(result.stdout.startswith("example/alpha runs=2 "), result.stdout)
         self.assertIn(REPORT_SKIPPED_LINE.format(count=3, path=self.slots / "history.jsonl"),
                       result.stderr.splitlines())
+
+
+class _OffsetClock:
+    """Stands in for `time` inside verify_slot: the real clock plus an offset the test advances."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def monotonic(self):
+        return time.monotonic() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class _NeverFinishing:
+    """A child that outlasts every bound: its wait spends the whole timeout on the offset clock."""
+
+    def __init__(self, real, clock):
+        self.real = real
+        self.clock = clock
+
+    def wait(self, timeout=None):
+        self.clock.offset += timeout
+        raise subprocess.TimeoutExpired(self.real.args, timeout)
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+
+class DeclaredBoundTest(SlotHarness, unittest.TestCase):
+    def test_eleven_m5s_lint_and_conformance_bounds_reach_the_verified_tree_timeout_record(self):
+        declaration = REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
+        installed = Path(self.home) / ".agents/share/host-declaration.json"
+        installed.parent.mkdir(parents=True, exist_ok=True)
+        installed.write_bytes(declaration.read_bytes())
+        repo = self.repository("nix-config", "git@github.com:fagenorn/nix-config.git")
+        bin_dir = Path(self.home) / "bin"
+        bin_dir.mkdir()
+        just = bin_dir / "just"
+        just.write_text("#!/bin/sh\nexec sleep 60\n")
+        just.chmod(0o755)
+        original = os.getcwd()
+        os.chdir(repo)
+        self.addCleanup(os.chdir, original)
+        seen = []
+        clock = _OffsetClock()
+        real_wait_bounded = verify_slot._wait_bounded
+
+        def waited(child, bound, run):
+            # The real wait loop, on a clock the child's wait advances: a child that outlasts the bound
+            # never finishes, and the clock reads how long the loop let it run before ending its group.
+            return real_wait_bounded(_NeverFinishing(child, clock), bound, run)
+
+        def ended(child, bound, run):
+            seen.append((bound, clock.offset))
+            return real_end_group(child.real, bound, run)
+
+        real_end_group = verify_slot._end_group
+
+        def stub(argv, cwd, report, selection, base=None, members=None):
+            Path(report).write_text(written)
+            return code, "building\n"
+
+        environment = {
+            "HOME": self.home, SLOT_DIR_ENV: str(self.slots),
+            "VERIFY_SLOT_FOOTPRINT": str(Path(self.home) / "no-footprint"),
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        with mock.patch.dict(os.environ, environment), \
+                mock.patch.object(verify_slot, "_owns_terminal", return_value=False), \
+                mock.patch("sys.stderr", StringIO()), \
+                mock.patch.object(verify_slot, "time", clock), \
+                mock.patch.object(verify_slot, "_end_group", ended), \
+                mock.patch.object(verify_slot, "_wait_bounded", waited):
+            for argv, bound in [(["just", "lint"], 30), (["just", "conformance"], 90)]:
+                with self.subTest(argv=argv):
+                    seen.clear()
+                    clock.offset = 0.0
+                    report = Path(self.home) / f"{argv[1]}-report.json"
+                    code = verify_slot.run_command(list(argv), 60, report=str(report))
+                    written = report.read_text()
+                    with mock.patch.object(verified_tree, "_slotted", stub):
+                        result = verified_tree._run_command(
+                            argv[1], {"argv": list(argv), "cwd": str(repo), "env": []}, [], repo)
+
+                    (reported, let_run), = seen
+                    self.assertEqual(reported, bound)
+                    self.assertAlmostEqual(let_run, bound, delta=1)
+                    self.assertEqual(code, verify_slot.BOUND_EXIT)
+                    entry = json.loads(written)
+                    self.assertEqual((entry["lane"], entry["bound_seconds"]), ("short", bound))
+                    self.assertEqual((result["status"], result["bound_seconds"]), ("fail", bound))
+                    self.assertEqual(result["elapsed_seconds"], round(entry["held_seconds"], 1))
+                    self.assertNotIn("exit", result)
+                    self.assertEqual(
+                        result["summary"].splitlines()[0],
+                        f"timed out after {result['elapsed_seconds']} s (bound {bound} s)")
 
 
 if __name__ == "__main__":

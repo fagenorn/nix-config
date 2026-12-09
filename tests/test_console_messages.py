@@ -2,10 +2,13 @@
 
 Run: just agent-workflow-tests
 """
+import ast
 import contextlib
 import io
 import json
 import dataclasses
+import pathlib
+import socket
 import threading
 import time
 import unittest
@@ -21,7 +24,7 @@ from .test_console_view import (
 from .test_console_writes import Case
 from agent_tools.console import event_log
 from agent_tools.console.sprints import (
-    NUDGE_ACTION_TEXT, RETRY_ACTION_TEXT, TURN_ACTION_TEXT, sprint_states)
+    NOT_CONFIRMED_TEXT, NUDGE_ACTION_TEXT, RETRY_ACTION_TEXT, TURN_ACTION_TEXT, sprint_states)
 from agent_tools.console.view import derive_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -30,6 +33,7 @@ APPROVE = "/api/approve"
 REPLY = "/api/reply"
 MESSAGE = "/api/message"
 INBOX = "/api/inbox"
+INBOX_CONFIRM = "/api/inbox-confirm"
 MESSAGE_REPLY = "/api/message-reply"
 GOAL_TEXT = "make the importer resumable"
 PARTS = {"title": "Importer resumes after a crash",
@@ -78,8 +82,16 @@ class MessageRouteTest(Case):
         return support.post_page(svc.address, path, headers,
                                  json.dumps(body).encode() if isinstance(body, dict) else body)
 
-    def inbox(self, svc, sid, secret, **headers):
-        return self.post(svc, INBOX, {"sprint_id": sid, "secret": secret}, {**JSON, **headers})
+    def inbox(self, svc, sid, secret, confirms=True, **headers):
+        """The fetch `sprint inbox` makes (#2462, #2496): it says `confirms`; only an old reader's case passes False."""
+        return self.post(svc, INBOX, {"sprint_id": sid, "secret": secret, "confirms": confirms},
+                         {**JSON, **headers})
+
+    def confirm(self, svc, sid, secret, through, covers=None, **headers):
+        body = {"sprint_id": sid, "secret": secret, "through": through}
+        if covers is not None:
+            body["covers"] = covers
+        return self.post(svc, INBOX_CONFIRM, body, {**JSON, **headers})
 
     def answer(self, svc, sid, secret, message, reply, **headers):
         return self.post(svc, MESSAGE_REPLY, {"sprint_id": sid, "secret": secret,
@@ -115,11 +127,64 @@ class MessageRouteTest(Case):
         ids = [m["id"] for m in answer["messages"]]
         self.assertEqual(ids, sorted(set(ids)))
         self.assertEqual(body, json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
+        self.assertEqual([row for row in support.log_rows(self.store) if row[2] == "sprint.read"], [])
+        again = json.loads(self.inbox(svc, sid, self.secret(sid))[2])
+        self.assertEqual(again, {"messages": [{**m, "repeat": 1} for m in answer["messages"]]})
+        self.assertEqual([row for row in support.log_rows(self.store) if row[2] == "sprint.read"], [])
+        self.assertEqual(self.confirm(svc, sid, self.secret(sid), ids[-1])[0], 200)
         reads = [row for row in support.log_rows(self.store) if row[2] == "sprint.read"]
         self.assertEqual(len(reads), 1)
-        self.assertEqual(json.loads(reads[0][4]), {"sprint_id": sid, "through": ids[-1]})
-        again = self.assert_unchanged(svc, lambda: self.inbox(svc, sid, self.secret(sid)))
-        self.assertEqual((again[0], json.loads(again[2])), (200, {"messages": []}))
+        self.assertEqual(json.loads(reads[0][4]), {"sprint_id": sid, "through": ids[-1], "covers": ids})
+        done = self.assert_unchanged(svc, lambda: self.inbox(svc, sid, self.secret(sid)))
+        self.assertEqual((done[0], json.loads(done[2])), (200, {"messages": []}))
+
+    def test_a_read_counts_only_on_the_confirmation_of_an_id_it_was_sent(self):
+        svc = self.open()
+        sid = self.settled(svc)
+        secret = self.secret(sid)
+        reads = lambda: [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "sprint.read"]
+        fetched = lambda: [json.loads(row[4]) for row in support.log_rows(self.store)
+                           if row[2] == "sprint.fetched"]
+        ids = [m["id"] for m in json.loads(self.inbox(svc, sid, secret)[2])["messages"]]
+        self.assertEqual((reads(), len(fetched())), ([], 1))
+        self.assertEqual(fetched()[0], {"sprint_id": sid, "through": ids[-1], "covers": ids,
+                                        "confirms": True})
+        self.assertEqual(len(sprints.unread(self.sprint_state(svc, sid))), 3)
+        never = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1] + 1))
+        self.assertEqual((never[0], never[2]), (409, b"this message was not sent to the manager\n"))
+        wrong = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, "A" * 43, ids[-1]))
+        self.assertEqual((wrong[0], wrong[2]), (403, b"secret refused\n"))
+        bad = self.assert_unchanged(svc, lambda: self.post(
+            svc, INBOX_CONFIRM, {"sprint_id": sid, "secret": secret, "through": "x"}))
+        self.assertEqual((bad[0], bad[2]), (400, b"bad inbox confirm\n"))
+        done = self.confirm(svc, sid, secret, ids[-1])
+        self.assertEqual((done[0], json.loads(done[2])), (200, {"covers": ids}))
+        self.assertEqual(reads(), [{"sprint_id": sid, "through": ids[-1], "covers": ids}])
+        self.assertEqual(len(sprints.unread(self.sprint_state(svc, sid))), 0)
+        repeat = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1]))
+        self.assertEqual((repeat[0], json.loads(repeat[2])), (200, {"covers": []}))
+        self.assertEqual(self.message(svc, sid, TEXT)[0], 204)
+        (later,) = [m.message_id for m in sprints.unread(self.sprint_state(svc, sid))]
+        unsent = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, later))
+        self.assertEqual((unsent[0], unsent[2]), (409, b"this message was not sent to the manager\n"))
+
+    def test_a_confirmation_marks_only_the_ids_its_own_read_returned(self):
+        svc = self.open()
+        sid = self.settled(svc)
+        secret = self.secret(sid)
+        ids = [m["id"] for m in json.loads(self.inbox(svc, sid, secret)[2])["messages"]]
+        self.assertEqual(self.message(svc, sid, TEXT)[0], 204)
+        (later,) = [m.message_id for m in sprints.unread(self.sprint_state(svc, sid))
+                    if m.message_id not in ids]
+        refused = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1], [ids[-1], later]))
+        self.assertEqual((refused[0], refused[2]), (409, b"this message was not sent to the manager\n"))
+        malformed = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1], ids[-1]))
+        self.assertEqual((malformed[0], malformed[2]), (400, b"bad inbox confirm\n"))
+        outside = self.assert_unchanged(svc, lambda: self.confirm(svc, sid, secret, ids[-1], [ids[0]]))
+        self.assertEqual((outside[0], outside[2]), (400, b"bad inbox confirm\n"))
+        done = self.confirm(svc, sid, secret, ids[-1], [ids[-1]])
+        self.assertEqual((done[0], json.loads(done[2])), (200, {"covers": [ids[-1]]}))
+        self.assertEqual([m.message_id for m in sprints.unread(self.sprint_state(svc, sid))], [*ids[:-1], later])
 
     def test_a_message_without_the_token_or_from_another_origin_is_refused_and_appends_nothing(self):
         svc = self.open()
@@ -229,12 +294,61 @@ class MessageRouteTest(Case):
         secret = self.secret(sid)
         first = json.loads(self.inbox(svc, sid, secret)[2])
         self.assertEqual([m["text"] for m in first["messages"]], ["one", "two"])
+        self.assertEqual(self.confirm(svc, sid, secret, first["messages"][-1]["id"])[0], 200)
         self.assertEqual(self.message(svc, sid, "three")[0], 204)
         svc.close()
         second = self.start()
         got = json.loads(self.inbox(second, sid, secret)[2])
         self.assertEqual([m["text"] for m in got["messages"]], ["three"])
-        self.assertEqual(json.loads(self.inbox(second, sid, secret)[2]), {"messages": []})
+        second.close()
+        third = self.start()
+        again = json.loads(self.inbox(third, sid, secret)[2])
+        self.assertEqual(again, {"messages": [{**m, "repeat": 1} for m in got["messages"]]})
+        self.assertEqual(self.confirm(third, sid, secret, again["messages"][-1]["id"])[0], 200)
+        self.assertEqual(json.loads(self.inbox(third, sid, secret)[2]), {"messages": []})
+
+    def test_a_fetch_whose_client_left_before_the_body_leaves_the_message_unread(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        self.assertEqual(self.message(svc, sid, "one")[0], 204)
+        secret = self.secret(sid)
+        body = json.dumps({"sprint_id": sid, "secret": secret}).encode()
+        with contextlib.redirect_stderr(io.StringIO()):
+            with socket.create_connection(svc.address) as client:
+                client.sendall(b"POST " + INBOX.encode() + b" HTTP/1.1\r\nHost: "
+                               + f"{svc.address[0]}:{svc.address[1]}".encode() + b"\r\n"
+                               b"Content-Type: application/json\r\nContent-Length: "
+                               + str(len(body)).encode() + b"\r\n\r\n" + body)
+            support.wait_rows(self.store, "sprint.fetched", 1)
+            time.sleep(0.2)
+        self.assertEqual(self.kinds().count("sprint.read"), 0)
+        # a reader that confirms (#2462) fetches again; only a reader built before it reads twice to confirm
+        got = json.loads(self.post(svc, INBOX, {"sprint_id": sid, "secret": secret, "confirms": True}, JSON)[2])
+        self.assertEqual([m["text"] for m in got["messages"]], ["one"])
+        self.assertEqual(self.kinds().count("sprint.read"), 0)
+
+    def test_a_message_handed_over_again_carries_its_repeat_count(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        self.assertEqual(self.message(svc, sid, "one")[0], 204)
+        secret = self.secret(sid)
+        fetch = lambda: json.loads(self.post(
+            svc, INBOX, {"sprint_id": sid, "secret": secret, "confirms": True}, JSON)[2])["messages"]
+        (first,) = fetch()
+        self.assertNotIn("repeat", first)
+        (second,) = fetch()
+        (third,) = fetch()
+        self.assertEqual((second["id"], second["repeat"]), (first["id"], 1))
+        self.assertEqual((third["id"], third["repeat"]), (first["id"], 2))
+
+    def test_a_message_the_manager_replied_to_is_not_returned_by_a_later_read(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        self.assertEqual(self.message(svc, sid, "one")[0], 204)
+        secret = self.secret(sid)
+        (entry,) = svc.read_inbox(sid, secret, confirms=True)
+        svc.answer_message(sid, secret, entry["id"], "done")
+        self.assertEqual(svc.read_inbox(sid, secret, confirms=True), [])
 
     def test_the_secret_and_the_owners_text_appear_in_no_stderr_line(self):
         svc = self.open()
@@ -848,7 +962,7 @@ class NudgeServiceTest(MessageRouteTest):
         self.now[0] += 120
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
-        self.assertEqual([m["text"] for m in svc.read_inbox(sid, self.secret(sid))], [TEXT])
+        self.assertEqual([m["text"] for m in svc.read_inbox(sid, self.secret(sid), confirms=True)], [TEXT])
 
     def test_a_first_failure_is_retried_once_after_a_minute_and_not_before(self):
         svc = self.begin()
@@ -917,6 +1031,96 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_an_unconfirmed_read_is_nudged_again_after_the_usual_wait(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        wait = sprints.UNREAD_AGAIN_MS / 1000
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        self.now[0] += wait
+        svc.renudge()
+        self.queued.run_next()
+        self.assertEqual(self.routes(0), ["relay", "relay"])
+        self.now[0] += 10
+        (entry,) = svc.read_inbox(sid, self.secret(sid), confirms=True)
+        start = len(self.nudges)
+        self.now[0] += wait - 1
+        svc.renudge()
+        self.assertEqual(self.queued.jobs, [])
+        self.now[0] += 1
+        svc.renudge()
+        self.assertEqual(len(self.queued.jobs), 1)
+        self.queued.run_next()
+        self.assertEqual(self.routes(start), ["relay"])
+        self.assertEqual(self.nudged()[-1][1], {
+            "sprint_id": sid, "through": entry["id"], "covers": [entry["id"]], "route": "relay", "ok": True})
+        self.now[0] += wait
+        svc.renudge()
+        self.assertEqual(self.queued.jobs, [])
+
+    def test_unconfirmed_read_nudges_stop_at_the_cap_even_when_each_succeeds(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        wait = sprints.UNREAD_AGAIN_MS / 1000
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        start = len(self.nudges)
+        for _ in range(6):
+            self.now[0] += 10
+            svc.read_inbox(sid, self.secret(sid), confirms=True)
+            self.now[0] += wait
+            svc.renudge()
+            while self.queued.jobs:
+                self.queued.run_next()
+        self.assertEqual(self.routes(start), ["relay"] * sprints.UNCONFIRMED_NUDGE_LIMIT)
+        self.assertTrue(all(row["ok"] for _, row in self.nudged()))
+        state = self.sprint_state(svc, sid)
+        self.assertTrue(sprints.unreachable(state))
+        self.assertEqual(state.messages[0].unconfirmed_nudges, sprints.UNCONFIRMED_NUDGE_LIMIT)
+
+    def test_every_manager_read_in_the_tests_fetches_with_confirms_outside_the_old_reader_case(self):
+        unconfirmed = []
+
+        def scan(node, path, in_old_reader):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                in_old_reader = in_old_reader or "old_reader" in node.name
+            if (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "read_inbox"
+                    and not in_old_reader
+                    and not any(kw.arg == "confirms" and isinstance(kw.value, ast.Constant)
+                                and kw.value.value is True for kw in node.keywords)):
+                unconfirmed.append(f"{path.name}:{node.lineno}")
+            for child in ast.iter_child_nodes(node):
+                scan(child, path, in_old_reader)
+
+        for path in sorted(pathlib.Path(__file__).parent.glob("*.py")):
+            scan(ast.parse(path.read_text(), filename=str(path)), path, False)
+        self.assertEqual(unconfirmed, [])
+
+    def test_an_old_readers_second_read_confirms_the_message_and_ends_its_nudges(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        wait = sprints.UNREAD_AGAIN_MS / 1000
+        secret = self.secret(sid)
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        reads = lambda: [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "sprint.read"]
+        (first,) = svc.read_inbox(sid, secret, confirms=False)
+        self.assertEqual(reads(), [])
+        self.assertEqual(sprints.message_state(self.sprint_state(svc, sid).messages[0], None),
+                         sprints.NOT_CONFIRMED)
+        self.now[0] += 10
+        (second,) = svc.read_inbox(sid, secret, confirms=False)
+        self.assertEqual(second, {**first, "repeat": 1})
+        self.assertEqual(reads(), [{"sprint_id": sid, "through": first["id"], "covers": [first["id"]]}])
+        self.assertEqual(sprints.message_state(self.sprint_state(svc, sid).messages[0], None),
+                         sprints.PICKED_UP)
+        self.assertEqual(sprints.unread(self.sprint_state(svc, sid)), ())
+        start = len(self.nudges)
+        self.now[0] += wait * 3
+        svc.renudge()
+        self.assertEqual(self.queued.jobs, [])
+        self.assertEqual(len(self.nudges), start)
+
     def answered(self, **overrides):
         """An answered question relayed once to a listed manager whose session is known; `(svc, sid, answer, start)`."""
         from .test_console_questions import ROUND  # deferred: that module imports this one
@@ -937,8 +1141,8 @@ class NudgeServiceTest(MessageRouteTest):
         svc.send_brief(sid, secret, PARTS)
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
-        svc.read_inbox(sid, secret)
-        round_id, _ = svc.ask_questions(sid, secret, ROUND)
+        support.read_whole(svc, sid, secret)
+        round_id, _, _ = svc.ask_questions(sid, secret, ROUND)
         start = len(self.nudges)
         answer = svc.answer_question("owner/p01", sid, round_id, 0, 0, None)
         self.queued.run_next()
@@ -988,7 +1192,7 @@ class NudgeServiceTest(MessageRouteTest):
 
     def test_an_answer_the_manager_read_sends_nothing_further(self):
         svc, sid, answer, start = self.relayed_twice()
-        svc.read_inbox(sid, self.secret(sid))
+        support.read_whole(svc, sid, self.secret(sid))
         self.now[0] += 1200
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
@@ -1000,7 +1204,7 @@ class NudgeServiceTest(MessageRouteTest):
         self.now[0] += 300
         svc.renudge()
         self.assertEqual(len(self.queued.jobs), 1)
-        svc.read_inbox(sid, self.secret(sid))
+        support.read_whole(svc, sid, self.secret(sid))
         rows = len(self.nudged())
         self.queued.run_next()
         self.assertEqual(self.stops, [])
@@ -1101,7 +1305,7 @@ class NudgeServiceTest(MessageRouteTest):
         listing = svc._listing
 
         def reads_then_lists():
-            svc.read_inbox(sid, self.secret(sid))
+            support.read_whole(svc, sid, self.secret(sid))
             return listing()
         svc._listing = reads_then_lists
         rows = len(self.nudged())
@@ -1345,6 +1549,32 @@ class MessageLifeViewTest(unittest.TestCase):
         (replied,) = life(rows, AT + 60_000)["messages"]
         self.assertEqual((replied["state"], replied["state_text"], replied["reply"]),
                          ("replied", "replied", ANSWER))
+
+    def test_a_fetched_unconfirmed_message_reads_not_yet_picked_up(self):
+        rows = message_rows(messaged_row(3, TEXT))
+        rows.append(message_row(4, event_log.SPRINT_FETCHED,
+                                {"through": 3, "covers": [3], "confirms": True}))
+        for now_ms in (AT + 60_000, AT + FIVE_MIN):
+            (fetched,) = life(rows, now_ms)["messages"]
+            self.assertEqual((fetched["state"], fetched["state_text"], fetched["action_text"]),
+                             ("not_confirmed", "not picked up yet: the manager's read did not finish", None))
+        rows.append(message_row(5, event_log.SPRINT_READ, {"through": 3, "covers": [3]}))
+        (read,) = life(rows, AT + FIVE_MIN)["messages"]
+        self.assertEqual((read["state"], read["state_text"]), ("picked_up", "picked up"))
+
+    def test_a_message_read_twice_then_confirmed_reads_picked_up_and_never_the_not_finished_sentence(self):
+        rows = message_rows(messaged_row(3, TEXT))
+        for seq in (4, 5):
+            rows.append(message_row(seq, event_log.SPRINT_FETCHED,
+                                    {"through": 3, "covers": [3], "confirms": True}))
+        rows.append(message_row(6, event_log.SPRINT_READ, {"through": 3, "covers": [3]}))
+        (read,) = life(rows, AT + FIVE_MIN)["messages"]
+        self.assertEqual((read["state"], read["state_text"]), ("picked_up", "picked up"))
+        rows.append(message_row(7, event_log.SPRINT_TURN_LOST, {"covers": [3], "error": "server_error"}))
+        rows.append(messaged_row(8, "and this"))
+        for entry in life(rows, AT + 60_000)["messages"]:
+            self.assertNotEqual(entry["state_text"], NOT_CONFIRMED_TEXT)
+            self.assertNotEqual(entry["state"], "not_confirmed")
 
     def test_without_a_nudger_or_a_started_manager_the_pickup_is_the_next_turn(self):
         rows = message_rows(messaged_row(3, TEXT))

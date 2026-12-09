@@ -1,3 +1,4 @@
 #!/bin/sh
 # Verify check for issue 1377: a sprint's manager merged its own sprint's pull request through the console's permit after activation.
+# verify-period: fixed
 PYTHONPATH=python exec python3 -m agent_tools.verification.verify_checks console-manager-merge "$@"

@@ -25,7 +25,7 @@ The bar held one sentence about comments, "Comments say why; the code already sa
 
 **D8. Fixtures carry a `.fixture` suffix.** The per-stack fixtures live under `tests/fixtures/comment-lint/` as `<target name>.fixture`, a suffix no stack covers, so the repository's own never-rise run does not count their deliberate violations.
 
-**D9. One command preamble.** `never_rise.command_snapshot` holds the root and revision checks that both registered never-rise commands share. `comment-lint` is a registered command, and the gate is the never-rise conformance check, not the command's exit (ADR-project-contract-017 D9).
+**D9. One command preamble.** `never_rise.command_snapshot` holds the root and revision checks that both registered never-rise commands share. `comment-lint` is a registered command, and the never-rise conformance check, not the command's exit, judges it. A size, length or count rule reports a finding with the file, the count and its trend; it does not fail a change, so B18 and B19 report and B20 fails (ADR-project-contract-017 D3).
 
 ## Considered options
 

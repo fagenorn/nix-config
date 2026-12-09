@@ -14,6 +14,7 @@
     sprint reply [--sprint <id>] [--secret-file <path>] --message <id> --reply-file <path | -> [--port N]
     sprint picture [--sprint <id>] [--secret-file <path>] --file <path> [--port N]
     sprint status [--sprint <id>] [--secret-file <path>] [--port N]
+    sprint limits [--sprint <id>] [--port N]
     sprint permit [--landed | --prompt] [--sprint <id>] [--secret-file <path>] [--port N]
     sprint contract
 
@@ -74,6 +75,10 @@ round is
 
     {"questions": [{"question": "<the ask, at most 140 characters>",
                     "context": "<optional, at most 400 characters>", "blocks": "<one line>",
+                    "what": "<optional, one line, at most 140 characters>",
+                    "why_you": "<optional, one line, at most 200 characters>",
+                    "steps": "<optional, at most 400 characters, may span lines>",
+                    "after": "<optional, one line, at most 200 characters>",
                     "options": ["<one line, at most 80 characters>", ...],
                     "recommended": "<exact text of one option>",
                     "needs_words": ["<exact text of an option>", ...],
@@ -83,8 +88,17 @@ round is
                     "pictures": [{"file": "<path>", "line": "<one line, at most 140 characters>",
                                   "pair": "before" | "after"}, ...],
                     "look": {"issue": <n>, "pr": <n>, "head": "<40-hex>", "approve": "<exact text of one option>"},
-                    "replaces": {"round": <id>, "index": <n>}}, ...],
+                    "replaces": {"round": <id>, "index": <n>},
+                    "need": {"issue": <n>, "credential": true, "start": true}}, ...],
      "blocker": true | false}                   (blocker optional, default false)
+
+`need` is optional and marks the question as something only a person can supply for one issue: `issue` is
+a whole number of at least 1, `credential` (a key or account, given as `true`) and `start` (asked in the
+sprint's start round, as `true`) are optional, and any other member or value is refused (`NEED_SHAPE`). A
+question whose need is a `credential` may offer exactly one option and takes no `needs_words`
+(`CREDENTIAL_WORDS`); every other question offers two to four options. A round with `need` marks is an ordinary
+round: taken beside any open question and at most ten questions. The console records the mark, and the close-out
+lists a need with no `start` as missed at the start. The command sends it as given.
 
 `look` is optional and marks the question as the owner's look at a pull request before merge: the console
 checks it and records the owner's approval itself when that option is picked with no words typed beside it
@@ -102,7 +116,7 @@ spend, a permission escalation), never on a design choice.
 
 A question with an `action` must be `owner_only`: the action names one exact Bash command, one line of
 at most 4096 characters, that is no merge, rerun or release, and `approve` names the option that approves
-it (`ACTION_*` refusals). When the owner picks that option with no words, the manager's `sprint permit`
+it (`ACTION_*` refusals). When the owner, or the sprint's starter, picks that option with no words, the manager's `sprint permit`
 hook lets that exact command run once within 60 minutes of the answer
 (`agent_tools.console.permit.judge_action`); the command sends it as given.
 
@@ -126,8 +140,11 @@ each picture's id in place (the console takes at most 65536 bytes): a refusal is
 refused before sending: <reason>` and exit 1. It then reads every file before it uploads any: a file that
 cannot be read, or one over 2 MiB, is exit 2 and nothing is uploaded or sent. Whether a picture
 belongs to the sprint, and the sprint's state, stay the console's to decide: before it uploads
-anything it asks the console to check the round with its `file` members left out (`"dry_run":
-true`, which writes nothing), and a refusal there is exit 1 with nothing uploaded.
+anything it asks the console to check the round (`"dry_run": true`, which writes nothing), naming
+each held-back `file` by its content hash (the sha256 of its bytes, which is its id) and listing
+those ids in `"uploading"`, so a refusal there, an unchanged `replaces` included, is exit 1 with
+nothing uploaded. The size check runs twice: on the round with placeholder ids before any file is read, and
+on the dry-run body as sent, the larger of the two.
 
 On success it prints `sprint: round <id> sent, <n> questions` (`1 question` when n is 1) and exit
 0; a 200 answer without integer `round` and `questions` is `sprint: refused 200: unreadable
@@ -136,7 +153,14 @@ round: the console decides, in one place.
 After the console accepts it, the command prints to stderr one line `sprint: warning: rewrite
 "<sentence>" without "<word>"; write instead: <write instead>` per listed word
 (`WORD_ROWS`) that a question's ask, context or options uses, once each and in list
-order; the text is sent and stored as before and the exit stays 0.
+order; the text is sent and stored as before and the exit stays 0. After those it prints, from the
+console's final 200 answer only (never from the dry run), one more stderr line for each entry of its `no_steps` list
+(#2343), a question whose card would say "No steps given": `sprint: warning: question <n> "<ask>" has no steps;
+send it again with steps<, what, why_you as the entry lacks them> and "replaces": {"round": <id>, "index": <i>}`
+(`<n>` counts from 1, `<i>` from 0, `<id>` is the round just sent; `"<ask>"` is the ask JSON-quoted, so a newline in it
+stays on the one line). The round is stored and the exit stays 0; an answer without the member prints nothing, and a
+member that is not a list (or an entry that is not well formed, its `lacks` not `steps` then optionally `what`,
+`why_you`) is ignored.
 
 `sprint withdraw-question` reads the secret the same way and sends `POST /api/withdraw-question` with
 `{"sprint_id", "secret", "round", "index"}`, no `Origin`, for the question `--index` (an integer of at
@@ -186,19 +210,27 @@ stdin), a JSON object, and sends `POST /api/close` with `{"sprint_id", "secret",
 `Origin`. On success it prints `sprint: closing report sent` and exit 0. The command validates no
 member of the closing report: the console decides, in one place.
 
-`sprint inbox` reads the secret the same way and sends `POST /api/inbox` with
-`{"sprint_id", "secret"}`, no `Origin`. It prints the console's answer as one line of JSON,
-`{"messages": [{"id", "kind", "version", "text", "at"}, ...]}`: the unread messages of the sprint, in id
-order, each once, and exit 0. An entry from a listed colleague who started the sprint also carries the
+`sprint inbox` reads the secret the same way, first sends `POST /api/notices` with `{"sprint_id", "secret"}` (a
+refused notices request is the command's refusal and no message is read), then sends `POST /api/inbox` with
+`{"sprint_id", "secret", "confirms": true}`, no `Origin`. It prints, in this order, the console's answer as one line of
+JSON, `{"messages": [{"id", "kind", "version", "text", "at"}, ...]}` (the unread messages of the sprint, in id
+order; an entry a former read already returned also carries `"repeat"`, the number of those reads, #2496), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
+line and then one line each, and nothing when there are none), then a last line `sprint: <n> messages, end of inbox`
+(n may be 0), so the JSON line stays line 1. An entry from a listed colleague who started the sprint also carries the
 optional `"by"` login; a message without `by` is the owner's, and one with `by` is never the owner's
 authorization. An answer to one of the manager's questions (kind
 `answer`) also carries `"question"` (the question's text), `"round"` (the round id) and `"chosen"`
 (the option's text, or null for the owner's own words) and `"words"` (the owner's words, or null for
-an option alone). A notice from the console that a look card is stale (kind `look-moved`, #1260) carries its text only. An inbox with nothing unread is
-`{"messages": []}`. Before the inbox request the command sends `POST /api/notices` with the same body
-and, after the JSON line, prints `sprints.notice_block` of that answer: the open notices of the
-project's other sprints, the head line and then one line each, and nothing when there are none, so
-the JSON line stays line 1. A refused notices request is the command's refusal and no message is read.
+an option alone). A notice from the console that a look card is stale (kind `look-moved`, #1260) carries its text only. An inbox with
+nothing unread is `{"messages": []}`. A message counts as read only when the console is told so (#2462, ADR-console-119): the command
+writes all of its output to stdout and flushes it, and only then, when n is above 0, sends `POST /api/inbox-confirm` with
+`{"sprint_id", "secret", "through": <the last printed id>, "covers": [<every printed id>]}`. A `BrokenPipeError` or other `OSError` while writing or flushing
+confirms nothing: it writes `sprint: inbox output was cut; nothing confirmed` to stderr, points stdout at the null device so the
+interpreter's exit flush cannot raise, and exits 1; the next `sprint inbox` returns the messages again. A refused confirmation
+writes its refusal to stderr and exits 1, and the messages come back at the next read. A console from before #2462 refuses the
+fetch itself with 400 `bad inbox` (it does not know `confirms`): the command then writes the one line `OLD_CONSOLE_TEXT` (the console
+still runs the version before the confirm step, nothing was read, run `sprint inbox` again after it restarts) to stderr and exits 1
+having sent no other request, so the console still holds every message unread (#2496). Exit 0 otherwise.
 
 `sprint recap` reads the secret the same way and sends `POST /api/recap` with `{"sprint_id",
 "secret"}`, no `Origin`. It prints the console's answer as one line of JSON, `{"sprint_id", "goal",
@@ -285,6 +317,15 @@ session, sprint id or secret, a console that is unreachable or answers other tha
 not `{"prompt", "state", "mac"}` and any other null `prompt`. It prints exactly one line, always exit 0. The allow carries no rule,
 so the deny rules and the `PreToolUse` hooks keep judging the call.
 
+`sprint limits` (#2479) sends `GET /api/state` (the view the page draws, which needs no secret) and prints plain lines
+(`agent_tools.console.limits` says which and in what order): the manager's account and the share of its weekly allowance
+left, every other account with room, the sprint's age, each running delivery's issue, stage and age, which of the
+sprint's deliveries wait for a build slot (with the wait's age, the longest first) and which do not, and last
+`console answered in <n> ms`, how long the console took to answer the call (measured around the request). It reads only
+the console's published copy, never takes the console's ingest lock and writes nothing, so it answers while the
+console is busy writing. A sprint the view does not list is
+`sprint: refused: the console's state does not list this sprint` and exit 1.
+
 `sprint contract` prints the manager's contract, the document `manager-contract.md` packaged
 beside this module, to stdout exactly as packaged and exit 0. It takes no sprint id, secret or
 port, reads no environment and sends no request; the console's launch prompt tells the manager to
@@ -327,6 +368,7 @@ two patterns of a row both find is one word. `WORD_SEPARATORS`, `WORD_MAIN`, `WO
 from __future__ import annotations
 
 import argparse
+import hashlib
 import hmac
 import http.client
 import json
@@ -340,11 +382,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import (manager, own_reads, permit, project_question_hook,
+from agent_tools.console import (card_parts, limits, manager, own_reads, permit, project_question_hook,
                                  prompt_card, service, sprints)
 from agent_tools.console.console import port_number
 
 TIMEOUT_SECONDS = 10
+UNLISTED = "sprint: refused: the console's state does not list this sprint"
 PICTURE_ID = re.compile(r"[0-9a-f]{64}")
 REPORT_HELP = """the report's members, all required:
   status:      one line, at most 500 characters; it names no issue number (no # and a digit)
@@ -359,7 +402,10 @@ REPORT_HELP = """the report's members, all required:
 
 optional:
   wait_until:  an ISO 8601 UTC time, "2027-01-15T10:00:00Z": after now and at most 24 hours
-               ahead; the console sends no idle nudge until then
+               ahead, at most 30 minutes for a wait on a helper you started (name the helper in
+               wait_reason); send wait_reason with it; until then the console sends no idle nudge
+               and brings nothing back, and the page reads: waiting until <time>: <reason>
+  wait_reason: one line, what the sprint waits for, no issue number; only with wait_until
   paused:      one line, why the lead paused the sprint, no issue number; it stands until a
                report without it. Send wait_until or paused, never both
   pictures:    at most 8, [{"file": "<path to a PNG>", "line": "<one line, at most 140
@@ -462,6 +508,7 @@ def build_parser() -> argparse.ArgumentParser:
                        ("reply", "answer one of the owner's messages"),
                        ("picture", "send one PNG picture to the console"),
                        ("permit", "judge one Bash command of the manager's session (a hook)"),
+                       ("limits", "print the limits the manager works under and the sprint's build slots"),
                        ("status", "print the owner's answer to the sprint's brief")):
         epilog = {"report": REPORT_HELP, "close": CLOSING_HELP}.get(name)
         each = commands.add_parser(
@@ -472,9 +519,10 @@ def build_parser() -> argparse.ArgumentParser:
                           help=f"the sprint id (default: ${manager.ID_ENV})")
         each.add_argument("--port", type=port_number, default=service.DEFAULT_PORT,
                           help="the console's loopback port (default: %(default)s)")
-        each.add_argument("--secret-file", type=Path, default=None,
-                          help="the file holding the sprint's secret "
-                               f"(default: ${manager.SECRET_ENV})")
+        if name != "limits":
+            each.add_argument("--secret-file", type=Path, default=None,
+                              help="the file holding the sprint's secret "
+                                   f"(default: ${manager.SECRET_ENV})")
         if name != "status":
             if name in ("brief", "report", "ask"):
                 flag, what = (("--round-file", "round") if name == "ask"
@@ -545,25 +593,79 @@ def read_object(name: str, what: str) -> dict:
     return value
 
 
+CHECK_RECAP = "run `sprint recap` to see whether it was stored"
+CHECK_AGAIN = "send the same again: the console answers a repeat without storing it twice"
+CHECK_REFUSAL = ("send the same again: a refusal that says it was already taken back or has ended "
+                 "means the console had it")  # a withdrawal or a close repeated is refused, never answered as a repeat
+
+
 def ask(port: int, method: str, path: str, body: bytes | None = None,
-        headers: dict[str, str] | None = None) -> str:
+        headers: dict[str, str] | None = None, check: str | None = None, retry: bool = False) -> str:
     """The console's answer text to one request, or `Refused` carrying the stderr line.
 
-    Given `headers`, exactly those are sent; otherwise a body is sent as JSON."""
+    Given `headers`, exactly those are sent; otherwise a body is sent as JSON. Given `check` (a send the
+    console may have taken), a timeout names it, else says the console is unreachable. Given `retry`
+    (a call safe to repeat), a timed-out request is sent once more; a refusal or non-200 answer is not (#2473)."""
+    try:
+        return ask_once(port, method, path, body, headers, check)
+    except Refused as refused:
+        if retry and isinstance(refused.__cause__, TimeoutError):
+            return ask_once(port, method, path, body, headers, check)
+        raise
+
+
+OPEN_CONNECTIONS: dict[int, http.client.HTTPConnection] = {}
+
+
+def drop_connection(port: int) -> None:
+    connection = OPEN_CONNECTIONS.pop(port, None)
+    if connection is not None:
+        connection.close()
+
+
+def close_connections() -> None:
+    """Close every connection this command run kept open; `main` calls it when the run ends."""
+    for port in list(OPEN_CONNECTIONS):
+        drop_connection(port)
+
+
+def ask_once(port: int, method: str, path: str, body: bytes | None, headers: dict[str, str] | None,
+             check: str | None) -> str:
+    """One request; see `ask`.
+
+    A command run's calls share one connection, so the caller check runs once per command (#2473). It is
+    kept only when the answer says `Keep-Alive` (an older console says nothing); a refusal, a timeout
+    or any failure closes it, and the next call opens a new one."""
     if headers is None:
         headers = {"Content-Type": "application/json"} if body is not None else {}
-    connection = http.client.HTTPConnection(service.HOST, port, timeout=TIMEOUT_SECONDS)
+    connection = OPEN_CONNECTIONS.get(port)
+    if connection is None:
+        connection = http.client.HTTPConnection(service.HOST, port, timeout=TIMEOUT_SECONDS)
+        OPEN_CONNECTIONS[port] = connection
     try:
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
         text = response.read().decode("utf-8", "replace").strip()
     except (OSError, http.client.HTTPException) as error:
+        drop_connection(port)
+        if check is not None and isinstance(error, TimeoutError):
+            raise Refused(f"sprint: the console on {service.HOST}:{port} did not answer in "
+                          f"{TIMEOUT_SECONDS:g} s and may have taken this send: {check}") from error
         raise Refused(f"sprint: console unreachable on {service.HOST}:{port}: {error}") from error
-    finally:
-        connection.close()
+    if response.will_close or response.status != 200 or response.getheader("Keep-Alive") is None:
+        drop_connection(port)
     if response.status != 200:
         raise Refused(f"sprint: refused {response.status}: {text}")
     return text
+
+
+def repeat_answer(text: str) -> dict | None:
+    """The answer when the console says it already had this send (`"repeat": true`), else None (#2473)."""
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) and answer.get("repeat") is True else None
 
 
 def resolve_sprint(args: argparse.Namespace) -> str:
@@ -737,6 +839,33 @@ def words_found_in(texts: Iterable[str]) -> list[WordFound]:
 def warn(texts: Iterable[str]) -> None:
     for f in words_found_in(texts):
         print(WARNING.format(sentence=f.sentence, word=f.word, instead=WORD_ROWS[f.row][1]), file=sys.stderr)
+
+
+NO_STEPS_WARNING = ('sprint: warning: question {n} {ask} has no steps; send it again with {lacks} '
+                    'and "replaces": {{"round": {round}, "index": {index}}}')
+LINE_BREAKS = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+
+def warn_no_steps(round_id: int, no_steps: object, round_: dict) -> None:
+    """One stderr line per question the console's final answer says lacks steps (#2343); a bad member is ignored.
+
+    The ask is printed JSON-quoted, with the line breaks JSON leaves literal (`LINE_BREAKS`) escaped too, so no line
+    break in it splits the one line; an entry whose `lacks` is not one
+    of `card_parts.LACKS` (the names `card_parts.lacking` gives, `steps` always first) is a bad member."""
+    if not isinstance(no_steps, list):
+        return
+    asked = round_.get("questions")
+    for entry in no_steps:
+        if not (isinstance(entry, dict) and type(entry.get("index")) is int
+                and entry.get("lacks") in card_parts.LACKS):
+            continue
+        index = entry["index"]
+        question = asked[index] if isinstance(asked, list) and 0 <= index < len(asked) else None
+        ask_text = question.get("question") if isinstance(question, dict) else None
+        if not isinstance(ask_text, str):
+            continue
+        print(NO_STEPS_WARNING.format(n=index + 1, ask=json.dumps(ask_text, ensure_ascii=False).translate(LINE_BREAKS),
+                                      lacks=", ".join(entry["lacks"]), round=round_id, index=index), file=sys.stderr)
 
 
 class HookFailure(Exception):
@@ -1030,7 +1159,7 @@ def send_part(args: argparse.Namespace, sprint: str, secret: str, what: str, val
         ids = {id(m): upload(args.port, sprint, secret, data) for m, data in zip(members, files)}
         value = with_part_ids(value, ids)
     body = json.dumps({"sprint_id": sprint, "secret": secret, what: value}).encode()
-    return ask(args.port, "POST", path, body)
+    return ask(args.port, "POST", path, body, check=CHECK_RECAP)
 
 
 def send_brief(args: argparse.Namespace, sprint: str) -> str:
@@ -1067,15 +1196,6 @@ def with_ids(round_: dict, ids: dict[int, str]) -> dict:
         for question in round_["questions"]]}
 
 
-def without_files(round_: dict) -> dict:
-    """A copy of `round_` keeping only the picture members that already name a picture id."""
-    return {**round_, "questions": [
-        {**question, "pictures": [m for m in question["pictures"]
-                                  if not (isinstance(m, dict) and isinstance(m.get("file"), str))]}
-        if isinstance(question, dict) and isinstance(question.get("pictures"), list) else question
-        for question in round_["questions"]]}
-
-
 def send_round(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     round_ = read_object(args.round_file, "round")
@@ -1086,22 +1206,29 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
             sprints.checked_round(named)
         except sprints.Refused as error:
             raise Refused(f"sprint: refused before sending: {error}") from error
-        # An id is as long as its placeholder, so the whole request's size is known before an upload.
+        # An id is as long as its placeholder, so the whole request's size is known before a file is read.
         if len(json.dumps({"sprint_id": sprint, "secret": secret, "round": named}).encode()
                ) > service.MAX_ASK_BYTES:
             raise Refused("sprint: refused before sending: the round is larger than "
                           f"{service.MAX_ASK_BYTES} bytes")
         check_header_secret(secret)
         files = [read_picture(Path(m["file"])) for m in members]
-        # The console judges the named pictures and the sprint's state now, so a refusal leaves
-        # nothing uploaded; the uploads are the first write.
-        ask(args.port, "POST", service.ASK_PATH, json.dumps(
-            {"sprint_id": sprint, "secret": secret, "round": without_files(round_),
-             "dry_run": True}).encode())
+        # A picture's id is the sha256 of its bytes, so the console judges the whole round now, an
+        # unchanged `replaces` included, and a refusal leaves nothing uploaded; the uploads are
+        # the first write. An id is as long as the one it names, so the dry run, the larger of the
+        # two bodies, is measured as sent: one id per distinct content, not per file.
+        local = {id(m): hashlib.sha256(data).hexdigest() for m, data in zip(members, files)}
+        dry_run = json.dumps(
+            {"sprint_id": sprint, "secret": secret, "round": with_ids(round_, local),
+             "dry_run": True, "uploading": sorted(set(local.values()))}).encode()
+        if len(dry_run) > service.MAX_ASK_BYTES:
+            raise Refused("sprint: refused before sending: the round is larger than "
+                          f"{service.MAX_ASK_BYTES} bytes")
+        ask(args.port, "POST", service.ASK_PATH, dry_run)
         ids = {id(m): upload(args.port, sprint, secret, data) for m, data in zip(members, files)}
         round_ = with_ids(round_, ids)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": round_}).encode()
-    text = ask(args.port, "POST", service.ASK_PATH, body)
+    text = ask(args.port, "POST", service.ASK_PATH, body, check=CHECK_AGAIN)
     try:
         answer = json.loads(text)
         sent, questions = answer["round"], answer["questions"]
@@ -1109,8 +1236,11 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
             raise TypeError("round and questions are not both integers")
     except (ValueError, KeyError, TypeError) as error:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
-    warn(round_texts(round_))
     noun = "question" if questions == 1 else "questions"
+    if answer.get("repeat") is True:
+        return f"sprint: the console already had this round: round {sent}, {questions} {noun}"
+    warn(round_texts(round_))
+    warn_no_steps(sent, answer.get("no_steps"), round_)
     return f"sprint: round {sent} sent, {questions} {noun}"
 
 
@@ -1118,7 +1248,7 @@ def send_withdrawal(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": args.round,
                        "index": args.index}).encode()
-    text = ask(args.port, "POST", service.WITHDRAW_QUESTION_PATH, body)
+    text = ask(args.port, "POST", service.WITHDRAW_QUESTION_PATH, body, check=CHECK_REFUSAL)
     try:
         answer = json.loads(text)
         round_, index = answer["round"], answer["index"]
@@ -1133,8 +1263,10 @@ def send_notice(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     notice = read_object(args.notice_file, "notice")
     body = json.dumps({"sprint_id": sprint, "secret": secret, "notice": notice}).encode()
-    text = ask(args.port, "POST", service.NOTICE_PATH, body)
+    text = ask(args.port, "POST", service.NOTICE_PATH, body, check=CHECK_AGAIN)
     posted = answered_notice(text)
+    if repeat_answer(text) is not None:
+        return f"sprint: the console already had this notice: notice {posted}"
     warn(notice_texts(notice))
     return f"sprint: notice {posted} posted"
 
@@ -1153,7 +1285,7 @@ def send_live_fault(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     fault = read_object(args.fault_file, "live fault")
     body = json.dumps({"sprint_id": sprint, "secret": secret, "fault": fault}).encode()
-    text = ask(args.port, "POST", service.LIVE_FAULT_PATH, body)
+    text = ask(args.port, "POST", service.LIVE_FAULT_PATH, body, check=CHECK_RECAP)
     try:
         declared = json.loads(text)["fault"]
         if type(declared) is not int:
@@ -1166,20 +1298,22 @@ def send_live_fault(args: argparse.Namespace, sprint: str) -> str:
 def read_notices(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return ask(args.port, "POST", service.NOTICES_PATH, body)
+    return ask(args.port, "POST", service.NOTICES_PATH, body, retry=True)
 
 
 def send_notice_withdrawal(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "notice": args.notice}).encode()
-    text = ask(args.port, "POST", service.WITHDRAW_NOTICE_PATH, body)
+    text = ask(args.port, "POST", service.WITHDRAW_NOTICE_PATH, body, check=CHECK_REFUSAL)
     return f"sprint: notice {answered_notice(text)} withdrawn"
 
 
 def send_report(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     report = read_object(args.report_file, "report")
-    send_part(args, sprint, secret, "report", report)
+    answer = repeat_answer(send_part(args, sprint, secret, "report", report))
+    if answer is not None:
+        return f"sprint: the console already had this report, stored at {answer.get('at')}"
     warn(report_texts(report))
     return "sprint: report sent"
 
@@ -1188,14 +1322,14 @@ def send_closing(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     closing = read_object(args.closing_file, "closing report")
     body = json.dumps({"sprint_id": sprint, "secret": secret, "closing": closing}).encode()
-    ask(args.port, "POST", service.CLOSE_PATH, body)
+    ask(args.port, "POST", service.CLOSE_PATH, body, check=CHECK_REFUSAL)
     return "sprint: closing report sent"
 
 
 def read_notice_block(port: int, sprint: str, secret: str) -> str:
     """The open-notice block of the sprint's project, or `""` when no other sprint has a notice."""
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    text = ask(port, "POST", service.NOTICES_PATH, body)
+    text = ask(port, "POST", service.NOTICES_PATH, body, retry=True)
     try:
         entries = json.loads(text)["notices"]
         if not isinstance(entries, list):
@@ -1209,15 +1343,58 @@ def with_block(line: str, block: str) -> str:
     return line if block == "" else f"{line}\n{block}"
 
 
-def read_inbox(args: argparse.Namespace, sprint: str) -> str:
+CUT_TEXT = "sprint: inbox output was cut; nothing confirmed"
+OLD_CONSOLE_TEXT = ("sprint: the console still runs the version before the confirm step, so nothing was read; "
+                    "run `sprint inbox` again after the console restarts")
+OLD_CONSOLE_REFUSAL = "sprint: refused 400: bad inbox"
+
+
+def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
+    """The whole inbox output (JSON line, notice block, count line) and the ids of its messages."""
     secret = resolve_secret(args)
     block = read_notice_block(args.port, sprint, secret)
-    body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return with_block(ask(args.port, "POST", service.INBOX_PATH, body), block)
+    body = json.dumps({"sprint_id": sprint, "secret": secret, "confirms": True}).encode()
+    try:
+        line = ask(args.port, "POST", service.INBOX_PATH, body)
+    except Refused as error:
+        # Only a console from before #2462 answers its own well-formed confirming fetch with 400 `bad inbox`; it
+        # would mark the messages read at an unconfirmed fetch, so the command sends nothing more (#2496).
+        if str(error) == OLD_CONSOLE_REFUSAL:
+            raise Refused(OLD_CONSOLE_TEXT) from error
+        raise
+    try:
+        messages = json.loads(line)["messages"]
+        ids = [message["id"] for message in messages]
+        if any(type(item) is not int for item in ids):
+            raise TypeError("a message id is not an integer")
+    except (ValueError, KeyError, TypeError) as error:
+        raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
+    end = f"sprint: {len(messages)} messages, end of inbox"
+    return f"{with_block(line, block)}\n{end}\n", ids
+
+
+def read_inbox(args: argparse.Namespace, sprint: str) -> int:
+    """Print the inbox whole, flush, and only then confirm its last id; a cut write confirms nothing (#2462)."""
+    text, ids = inbox_whole(args, sprint)
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except OSError:
+        print(CUT_TEXT, file=sys.stderr)
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        except (OSError, ValueError):
+            pass  # a stdout with no descriptor has no exit flush to fail
+        return 1
+    if ids:
+        body = json.dumps({"sprint_id": sprint, "secret": resolve_secret(args), "through": ids[-1],
+                           "covers": ids}).encode()
+        ask(args.port, "POST", service.INBOX_CONFIRM_PATH, body)
+    return 0
 
 
 def read_status(args: argparse.Namespace, sprint: str) -> str:
-    line = ask(args.port, "GET", f"{service.STATUS_PATH}?sprint_id={sprint}")
+    line = ask(args.port, "GET", f"{service.STATUS_PATH}?sprint_id={sprint}", retry=True)
     try:
         decision = json.loads(line)["decision"]
     except (ValueError, KeyError, TypeError) as error:
@@ -1236,7 +1413,7 @@ def read_status(args: argparse.Namespace, sprint: str) -> str:
 def read_recap(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return ask(args.port, "POST", service.RECAP_PATH, body)
+    return ask(args.port, "POST", service.RECAP_PATH, body, retry=True)
 
 
 def send_reply(args: argparse.Namespace, sprint: str) -> str:
@@ -1244,8 +1421,30 @@ def send_reply(args: argparse.Namespace, sprint: str) -> str:
     reply = read_text(args.reply_file)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "message": args.message,
                        "reply": reply}).encode()
-    ask(args.port, "POST", service.MESSAGE_REPLY_PATH, body)
+    answer = repeat_answer(ask(args.port, "POST", service.MESSAGE_REPLY_PATH, body, check=CHECK_AGAIN))
+    if answer is not None:
+        return (f"sprint: the console already had this reply to message {args.message}, "
+                f"stored at {answer.get('at')}")
     return f"sprint: reply to message {args.message} sent"
+
+
+def now() -> float:
+    """The clock `sprint limits` reads the sprint's and the deliveries' ages against (a seam for tests)."""
+    return time.time()
+
+
+def read_limits(args: argparse.Namespace, sprint: str) -> str:
+    """The lines of `limits.limits_lines` and the console's answer time; the console's published view only."""
+    started = time.monotonic()
+    text = ask(args.port, "GET", service.STATE_PATH)
+    took = round((time.monotonic() - started) * 1000)
+    try:
+        lines = limits.limits_lines(json.loads(text), sprint, now())
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
+    if lines is None:
+        raise Refused(UNLISTED)
+    return "\n".join([*lines, f"console answered in {took} ms"])
 
 
 def check_header_secret(secret: str) -> None:
@@ -1270,7 +1469,7 @@ def upload(port: int, sprint: str, secret: str, data: bytes) -> str:
     check_header_secret(secret)
     text = ask(port, "POST", service.PICTURE_PATH, data,
                {"Content-Type": "image/png", service.SPRINT_HEADER: sprint,
-                service.SECRET_HEADER: secret})
+                service.SECRET_HEADER: secret}, check=CHECK_AGAIN)
     try:
         picture = json.loads(text)["picture"]
         if not isinstance(picture, str) or PICTURE_ID.fullmatch(picture) is None:
@@ -1287,6 +1486,13 @@ def send_picture(args: argparse.Namespace, sprint: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return run(argv)
+    finally:
+        close_connections()
+
+
+def run(argv: list[str] | None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "contract":
         sys.stdout.write(CONTRACT.read_text(encoding="utf-8"))
@@ -1314,13 +1520,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "close":
             line = send_closing(args, sprint)
         elif args.command == "inbox":
-            line = read_inbox(args, sprint)
+            return read_inbox(args, sprint)
         elif args.command == "recap":
             line = read_recap(args, sprint)
         elif args.command == "reply":
             line = send_reply(args, sprint)
         elif args.command == "picture":
             line = send_picture(args, sprint)
+        elif args.command == "limits":
+            line = read_limits(args, sprint)
         else:
             line = read_status(args, sprint)
     except Unreadable as error:

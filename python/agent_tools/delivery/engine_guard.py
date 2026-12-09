@@ -23,8 +23,7 @@ command the guard refuses in a Claude Code session is refused here too.
       caller's stdout or stderr: both guard pipes are captured and stdout is
       never read.
 
-The guard program itself is never imported; it is only run.
-"""
+The guard program itself is never imported; it is only run."""
 
 from __future__ import annotations
 
@@ -62,14 +61,14 @@ class Unavailable:
 class Verdict:
     allowed: bool
     reason: str | None
+    ended: tuple[int, ...] = ()
 
 
 def settings_path(environ: Mapping[str, str]) -> Path | Unavailable:
     """`$HOME/.claude/settings.json`, or `Unavailable` unless HOME is an absolute path.
 
     A relative or empty HOME would resolve against the invocation directory, so the
-    checkout could supply the settings that select its own authorizing executable.
-    """
+    checkout could supply the settings that select its own authorizing executable."""
     home = environ.get("HOME", "")
     if not home or not os.path.isabs(home):
         return Unavailable("The settings cannot be located: HOME is not an absolute path.")
@@ -169,52 +168,15 @@ def payload(text: str, directory: str) -> bytes:
                       sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
-def _descendants(root: int) -> list[int]:
-    """Every process below `root` in the process tree, whatever session it runs in."""
-    try:
-        listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True,
-                                 text=True, timeout=10, check=False).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    children: dict[int, list[int]] = {}
-    for line in listing.splitlines():
-        words = line.split()
-        if len(words) == 2 and all(word.isdigit() for word in words):
-            children.setdefault(int(words[1]), []).append(int(words[0]))
-    found, pending = [], [root]
-    while pending:
-        for child in children.get(pending.pop(), []):
-            if child not in found:
-                found.append(child)
-                pending.append(child)
-    return found
-
-
-def _reap(process: subprocess.Popen) -> None:
-    # The guard runs its policy row check in a session of its own, so the group kill
-    # below misses it. Stop the guard first so it starts nothing more, take its
-    # descendants while it still parents them, then kill them all.
-    try:
-        os.kill(process.pid, signal.SIGSTOP)
-    except (ProcessLookupError, PermissionError):
-        pass
-    for pid in _descendants(process.pid):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError):
-        pass
-    try:
-        process.kill()
-    except ProcessLookupError:
-        pass
+def _reap(process: subprocess.Popen) -> tuple[int, ...]:
+    # The guard runs its policy row check in a session of its own, so a group kill would miss it:
+    # `end_tree` freezes the guard, takes its descendants whatever their session, and ends them all.
+    ended = engine_stop.end_tree(process.pid)
     process.wait()
     for pipe in (process.stdout, process.stderr):
         if pipe is not None:
             pipe.close()
+    return ended
 
 
 def _terminate(signum: int, frame: object) -> None:
@@ -240,12 +202,12 @@ def judge(guard: Hook | Unavailable, text: str, directory: str,
             _, stderr = engine_stop.communicate(process, payload(text, directory), stop=stop,
                                                 timeout=guard.timeout)
         except subprocess.TimeoutExpired:
-            _reap(process)
+            ended = _reap(process)
             return Verdict(False, f"The lifecycle guard {guard.command} did not answer within "
-                                  f"{guard.timeout:g} seconds.")
-        except BaseException:  # a stop raises `engine_stop.Stopped` once the guard is reaped
+                                  f"{guard.timeout:g} seconds.", ended)
+        except BaseException as error:  # a stop raises `engine_stop.Stopped` once the guard is reaped
             if process.returncode is None:  # a guard already waited for has no group to reap
-                _reap(process)
+                error.ended = _reap(process)
             raise
     finally:
         if previous is not None:

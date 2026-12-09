@@ -11,8 +11,8 @@ on that file, held by the engine process on a descriptor the session never inher
 when the engine dies. `hold` tries the files in order; with every slot taken it calls `on_wait` once, polls
 every `POLL_SECONDS`, and calls `on_waited` once when it gets one. The caller records that wait as the
 `wait_started` and `wait_ended` events of the `host-slot` wait. The bound is per root run: there is no count
-across runs (ADR-delivery-018).
-"""
+across runs (ADR-delivery-018), except that the runs of one batch pass the batch's directory as `root`, so they
+share its `slots/` and the live sessions of the whole batch never exceed the declared count (ADR-delivery-031)."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ def declared_slots() -> int:
 
 
 def slot_dir(root: Path) -> Path:
-    """The directory of the slot files of the run directory `root`."""
+    """The directory of the slot files of `root`, a root run's directory or a batch's."""
     return Path(root) / SLOTS_DIR
 
 
@@ -62,7 +62,7 @@ def hold(root: Path, count: int, *, on_wait: Callable[[], None],
          on_waited: Callable[[], None]) -> Iterator[int]:
     """Hold one of the `count` slots of `root` for the block, waiting for a free one; yield its index."""
     directory = slot_dir(root)
-    directory.mkdir(mode=0o700, exist_ok=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     waited = False
     while True:
         taken = _take(directory, count)

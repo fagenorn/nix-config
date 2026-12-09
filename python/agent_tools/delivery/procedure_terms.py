@@ -1,9 +1,7 @@
 """The terms of the procedure format that the engine and the check share.
 
-The format's contract stays `procedure_check`'s docstring; this module holds only the names,
-patterns and declaration loader both sides read, so the engine takes them without importing the
-validator.
-"""
+The format's contract stays `procedure_check`'s docstring; this module holds only the names, patterns and declaration
+loader both sides read, so the engine takes them without importing the validator."""
 
 from __future__ import annotations
 
@@ -21,15 +19,27 @@ STAGES = ("setup", "planning", "plan review", "building", "final review",
 NEEDS = ("owner-decision", "owner-look", "retry", "nothing")
 ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
 WHOLE_SHELL_ROLES = ("implementer",)
-WAITS = ("usage-limit", "host-slot", "lock", "checks")
+WAITS = ("usage-limit", "host-slot", "host-build", "lock", "checks")
+BUILD_WAIT = "host-build"  # the wait for one of the host's build slots (`build_slot`, ADR-delivery-042)
+HEAVY_COMMANDS = (("fail-proof", "prove"), ("verified-tree", "run"), ("look-shoot", "shoot"), ("closing", "hold-run"))  # build or run tests: `heavy: true`
 EXHAUSTED = "exhausted"
 OUT_OF_BOUNDS = "out-of-bounds"
+REFUSAL_MEMBERS = ("reason", "verdict")  # all a refused command step stores (`engine_commands._refused`)
 NO_REPLY = "no-reply"
 CLAIM_LOST = "claim-lost"
 QUOTA_WAIT = "quota-wait"
 TOOL_DENIED = "tool-denied"
 TOOL_DENIED_NEED = "owner-decision"
-ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED)
+PROCEDURE_MOVED = "procedure-moved"
+PROCEDURE_MOVED_NEED = "owner-decision"
+ENGINE_UPDATED = "engine-updated"
+ENGINE_UPDATED_NEED = "retry"
+UNREAD_ANSWER = "unread-answer"
+UNREAD_ANSWER_NEED = "owner-decision"
+ENGINE_FAULT = "engine-fault"
+NO_RECORD = "no-record"
+ENGINE_STOPS = (QUOTA_WAIT, TOOL_DENIED, PROCEDURE_MOVED, ENGINE_UPDATED, UNREAD_ANSWER, ENGINE_FAULT)
+WALKED_ON = (ENGINE_UPDATED, ENGINE_FAULT)  # the engine stops a continue walks on past: no owner answer is waited for
 SUPERSEDED = "superseded"
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
@@ -88,9 +98,7 @@ def _declaration(key: str, value: object) -> CommandDeclaration | None:
         for subcommand in listed:
             if not NAME_RE.fullmatch(subcommand):
                 raise DeclarationError(f"{key}: subcommand {subcommand!r} is not a name")
-        return CommandDeclaration(None, {
-            subcommand: _verdict_list(verdicts, f"{key} {subcommand}")
-            for subcommand, verdicts in listed.items()})
+        return CommandDeclaration(None, {name: _verdict_list(verdicts, f"{key} {name}") for name, verdicts in listed.items()})
     raise DeclarationError(f"{key}: null, {{\"verdicts\": [...]}} or {{\"subcommands\": {{...}}}} only")
 
 

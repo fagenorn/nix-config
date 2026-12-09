@@ -41,6 +41,3 @@ def fixing(path: str, text: str, **reply) -> dict:
     return {"reply": {"status": "done", "notes": "n", "tests": [], "outside_diff": [], "unrelated": NO_UNRELATED,
                       **reply},
             "commit": {"path": path, "text": text}}
-
-
-TWO = fixing("fixture/greeting.json", TWO_SPACES, tests=["checks/check_format.py"])

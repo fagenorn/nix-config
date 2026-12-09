@@ -7,10 +7,12 @@ conditional verification id, resolved under a temporary HOME holding the
 committed platform manifest, with
 `refs/remotes/origin/main` at the base commit (issue 437 D12).
 """
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -21,7 +23,8 @@ from io import StringIO
 from unittest import mock
 
 from agent_tools.delivery import touched_tests
-from agent_tools.verification import verified_tree
+from agent_tools.verification import suite_record, verified_tree
+from .process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "home/common/agent-skills/platform-manifest.json"
@@ -51,7 +54,9 @@ class ProjectCase(unittest.TestCase):
         shutil.copy(MANIFEST, home / ".agents" / "share" / "platform-manifest.json")
         self.repo = self.scratch / "repo"
         shutil.copytree(FIXTURE, self.repo)
-        self.env = {k: v for k, v in os.environ.items() if k not in SCRUBBED}
+        # the caller's test selection never reaches a case: each case sets the variables it means to
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in SCRUBBED and k not in verified_tree.SELECTION_ENVIRONMENT}
         self.env.update(HERMETIC_GIT, HOME=str(home))
         self.set_conditions(CONDITIONS)
         self.git("init", "-q", "-b", "main")
@@ -121,6 +126,54 @@ class VerifiedTreeTest(ProjectCase):
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertEqual(done.stdout, "")
         self.assertEqual(len(done.stderr.strip().splitlines()), 1, done.stderr)
+
+    def failed_result(self, output):
+        """The result `_run_command` stores for a declared id whose command fails with `output`."""
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+        with mock.patch.object(verified_tree, "_slotted", return_value=(1, output)), \
+                mock.patch("sys.stderr", StringIO()):
+            return verified_tree._run_command("test", command, [], self.repo)
+
+    def test_a_failed_result_lists_the_members_its_suite_runner_lines_record_as_failed(self):
+        output = ("suite-runner: begin tests/test_b.py\n"
+                  "suite-runner: end tests/test_c.py passed exit=0 1.0s\n"
+                  "suite-runner: failed tests/test_a.py\n"
+                  "suite-runner: end tests/test_b.py failed exit=1 1.0s\n"
+                  "suite-runner:     1.0s wall     1.0s cpu failed tests/test_b.py\n")
+        self.assertEqual(self.failed_result(output)["failed"], ["tests/test_a.py", "tests/test_b.py"])
+        self.assertEqual(self.failed_result("lint: broken\n")["failed"], [])
+
+    def test_a_failed_part_line_records_no_member_of_its_own(self):
+        output = ("suite-runner: failed tests/test_a.py\n"
+                  "suite-runner: failed part tests/test_a.py::AlphaTest\n")
+        self.assertEqual(self.failed_result(output)["failed"], ["tests/test_a.py"])
+        self.assertEqual(self.failed_result("suite-runner: failed part tests/test_b.py::BetaTest\n")["failed"], [])
+
+    def slot_ended_result(self, code, report):
+        """The result of a declared id whose `verify-slot` run exits `code` after writing `report` (a mapping)."""
+        command = {"argv": ["unused"], "cwd": str(self.repo), "env": []}
+
+        def slotted(argv, cwd, report_path, selection, base=None, members=None):
+            report_path.write_text(json.dumps(report))
+            return code, "building\nstill building\n"
+
+        with mock.patch.object(verified_tree, "_slotted", slotted), mock.patch("sys.stderr", StringIO()):
+            return verified_tree._run_command("lint", command, [], self.repo)
+
+    def test_a_short_command_verify_slot_ended_at_its_bound_is_a_timeout_with_the_bound_and_its_hold(self):
+        result = self.slot_ended_result(
+            124, {"waited_seconds": 0.0, "held_seconds": 31.4, "bound_seconds": 30})
+        self.assertEqual((result["status"], result["bound_seconds"], result["elapsed_seconds"]),
+                         ("fail", 30, 31.4))
+        self.assertEqual(result["summary"].splitlines(),
+                         ["timed out after 31.4 s (bound 30 s)", "building", "still building"])
+        self.assertNotIn("exit", result)
+
+    def test_a_commands_own_exit_124_is_an_ordinary_failure_without_a_bound(self):
+        result = self.slot_ended_result(124, {"waited_seconds": 0.0, "held_seconds": 2.0})
+        self.assertEqual((result["status"], result["exit"]), ("fail", 124))
+        self.assertNotIn("bound_seconds", result)
+        self.assertEqual(result["summary"].splitlines(), ["building", "still building"])
 
     # Issue 437 AC1: a change outside every listed path.
 
@@ -653,8 +706,8 @@ class VerifiedTreeTest(ProjectCase):
                 self.assertFalse(self.plan_path().exists())
 
 
-class RunTest(ProjectCase):
-    """`verified-tree run`: every declared id once, in the worktree, in a verify slot."""
+class RunCase(ProjectCase):
+    """The helpers of the `verified-tree run` tests: a declared contract, a linked worktree and a run in it."""
 
     def setUp(self):
         super().setUp()
@@ -708,6 +761,15 @@ class RunTest(ProjectCase):
     def logged(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
 
+    def recorded(self):
+        """The record file's text in the worktree's own git directory, or None when absent."""
+        path = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)) / "verified-tree.json"
+        return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+class RunTest(RunCase):
+    """`verified-tree run`: every declared id once, in the worktree, in a verify slot."""
+
     def test_run_runs_every_declared_id_once_in_the_worktree_and_passes(self):
         self.declare({"lint": "", "test": ""})
         answer = self.answer(self.run_verified())
@@ -719,11 +781,6 @@ class RunTest(ProjectCase):
                          [("pass", 0), ("pass", 0)])
         where = str(self.worktree.resolve())
         self.assertEqual(self.logged(), [f"{where} lint", f"{where} test"])
-
-    def recorded(self):
-        """The record file's text in the worktree's own git directory, or None when absent."""
-        path = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree)) / "verified-tree.json"
-        return path.read_text(encoding="utf-8") if path.exists() else None
 
     def test_a_passed_run_records_its_tree_and_check_answers_verified(self):
         self.declare({"lint": "", "test": ""})
@@ -755,6 +812,30 @@ class RunTest(ProjectCase):
         self.assertIs(lint["reran"], True)
         where = str(self.worktree.resolve())
         self.assertEqual(self.logged(), [f"{where} lint", f"{where} test", f"{where} lint"])
+
+    def test_a_command_verify_slot_ends_at_a_declared_1_second_bound_is_a_timeout_in_the_run_record(self):
+        sleeper = "import time;print('building',flush=True);time.sleep(30)"
+        argv = self.command("lint", sleeper)["argv"]
+        self.git("remote", "add", "origin", "git@github.com:example/alpha.git")
+        declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declaration.json").read_text())
+        declaration["verify_short_lane"] = {"slots": 1, "bound_seconds": 1,
+                                            "commands": {"example/alpha": [argv]}}
+        (Path(self.env["HOME"]) / ".agents/share/host-declaration.json").write_text(json.dumps(declaration))
+        self.declare({"lint": sleeper})
+
+        answer = self.answer(self.run_verified())
+        stored = json.loads((Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+                             / "verified-tree-last.json").read_text())["results"][0]
+
+        self.assertEqual(answer["verdict"], "failed")
+        (lint,) = answer["results"]
+        for result in (lint, stored):
+            self.assertEqual((result["id"], result["status"], result["bound_seconds"]), ("lint", "fail", 1))
+            self.assertNotIn("exit", result)
+            self.assertGreaterEqual(result["elapsed_seconds"], 1.0)
+            self.assertEqual(result["elapsed_seconds"], round(result["held_seconds"], 1))
+            first = result["summary"].splitlines()[0]
+            self.assertEqual(first, f"timed out after {result['elapsed_seconds']} s (bound 1 s)")
 
     def test_an_id_whose_condition_matches_no_changed_path_is_skipped_with_its_reason(self):
         reason = "no documentation changed"
@@ -865,13 +946,105 @@ class RunTest(ProjectCase):
         return self.answer(subprocess.CompletedProcess([], status, out.getvalue(), "")), seconds
 
     def test_a_timed_out_command_that_ignores_sigterm_is_still_failed_as_timed_out(self):
-        ignore = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(30)"
+        lines = [f"marker {n}" if n != 12 else "" for n in range(1, 26)]
+        ignore = ("import signal,time;"
+                  f"[print(line) for line in {lines!r}];"
+                  "signal.signal(signal.SIGTERM,signal.SIG_IGN);print('',flush=True);time.sleep(30)")
+        emitted = [line for line in lines if line]
+        self.assertIn("", lines[1:-1])
+        self.assertGreater(len(emitted), verified_tree.SUMMARY_LINES)
         self.declare({"lint": ignore, "test": ""})
-        answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        real = os.killpg
+
+        def refused(pid, number):
+            real(pid, number)
+            raise PermissionError(1, "Operation not permitted")
+
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+        self.assertEqual(answer["verdict"], "failed")
         lint, test = answer["results"]
-        self.assertEqual((lint["status"], lint["summary"]), ("fail", "timed out after 1 s"))
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-last.json").read_text())["results"][0]
+        for result in (lint, stored):
+            self.assertEqual((result["status"], result["bound_seconds"]), ("fail", 1))
+            self.assertGreaterEqual(result["elapsed_seconds"], 1)
+            first, *tail = result["summary"].splitlines()
+            self.assertIn("timed out", first)
+            self.assertIn(f"{result['elapsed_seconds']} s", first)
+            self.assertIn("1 s", first)
+            self.assertEqual(tail, emitted[-verified_tree.SUMMARY_LINES:])
+            self.assertEqual(len(tail), verified_tree.SUMMARY_LINES)
+            self.assertEqual(tail[0], "marker 5")
         self.assertEqual(test["status"], "pass")
         self.assertLess(seconds, 20)
+
+    def test_a_timed_out_command_whose_group_refuses_both_signals_does_not_hang_the_run(self):
+        release = self.scratch / "release"  # the test creates it right after the run; the sleeper never signals
+        hold = ("import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);end=time.monotonic()+30\n"
+                f"while not os.path.exists({str(release)!r}) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": hold, "test": ""})
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            try:
+                answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+            finally:
+                release.touch()
+        lint, _ = answer["results"]
+        self.assertEqual((answer["verdict"], lint["status"], lint["bound_seconds"]), ("failed", "fail", 1))
+        self.assertLess(seconds, 15)
+        self.assertTrue(lint["summary"].splitlines()[0].startswith("timed out after "))
+        # a failure outside the empty diff is rerun once, so each attempt refuses one SIGTERM and one SIGKILL
+        calls = refused.call_args_list
+        self.assertEqual([call.args[1] for call in calls], [signal.SIGTERM, signal.SIGKILL] * (len(calls) // 2))
+        self.assertGreaterEqual(len(calls), 2)
+        for attempt in range(0, len(calls), 2):
+            self.assertEqual(calls[attempt].args[0], calls[attempt + 1].args[0])
+
+    def test_a_timed_out_command_whose_group_and_leader_both_refuse_every_signal_still_returns_the_timeout(self):
+        release = self.scratch / "release"
+        hold = ("import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);end=time.monotonic()+30\n"
+                f"while not os.path.exists({str(release)!r}) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": hold, "test": ""})
+
+        class Refusing(subprocess.Popen):
+            def kill(self):
+                raise PermissionError(1, "Operation not permitted")
+
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused), \
+                mock.patch.object(verified_tree.subprocess, "Popen", Refusing):
+            try:
+                answer, seconds = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=1)
+            finally:
+                release.touch()
+        lint, _ = answer["results"]
+        self.assertEqual((answer["verdict"], lint["status"], lint["bound_seconds"]), ("failed", "fail", 1))
+        self.assertTrue(lint["summary"].splitlines()[0].startswith("timed out after "))
+        self.assertLess(seconds, 20)
+
+    def test_a_timed_out_command_whose_group_refuses_both_signals_is_ended_before_another_check_starts(self):
+        pids, overlap, release = self.scratch / "pids", self.scratch / "overlap", self.scratch / "release"
+        watch = (f"import signal,time\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\n"
+                 f"pids,overlap,release={str(pids)!r},{str(overlap)!r},{str(release)!r}\n"
+                 "for line in (open(pids).read().split() if os.path.exists(pids) else []):\n"
+                 "    try:\n        os.kill(int(line),0)\n        open(overlap,'w').close()\n"
+                 "    except ProcessLookupError:\n        pass\n"
+                 "open(pids,'a').write(str(os.getpid())+chr(10))\n"
+                 "end=time.monotonic()+90\n"
+                 "while not os.path.exists(release) and time.monotonic()<end: time.sleep(0.05)")
+        self.declare({"lint": watch, "test": ""})
+        refused = mock.Mock(side_effect=PermissionError(1, "Operation not permitted"))
+        with mock.patch.object(verified_tree.os, "killpg", refused):
+            try:
+                # verify-slot's own grace (5 s) for a command that ignores the forwarded signal is shorter than this
+                answer, _ = self.run_in_process(COMMAND_TIMEOUT_SECONDS=1, TERMINATE_GRACE_SECONDS=7)
+                survivors = [pid for pid in pids.read_text().split() if process_alive(int(pid))]
+            finally:
+                release.touch()
+        self.assertEqual(answer["results"][0]["status"], "fail")
+        self.assertEqual(survivors, [])
+        self.assertFalse(overlap.exists())
 
     def test_a_descendant_holding_the_output_does_not_turn_a_passing_command_into_a_timeout(self):
         leave = "import subprocess;subprocess.Popen(['sleep','30']);sys.exit(0)"
@@ -1122,148 +1295,6 @@ class RunTest(ProjectCase):
         self.assertEqual(lint, firsts["lint"])
         self.assertEqual(answer["verdict"], "failed")
 
-    # Narrowed runs: carry the stored passes when the fix only re-indents the named files.
-
-    JSON_CHECK = ("import json;t=open('data.json').read();"
-                  "(print('data.json is not two-space indented'),sys.exit(1)) "
-                  "if t!=json.dumps(json.loads(t),indent=2)+chr(10) else None")
-
-    def indented(self, indent, **value):
-        return json.dumps({"a": 1, **value}, indent=indent) + "\n"
-
-    def first_failed(self, extra_files=None):
-        """A first run whose `test` fails naming data.json; returns its answer."""
-        self.declare({"lint": "", "test": self.JSON_CHECK})
-        self.branch_change({"data.json": self.indented(4), "x.py": "if True:\n    pass\n",
-                            **(extra_files or {})})
-        first = self.answer(self.run_verified())
-        self.assertEqual(first["verdict"], "failed")
-        self.assertEqual(first["results"][1]["named"], ["data.json"])
-        return first
-
-    def narrowed(self, first):
-        head = self.git("rev-parse", "HEAD", cwd=self.worktree)
-        return self.run_verified("--head", first["head"], "--commit", head,
-                                 "--digest", verified_tree.results_digest(first["results"]))
-
-    def test_a_narrowed_run_runs_only_the_failed_ids_and_carries_the_passes(self):
-        first = self.first_failed()
-        self.branch_change({"data.json": self.indented(2)})
-        logged = self.logged()
-        answer = self.answer(self.narrowed(first))
-        lint, test = answer["results"]
-        where = str(self.worktree.resolve())
-        self.assertEqual(answer["verdict"], "passed")
-        self.assertEqual(self.logged(), logged + [f"{where} test"])
-        self.assertEqual(lint, {**first["results"][0], "carried_from": first["head"]})
-        self.assertNotIn("carried_from", test)
-        done = subprocess.run(
-            [sys.executable, "-m", "agent_tools.verification.verified_tree", "check"],
-            cwd=self.worktree, capture_output=True, text=True, check=False, env=self.env)
-        self.assertEqual(json.loads(done.stdout)["status"], "verified")
-
-    def test_a_carried_pass_keeps_its_first_carried_from(self):
-        first = self.first_failed()
-        document = self.rewritten(lambda document: document["results"][0].update(carried_from="c" * 40))
-        self.branch_change({"data.json": self.indented(2)})
-        lint = self.answer(self.narrowed({**first, "results": document["results"]}))["results"][0]
-        self.assertEqual(lint["carried_from"], "c" * 40)
-
-    def test_a_narrowed_run_whose_evidence_or_range_does_not_bind_runs_every_id(self):
-        first = self.first_failed({"other.json": self.indented(4)})
-        last = verified_tree.last_path(self.worktree)
-        stored = last.read_text()
-        fix_base = first["head"]
-        where = str(self.worktree.resolve())
-
-        def reindent_both():
-            self.branch_change({"data.json": self.indented(2), "other.json": self.indented(2)})
-
-        def change_value():
-            self.branch_change({"data.json": self.indented(2, a=2)})
-
-        def reindent_python():
-            self.branch_change({"data.json": self.indented(2), "x.py": "if True:\n  pass\n"})
-            document = json.loads(stored)
-            document["results"][1]["named"] = ["data.json", "x.py"]
-            last.write_text(json.dumps(document) + "\n")
-
-        def other_head():
-            self.branch_change({"data.json": self.indented(2)})
-            earlier = self.git("rev-parse", "HEAD", cwd=self.worktree)
-            self.branch_change({"data.json": self.indented(3)})
-            return earlier
-
-        def no_file():
-            self.branch_change({"data.json": self.indented(2)})
-            last.unlink()
-
-        cases = {"a file no failure named": reindent_both, "a changed value": change_value,
-                 "a python file": reindent_python, "another head": other_head,
-                 "no last verification file": no_file}
-        for name, arrange in cases.items():
-            with self.subTest(name):
-                self.git("reset", "-q", "--hard", fix_base, cwd=self.worktree)
-                last.write_text(stored)
-                self.log.unlink(missing_ok=True)
-                head = arrange()
-                stored_results = json.loads(last.read_text())["results"] if last.exists() else []
-                done = self.run_verified("--head", head or fix_base, "--commit",
-                                         self.git("rev-parse", "HEAD", cwd=self.worktree),
-                                         "--digest", verified_tree.results_digest(stored_results))
-                answer = self.answer(done)
-                self.assertEqual(self.logged(), [f"{where} lint", f"{where} test"])
-                for entry in answer["results"]:
-                    self.assertNotIn("carried_from", entry)
-
-    def rewritten(self, change):
-        """The last verification file after `change(document)`, as another run at the same head would leave it."""
-        last = verified_tree.last_path(self.worktree)
-        document = json.loads(last.read_text())
-        change(document)
-        last.write_text(json.dumps(document) + "\n")
-        return document
-
-    def test_a_narrowed_run_carries_nothing_when_the_stored_results_are_not_the_ones_graded(self):
-        first = self.first_failed()
-        self.rewritten(lambda document: document["results"][0].update(summary="another run"))
-        self.branch_change({"data.json": self.indented(2)})
-        logged = self.logged()
-        answer = self.answer(self.narrowed(first))
-        where = str(self.worktree.resolve())
-        self.assertEqual(self.logged(), logged + [f"{where} lint", f"{where} test"])
-        for entry in answer["results"]:
-            self.assertNotIn("carried_from", entry)
-
-    def test_a_stored_failure_naming_something_that_is_not_a_path_runs_every_id(self):
-        first = self.first_failed()
-        document = self.rewritten(lambda document: document["results"][1].update(named=[{}]))
-        self.branch_change({"data.json": self.indented(2)})
-        head = self.git("rev-parse", "HEAD", cwd=self.worktree)
-        logged = self.logged()
-        answer = self.answer(self.run_verified("--head", first["head"], "--commit", head, "--digest",
-                                               verified_tree.results_digest(document["results"])))
-        where = str(self.worktree.resolve())
-        self.assertEqual(self.logged(), logged + [f"{where} lint", f"{where} test"])
-        for entry in answer["results"]:
-            self.assertNotIn("carried_from", entry)
-
-    def test_a_narrowed_run_at_another_head_than_the_fix_is_an_error(self):
-        first = self.first_failed()
-        self.branch_change({"data.json": self.indented(2)})
-        logged = self.logged()
-        answer = self.answer(self.run_verified("--head", first["head"], "--commit", first["head"],
-                                               "--digest", verified_tree.results_digest(first["results"])), 1)
-        self.assertEqual(answer["verdict"], "error")
-        self.assertTrue(answer["detail"].startswith("the narrowed verification would run at"))
-        self.assertEqual(self.logged(), logged)
-
-    def test_a_narrowed_run_given_only_one_of_its_flags_is_a_usage_error(self):
-        self.declare({"lint": "", "test": ""})
-        answer = self.answer(self.run_verified("--head", "a" * 40), 1)
-        self.assertEqual(answer["verdict"], "error")
-        self.assertTrue(answer["detail"].startswith("usage:"))
-
 
 class SyncSkipTest(RunTest):
     """A passed run is recorded, and after a clean sync that changes none of the branch's files
@@ -1346,13 +1377,13 @@ class SyncSkipTest(RunTest):
         self.assertEqual(len(self.logged()), logged + 2)
         self.assertNotIn("synced_since", answer)
 
-    def test_an_empty_commit_of_the_branch_after_the_pass_runs_again(self):
+    def test_an_empty_commit_of_the_branch_after_the_pass_is_no_sync_but_the_same_tree(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "passed")
         self.git("commit", "-q", "--allow-empty", "-m", "empty", cwd=self.worktree)
         logged = len(self.logged())
         answer = self.answer(self.run_verified())
-        self.assertEqual(len(self.logged()), logged + 2)
+        self.assertEqual(len(self.logged()), logged)
         self.assertNotIn("synced_since", answer)
 
     def test_a_branch_rewound_off_the_head_it_passed_at_runs_again(self):
@@ -1435,7 +1466,7 @@ class SyncSkipTest(RunTest):
         self.assertEqual(answer["verdict"], "passed")
         self.assertIn("verified-tree: cannot record the pass", self.stderr.getvalue())
 
-    def test_a_missing_integration_ref_runs_instead_of_erroring(self):
+    def test_a_missing_integration_ref_does_not_error_and_leaves_no_sync_skip(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.assertEqual(self.answer(self.run_verified())["verdict"], "passed")
         self.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -1443,7 +1474,195 @@ class SyncSkipTest(RunTest):
         answer = self.answer(self.run_verified())
         self.assertNotEqual(answer["verdict"], "error")
         self.assertNotIn("synced_since", answer)
-        self.assertEqual(len(self.logged()), logged + 2)
+        self.assertEqual(len(self.logged()), logged + 2)  # no merge base is a different input, so both run again
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-passes.json").read_text())["passes"]
+        unknown = hashlib.sha256(b"null").hexdigest()
+        self.assertEqual(sorted(entry["changed"] == unknown for entry in stored), [False, False, True, True])
+
+
+class RunTimingsTest(RunCase):
+    """A passed checks run commits the timings its report measured and the fault of the branch's fail proof."""
+
+    TIMINGS, CATCHES, REPORT = "suite_timings.json", "suite_catches.json", ".test-proof/results.json"
+    SUBJECT = "Record the suite timings of the checks run"
+    WRITES = ("import json;os.makedirs('.test-proof',exist_ok=True);open('.test-proof/results.json','w')"
+              ".write(json.dumps({'tests':[{'name':'tests/test_a.py','passed':True,'seconds':2.5},"
+              "{'name':'tests/test_b.py','passed':False,'seconds':9.0},"
+              "{'name':'tests/test_new.py','passed':True,'seconds':0.5}]}));")
+
+    def declare_record(self, check, results=None, commands=None, timings_to=None, before=("lint", "test")):
+        """Declare the record; `results` replaces the report's declaration, `commands` adds declared commands,
+        `before` names the ids of the before-PR binding and `timings_to` makes the committed timings file a
+        symbolic link to that path."""
+        path = self.repo / ".agents" / "project.json"
+        contract = json.loads(path.read_text(encoding="utf-8"))
+        contract["bindings"]["workflow"]["tests"] = {
+            "paths": ["tests/test_*.py"], "run": "test", "results": results or {"file": self.REPORT},
+            "record": {"timings": self.TIMINGS, "catches": self.CATCHES, "case_separator": "::"}}
+        path.write_text(json.dumps(contract, indent=2) + "\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text("__pycache__/\n*.pyc\ntasks.json\n.test-proof\n", encoding="utf-8")
+        (self.repo / "tests").mkdir(exist_ok=True)
+        for name in ("test_a", "test_b", "test_new"):
+            (self.repo / "tests" / f"{name}.py").write_text("\n", encoding="utf-8")
+        recorded = '{"tests/test_a.py": 1.0, "tests/test_b.py": 4.0, "tests/test_gone.py": 9.0}\n'
+        if timings_to is None:
+            (self.repo / self.TIMINGS).write_text(recorded, encoding="utf-8")
+        else:
+            Path(timings_to).write_text(recorded, encoding="utf-8")
+            (self.repo / self.TIMINGS).symlink_to(timings_to)
+        (self.repo / self.CATCHES).write_text("[]\n", encoding="utf-8")
+        self.declare({"lint": "", "test": check, **(commands or {})}, before=list(before))
+
+    def keep_proof(self):
+        """The hand-off file of branch `work`: tests a and b fail without the change, c does not."""
+        head = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        common = Path(self.git("rev-parse", "--path-format=absolute", "--git-common-dir", cwd=self.worktree))
+        rows = [{"name": name, "passes_with_change": True, "fails_without_change": fails, "seconds": 1.0}
+                for name, fails in (("tests/test_a.py", True), ("tests/test_b.py", True), ("tests/test_c.py", False))]
+        suite_record.write_proof(common / "agent-fail-proof" / "work.json", head, {"verdict": "proved", "tests": rows})
+        return head
+
+    def test_a_passed_run_commits_the_timings_its_report_measured_and_reports_the_new_head(self):
+        self.declare_record(self.WRITES)
+        proof = self.keep_proof()
+        answer = self.answer(self.run_verified())
+        head = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertNotEqual(head, proof)
+        self.assertEqual(self.git("rev-parse", "HEAD~1", cwd=self.worktree), proof)
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), self.SUBJECT)
+        self.assertEqual(self.git("show", "--name-only", "--format=", cwd=self.worktree).splitlines(),
+                         [self.CATCHES, self.TIMINGS])
+        self.assertEqual((self.worktree / self.TIMINGS).read_text(encoding="utf-8"),
+                         '{\n"tests/test_a.py": 2.5,\n\n"tests/test_b.py": 4.0,\n\n"tests/test_new.py": 0.5\n}\n')
+        self.assertEqual((self.worktree / self.CATCHES).read_text(encoding="utf-8"),
+                         f'[\n{{"proof": "{proof}", "failed": ["tests/test_a.py", "tests/test_b.py"]}}\n]\n')
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")
+        self.assertEqual(answer["timings"], {"path": self.TIMINGS, "commit": head})
+        self.assertEqual((answer["head"], answer["tree"]), (head, self.git("rev-parse", "HEAD^{tree}", cwd=self.worktree)))
+        self.assertEqual(json.loads(self.recorded())["tree"], answer["tree"])
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        self.assertEqual(json.loads((git_dir / "verified-tree-run.json").read_text())["head"], head)
+        self.assertEqual(json.loads((git_dir / "verified-tree-last.json").read_text())["head"], head)
+
+    def test_a_retry_after_another_check_failed_still_runs_the_suite_that_writes_the_report(self):
+        failing_twice = (f"n=sum(1 for l in open({str(self.log)!r}) if l.endswith(' lint'+chr(10)));"
+                         "sys.exit(3 if n<=2 else 0)")
+        self.declare_record(self.WRITES, commands={"lint": failing_twice, "docs": ""},
+                            before=["lint", "test", "docs"])
+        self.assertEqual(self.answer(self.run_verified())["verdict"], "failed")
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        ran = [line.split()[-1] for line in self.logged()]
+        self.assertEqual((ran.count("docs"), ran.count("test")), (1, 2))
+        self.assertIsNotNone(answer["timings"]["commit"], answer["timings"])
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), self.SUBJECT)
+
+    def test_a_retry_runs_the_check_that_writes_the_report_even_when_it_is_not_the_declared_suite(self):
+        """Pins that a retry after a failed run still runs the check that writes the timings report, even when that
+        check is not the declared suite, so the skip never drops the report. Main reruns every check, so it passes
+        before and after; it fails if the skip leaves the report writer out of a retry."""
+        failing_twice = (f"n=sum(1 for l in open({str(self.log)!r}) if l.endswith(' lint'+chr(10)));"
+                         "sys.exit(3 if n<=2 else 0)")
+        self.declare_record("", commands={"lint": failing_twice, "writer": self.WRITES},
+                            before=["lint", "test", "writer"])
+        self.assertEqual(self.answer(self.run_verified())["verdict"], "failed")
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        ran = [line.split()[-1] for line in self.logged()]
+        self.assertEqual(ran.count("writer"), 2)
+        self.assertIsNotNone(answer["timings"]["commit"], answer["timings"])
+
+    def test_a_pass_is_stored_at_the_tree_the_commands_ran_at_not_the_timings_commit_tree(self):
+        self.declare_record(self.WRITES)
+        self.keep_proof()
+        ran = self.git("rev-parse", "HEAD^{tree}", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        git_dir = Path(self.git("rev-parse", "--absolute-git-dir", cwd=self.worktree))
+        stored = json.loads((git_dir / "verified-tree-passes.json").read_text())["passes"]
+        self.assertNotEqual(answer["tree"], ran)
+        self.assertEqual({entry["tree"] for entry in stored}, {ran})
+
+    def test_a_failed_run_commits_nothing(self):
+        self.declare_record(self.WRITES + "sys.exit(3)")
+        start = self.keep_proof()
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "failed")
+        self.assertNotIn("timings", answer)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(self.git("status", "--porcelain", cwd=self.worktree), "")
+
+    def test_a_stale_report_is_never_read_and_a_missing_report_changes_no_verdict(self):
+        self.declare_record("")
+        (self.worktree / ".test-proof").mkdir()
+        (self.worktree / self.REPORT).write_text('{"tests":[{"name":"tests/test_a.py","passed":true,"seconds":7.0}]}')
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertFalse((self.worktree / self.REPORT).exists())
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(answer["timings"]["commit"], None)
+        self.assertEqual((answer["timings"]["path"], answer["timings"]["reason"]),
+                         (self.TIMINGS, "the checks run wrote no report"))
+
+    def test_a_results_file_under_a_symbolic_link_is_never_deleted_and_the_verdict_stands(self):
+        self.declare_record("")
+        outside = self.scratch / "outside"
+        outside.mkdir()
+        (outside / "results.json").write_text("kept", encoding="utf-8")
+        (self.worktree / ".test-proof").symlink_to(outside)
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual((outside / "results.json").read_text(encoding="utf-8"), "kept")
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertIn("symbolic link", answer["timings"]["reason"])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+
+    def test_a_timings_file_that_is_a_symbolic_link_is_never_written_through(self):
+        outside = self.scratch / "outside.json"
+        self.declare_record(self.WRITES, timings_to=str(outside))
+        before = outside.read_text(encoding="utf-8")
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(outside.read_text(encoding="utf-8"), before)
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertIn("symbolic link", answer["timings"]["reason"])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+
+    def test_a_stale_report_that_cannot_be_removed_gives_up_the_timings_and_keeps_the_verdict(self):
+        self.declare_record("")
+        (self.worktree / self.REPORT).mkdir(parents=True)
+        (self.worktree / self.REPORT / "kept").write_text("x", encoding="utf-8")
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertIn("cannot remove", answer["timings"]["reason"])
+        self.assertEqual((answer["timings"]["path"], answer["timings"]["commit"]), (self.TIMINGS, None))
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(len(self.logged()), 2)
+
+    def test_a_report_command_that_moves_head_leaves_the_run_dirty_and_commits_nothing(self):
+        report = ("import json,subprocess;subprocess.run(['git','commit','-q','--allow-empty','-m','moved'],check=True);"
+                  "print(json.dumps({'tests':[{'name':'tests/test_a.py','passed':True,'seconds':2.5}]}))")
+        self.declare_record("", results={"command": "report"}, commands={"report": report})
+        start = self.git("rev-parse", "HEAD", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "dirty")
+        self.assertNotEqual(self.git("rev-parse", "HEAD", cwd=self.worktree), start)
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=self.worktree), "moved")
+        self.assertEqual((self.worktree / self.TIMINGS).read_text(encoding="utf-8").count("2.5"), 0)
+        self.assertIsNone(self.recorded())
+
+    def test_a_changed_test_file_the_report_has_no_row_of_is_dropped_from_the_timings(self):
+        self.declare_record("import json,os;os.makedirs('.test-proof',exist_ok=True);open('.test-proof/results.json','w')"
+                            ".write(json.dumps({'tests':[{'name':'tests/test_a.py','passed':True,'seconds':2.5}]}));")
+        (self.worktree / "tests" / "test_b.py").write_text("TIER = 'nightly'\n", encoding="utf-8")
+        self.git("commit", "-q", "-am", "move test_b to nightly", cwd=self.worktree)
+        answer = self.answer(self.run_verified())
+        self.assertEqual(answer["verdict"], "passed")
+        self.assertEqual((self.worktree / self.TIMINGS).read_text(encoding="utf-8"),
+                         '{\n"tests/test_a.py": 2.5\n}\n')
 
 
 class SlotSecondsTest(unittest.TestCase):

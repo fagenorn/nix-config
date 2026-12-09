@@ -22,6 +22,7 @@ from collections import Counter
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery.suite_runner import suite_members
 from agent_tools.verification import verified_tree
 
 from . import accounts_sandbox
@@ -769,11 +770,15 @@ class RunReadsEachHostOnce(unittest.TestCase):
         "tests.test_system_packages": ("system-packages",),
         "tests.test_owner_services_units": ("owner-services", "owner-activation"),
         "tests.test_proof_run_units": ("proof-run",),
+        "tests.test_test_upkeep_schedule": ("suite-upkeep",),
         "tests.test_github_runners": ("runners", "runner-triples"),
+        "tests.test_runner_verify_slot": ("runner-verify-slot", "runner-verify-slot-built"),
         "tests.test_platform_package_hosts": ("agent-platform",),
         "tests.test_omlx_declaration": ("omlx",),
         "tests.test_omlx_activation_hold": ("omlx",),
         "tests.test_memory_budget": ("memory-budget",),
+    "tests.test_memory_floor_activation": ("memory-budget",),
+    "tests.test_eleven_m5_background_load": ("background-load", "background-load-statement"),
     }
     # test ids the sweep does not run because they evaluate for real
     REAL_EVALUATIONS = ("tests.test_github_runners.RegisterRunnersTest.test_one_recipe_run_evaluates_the_real_configuration",)
@@ -782,18 +787,12 @@ class RunReadsEachHostOnce(unittest.TestCase):
         "tests/test_host_readings.py": "the cache's own tests",
         "tests/test_branch_protection.py": "CI's Nix Eval job text, not an evaluation",
         "tests/test_verification_command.py": "CI's Nix Eval step text, not an evaluation",
+        "tests/test_dotnet_solution_job.py": "CI's Nix Eval step name, not an evaluation",
     }
 
     @staticmethod
     def members():
-        lines = (ROOT / "justfile").read_text(encoding="utf-8").splitlines()
-        start = lines.index("agent-workflow-tests *args:")
-        body = []
-        for line in lines[start + 1:]:
-            if not line.startswith("  "):
-                break
-            body.append(line)
-        return [line.strip().removesuffix(" \\") for line in body[1:]]
+        return suite_members((ROOT / "justfile").read_text(encoding="utf-8"), ROOT)
 
     @staticmethod
     def cases(suite):

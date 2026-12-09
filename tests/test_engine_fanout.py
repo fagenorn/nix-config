@@ -10,23 +10,34 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Callable
 from unittest import mock
 
 from agent_tools.delivery import (
-    engine_commands, engine_ledger, engine_session, engine_shell, engine_stop,
+    engine_actions, engine_commands, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
 )
-from tests.test_engine_deliver import EngineProject, step
+from agent_tools.delivery.engine_admission import Admission
+from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.outline_runs import AT, RunTree
+from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
+from tests.test_engine_check import step as check_step
+from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import (
-    DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub,
+    DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub, standards_suffix,
 )
 from tests.test_engine_slots import held_slots
+
+setUpModule = install_platform_manifest_in_environ
 
 TIER = "integration"
 
@@ -69,12 +80,40 @@ def FAN(items_command: str, parallel: int) -> list[dict]:
     ]
 
 
+def sequential(steps: list[dict]) -> list[dict]:
+    """The same steps with the fan call running its items in order, stopping at the first not ending done."""
+    fan = next(item for item in steps if item["id"] == "fan")
+    del fan["parallel"]
+    fan["sequential"] = True
+    return steps
+
+
 def fan_children(work: str = "standin-stamp") -> dict[str, dict]:
     return {"fan-child": child([
         {"id": "work", "stage": "building", "kind": "command", "holds": "run", "command": work,
          "in": ["run.item"], "on": {"ok": "judge", "failed": "child-stop", "refused": "child-stop"}},
         {"id": "judge", "stage": "building", "kind": "decide", "holds": "run", "grader": "toy-tally",
          "in": ["run.item"], "on": {"accept": "done", "revise": "child-stop"}}])}
+
+
+class AdmissionTest(unittest.TestCase):
+    def test_a_sequential_admission_stops_handing_out_indexes_after_an_end_other_than_done(self):
+        admission = Admission(3, sequential=True)
+        self.assertEqual(admission.take(), 0)
+        admission.ended("task")
+        self.assertIsNone(admission.take())
+
+    def test_a_sequential_admission_continues_after_done(self):
+        admission = Admission(3, sequential=True)
+        self.assertEqual(admission.take(), 0)
+        admission.ended("done")
+        self.assertEqual(admission.take(), 1)
+
+    def test_a_plain_admission_ignores_the_ends(self):
+        admission = Admission(3)
+        self.assertEqual(admission.take(), 0)
+        admission.ended("task")
+        self.assertEqual(admission.take(), 1)
 
 
 class WalkSpy:
@@ -352,6 +391,27 @@ class CallTest(unittest.TestCase):
         for kid in kids:
             self.assertEqual(project.events(kid)[-1]["event"], "run_done")
 
+    def test_a_call_whose_named_child_already_ended_takes_its_end_and_runs_nothing(self):
+        scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        tree = RunTree(self, scratch / "runs")
+        steps = [{"id": "fan", "kind": "call"}]
+        parent = tree.run("deliver", steps, issue=1517, inputs={})
+        engine_ledger.append_event(parent, {"event": "step_entered", "at": AT, "step": "fan", "visit": 1,
+                                            "stage": "final review"})
+        child = tree.run("fan-child", steps, issue=1517, inputs={}, parent=parent.name)
+        tree.done(child)
+        tree.call(parent, "fan", 1, child, 0, 1)
+        action = engine_actions.RunCall(step="fan", visit=1, procedure="fan-child", items=("approve",),
+                                        parallel=1, args=())
+        before = (child / "events.jsonl").read_bytes()
+        with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("a process was started")) as popen:
+            answer = engine_shell._child(parent, None, engine_ledger.read_run(parent), steps[0], action,
+                                         "approve", 0, 1, None)
+        self.assertEqual(answer, {"end": "done", "item": "approve", "run": child.name})
+        popen.assert_not_called()
+        self.assertEqual((child / "events.jsonl").read_bytes(), before)
+
     def test_the_parent_records_each_call_event_before_its_child_walks(self):
         project = EngineProject(self)
         spy = WalkSpy(REAL_WALK)
@@ -373,6 +433,33 @@ class CallTest(unittest.TestCase):
         stopped = project.events(root.parent / items[1]["run"])[-1]
         self.assertEqual((stopped["event"], stopped["stop"]), ("stop_reached", "child-stop"))
 
+    def test_a_sequential_call_admits_no_item_after_a_child_that_stops(self):
+        project = EngineProject(self)
+        done = project.deliver(project.procedures(sequential(FAN("standin-items-mixed", 1)),
+                                                  children=fan_children()), issue=1517)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual(json.loads(done.stdout)["end"], "needs-owner")
+        (root,) = roots(project)
+        events = project.events(root)
+        self.assertEqual([e["outcome"] for e in graded(events, "fan")], ["child-stop"])
+        items = result(root, "fan.1.json")["items"]
+        self.assertEqual([entry["end"] for entry in items], ["done", "child-stop"])
+        self.assertEqual(len(children_of(project)), 2)
+        self.assertEqual([e["index"] for e in events if e["event"] == "call"], [0, 1])
+
+    def test_a_sequential_call_whose_children_all_end_done_runs_every_item_in_order(self):
+        project = EngineProject(self)
+        done = project.deliver(project.procedures(sequential(FAN("standin-items", 1)),
+                                                  children=fan_children()), issue=1517)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        (root,) = roots(project)
+        calls = [e for e in project.events(root) if e["event"] == "call"]
+        self.assertEqual([c["index"] for c in calls], [0, 1, 2])
+        items = result(root, "fan.1.json")["items"]
+        self.assertEqual([entry["end"] for entry in items], ["done"] * 3)
+        self.assertEqual([entry["run"] for entry in items], [c["child"] for c in calls])
+        self.assertEqual(len(children_of(project)), 3)
+
     def test_a_call_without_each_runs_one_child(self):
         project = EngineProject(self)
         procedures = project.procedures(
@@ -391,6 +478,35 @@ class CallTest(unittest.TestCase):
         self.assertEqual(result(root, "once.1.json"),
                          {"items": [{"end": "done", "item": None, "run": kid.name}]})
         self.assertEqual(run_document(kid)["inputs"], {"issue": 1517})
+
+    def test_a_call_publishes_the_members_its_returns_names_beside_its_items(self):
+        project = EngineProject(self)
+        procedures = project.procedures(
+            [{"id": "once", "stage": "landing", "kind": "call", "holds": "run", "procedure": "solo",
+              "returns": ["work.argv"], "on": {"done": "done", "child-stop": "needs-owner"}}],
+            children={"solo": child([step("work", "standin-json", "done", failed="child-stop")],
+                                    inputs=("issue",))})
+        done = project.deliver(procedures, issue=1517)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        (root,) = roots(project)
+        (kid,) = children_of(project)
+        self.assertEqual(result(root, "once.1.json"),
+                         {"items": [{"end": "done", "item": None, "run": kid.name}],
+                          "argv": result(kid, "work.1.json")["argv"]})
+
+    def test_a_call_whose_child_stops_returns_no_member(self):
+        project = EngineProject(self)
+        procedures = project.procedures(
+            [{"id": "once", "stage": "landing", "kind": "call", "holds": "run", "procedure": "solo",
+              "returns": ["work.argv"], "on": {"done": "done", "child-stop": "needs-owner"}}],
+            children={"solo": child([step("work", "standin-fail", "done", failed="child-stop")],
+                                    inputs=("issue",))})
+        done = project.deliver(procedures, issue=1517)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        (root,) = roots(project)
+        (kid,) = children_of(project)
+        self.assertEqual(result(root, "once.1.json"),
+                         {"items": [{"end": "child-stop", "item": None, "run": kid.name}]})
 
     def test_a_call_over_an_empty_list_runs_no_child_and_is_done(self):
         project = EngineProject(self)
@@ -432,7 +548,7 @@ class CallTest(unittest.TestCase):
         project = EngineProject(self)
         fault_seen = threading.Event()
         waited: list[bool] = []
-        real_fail = engine_shell._Admission.fail
+        real_fail = engine_shell.Admission.fail
 
         def fail(admission) -> None:
             real_fail(admission)
@@ -447,7 +563,7 @@ class CallTest(unittest.TestCase):
         spy = WalkSpy(REAL_WALK, before=before)
         procedures = project.procedures(FAN("standin-items-hold", 2), children=fan_children())
         with project.inside(), mock.patch.object(engine_shell, "_walk", spy), \
-                mock.patch.object(engine_shell._Admission, "fail", fail):
+                mock.patch.object(engine_shell.Admission, "fail", fail):
             with self.assertRaises(engine_shell.Fault):
                 engine_shell.deliver(1517, procedures)
         self.assertEqual(waited, [True])
@@ -550,6 +666,55 @@ class CallTest(unittest.TestCase):
         self.assertFalse([e for e in events if e["event"] == "call"])
         self.assertFalse([e for e in events
                           if e["event"] == "step_entered" and e["step"] == "fan"])
+
+
+class ReturnedAfterRewindTest(unittest.TestCase):
+    """A call publishes what its child's final replay state holds, not the child ledger's last stored visit."""
+
+    AT = "2026-11-21T00:00:00Z"
+    CHILD = {"format": 1, "inputs": ["issue"],
+             "stops": {"child-stop": {"need": "retry", "reenter": "gate"}},
+             "steps": [
+                 {"id": "produce", "stage": "building", "kind": "command", "holds": "run", "command": "c",
+                  "max_visits": 2, "on": {"ok": "gate", "failed": "child-stop", "refused": "child-stop"}},
+                 {"id": "gate", "stage": "building", "kind": "command", "holds": "run", "command": "c",
+                  "max_visits": 2, "on": {"ok": "done", "retry": "produce", "failed": "child-stop",
+                                          "refused": "child-stop", "exhausted": "child-stop"}}]}
+
+    def visit(self, run: Path, step_id: str, number: int, outcome: str, result: dict) -> None:
+        engine_ledger.append_event(run, {"event": "step_entered", "at": self.AT, "step": step_id,
+                                         "visit": number, "stage": "building"})
+        engine_ledger.store_result(run, step=step_id, visit=number, result=result, at=self.AT, wall_seconds=0,
+                                   turns=0, tokens=dict(engine_shell.NO_TOKENS), spend_usd=0, outcome=outcome)
+        engine_ledger.append_event(run, {"event": "outcome_graded", "at": self.AT, "step": step_id,
+                                         "visit": number, "outcome": outcome})
+
+    def test_a_child_rewound_past_a_later_visit_returns_the_visit_it_holds(self):
+        scratch = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        procedures = scratch / "procedures"
+        procedures.mkdir()
+        (procedures / "child.json").write_text(json.dumps(self.CHILD), encoding="utf-8")
+        root = scratch / "runs"
+        run = engine_ledger.create_run(
+            project="example/engine", issue=1974, procedure="child", procedures_dir=procedures,
+            platform_revision="source", host="test", inputs={"issue": 1974},
+            now=datetime(2026, 11, 21, tzinfo=timezone.utc), token="aaaa", root=root)
+        self.visit(run, "produce", 1, "ok", {"argv": ["first"]})
+        self.visit(run, "gate", 1, "retry", {})
+        self.visit(run, "produce", 2, "ok", {"argv": ["second"]})
+        self.visit(run, "gate", 2, "failed", {})
+        engine_ledger.append_event(run, {"event": "run_continued", "at": self.AT, "step": "gate", "visit": 1})
+        self.visit(run, "gate", 3, "ok", {})
+        step = {"id": "once", "returns": ["produce.argv"]}
+        ends = [{"end": "done", "item": None, "run": run.name}]
+
+        with mock.patch.object(engine_ledger, "runs_root", return_value=root):
+            visits = engine_shell.child_visits(run.name)
+            returned = engine_resume.returned(step, ends, engine_shell.child_visits)
+
+        self.assertEqual(visits, {"produce": 1, "gate": 3})
+        self.assertEqual(returned, {"argv": ["first"]})
 
 
 class PassThroughTest(unittest.TestCase):
@@ -719,9 +884,10 @@ class ChildSessionTest(unittest.TestCase):
         self.assertFalse((root / "sessions").exists())
         lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(lines), 3)
+        suffix = standards_suffix(project)
         self.assertEqual(sorted(line["stdin"] for line in lines),
-                         ["Review item approve.\n", "Review item approve.\n",
-                          "Review item nope.\n"])
+                         ["Review item approve.\n" + suffix, "Review item approve.\n" + suffix,
+                          "Review item nope.\n" + suffix])
         self.assertTrue(all(line["announced"] for line in lines))
         self.assertEqual([e["outcome"] for e in graded(events, "fan")], ["done"])
 
@@ -987,7 +1153,7 @@ def alive(pid: int) -> bool:
 
 class SigtermTest(unittest.TestCase):
     def start(self, project: EngineProject, directory: Path) -> subprocess.Popen:
-        argv, options = project.command("deliver", "1517", "--procedures", str(directory))
+        argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
         engine = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
         self.addCleanup(self.reap, engine)
         return engine
@@ -1032,9 +1198,7 @@ class SigtermTest(unittest.TestCase):
         try:
             kid = wait_for_run(project, children=True)
             started(project, kid, {"work"}, 1)
-            os.kill(engine.pid, signal.SIGTERM)
-            time.sleep(0.5)  # the engine takes the signal while the call still blocks, even under load
-            project.release.write_text("", encoding="utf-8")
+            os.kill(engine.pid, signal.SIGTERM)  # the release file stays absent: only the engine's own end frees the command
             engine.communicate(timeout=60)
         finally:
             if engine.poll() is None:
@@ -1061,7 +1225,11 @@ class SigtermTest(unittest.TestCase):
         self.assertEqual(engine.returncode, 143)
         self.assertFalse(project.stamps.exists())
         events = project.events(kid)
-        self.assertEqual(len(graded(events, "work")), 1)
+        self.assertEqual(graded(events, "work"), [])
+        (begun,) = [e for e in events if e["event"] == "process_started" and e["step"] == "work"]
+        (stopped,) = [e for e in events if e["event"] == "process_stopped" and e["step"] == "work"]
+        self.assertEqual(stopped["cause"], "signal")
+        self.assertIn(begun["pid"], stopped["ended"])
         self.assertEqual([e for e in events if e.get("step") == "after"
                           and e["event"] in ("step_entered", "process_started")], [])
         self.assertEqual(len(children_of(project)), 1)
@@ -1088,6 +1256,7 @@ class ShutdownTest(unittest.TestCase):
         began = time.monotonic()
         try:
             with project.inside(), mock.patch.object(engine_session, "_closed", False), \
+                    mock.patch.object(engine_commands, "_closed", False), \
                     mock.patch.object(ThreadPoolExecutor, "submit", submit):
                 with self.assertRaises(SystemExit) as stopped:
                     engine_shell.deliver(1517, directory)
@@ -1133,6 +1302,7 @@ class ShutdownTest(unittest.TestCase):
             [step("work", "standin-stamp", "done", mutates=True)],
             keep_alive={"command": "standin-keep-alive", "in": ["run.issue"]})
         with project.inside(), mock.patch.object(engine_session, "_closed", False), \
+                mock.patch.object(engine_commands, "_closed", False), \
                 mock.patch.object(engine_commands, "run", run):
             with self.assertRaises(engine_shell.Fault):
                 engine_shell.deliver(1517, procedures)
@@ -1154,6 +1324,7 @@ class ShutdownTest(unittest.TestCase):
 
         procedures = project.procedures(FAN("standin-items", 1), children=fan_children())
         with project.inside(), mock.patch.object(engine_session, "_closed", False), \
+                mock.patch.object(engine_commands, "_closed", False), \
                 mock.patch.object(engine_shell, "_walk", walk):
             with self.assertRaises(engine_shell.Fault):
                 engine_shell.deliver(1517, procedures)
@@ -1213,6 +1384,42 @@ class HandlerTest(unittest.TestCase):
             self.assertIs(handler, engine_session._terminate)
         self.assertIs(after_group, sentinel)
         self.assertIs(after_call, sentinel)
+
+
+def _sequential_call(sequential: object, each: bool, parallel: int | None) -> Callable[[dict], None]:
+    """The toy's `children` call with `sequential` set, and with `each` and `parallel` as given."""
+    def change(toy: dict) -> None:
+        children = check_step(toy, "children")
+        children["sequential"] = sequential
+        if not each:
+            del children["each"]
+        if parallel is None:
+            del children["parallel"]
+        else:
+            children["parallel"] = parallel
+    return change
+
+
+class SequentialCallCheckTest(unittest.TestCase):
+    def test_sequential_needs_true_each_and_no_parallel(self):
+        refused = [
+            ("yes", True, None, "sequential must be true."),
+            (True, False, None, "sequential needs each."),
+            (True, True, 2, "sequential does not go with parallel."),
+        ]
+        for sequential, each, parallel, detail in refused:
+            with self.subTest(detail):
+                directory = broken_copy(editing("toy", _sequential_call(sequential, each, parallel)))
+                code, out, _ = run_check("--procedures", str(directory))
+                document = json.loads(out)
+                self.assertEqual((code, document["verdict"]), (1, "refused"))
+                self.assertEqual([(r["step"], r["defect"], r["detail"]) for r in document["refusals"]],
+                                 [("children", "invalid_field", detail)])
+
+    def test_a_sequential_call_over_each_without_parallel_is_accepted(self):
+        directory = broken_copy(editing("toy", _sequential_call(True, True, None)))
+        code, out, _ = run_check("--procedures", str(directory))
+        self.assertEqual((code, out), (0, SHIPPED_OK))
 
 
 if __name__ == "__main__":

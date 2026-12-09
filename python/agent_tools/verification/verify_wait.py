@@ -9,7 +9,10 @@ writes nothing to the tracker or to disk.
 Which checks wait. Only an owner check: `verify_exec.gate(check, ()).reason` is one of
 `verify_run.OWNER_GATES`. A check the runner may run unattended, or one stopped at
 `command_not_verification`, never yields a `Wait`: the unattended rule of
-ADR-verification-003 is reused, not restated. A check with a live result yields nothing.
+ADR-verification-003 is reused, not restated. `command_not_verification` is deliberately not in
+`OWNER_GATES`: this module calls `gate(check, ())` with an empty verification list, so every command
+check would read it and become an owner wait, and the console cannot tell which are outside the list.
+The runner asks for it through its own `verify_run.ASKED_GATES` (issue 2183, ADR-verification-011). A check with a live result yields nothing.
 A live or paid check with a `command` run is assumed approvable: whether the command is a verification
 command is a fact of the project contract, which the console never reads, so a due one reads `due_command`
 (the runner may still refuse it with `command_not_verification`, which only the runner can say).
@@ -18,7 +21,8 @@ The prompted rule (P1). A check is prompted when it has a live `ask`, `act` or `
 (`ASKING`); a `stale` or `decision` prompt is a card of its own that asks the owner something else
 and never makes the check prompted. The runner prompts a check only once `evaluate_when` reads it due,
 and a met `not_before` or a dated window stays met (both date from fixed times), so a prompt means
-due. A prompted check is never evaluated: no clock read, no forge read. It goes straight to the
+due. A check with a standing approval (`verify_owner.standing`: a consumed approve prompt) reads as prompted: the
+runner reruns it with no new question, or asks afresh when its command changed. A prompted check is never evaluated: no clock read, no forge read. It goes straight to the
 wording rule.
 
 The reading of an unprompted check (P9) is `verify_facts.evaluate_wait`, which reads every member
@@ -97,6 +101,10 @@ class StructuralReferences:
     def command(self, command_id: str) -> str:
         return "present"
 
+    def parameters(self, command_id: str):
+        """None: no declaration is visible, so only the shape of the arguments is judged."""
+        return None
+
     def script(self, path: str, sha: str) -> tuple[str, str]:
         return "present", "present"
 
@@ -131,7 +139,7 @@ def _wait(index: int, check: dict, held: verify_issues.Held, ctx: verify_facts.C
     when = check["when"]
     if states_wait(text) and "not_before" not in when and "days_after" not in when:
         return Wait(index, check["ac"], "no_when", None, prompted, text)
-    if prompted:
+    if prompted or verify_owner.standing(held.markers, held.key, index) is not None:
         return None
     try:
         due = verify_facts.evaluate_wait(when, held.block["merge"], ctx)

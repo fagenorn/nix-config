@@ -17,19 +17,23 @@ _Avoid_: account mapping
 A directory under `~/.claude-accounts/profiles/` used as the Claude config directory for one account. The login is the profile's own, while settings, skills and plugins link to the shared ones. The launcher creates it with `claude-account add`, and the console creates it through that same command when the owner adds an account on the page (ADR-console-024). The owner removes it on the console page after typing its name; the console signs it out first and deletes it with `claude-account rm` (ADR-console-026).
 _Avoid_: account
 
+**Build slot**:
+One of the host's `build_slots` (the host declaration's count; none declared means no bound; eleven-m5 declares 4, one per heavy process like its four verify slots, to be lowered if the memory floor or the runaway rule fires), a `flock` on `slot-<i>.lock` in the host directory `/tmp/agent-build-slots` that every account shares. A heavy start (an engine run's heavy command step, the step's processes only and never an agent session, `verify-slot run --build`, `fail-proof`) holds one and exports `AGENT_BUILD_SLOT=<file>:<descriptor>`, which only a descendant that kept the locked descriptor can use, so another process that reads the value gains nothing; the kernel frees the slot when the holder and every descendant that kept the descriptor have ended, so a killed holder's surviving work keeps it. Waiters are granted slots in arrival order: each announces its arrival, then takes a numbered `ticket-<12 digits>.lock` in the same directory under `queue.lock` stamped with it, and only the first waiter in line (live first, then arrival) takes a free slot, so a waiter is never passed by a later one (issues 2447 and 2492, ADR-delivery-042).
+_Avoid_: agent slot (a session's slot in one run's directory), verify slot (one command's slot)
+
 **Cache proxy**:
 A loopback pass-through from Claude Code to the Anthropic API. It forwards requests unchanged and can keep idle conversations' caches warm, reorder a subagent's prefix or report limit readings to the console (ADR-hosts-007).
 _Avoid_: gateway, relay
 
 **Command table**:
-The list in the agent-tools Nix library that maps each launcher name on the path to the Python module it runs. The build import-checks every module in it.
+The list in the agent-tools Nix library that maps each launcher name on the path to the Python module it runs, or to `dotnet` for a .NET `agent-tools` subcommand. The build import-checks every module in it.
 
 **Keepalive ping**:
 A replay of an idle subagent conversation's last request with one output token, sent by the cache proxy to refresh its prompt cache entry before it expires.
 _Avoid_: heartbeat
 
 **Launcher**:
-A small store-built executable on the path that runs one agent-tools command in the pinned Python environment.
+A small store-built executable on the path that runs one agent-tools command in the pinned Python environment, or through the .NET `agent-tools` with its code-loading variables cleared.
 _Avoid_: wrapper
 
 **Limit sensing**:

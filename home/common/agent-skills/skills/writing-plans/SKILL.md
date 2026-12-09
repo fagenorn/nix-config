@@ -177,7 +177,7 @@ Reread the finished plan against the spec yourself, no dispatch, and fix inline:
 1. **Spec coverage**: every requirement maps to a task.
 2. **Type consistency**: later tasks use the names earlier tasks define.
 3. **Members**: the whole member template, a scoped falsifiable gate, decision IDs, commit scope.
-4. **The rules above**: no placeholders; an index row per member with matching files and lane (a `mechanical` or `low-risk` lane for excluded work is a bug); an acceptance map complete and within `~/.agents/standards/acceptance-planning.md` R1–R7; no numbered task body in the root.
+4. **The rules above**: no placeholders; an index row per member with matching files and lane (a `mechanical` or `low-risk` lane for excluded work is a bug); an acceptance map complete and within `~/.agents/standards/acceptance-planning.md` R1–R7, and held after merge only for production, money, a customer or a number with a threshold (R10); no numbered task body in the root.
 5. **Remeasure** the package after the last edit, and the spec after a ledger row.
 
 ## Return control

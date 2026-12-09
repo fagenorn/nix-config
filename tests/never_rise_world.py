@@ -48,3 +48,9 @@ def commit_all(root, message="commit"):
 def mark_base(root):
     git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
     return git(root, "rev-parse", "HEAD").strip()
+
+
+def merge_no_commit(root, other):
+    """Start `git merge --no-commit <other>`; a conflict leaves the merge for the caller to settle."""
+    subprocess.run(["git", "-C", str(root), "merge", "--no-commit", "--no-ff", other],
+                   capture_output=True, text=True, timeout=60, check=False, env=fixture_env())

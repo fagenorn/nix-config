@@ -17,53 +17,105 @@ A line the ledger refuses, or a `run.json` it refuses, names the run in `unreada
 good events and state. A run directory that vanished leaves the states and the caches.
 
 Each poll folds again with `engine_ledger.fold(run, events, alive, read_holder(run_dir))`; the console has no
-fold of its own, so `engine status` and this view agree. The rules the readings follow:
+fold of its own, so `engine status` and this view agree on the fold. `engine status` alone adds `strays`, which
+needs a reading of the process table that a console poll does not take. The rules the readings follow:
 
-- P1. The engine is the process in the run's `lock`, read with a plain open; it is not the fold's step process.
+- P1. The engine is the process in the run's `lock`, read with a plain open; it is not the fold's step process. It lives
+  only while a process holds that lock (`engine_ledger.lock_holder`, a non-blocking shared probe released at once, as `engine
+  status` makes): an unheld lock file naming a live pid, a reused one, is no engine. A reader given its own `alive` trusts it alone.
 - P2. A live engine ends any step past its bound, so a live engine is moving and no step bound is read.
 - P3. Waits are keyed by the ledger's `WAITS`; the `checks` and `lock` waits keep the sprint wording.
-- P4. The reading is the first that holds of: done, stopped, not running (no live engine), waiting, moving.
+- P4. The reading is the first that holds of: done, stopped, waiting, moving; a poll no longer produces `not running` (P16).
 - P5. Engine run states live in memory and are not logged (but for the ending of P10); a restart reads each ledger once from its start.
-- P6. The newest root run of each (project, issue) is shown once it entered a step; a done run or one stopped
+- P6. The newest root run of each (project, issue) is shown once it entered a step or stopped; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, needs <need words>`; a need but `nothing` counts in the heading.
+- P8. A stop reads `stopped at <name, hyphens as spaces, or its `STOP_TEXT` words>, <need words>` (`with its manager` for need `owner-decision`, which the page's heading never counts as the owner's; `needs a continue` for a stop whose `answerable` is false, issue 2331); it shows on its project's run line only and is not counted in the heading (#2303, ADR-console-111).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
-  issues are its engine sessions.
+  issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
+  manager session (`sprint_engine`'s `is_manager`) is the sprint's too, whether or not its report names the run's issue:
+  it is read and shown like the others, and `sprint_started` gives the issues of such runs.
+- P11. A run's `delivery_reruns` (not in `as_json`) are the reruns its land attempts' own `ci-rerun` steps started (issue
+  2166): each `unrelated` visit of a child `land-attempt` run graded `rerun` whose next `ci-rerun` visit graded `ok` starts a
+  run, read from that visit's stored result (`results/unrelated.<visit>.json`); the runs of one delivery (root run) at one
+  head are one `DeliveryRerun(head, run, members)` (its first run, the members of them all), because the delivery's rerun
+  is once per head. The shown run (the issue's newest root) holds the reruns of every delivery of the issue, the earlier
+  ones' included, listed oldest delivery first. The permit counts them toward a head's two reruns (ADR-console-108); a
+  result that cannot be read is reported as unreadable and skipped.
 - P10. A shown run that ended (read done, or stopped with need `nothing`) is logged once as `engine_run.ended`
   (`ENGINE_RUN_ENDED`, project column the run's project, payload `{"run_id", "issue", "stage", "done"}`), so the digest
   names the delivery and a restart, which folds the run ids of those rows (`ended_runs`), names it no second time;
   a run already hidden a day after it ended is never logged.
 
+- P12. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
+  the next answered continue) ends its line, in every reading, with `; your instruction was not read by any step`.
+
+- P13. A run's `tests_measured` and `tests_reason` (issue 2139; not in `as_json`, which is the engine's own status) are the `measured`
+  and `reason` of the latest stored result of a `prove` step in the run's family (the root run and its child runs; the
+  last child by name, its highest visit), null while none is stored; a result that cannot be read is reported as
+  unreadable and skipped. The entry carries both, and the page shows `tests not measured: <reason>` for a false one.
+
+- P14. A poll carries, on `EnginePoll.events`, each shown run's family events by run id (issue 1795): the shown root run's events and
+  those of the child runs descending from it, merged in `at` order (a tie keeps the root first, then the children by name), from the
+  tails already kept; a run no longer shown has none, and a child that cannot be read adds none. `EnginePoll.roots` carries the shown root's own
+  events apart: a child's `run_done` ends the child, never the run. They are the time of the sprint lanes.
+
+- P15. A poll carries, on `EnginePoll.earlier`, the issue's older root runs (every root run of a project and issue but its newest) as
+  `RunState`s, ordered by project, issue and run id (#1796); their family events and own events are on `events` and `roots` by run id.
+  They are the time of the host's earlier weeks; no line, entry, count or ended-run log reads them.
+
+- P16. A poll reads a run through `engine_ledger.read_state`, as `engine status` does: a run with no final event and no live
+  engine reads stopped at `no-record`, need `retry`; an `engine-fault` stop reads as stopped unless a live engine that took
+  the lock after it (its `started` later than the stop) walks on.
+
+- P17. The service posts one `sprint.messaged` row with `engine_stop` (`stop_key`, which a housekeeping event such as a
+  stray sweep's `process_stopped` does not move, and which carries the ledger position of the last decisive event) and `stop_message`'s text per stop of a
+  shown stopped run whose stop waits on someone (need not `nothing`, and not `engine-updated`, which the engine continues
+  itself by reload), to its newest open sprint, once the issue is read open or cannot be read.
+
 No line says a run is quiet or stuck: a live engine is moving, whatever the time since its last event.
 """
 
+import json
 import os
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import BinaryIO, Callable, Collection, Iterable, Mapping
+from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import spend as spend_module, sprints
 from agent_tools.console.deliveries import stage_words
 from agent_tools.console.event_log import Event
-from agent_tools.delivery import engine_ledger
+from agent_tools.delivery import engine_ledger, procedure_terms
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
 
 ENGINE_RUN_ENDED = "engine_run.ended"
+ATTEMPT = "land-attempt"
+UNRELATED, CI_RERUN = "unrelated", "ci-rerun"
+PROVE = "prove"
 
 READINGS = ("moving", "waiting", "stopped", "not_running", "done")
 WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "host-slot": "waiting for a free session slot on this host",
+             "host-build": "waiting for a free build slot on this host",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
-NEED_TEXT = {"owner-decision": "your decision", "owner-look": "your check of the pictures", "retry": "a retry",
-             "nothing": "nothing"}
+# What follows the stop's name. A stop for the owner's decision is the manager's to answer, so it reads that and
+# never asks the owner, whose heading says they are done for now.
+NEED_TEXT = {"owner-decision": "with its manager", "owner-look": "needs your check of the pictures",
+             "retry": "needs a retry", "nothing": "needs nothing"}
+# What a stop the procedure declares not answerable needs, whatever its need (issue 2331).
+CONTINUE_TEXT = "needs a continue"
 # The built-in stops whose name holds a word the owner is not written to in; the others read as their name.
 STOP_TEXT = {"verify": "testing the change", "verify-unrelated": "a test that fails for another reason",
              "verify-fix": "fixing a failed test", "verify-fix-review": "reviewing the fix of a failed test",
+             "verify-round": "another round of fixing a failed test", "verify-recheck": "testing the change again",
              "look-not-on-engine": "a check of the pictures it cannot run",
-             "standard-not-on-engine": "a task it cannot run"}
+             "standard-not-on-engine": "a task it cannot run",
+             "restack-verify": "merging its blocker's changes before testing",
+             "slice-conflict": "work that overlaps other work or main",
+             "split-slice": "a part of the work too big for one session, to be split",
+             "engine-fault": "a crash", "no-record": "an end it left no record of"}
 NOT_RUNNING_TEXT = "its steps are not running"
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 EVENTS_NAME = "events.jsonl"
@@ -92,19 +144,83 @@ def wait_text(state: RunState) -> str | None:
     return WAIT_TEXT[state.wait["wait"]] if reading(state) == "waiting" else None  # type: ignore[index]
 
 
+UNREAD_TEXT = "your instruction was not read by any step"
+
+
 def line_text(state: RunState) -> str:
-    """The run's one line; the run has a stage."""
+    """The run's one line; the run has a stage, or it stopped.
+
+    It ends with `UNREAD_TEXT` while the run's answer was read by no step.
+    """
+    text = _line_reading(state)
+    return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
+
+
+def _line_reading(state: RunState) -> str:
     kind = reading(state)
     if kind == "done":
         return "done"
     if kind == "stopped":
         name = STOP_TEXT.get(state.stop["name"], state.stop["name"].replace("-", " "))  # type: ignore[index]
-        return f"stopped at {name}, needs {NEED_TEXT[state.stop['need']]}"  # type: ignore[index]
+        need = CONTINUE_TEXT if state.stop.get("answerable") is False else NEED_TEXT[state.stop["need"]]  # type: ignore[union-attr,index]
+        return f"stopped at {name}, {need}"
     if kind == "not_running":
         return f"{stage_text(state)}, {NOT_RUNNING_TEXT}"
     if kind == "waiting":
-        return f"{stage_text(state)}, {wait_text(state)}"
+        return wait_text(state) if state.stage is None else f"{stage_text(state)}, {wait_text(state)}"
     return f"{stage_text(state)}, moving"
+
+
+NO_RECORD_DETAIL = "; it left no record of how it ended"
+FAULT_DETAIL = "; the error: {fault}"
+STOP_MESSAGE = ("The engine run {run} of issue #{issue} stopped at step {step} ({stop}), need {need}{detail}. "
+                "Read it with engine status; if the owner must decide, raise a card with sprint ask.")
+
+
+def stop_awaited(state: RunState) -> bool:
+    """Whether the run is stopped on someone: its need is not `nothing` and the engine does not reload past it."""
+    return (reading(state) == "stopped" and state.stop["need"] != "nothing"  # type: ignore[index]
+            and state.stop["name"] != procedure_terms.ENGINE_UPDATED)  # type: ignore[index]
+
+
+def _decisive(event: Mapping) -> bool:
+    return event["event"] not in engine_ledger.NOT_DECISIVE and event.get("wait") != procedure_terms.BUILD_WAIT
+
+
+def stop_key(state: RunState, events: Sequence[Mapping] = ()) -> str:
+    """The identity of one stop of a run: the run, the stop's name, and the time and ledger position of the run's last
+    decisive event.
+
+    `events` are the run's own events. A housekeeping event (`engine_ledger.NOT_DECISIVE`, such as a stray sweep's
+    `process_stopped`) can land on a stopped run and leaves its stop in place, so it does not move the key; nor does a
+    `host-build` wait. The position tells two stops of one name that fall in one second apart.
+    """
+    position = next((i for i in range(len(events) - 1, -1, -1) if _decisive(events[i])), None)
+    at = events[position]["at"] if position is not None else state.last_event
+    return f"{state.run} {state.stop['name']} {at} {position}"  # type: ignore[index]
+
+
+def stop_step(state: RunState, events: Sequence[Mapping] = ()) -> str:
+    """The step the run's recorded `stop_reached` names; a stop the run never recorded (`no-record`), or a ledger with
+    none, reads the step the run last stood in, else `none`."""
+    if state.stop["name"] != engine_ledger.NO_RECORD:  # type: ignore[index]
+        recorded = next((e for e in reversed(events) if e["event"] == "stop_reached"), None)
+        if recorded is not None:
+            return recorded["step"]
+    return state.step or "none"
+
+
+def stop_message(state: RunState, events: Sequence[Mapping] = ()) -> str:
+    """The manager's word that the run stopped: where, why and what it needs, with the error when it has one.
+
+    `events` are the run's own events, which name the step the stop was reached at."""
+    stop = state.stop
+    if "fault" in stop:  # type: ignore[operator]
+        detail = FAULT_DETAIL.format(fault=stop["fault"])  # type: ignore[index]
+    else:
+        detail = NO_RECORD_DETAIL if stop["name"] == engine_ledger.NO_RECORD else ""  # type: ignore[index]
+    return STOP_MESSAGE.format(run=state.run, issue=state.issue, step=stop_step(state, events), stop=stop["name"],  # type: ignore[index]
+                               need=stop["need"], detail=detail)  # type: ignore[index]
 
 
 def _ended(state: RunState, kind: str) -> bool:
@@ -112,13 +228,14 @@ def _ended(state: RunState, kind: str) -> bool:
 
 
 def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None) -> dict | None:
-    """The run's entry for the page; None before its first step, or a day after it ended.
+    """The run's entry for the page; None before its first step unless it stopped there (a claim lost) or waits there
+    (for a host build slot, ADR-delivery-042), or a day after it ended.
 
     Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one.
     """
-    if state.stage is None:
-        return None
     kind = reading(state)
+    if state.stage is None and not state.stop and kind != "waiting":
+        return None
     if now_ms is not None and _ended(state, kind):
         last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000  # type: ignore[arg-type]
         if now_ms - last_ms >= ENDED_SHOWN_MS:
@@ -128,7 +245,9 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
             "wait_until": state.wait["until"] if kind == "waiting" and state.wait else None,
             "need": state.stop["need"] if kind == "stopped" else None,  # type: ignore[index]
             "last_event_at": state.last_event,
-            "spend": spend_module.run_figure(spend, state.run)}
+            "spend": spend_module.run_figure(spend, state.run),
+            "tests_measured": state.tests_measured,
+            "tests_reason": state.tests_reason if state.tests_measured is False else None}
 
 
 def ended_changes(states: Iterable[RunState], recorded: Collection[str],
@@ -137,7 +256,7 @@ def ended_changes(states: Iterable[RunState], recorded: Collection[str],
     changes = []
     for state in states:
         entry = engine_entry(state, now_ms)
-        if entry is None or state.run in recorded or not _ended(state, entry["reading"]):
+        if entry is None or state.stage is None or state.run in recorded or not _ended(state, entry["reading"]):
             continue
         changes.append((ENGINE_RUN_ENDED, state.project,
                         {"run_id": state.run, "issue": state.issue, "stage": state.stage, "done": state.done}))
@@ -171,7 +290,11 @@ def project_lines(states: Iterable[RunState], now_ms: int | None,
 @dataclass(frozen=True)
 class SprintEngine:
     """What the engine runs of a sprint's issues say about the sprint: moving, open waits, sessions, issues shown,
-    and `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting."""
+    `stages`, the `(issue, stage, stage text)` of each shown run that is moving or waiting, `running`, the `(issue, run
+    id, started_at, stage text or wait text, build_wait_since)` of each such run (one waiting in `host-build` before its
+    first step included; `started_at` is the run id's start stamp, which a continue never moves, None for a name that
+    is no run id, and `build_wait_since` the `since` of its open `host-build` wait, else None), and `moving_issues`,
+    the issues whose shown run reads `moving`."""
 
     moving: bool = False
     waits: frozenset[str] = frozenset()
@@ -180,6 +303,13 @@ class SprintEngine:
     limit_until: str | None = None
     stages: tuple[tuple[int, str, str], ...] = ()
     stopped: bool = False
+    moving_issues: tuple[int, ...] = ()
+    running: tuple[tuple[int, str, str | None, str, str | None], ...] = ()
+
+    def running_view(self) -> list[dict]:
+        """`running` as the published sprint entry carries it."""
+        return [{"issue": issue, "run": run, "started_at": started_at, "stage_text": text,
+                 "build_wait_since": since} for issue, run, started_at, text, since in self.running]
 
     @property
     def moves(self) -> bool:
@@ -191,8 +321,8 @@ class SprintEngine:
 
     @property
     def later(self) -> str | None:
-        """The wait that ends by itself, a usage limit before a free host slot."""
-        for wait in ("usage-limit", "host-slot"):
+        """The wait that ends by itself, a usage limit before a free host slot, a session slot before a build slot."""
+        for wait in ("usage-limit", "host-slot", "host-build"):
             if wait in self.waits:
                 return WAIT_TEXT[wait]
         return None
@@ -209,21 +339,62 @@ class SprintEngine:
 NO_ENGINE = SprintEngine()
 
 
+class DeliveryRerun(NamedTuple):
+    """One run the delivery's own `ci-rerun` started again: the head it failed at and the failing suite members."""
+
+    head: str
+    run: int
+    members: tuple[str, ...]
+
+
+def _started(state: RunState, is_manager: Callable[[str], bool] | None) -> bool:
+    return is_manager is not None and state.starter is not None and is_manager(state.starter)
+
+
+def sprint_started(states: Iterable[RunState], project: str, is_manager: Callable[[str], bool]) -> set[int]:
+    """The issues of the runs of `project` that a session `is_manager` admits started; see P9."""
+    return {state.issue for state in states if state.project == project and _started(state, is_manager)}
+
+
+def _run_started_at(run: str) -> str | None:
+    """The UTC start of a run from its id (`<issue>-<yyyymmddThhmmssZ>-<tag>`), as an RFC 3339 time; None for a name
+    that is no run id (an age that cannot be read is unknown, never an error)."""
+    match = engine_ledger.RUN_ID_RE.fullmatch(run)
+    if match is None:
+        return None
+    stamp = match.group(2)
+    return f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]}T{stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}Z"
+
+
 def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[int],
-                  now_ms: int | None) -> SprintEngine:
-    """The reading of the runs of `project` whose issue is in `issues`; see P9."""
+                  now_ms: int | None, is_manager: Callable[[str], bool] | None = None,
+                  closed: Collection[int] = ()) -> SprintEngine:
+    """The reading of the runs of `project` whose issue is in `issues` or that `is_manager` admits the starter of;
+    see P9. A stopped run of an issue in `closed` (the tracker reads it closed) is no stop and shows nowhere,
+    but its sessions stay the engine's, so its child sessions' output is never the sprint's movement."""
     moving, stopped, waits, sessions, shown, limits, stages = False, False, set(), set(), set(), [], []
+    building: set[int] = set()
+    running: list[tuple[int, str, str | None, str, str | None]] = []
     for state in states:
-        if state.project != project or state.issue not in issues:
+        if state.project != project or (state.issue not in issues and not _started(state, is_manager)):
             continue
         sessions.update(state.sessions)
         if engine_entry(state, now_ms) is None:
             continue
-        shown.add(state.issue)
         kind = reading(state)
+        if kind == "stopped" and state.issue in closed:
+            continue
+        shown.add(state.issue)
         if kind in ("moving", "waiting"):
+            queued = kind == "waiting" and state.wait["wait"] == procedure_terms.BUILD_WAIT  # type: ignore[index]
+            words = stage_text(state) or wait_text(state) or ""
+            running.append((state.issue, state.run, _run_started_at(state.run), words,
+                            state.wait["since"] if queued else None))  # type: ignore[index]
+        if kind in ("moving", "waiting") and state.stage is not None:
             stages.append((state.issue, state.stage, stage_text(state)))
         moving = moving or kind == "moving"
+        if kind == "moving":
+            building.add(state.issue)
         stopped = stopped or (kind == "stopped" and state.stop["need"] != "nothing")  # type: ignore[index]
         if kind == "waiting":
             waits.add(state.wait["wait"])  # type: ignore[index]
@@ -231,7 +402,8 @@ def sprint_engine(states: Iterable[RunState], project: str, issues: Collection[i
                 limits.append(state.wait["until"])  # type: ignore[index]
     return SprintEngine(moving, frozenset(waits), frozenset(sessions), frozenset(shown),
                         min(limits, key=lambda until: parse_rfc3339_utc(until), default=None),
-                        tuple(sorted(stages)), stopped)
+                        tuple(sorted(stages)), stopped, tuple(sorted(building)),
+                        tuple(sorted(running, key=lambda each: (each[0], each[1]))))
 
 
 @dataclass(frozen=True)
@@ -240,6 +412,9 @@ class EnginePoll:
 
     states: tuple[RunState, ...]
     unreadable: tuple[tuple[str, str], ...]
+    events: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: its family's events in `at` order (P14)
+    roots: Mapping[str, tuple[dict, ...]] = field(default_factory=dict)  # by shown run id: the root run's own events (P14)
+    earlier: tuple[RunState, ...] = ()  # the issue's older root runs; their events are in `events` and `roots` (P15)
 
 
 @dataclass(frozen=True)
@@ -268,10 +443,33 @@ def _root_of(name: str, parents: dict[str, str]) -> str:
     return name
 
 
+def run_tracker(run: Mapping[str, object]) -> str | None:
+    """The tracker identity the run's `run.json` records; a run from before that member (a legacy one) names its
+    repository only in `inputs.repo`, which reads as the identity of that repository on github.com. None when it
+    records neither."""
+    recorded = run.get("tracker")
+    if isinstance(recorded, str) and recorded:
+        return recorded
+    inputs = run.get("inputs")
+    repo = inputs.get("repo") if isinstance(inputs, Mapping) else None
+    return f"github:{repo}" if isinstance(repo, str) and repo else None
+
+
+def _one_per_head(found: Iterable[DeliveryRerun]) -> list[DeliveryRerun]:
+    """One `DeliveryRerun` for each head of one delivery's: its first run, and the members of all its runs (P11)."""
+    merged: dict[str, DeliveryRerun] = {}
+    for rerun in found:
+        first = merged.get(rerun.head)
+        merged[rerun.head] = rerun if first is None else DeliveryRerun(
+            rerun.head, first.run, tuple(dict.fromkeys((*first.members, *rerun.members))))
+    return list(merged.values())
+
+
 class EngineRuns:
-    def __init__(self, root: Path, alive: Callable[[int, str], bool] = engine_ledger.process_alive,
+    def __init__(self, root: Path, alive: Callable[[int, str], bool] | None = None,
                  opener: Callable[[Path], BinaryIO] = _open_binary):
-        self._root, self._alive, self._opener = Path(root), alive, opener
+        self._root, self._alive, self._opener = Path(root), alive or engine_ledger.process_alive, opener
+        self._probe = alive is None  # the lock is probed as `engine status` does; a given `alive` is the whole reading
         self._documents: dict[str, dict] = {}
         self._tails: dict[str, _Tail] = {}
         self._states: dict[str, RunState] = {}
@@ -285,6 +483,7 @@ class EngineRuns:
         unreadable: list[tuple[str, str]] = []
         self._documents = {name: doc for name, doc in self._documents.items() if name in names}
         newest: dict[tuple[str, int], tuple[tuple[int, str], str]] = {}
+        issue_of: dict[str, tuple[str, int]] = {}
         parents: dict[str, str] = {}
         for name in names:
             document = self._document(name, unreadable)
@@ -294,28 +493,63 @@ class EngineRuns:
                 parents[name] = document[engine_ledger.PARENT_MEMBER]
                 continue
             key = (document["project"], document["issue"])
+            issue_of[name] = key
             order = (document["sequence"], name)
             if key not in newest or order > newest[key][0]:
                 newest[key] = (order, name)
         chosen = {name for _, name in newest.values()}
-        descendants = {name: root for name in parents if (root := _root_of(name, parents)) in chosen}
+        descendants = {name: root for name in parents if (root := _root_of(name, parents)) in issue_of}
+        older = set(issue_of) - chosen
         for cache in (self._tails, self._states):
-            for name in [name for name in cache if name not in chosen and name not in descendants]:
+            for name in [name for name in cache if name not in chosen and name not in descendants and name not in older]:
                 del cache[name]
         for name in sorted(chosen):
             self._fold(name, unreadable)
+        for name in sorted(older):
+            self._fold(name, [])  # an older run that cannot be read is skipped, never reported
         child_sessions: dict[str, list[str]] = {}
+        family: dict[str, list[tuple[dict, ...]]] = {}
+        delivered: dict[str, list[DeliveryRerun]] = {}
+        proofs: dict[str, tuple[bool, str]] = {}
+        for name in sorted(chosen):
+            found = self._proof(name, self._tails[name].events if name in self._tails else (), unreadable)
+            if found is not None:
+                proofs[name] = found
         for name, root in sorted(descendants.items()):
-            child_sessions.setdefault(root, []).extend(self._child_sessions(name, unreadable))
-        for name, found in child_sessions.items():
+            events = self._child_events(name, unreadable)
+            if root in chosen or root in older:
+                family.setdefault(root, []).append(events)
+            if root in chosen:
+                child_sessions.setdefault(root, []).extend(
+                    event["session"] for event in events
+                    if event["event"] in ("session_starting", "session_resuming", "session_answered"))
+            delivered.setdefault(root, []).extend(self._delivery_reruns(name, events, unreadable))
+            found = self._proof(name, events, unreadable)
+            if found is not None and root in chosen:
+                proofs[root] = found
+        child_reruns: dict[str, list[DeliveryRerun]] = {}
+        for root in sorted(delivered, key=lambda root: (newest[issue_of[root]][1], root)):
+            # an earlier delivery of the issue counts for the run the poll shows, as the delivery's one rerun of a head
+            child_reruns.setdefault(newest[issue_of[root]][1], []).extend(_one_per_head(delivered[root]))
+        for name in chosen:
             if name in self._states:
                 known = self._states[name].sessions
+                measured = proofs.get(name)
                 self._states[name] = replace(
-                    self._states[name], sessions=known + tuple(dict.fromkeys(
-                        session for session in found if session not in known)))
+                    self._states[name], delivery_reruns=tuple(child_reruns.get(name, ())),
+                    tracker=run_tracker(self._documents[name]),
+                    tests_measured=measured[0] if measured else None, tests_reason=measured[1] if measured else None,
+                    sessions=known + tuple(dict.fromkeys(
+                        session for session in child_sessions.get(name, ()) if session not in known)))
         states = sorted((self._states[name] for name in chosen if name in self._states),
                         key=lambda state: (state.project, state.issue))
-        return EnginePoll(tuple(states), tuple(sorted(unreadable)))
+        earlier = sorted((self._states[name] for name in older if name in self._states),
+                         key=lambda state: (state.project, state.issue, state.run))
+        shown = {state.run: tuple(sorted((event for part in (self._tails[state.run].events, *family.get(state.run, ()))
+                                          for event in part), key=lambda event: parse_rfc3339_utc(event["at"])))
+                 for state in (*states, *earlier) if state.run in self._tails}
+        roots = {state.run: tuple(self._tails[state.run].events) for state in (*states, *earlier) if state.run in self._tails}
+        return EnginePoll(tuple(states), tuple(sorted(unreadable)), shown, roots, tuple(earlier))
 
     def _names(self) -> list[str]:
         try:
@@ -345,18 +579,64 @@ class EngineRuns:
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
             return
-        self._states[name] = engine_ledger.fold(self._documents[name], events, self._alive,
-                                                engine_ledger.read_holder(run_dir))
+        self._states[name] = engine_ledger.read_state(engine_ledger.fold(
+            self._documents[name], events, self._alive, engine_ledger.read_holder(run_dir)), events,
+            not self._probe or engine_ledger.lock_holder(run_dir) is not None)
 
-    def _child_sessions(self, name: str, unreadable: list[tuple[str, str]]) -> list[str]:
-        """The session ids a child run's events name, in first-seen order; none for a child it cannot read."""
+    def _child_events(self, name: str, unreadable: list[tuple[str, str]]) -> tuple[dict, ...]:
+        """A child run's events; none for a child it cannot read."""
         try:
-            events = self._events(name, self._root / name / EVENTS_NAME)
+            return self._events(name, self._root / name / EVENTS_NAME)
         except (LedgerError, OSError) as error:
             unreadable.append((name, _reason(error) if isinstance(error, OSError) else str(error)))
+            return ()
+
+    def _proof(self, name: str, events: Iterable[dict], unreadable: list[tuple[str, str]]) -> tuple[bool, str] | None:
+        """The `(measured, reason)` of the run's latest stored `prove` result (P13), None when it has none or it is unreadable."""
+        stored = [event for event in events if event["event"] == "result_stored" and event["step"] == PROVE]
+        if not stored:
+            return None
+        path = self._root / name / max(stored, key=lambda event: event["visit"])["result"]
+        try:
+            result = json.loads(path.read_text(encoding="utf-8"))
+            measured, reason = result["measured"], result.get("reason", "")
+            if type(measured) is not bool or not isinstance(reason, str):
+                raise ValueError("the stored result names no measured and reason")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            unreadable.append((name, _reason(error)))
+            return None
+        return measured, reason
+
+    def _delivery_reruns(self, name: str, events: Iterable[dict],
+                         unreadable: list[tuple[str, str]]) -> list[DeliveryRerun]:
+        """A land attempt's reruns (P11): each `unrelated` visit graded `rerun` that the next `ci-rerun` visit graded `ok` follows."""
+        if self._documents[name].get("procedure") != ATTEMPT:
             return []
-        return [event["session"] for event in events
-                if event["event"] in ("session_starting", "session_resuming", "session_answered")]
+        events = list(events)
+        graded = {(event["step"], event["visit"]): event["outcome"] for event in events
+                  if event["event"] == "outcome_graded"}
+        found: list[DeliveryRerun] = []
+        pending = None
+        for event in events:
+            if event["event"] != "step_entered":
+                continue
+            step, visit = event["step"], event["visit"]
+            if step == UNRELATED:
+                pending = visit if graded.get((step, visit)) == "rerun" else None
+            elif step == CI_RERUN and pending is not None and graded.get((step, visit)) == "ok":
+                path = self._root / name / "results" / f"{UNRELATED}.{pending}.json"
+                pending = None
+                try:
+                    result = json.loads(path.read_text(encoding="utf-8"))
+                    head, run, members = result["head"], result["run"], result.get("members", [])
+                    if (not isinstance(head, str) or type(run) is not int
+                            or not isinstance(members, list) or not all(isinstance(m, str) for m in members)):
+                        raise ValueError("the stored result names no head, run and members")
+                except (OSError, ValueError, KeyError, TypeError) as error:
+                    unreadable.append((name, _reason(error)))
+                    continue
+                found.append(DeliveryRerun(head, run, tuple(members)))
+        return found
 
     def _events(self, name: str, path: Path) -> tuple[dict, ...]:
         try:

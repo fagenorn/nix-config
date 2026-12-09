@@ -32,9 +32,9 @@ MARKED_BODY = ("## Acceptance criteria\n\n"
                "- [ ] [code] the heading reads well — measured: a test\n"
                "- [ ] [human] before merge: the settings page — measured: the owner, on the console\n")
 LOOK_Q = {"question": "Does the settings page look right?", "blocks": "the merge of issue 7",
-          "options": ["Approve this head", "Approve with one fix", "Ask for changes"],
-          "recommended": "Approve this head",
-          "look": {"issue": ISSUE, "pr": PR, "head": HEAD, "approve": "Approve this head"}}
+          "options": ["Approve this version", "Approve with one fix", "Ask for changes"],
+          "recommended": "Approve this version",
+          "look": {"issue": ISSUE, "pr": PR, "head": HEAD, "approve": "Approve this version"}}
 
 
 def with_pictures(svc, sid, secret, question=None):
@@ -85,7 +85,7 @@ class LookAnswerTest(QuestionRoutes):
         sid = self.approved(svc)
         status, _, body = self.inbox(svc, sid)
         self.assertEqual(status, 200)
-        messages = json.loads(body)["messages"]
+        messages = self.confirmed(svc, sid, json.loads(body)["messages"])
         self.assertEqual([m["kind"] for m in messages], ["approved"])
         status, _, body = self.ask(svc, sid, self.secret(sid), self.look_round(svc, sid))
         self.assertEqual(status, 200, body)
@@ -101,7 +101,14 @@ class LookAnswerTest(QuestionRoutes):
         """Every unread message of the sprint, the stale-card notices (#1260) included."""
         status, _, body = self.inbox(svc, sid)
         self.assertEqual(status, 200)
-        return json.loads(body)["messages"]
+        return self.confirmed(svc, sid, json.loads(body)["messages"])
+
+    def confirmed(self, svc, sid, messages):
+        """The manager's confirmation of a whole fetch (#2462): without it the next read returns the same messages."""
+        if messages:
+            ids = [m["id"] for m in messages]
+            svc.confirm_read(sid, self.secret(sid), ids[-1], ids)
+        return messages
 
     def answers(self, svc, sid):
         return [m for m in self.read(svc, sid) if m["kind"] != "look-moved"]
@@ -467,14 +474,14 @@ class LookAnswerTest(QuestionRoutes):
     def test_an_open_look_card_names_what_its_approving_option_records(self):
         svc = self.open()
         sid = self.approved(svc)
-        question = {**with_pictures(svc, sid, self.secret(sid)), "recommended": "Approve this head",
+        question = {**with_pictures(svc, sid, self.secret(sid)), "recommended": "Approve this version",
                     "look": {**LOOK_Q["look"], "approve": "Ask for changes"}}
         status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [question]})
         self.assertEqual(status, 200, body)
         self.assertEqual(
             self.entry(svc, sid)["look"],
             {"issue": ISSUE, "pr": PR, "head": HEAD, "state": "open", "approve_index": 2,
-             "line": 'Choosing "Ask for changes" records your approval of aaaaaaa, '
+             "line": 'Choosing "Ask for changes" records your approval of version aaaaaaa, '
                      'proposed change #12, on task #7.'})
 
     def test_an_open_look_card_is_consequential_without_the_mark(self):
@@ -530,20 +537,46 @@ class LookAnswerTest(QuestionRoutes):
         self.assertIn("gh_failed", line)
         self.assertIn("HTTP 503", line)
 
-    def test_the_approve_option_with_the_owners_words_is_an_ordinary_answer(self):
+    def test_the_approve_option_with_the_owners_words_is_refused_and_records_nothing(self):
         svc = self.open()
         sid, round_id = self.asked(svc)
         self.store_comments()
         self.pull()
         words = "approve, but make the heading bold"
+        buf = io.StringIO()
         self.assertEqual(
-            self.reply(svc, self.answer_body(sid, round_id, 0, choice=0, text=words))[0], 204)
+            answer.LOOK_WORDS_REFUSED,
+            "Nothing was sent: the approve option takes no words beside it. Clear the words to approve "
+            "as shown, or choose the fix or changes option to send them.")
+        with contextlib.redirect_stderr(buf):
+            status, _, body = self.reply(svc, self.answer_body(sid, round_id, 0, choice=0, text=words))
+        self.assertEqual((status, body), (409, answer.LOOK_WORDS_REFUSED.encode() + b"\n"))
+        self.assertEqual(gh_argvs(self.world), [])
+        self.assertEqual(self.world.stored(), [])
+        self.assertEqual(self.rows("question.answered"), [])
+        self.assertEqual(self.rows("look.recorded"), [])
+        self.assertEqual(self.entry(svc, sid)["look"]["state"], "open")
+        self.assertIn("round_answer_refused", buf.getvalue())
+        self.assertNotIn(words, buf.getvalue())
+        self.assertEqual(self.approve(svc, sid, round_id)[0], 204)
+        (answered,) = self.rows("question.answered")
+        (comment,) = self.world.stored()
+        self.assertEqual(comment["body"], self.marker_for(answered["seq"]))
+
+    def test_the_fix_option_with_the_owners_words_is_an_ordinary_answer(self):
+        svc = self.open()
+        sid, round_id = self.asked(svc)
+        self.store_comments()
+        self.pull()
+        words = "approve, but make the heading bold"
+        status = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1, text=words))[0]
+        self.assertEqual(status, 204)
         self.assertEqual(gh_argvs(self.world), [])
         self.assertEqual(self.world.stored(), [])
         self.assertEqual(self.rows("look.recorded"), [])
         (answered,) = self.rows("question.answered")
         self.assertNotIn("look", answered)
-        self.assertEqual((answered["chosen"], answered["words"]), ("Approve this head", words))
+        self.assertEqual((answered["chosen"], answered["words"]), ("Approve with one fix", words))
         (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
         self.assertEqual(message["id"], answered["seq"])
         self.assertEqual([i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"], [])
@@ -719,8 +752,8 @@ class LookAnswerTest(QuestionRoutes):
             asked = svc._sprints[sid].questions[0]
             appended = svc.log.append([("question.answered", "owner/p01", {
                 "sprint_id": sid, "goal": svc._sprints[sid].goal, "round": round_id, "index": 0,
-                "question": asked.question, "answer": "Approve this head",
-                "chosen": "Approve this head", "recommended": asked.recommended,
+                "question": asked.question, "answer": "Approve this version",
+                "chosen": "Approve this version", "recommended": asked.recommended,
                 "differs": False,
                 "look": {"issue": ISSUE, "pr": PR, "head": HEAD, "repo": SLUG}})])
         seq = appended[-1].seq
@@ -854,7 +887,7 @@ class LookNudgeTest(QuestionRoutes):
         svc.send_brief(sid, self.secret(sid), PARTS)
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
-        round_id, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
+        round_id, _, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
         return svc, sid, round_id
 
     def test_an_idle_manager_is_nudged_when_the_owner_approves_a_stale_card(self):
@@ -896,7 +929,7 @@ class LookNudgeTest(QuestionRoutes):
         svc.send_brief(sid, self.secret(sid), PARTS)
         svc.approve_brief("owner/p01", sid, 1)
         self.queued.run_next()
-        state["round"], _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
+        state["round"], _, _ = svc.ask_questions(sid, self.secret(sid), {"questions": [with_pictures(svc, sid, self.secret(sid))]})
         self.world.comment_store(SLUG, ISSUE, [], labels=[],
                                  fail_once=("post",) * (len(answer.RETRY_DELAYS) + 1))
         self.world.respond_json("gh", PULL, {"number": PR, "state": "open", "merged": False,

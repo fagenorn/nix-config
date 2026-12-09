@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery import citation_lint, look_marker, rule_ids, rule_reader
-from agent_tools.delivery.context_map_lint import MAP_BUDGET, TERM_DEF_RE, section, table_rows
+from agent_tools.delivery.context_map_lint import TERM_DEF_RE, section, table_rows
 from agent_tools.delivery.rule_ids import (
     layer_problems, numbered_items, prefix_table, rule_headings, sections)
 from agent_tools.project_contract.adopt_links import links
@@ -244,7 +244,7 @@ class LiveStandardsTest(unittest.TestCase):
             {"the-bar.md", "docs/standards/"}
             | {f"stacks/{path.name}" for path in (GLOBAL / "stacks").glob("*.md")})
         counts = collections.Counter(table.values())
-        self.assertEqual(counts["NET"], 3)
+        self.assertEqual(counts["NET"], 5)
         self.assertEqual({prefix for prefix, n in counts.items() if n > 1}, {"NET"})
         self.assertEqual(table["the-bar.md"], "B")
         self.assertEqual(table["docs/standards/"], "P")
@@ -252,17 +252,19 @@ class LiveStandardsTest(unittest.TestCase):
         self.assertEqual(table["stacks/dotnet.md"], "NET")
         self.assertEqual(table["stacks/dotnet-data.md"], "NET")
         self.assertEqual(table["stacks/dotnet-ai.md"], "NET")
+        self.assertEqual(table["stacks/dotnet-mockhttp.md"], "NET")
+        self.assertEqual(table["stacks/dotnet-mcp.md"], "NET")
 
     def test_the_dotnet_shards_keep_every_net_id(self):
         paths = [GLOBAL / "stacks" / name
-                 for name in ("dotnet.md", "dotnet-data.md", "dotnet-ai.md")]
+                 for name in ("dotnet.md", "dotnet-data.md", "dotnet-ai.md",
+                              "dotnet-mockhttp.md", "dotnet-mcp.md")]
         counts = collections.Counter()
         for path in paths:
             ids, problems = rule_headings(path.read_text())
             self.assertEqual(problems, [], path.name)
             counts.update(f"{p}{n}" for p, n, _ in ids)
-            self.assertLessEqual(len(path.read_bytes()), 8192, path.name)
-        for n in range(1, 12):
+        for n in range(1, 14):
             with self.subTest(id=f"NET{n}"):
                 self.assertEqual(counts[f"NET{n}"], 1)
         self.assertEqual(max(counts.values()), 1)
@@ -312,8 +314,10 @@ class LiveStandardsTest(unittest.TestCase):
         rules = sections(BAR.read_text())
         wanted = {
             "B13": ("check what fraction of it is signal rather than plumbing",),
-            "B14": ("watch which assertion turns red", "cut or rewritten"),
-            "B21": ("stops growing without a hand-set exception",),
+            "B14": ("watch which assertion turns red", "cut or rewritten",
+                    "remove it for the run and restore it"),
+            "B17": ("console page gzip bytes",),
+            "B21": ("reports a finding against the merge base", "grows over it"),
             "B22": ("which carries the records written before the rule",),
             "B23": ("skips, disables, focuses away or excludes",),
         }
@@ -321,6 +325,14 @@ class LiveStandardsTest(unittest.TestCase):
             for clause in clauses:
                 with self.subTest(rule=name, clause=clause):
                     self.assertIn(clause, rules[name])
+
+    def test_the_dotnet_stack_counts_retries_with_a_matcher_that_covers_every_attempt(self):
+        net12 = sections((GLOBAL / "stacks/dotnet-mockhttp.md").read_text())["NET12"]
+        net5 = sections((GLOBAL / "stacks/dotnet.md").read_text())["NET5"]
+        for clause in ("`When` matcher", "every attempt", "`GetMatchCount`"):
+            with self.subTest(clause=clause):
+                self.assertIn(clause, net12)
+                self.assertNotIn(clause, net5)
 
 
 class RuleReaderTest(unittest.TestCase):
@@ -426,7 +438,6 @@ class GlossaryTest(unittest.TestCase):
             with self.subTest(term=term):
                 self.assertTrue(entries[term])
                 self.assertEqual(rows.count([term, "Delivery"]), 1)
-        self.assertLessEqual(len(map_text.splitlines()), MAP_BUDGET)
 
 
 if __name__ == "__main__":

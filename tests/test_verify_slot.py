@@ -22,6 +22,7 @@ from unittest import mock
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import comment_lint, never_rise, verify_history, verify_queue, verify_slot
+from agent_tools.hosts import build_slot
 from agent_tools.delivery.verify_slot import (
     NO_SLOT_EXIT, NO_SLOT_LINE, PLACE_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE,
     SLOT_DIR_ENV, WAITING_LINE)
@@ -29,6 +30,7 @@ from .process_liveness import process_alive
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMITTED_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declaration.json"
+BUILD_HOLDER = REPO_ROOT / "tests/fixtures/build-slot/holder.py"
 WAITED_PATTERN = re.compile(r"^verify-slot: waited \d+\.\ds for a verify slot$", re.MULTILINE)
 
 CHILD = """
@@ -36,8 +38,10 @@ import os, sys, time
 directory, name = sys.argv[1], sys.argv[2]
 code = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 def put(suffix, text):
-    with open(os.path.join(directory, name + "." + suffix), "w") as handle:
+    target = os.path.join(directory, name + "." + suffix)
+    with open(target + ".part", "w") as handle:
         handle.write(text)
+    os.replace(target + ".part", target)
 put("pid", str(os.getpid()))
 put("start", repr(time.time()))
 release = os.path.join(directory, name + ".release")
@@ -149,8 +153,10 @@ class SlotHarness:
         env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CODE_SESSION_ID"}
         if owner is not None:
             env["CLAUDE_CODE_SESSION_ID"] = owner
+        env.pop(build_slot.ENV, None)
         return {**env, "HOME": home or self.home, "PYTHONPATH": str(REPO_ROOT / "python"),
-                SLOT_DIR_ENV: str(self.slots), "VERIFY_SLOT_FOOTPRINT": str(Path(self.home) / "no-footprint")}
+                SLOT_DIR_ENV: str(self.slots), "VERIFY_SLOT_FOOTPRINT": str(Path(self.home) / "no-footprint"),
+                build_slot.DIR_ENV: str(Path(self.home) / "build-slots")}
 
     def start(self, name, *opts, code=None, argv=None, home=None, cwd=None, owner=None):
         tail = [str(code)] if code is not None else []
@@ -184,6 +190,31 @@ class SlotHarness:
     def history(self):
         text = (self.slots / "history.jsonl").read_text()
         return [json.loads(line) for line in text.splitlines()]
+
+
+class ChildMarkTest(unittest.TestCase):
+    """A mark the test child writes is never visible before its content is whole."""
+
+    def test_a_mark_is_never_visible_while_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "x.release").write_text("")
+            real_open = open
+            empty_marks = []
+
+            def watching_open(*args, **kwargs):
+                handle = real_open(*args, **kwargs)
+                empty_marks.extend(
+                    mark for mark in ("x.pid", "x.start", "x.end")
+                    if Path(directory, mark).exists() and Path(directory, mark).stat().st_size == 0)
+                return handle
+
+            namespace = {"__name__": "child"}
+            with mock.patch.object(sys, "argv", ["-c", directory, "x"]), \
+                    mock.patch("builtins.open", watching_open), self.assertRaises(SystemExit):
+                exec(CHILD, namespace)
+            self.assertEqual(empty_marks, [])
+            self.assertTrue(float(Path(directory, "x.start").read_text()) <=
+                            float(Path(directory, "x.end").read_text()))
 
 
 class VerifySlotTest(SlotHarness, unittest.TestCase):
@@ -566,6 +597,110 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         self.assertFalse(self.mark("b", "start").exists())
         self.release("a")
         self.assertEqual(self.finish(first)[0], 0)
+
+    def test_a_build_run_of_another_account_waits_for_the_host_build_slots_and_runs_nothing_when_none_comes_free(self):
+        self.declare(build_slots=1)
+        other = Path(self.home) / "other-account"
+        other.mkdir()
+        ready = Path(self.home) / "holder-ready"
+        holder = subprocess.Popen([sys.executable, str(BUILD_HOLDER), "1", str(ready)],
+                                  env=self.env(home=str(other)))
+        self.procs.append(holder)
+        self.assertTrue(wait_for(ready))
+        token = ready.read_text(encoding="utf-8")
+
+        code, err = self.finish(self.start("a", "--build", "--wait-limit", "1"))
+        self.assertEqual(code, NO_SLOT_EXIT)
+        self.assertIn(NO_SLOT_LINE.format(limit=1), err.splitlines())
+        self.assertFalse(self.mark("a", "start").exists())
+
+        # Carrying the holder's exported value is not carrying its descriptor: another process is refused as any other.
+        carried = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--build", "--wait-limit", "1",
+             "--", sys.executable, "-c", CHILD, str(self.marks), "b"],
+            env={**self.env(), build_slot.ENV: token}, cwd=self.home, stderr=subprocess.PIPE, text=True)
+        self.procs.append(carried)
+        code, err = self.finish(carried)
+        self.assertEqual(code, NO_SLOT_EXIT)
+        self.assertIn(NO_SLOT_LINE.format(limit=1), err.splitlines())
+        self.assertFalse(self.mark("b", "start").exists())
+
+        # A descendant of a holder, which keeps the slot's descriptor as a spawn that passes it does, uses that slot and runs.
+        holder.kill()
+        holder.wait()
+        self.release("b")
+        descendant = subprocess.Popen(
+            [sys.executable, str(BUILD_HOLDER), "1", str(Path(self.home) / "holder-two-ready"),
+             sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--build", "--wait-limit", "1",
+             "--", sys.executable, "-c", CHILD, str(self.marks), "b"],
+            env=self.env(home=str(other)), cwd=self.home, stderr=subprocess.PIPE, text=True)
+        self.procs.append(descendant)
+        self.assertEqual(self.finish(descendant)[0], 0)
+        self.assertTrue(self.mark("b", "start").exists())
+
+        # Without --build the run takes no build slot, so it runs while every slot is held.
+        self.release("c")
+        self.assertEqual(self.finish(self.start("c", "--wait-limit", "1"))[0], 0)
+        self.assertTrue(self.mark("c", "start").exists())
+
+    def hold_build_slot(self, count=1):
+        """A holder process of another account, its ready file written once it holds the slot."""
+        other = Path(self.home) / "other-account"
+        other.mkdir(exist_ok=True)
+        ready = Path(self.home) / "holder-ready"
+        holder = subprocess.Popen([sys.executable, str(BUILD_HOLDER), str(count), str(ready)],
+                                  env=self.env(home=str(other)))
+        self.procs.append(holder)
+        self.assertTrue(wait_for(ready))
+        return holder
+
+    def test_a_build_run_that_gets_no_build_slot_is_recorded_and_reported_with_its_wait(self):
+        self.declare(build_slots=1)
+        self.hold_build_slot()
+        report = Path(self.home) / "report.json"
+        code, _ = self.finish(self.start("a", "--build", "--wait-limit", "1", "--report", str(report)))
+        self.assertEqual(code, NO_SLOT_EXIT)
+        reported = json.loads(report.read_text())
+        self.assertIsNone(reported["held_seconds"])
+        self.assertGreaterEqual(reported["waited_seconds"], 0.9)
+        self.assertEqual(reported, {entry["exit"]: entry for entry in self.history()}[NO_SLOT_EXIT])
+
+    def test_a_build_run_that_got_its_slot_counts_the_build_wait_in_its_wait(self):
+        self.declare(build_slots=1)
+        holder = self.hold_build_slot()
+        report = Path(self.home) / "report.json"
+        self.release("a")
+        run = self.start("a", "--build", "--wait-limit", "30", "--report", str(report))
+        time.sleep(1.5)
+        holder.kill()
+        holder.wait()
+        self.assertEqual(self.finish(run)[0], 0)
+        self.assertGreaterEqual(json.loads(report.read_text())["waited_seconds"], 1.4)
+
+    def test_a_sigterm_during_the_wait_for_a_build_slot_ends_the_run_with_143_and_a_history_entry(self):
+        self.declare(build_slots=1)
+        self.hold_build_slot()
+        run = self.start("a", "--build", "--wait-limit", "30")
+        read_until(run, lambda line: line == verify_slot.BUILD_WAITING_LINE.format(count=1))
+        run.send_signal(signal.SIGTERM)
+        self.assertEqual(self.finish(run)[0], 143)
+        self.assertFalse(self.mark("a", "start").exists())
+        self.assertEqual([entry["exit"] for entry in self.history()], [143])
+
+    def test_a_live_build_run_is_next_for_a_freed_build_slot_ahead_of_an_ordinary_one_that_queued_first(self):
+        self.declare(build_slots=1)
+        holder = self.hold_build_slot()
+        self.release("ordinary")
+        self.release("live")
+        ordinary = self.start("ordinary", "--build", "--wait-limit", "30")
+        read_until(ordinary, lambda line: line == verify_slot.BUILD_WAITING_LINE.format(count=1))
+        live = self.start("live", "--build", "--live", "--wait-limit", "30")
+        read_until(live, lambda line: line == verify_slot.BUILD_WAITING_LINE.format(count=1))
+        holder.kill()
+        holder.wait()
+        self.assertEqual(self.finish(live)[0], 0)
+        self.assertEqual(self.finish(ordinary)[0], 0)
+        self.assertLess(float(self.mark("live", "start").read_text()), float(self.mark("ordinary", "start").read_text()))
 
     def test_the_default_slot_directory_does_not_depend_on_home(self):
         homes = [Path(self.home) / "one", Path(self.home) / "two"]
@@ -1148,9 +1283,12 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         entries = {entry["repository"]: entry for entry in self.history()}
         self.assertEqual(len(self.history()), 2)
         for entry in entries.values():
-            self.assertEqual(set(entry), {"command", "exit", "held_seconds", "lane", "owner", "place",
-                                          "repository", "started", "tree_peak_at", "tree_peak_bytes",
-                                          "waited_seconds"})
+            self.assertEqual(set(entry), {"command", "command_digest", "ended_micros", "exit", "head", "held_seconds",
+                                          "lane", "owner", "place", "repository", "started",
+                                          "started_micros", "tree", "tree_peak_at",
+                                          "tree_peak_bytes", "waited_seconds"})
+            self.assertRegex(entry["command_digest"], r"^[0-9a-f]{64}$")
+            self.assertIsInstance(entry["started_micros"], int)
             self.assertEqual(entry["lane"], "long")
             self.assertIsNone(entry["owner"])
         command = " ".join(" ".join([sys.executable, "-c", CHILD]).split()[:3])
@@ -1357,9 +1495,9 @@ class VerifySlotReportTest(SlotHarness, unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(lines, [
             "example/alpha runs=10 held_median=550s held_p90=900s held_total=5500s"
-            " waited_median=55s waited_p90=90s",
+            " waited_median=55s waited_p90=90s same_tree=0",
             "example/beta runs=4 held_median=800s held_p90=900s held_total=2400s"
-            " waited_median=20s waited_p90=600s over budget 600s"])
+            " waited_median=20s waited_p90=600s same_tree=0 over budget 600s"])
         self.assertIn(REPORT_SKIPPED_LINE.format(count=1, path=self.slots / "history.jsonl"),
                       err.splitlines())
 
@@ -1390,22 +1528,22 @@ class VerifySlotReportTest(SlotHarness, unittest.TestCase):
         self.write_history(*[self.rec("example/beta", held, 1) for held in (500, 600, 700)])
         self.assertEqual(self.report()[1], [
             "example/beta runs=3 held_median=600s held_p90=700s held_total=1800s"
-            " waited_median=1s waited_p90=1s"])
+            " waited_median=1s waited_p90=1s same_tree=0"])
 
     def test_with_no_budget_declared_nothing_is_marked(self):
         self.declare()
         self.write_history(*[self.rec("example/beta", 900, 1) for _ in range(3)])
         self.assertEqual(self.report()[1], [
             "example/beta runs=3 held_median=900s held_p90=900s held_total=2700s"
-            " waited_median=1s waited_p90=1s"])
+            " waited_median=1s waited_p90=1s same_tree=0"])
 
     def test_runs_outside_a_repository_and_runs_that_held_nothing_are_reported(self):
         self.write_history(self.rec(None, 30, 2), self.rec("example/gamma", None, 600, code=75))
         self.assertEqual(self.report()[1], [
             "(no repository) runs=1 held_median=30s held_p90=30s held_total=30s"
-            " waited_median=2s waited_p90=2s",
+            " waited_median=2s waited_p90=2s same_tree=0",
             "example/gamma runs=1 held_median=- held_p90=- held_total=0s"
-            " waited_median=600s waited_p90=600s"])
+            " waited_median=600s waited_p90=600s same_tree=0"])
 
     def test_p90_is_the_nearest_rank(self):
         self.assertEqual(verify_history.nearest_rank_p90(list(range(1, 11))), 9)
@@ -1431,7 +1569,7 @@ class VerifySlotReportTest(SlotHarness, unittest.TestCase):
         lines = self.report()[1]
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r"^example/alpha runs=1 held_median=\d+s held_p90=\d+s"
-                         r" held_total=\d+s waited_median=\d+s waited_p90=\d+s$")
+                         r" held_total=\d+s waited_median=\d+s waited_p90=\d+s same_tree=0$")
 
     def test_a_report_over_a_history_path_that_is_a_fifo_fails_instead_of_hanging(self):
         self.slots.mkdir()

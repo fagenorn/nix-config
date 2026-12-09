@@ -21,12 +21,13 @@ from unittest import mock
 from agent_tools.console import activation, activation_run, console, service, view
 from agent_tools.console.activation import (
     Activation, blob_id, console_files, origin_files, reader_for, reading)
-from agent_tools.console.event_log import EventLog
+from agent_tools.console.event_log import Event, EventLog
 from agent_tools.console.activation_run import NEXT_STEP, Activator, LastRun, Outcome, Refused, Stopped
 from agent_tools.project_contract import resolve_project
 
 from . import accounts_sandbox
 from . import console_test_support as support
+from .test_console_messages import PARTS
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -187,6 +188,36 @@ class ActivationReadingTest(Trees):
         self.advance({"docs/notes.md": "more\n", "python/agent_tools/verification/other.py": "Y = 2\n"})
         self.assertEqual(self.read(), Activation(
             str(self.checkout), (), self.origin_commit(), ("python/agent_tools/verification/other.py",)))
+
+    def test_the_reading_carries_the_hosts_revision_and_contains_answers_ancestry(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, root = self.origin_commit(), str(self.checkout)
+        self.assertEqual(self.read(revision=lambda: self.built + "-dirty").revision, self.built)
+        self.assertEqual(self.read(revision=lambda: tip).revision, tip)
+        self.assertIsNone(Activation("/r", (), C).revision)
+        self.assertIs(activation.contains(root, self.built, tip), True)
+        self.assertIs(activation.contains(root, tip, tip), True)
+        self.assertIs(activation.contains(root, tip, self.built), False)
+        self.assertIsNone(activation.contains(root, "f" * 40, tip))
+        self.assertIsNone(activation.contains(root, tip, "f" * 40))
+        self.assertIsNone(activation.contains(str(self.tmp / "absent"), tip, tip))
+
+    def test_contains_never_lazy_fetches_unless_asked_and_keeps_its_timeout(self):
+        calls = []
+
+        def fake(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return subprocess.CompletedProcess(argv, 0)
+
+        with mock.patch.object(subprocess, "run", fake):
+            self.assertIs(activation.contains("/r", "a" * 40, "b" * 40), True)
+            self.assertIs(activation.contains("/r", "a" * 40, "b" * 40, timeout=120, lazy_fetch=True), True)
+        (local, lazy) = calls
+        self.assertEqual(local[0], ["git", "-C", "/r", "merge-base", "--is-ancestor", "a" * 40, "b" * 40])
+        self.assertEqual(local[1]["env"]["GIT_NO_LAZY_FETCH"], "1")
+        self.assertEqual(local[1]["timeout"], activation._GIT_SECONDS)
+        self.assertEqual((lazy[1]["timeout"], lazy[1]["env"].get("GIT_NO_LAZY_FETCH")),
+                         (120, os.environ.get("GIT_NO_LAZY_FETCH")))
 
     def test_pending_is_any_change(self):
         self.assertIs(Activation("/r", (), C).pending, False)
@@ -621,6 +652,165 @@ class ActivationServiceTest(Trees):
             console.main(["--port", "0"])
         self.assertTrue(callable(recorded["activation_reader"]))
 
+    def sprint(self, svc, project_id, goal, merges):
+        """An approved sprint of the project with one open question per merge (a None merge: no `activate`)."""
+        sid = svc.state_goal(project_id, goal)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().strip()
+        self.assertTrue(svc.send_brief(sid, secret, PARTS))
+        svc.approve_brief(project_id, sid, 1)
+        svc.ask_questions(sid, secret, {"questions": [
+            {"question": f"Switch {goal} {n} on?", "blocks": "the next slice", "options": ["done", "later"],
+             "recommended": "done", **({} if merge is None else {"activate": {"merge": merge}})}
+            for n, merge in enumerate(merges)]})
+        return sid
+
+    def card_of(self, svc, sid):
+        entries = json.loads(svc.view_bytes)["entries"]
+        projects = [member for entry in entries
+                    for member in (entry["projects"] if entry["type"] == "quiet_group" else [entry])]
+        return next(found for project in projects for found in project["sprints"] if found["sprint_id"] == sid)
+
+    def withdrawn(self):
+        return [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "question.withdrawn"]
+
+    def test_an_activation_question_this_host_runs_is_closed_and_one_it_does_not_run_stays(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, built, unknown = self.origin_commit(), self.built, "f" * 40
+        support.write_registry(self.registry, [
+            {"project_id": "owner/cfg", "root": str(self.checkout)},
+            {"project_id": "owner/other", "root": str(self.tmp / "other")}])
+        host = Activation(str(self.checkout), (), tip, (), built)
+        reader = Fake(RuntimeError("boom"), None, host)
+        svc = self.opened(reader)
+        both = self.sprint(svc, "owner/cfg", "both", [built, tip])
+        only = self.sprint(svc, "owner/cfg", "only", [built])
+        lost = self.sprint(svc, "owner/cfg", "lost", [unknown])
+        plain = self.sprint(svc, "owner/cfg", "plain", [None])
+        foreign = self.sprint(svc, "owner/other", "foreign", [built])
+        waiting = {name: (self.card_of(svc, sid)["waiting"], self.card_of(svc, sid)["turn_text"])
+                   for name, sid in (("both", both), ("only", only), ("lost", lost), ("plain", plain),
+                                     ("foreign", foreign))}
+        self.assertEqual(waiting["both"], (2, "waits on you"))
+        self.assertEqual(waiting["only"], (1, "waits on you"))
+        before = support.log_rows(self.store)
+        with contextlib.redirect_stderr(io.StringIO()):
+            svc.poll_activation()
+        svc.poll_activation()
+        self.assertEqual(support.log_rows(self.store), before)
+
+        svc.poll_activation()
+        (first, second) = self.withdrawn()
+        self.assertEqual(first["sprint_id"], both)
+        self.assertEqual(first["question"], "Switch both 0 on?")
+        self.assertEqual(first["index"], 0)
+        self.assertEqual(first["activated"], {"merge": built, "revision": built})
+        self.assertEqual((second["sprint_id"], second["activated"]), (only, {"merge": built, "revision": built}))
+        self.assertEqual(self.card_of(svc, both)["waiting"], 1)
+        self.assertEqual(self.card_of(svc, only)["waiting"], 0)
+        self.assertNotEqual(self.card_of(svc, only)["turn_text"], "waits on you")
+        for sid in (lost, plain, foreign):
+            self.assertEqual((self.card_of(svc, sid)["waiting"], self.card_of(svc, sid)["turn_text"]),
+                             (1, "waits on you"))
+        self.assertEqual([item["key"].split("/")[1] for item in json.loads(svc.view_bytes)["inbox"]["open"]
+                          if item["key"].startswith("question/")].count(only), 0)
+
+        rows = support.log_rows(self.store)
+        svc.poll_activation()
+        self.assertEqual(support.log_rows(self.store), rows)
+
+    def test_an_older_reading_does_not_close_a_card_after_a_newer_one_saw_a_rollback(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, built = self.origin_commit(), self.built
+        support.write_registry(self.registry, [{"project_id": "owner/cfg", "root": str(self.checkout)}])
+        rollback = Activation(str(self.checkout), (), tip, (), "f" * 40)
+        reader = Fake(Activation(str(self.checkout), (), tip, (), tip), rollback)
+        svc = self.opened(reader)
+        sid = self.sprint(svc, "owner/cfg", "only", [built])
+        real, inside = activation.contains, []
+
+        def contains(root, merge, revision):
+            answer = real(root, merge, revision)
+            if not inside:  # while the older poll checks ancestry, a newer poll applies a rollback
+                inside.append(True)
+                svc.poll_activation()
+            return answer
+
+        with mock.patch.object(activation, "contains", contains):
+            svc.poll_activation()
+        self.assertEqual(len(reader.calls), 2)
+        self.assertEqual(self.withdrawn(), [])
+        self.assertEqual(self.card_of(svc, sid)["waiting"], 1)
+
+    def act_item(self, issue, comment_id, merge):
+        """The tracker's verify-act prompt of one held check whose `then` probes `deployed_includes` (`inbox.read_items`)."""
+        return {
+            "key": f"owner/cfg#{issue}/{comment_id}", "project_id": "owner/cfg", "repo": "owner/cfg", "issue": issue,
+            "comment_id": comment_id, "url": f"https://github.com/owner/cfg/issues/{issue}#issuecomment-{comment_id}",
+            "reason": "verify-act", "kind": "act", "question": "AC1 needs the owner to run just switch.",
+            "detail": "Run just switch.", "check_id": "", "reading": "", "questions": [], "items": [],
+            "answers": [], "paid": False, "confirm": "", "answered": False, "held_work": 1, "blocking": [],
+            "version": f"sha256:{comment_id}", "activates": merge, "holds_text": "holds back this task",
+            "blocked_by": [], "blocked_elsewhere": []}
+
+    def test_a_tracker_act_card_this_host_runs_is_closed_and_uncounted(self):
+        self.advance({SKILL: "demo v2\n"})
+        tip, built = self.origin_commit(), self.built
+        support.write_registry(self.registry, [{"project_id": "owner/cfg", "root": str(self.checkout)}])
+        svc = self.opened(Fake(Activation(str(self.checkout), (), tip, (), built)))
+        sid = svc.state_goal("owner/cfg", "switch it on")
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().strip()
+        self.assertTrue(svc.send_brief(sid, secret, PARTS))
+        svc.approve_brief("owner/cfg", sid, 1)
+        svc.send_report(sid, secret, {
+            "status": "two slices are queued", "phase": "running", "milestone": "Switched on",
+            "tracker_url": "https://github.com/owner/cfg/milestone/1",
+            "issues": [{"issue": 7, "stage": "queued"}, {"issue": 8, "stage": "queued"}], "inbox": [],
+            "next": "wait"})
+
+        def read(*items):
+            svc._read_succeeded("owner/cfg", list(items), 0)
+
+        def state():
+            view = svc_view()
+            return ([i["key"] for i in view["inbox"]["open"]], view["statement"]["inbox_items"],
+                    self.card_of(svc, sid)["waiting"])
+
+        def svc_view():
+            return json.loads(svc.view_bytes)
+
+        def inbox_rows():
+            return [(row[2], json.loads(row[4])) for row in support.log_rows(self.store)
+                    if row[2].startswith("inbox.") and row[2] != "inbox.health"]
+
+        run, stays = self.act_item(7, 11, built), self.act_item(8, 12, tip)
+        read(run, stays)
+        self.assertEqual(state(), (["owner/cfg#7/11", "owner/cfg#8/12"], 2, 2))
+        self.assertEqual(svc._waiting(svc._sprints[sid]), 2)
+        svc.poll_activation()
+        self.assertEqual(svc._waiting(svc._sprints[sid]), 1)  # the manager's nudge counts what the desk shows
+        self.assertEqual([row for row in inbox_rows() if row[0] == "inbox.activated"],
+                         [("inbox.activated", {"key": "owner/cfg#7/11", "comment_id": 11, "merge": built,
+                                               "revision": built})])
+        self.assertEqual(state(), (["owner/cfg#8/12"], 1, 1))
+        said = [moment["sentence"] for moment in svc_view()["digest"]["recent"] if "closed:" in moment["sentence"]]
+        self.assertEqual(said, ["AC1 needs the owner to run just switch. closed: this computer runs it."])
+        rows = support.log_rows(self.store)
+        read(run, stays)
+        svc.poll_activation()
+        self.assertEqual(support.log_rows(self.store), rows)
+        self.assertEqual(state(), (["owner/cfg#8/12"], 1, 1))
+        # A newer prompt for the same check shows again, and so does the same key with a new prompt.
+        read(self.act_item(7, 13, built), stays)
+        self.assertEqual(sorted(state()[0]), ["owner/cfg#7/13", "owner/cfg#8/12"])
+        events = EventLog(self.store).events()
+        marked = [e for e in events if e.kind in ("inbox.seen", "inbox.changed", "inbox.activated")
+                  and e.payload["key"] == "owner/cfg#7/11"]
+        self.assertEqual([e.kind for e in marked], ["inbox.seen", "inbox.activated"])
+        again = view.inbox_records([*marked, Event(99, "2026-11-10T09:00:00+00:00", "inbox.changed", "owner/cfg",
+                                                   {**run, "comment_id": 14, "version": "sha256:14"})])
+        self.assertIsNone(again[("owner/cfg", "owner/cfg#7/11")].activated_at)
+        self.assertIsNotNone(view.inbox_records(marked)[("owner/cfg", "owner/cfg#7/11")].activated_at)
+
     def test_a_failed_revision_read_keeps_the_line(self):
         for patcher in (mock.patch.object(activation, "integration_branch", lambda root: "main"),
                         mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.tmp)})):
@@ -903,7 +1093,7 @@ class ActivatePageWriteTest(Trees):
         self.assertEqual((line["state"], line["activate"]), ("failed", True))
         skew[0] = 10 * 24 * 3600
         svc.poll_activation()
-        svc._publish()
+        svc.poll_clock()
         self.assertIsNone(shown(svc))
         deadline = time.monotonic() + 20
         while True:

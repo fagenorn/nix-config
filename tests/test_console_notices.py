@@ -37,6 +37,8 @@ FAULT = {"issue": 12, "observed": "saving the settings form drops the billing ad
 FAULT_TEXT = ("Fault users meet now in production on #12: saving the settings form drops the billing "
               "address, seen 12:10 UTC today, proven by a saved form read back from the "
               "production database")
+HIT_TEXT = "Users hit: saving the settings form drops the billing address"
+EVIDENCE_TEXT = "Seen 12:10 UTC today on #12, proven by a saved form read back from the production database"
 
 
 class NoticeRouteTest(Case):
@@ -178,10 +180,10 @@ class NoticeRouteTest(Case):
             with self.subTest(name):
                 got = self.assert_unchanged(svc, lambda: self.notice(svc, a, notice))
                 self.assertEqual((got[0], got[2]), (409, reason.encode() + b"\n"))
-        for _ in range(5):
-            self.posted(svc, a, HEADS_UP)
+        for n in range(5):  # distinct notices: an identical one is answered as a repeat, not stored (ADR-console-122)
+            self.posted(svc, a, {**HEADS_UP, "text": f"{HEADS_UP['text']} {n}"})
         with self.subTest("sixth"):
-            got = self.assert_unchanged(svc, lambda: self.notice(svc, a, HEADS_UP))
+            got = self.assert_unchanged(svc, lambda: self.notice(svc, a, {**HEADS_UP, "text": "a sixth"}))
             self.assertEqual((got[0], got[2]), (409, sprints.NOTICE_LIMIT.encode() + b"\n"))
 
     def test_withdraw_notice_ends_its_own_and_refuses_anothers_or_an_ended_one(self):
@@ -581,7 +583,8 @@ class LiveFaultRouteTest(Case):
         seq = self.declare(svc, a)
         (declared,) = self.rows("fault.declared")
         self.assertEqual(self.faults_of(svc, a), [
-            {"id": seq, **FAULT, "at": declared[1], "text": FAULT_TEXT}])
+            {"id": seq, **FAULT, "at": declared[1], "text": FAULT_TEXT,
+             "hit_text": HIT_TEXT, "evidence_text": EVIDENCE_TEXT}])
         self.assertEqual(view_of(svc)["statement"]["inbox_items"], inbox)
         status, _, _ = self.withdraw_fault(svc, "owner/p01", a, seq)
         self.assertEqual(status, 204)

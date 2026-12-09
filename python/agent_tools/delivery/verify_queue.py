@@ -7,8 +7,11 @@ and nothing is read or written through it. No function here sleeps or blocks on 
 Files. `queue.lock` is the queue lock: one process at a time takes it (`lock_queue`) to join the
 queue, list the waiters or admit one. `ticket-<12 digits>.lock` is one waiting run; its content is the
 JSON object `key`, `live`, `repository`, `reserved_until` and `repository_limit` (absent in an older
-ticket, which counts 1). `slot-<i>.lock` is a verify slot; its
-holder writes a JSON object `command`, `pid` and `repository` into it (`record_holder`). `repo-<digest>.lock`
+ticket, which counts 1), and `arrived` (an integer arrival stamp, written only when the joiner gives one: the host
+build slots do, and `service_order` then serves by it before the number). `slot-<i>.lock` is a verify slot; its
+holder writes a JSON object `command`, `pid` and `repository` into it (`record_holder`), and, when the
+host gates runs on memory, `at` (epoch seconds it took the slot) and `run_gib` (the memory bound it was
+admitted under). `repo-<digest>.lock`
 and `repo-<digest>-<k>.lock` are the per-repository locks of the older admission, kept so a run of
 an older `verify-slot` and a newer one exclude each other. The short lane keeps its own files,
 `short-ticket-<12 digits>.lock` and `short-slot-<i>.lock`: a glob of `ticket-*.lock` or `slot-*.lock`
@@ -81,6 +84,7 @@ class Waiter:
     repository: str | None
     key: str
     limit: int = LEGACY_REPOSITORY_LIMIT
+    arrived: int | None = None
 
 
 @dataclass(frozen=True)
@@ -88,6 +92,8 @@ class Holder:
     repository: str | None
     command: str
     known: bool = True
+    at: float | None = None
+    run_gib: int | None = None
 
 
 @dataclass
@@ -100,6 +106,7 @@ class Ticket:
     repository: str | None
     limit: int = LEGACY_REPOSITORY_LIMIT
     lane: str = LONG_LANE
+    arrived: int | None = None
 
 
 def _prefix(lane: str) -> str:
@@ -200,8 +207,9 @@ def request_key(cwd: Path, argv: Sequence[str]) -> str:
 
 
 def service_order(waiters: Iterable[Waiter]) -> list[Waiter]:
-    """Live waiters first, then by ticket number."""
-    return sorted(waiters, key=lambda waiter: (not waiter.live, waiter.seq))
+    """Live waiters first, then by arrival stamp when the ticket has one (`arrived`), else by ticket number."""
+    return sorted(waiters, key=lambda waiter: (not waiter.live, waiter.seq if waiter.arrived is None else waiter.arrived,
+                                               waiter.seq))
 
 
 def holder_counts(directory: Path, holders: Sequence[Holder], repositories: Iterable[str]) -> dict[str, int]:
@@ -267,9 +275,12 @@ def lock_queue(directory: Path) -> int | None:
 
 
 def _content(key: str, live: bool, repository: str | None, reserved_until: float | None,
-             limit: int) -> bytes:
-    return json.dumps({"key": key, "live": live, "repository": repository, "reserved_until": reserved_until,
-                       "repository_limit": limit}, sort_keys=True).encode("utf-8")
+             limit: int, arrived: int | None = None) -> bytes:
+    record = {"key": key, "live": live, "repository": repository, "reserved_until": reserved_until,
+              "repository_limit": limit}
+    if arrived is not None:
+        record["arrived"] = arrived
+    return json.dumps(record, sort_keys=True).encode("utf-8")
 
 
 def _write(descriptor: int, data: bytes) -> None:
@@ -298,6 +309,9 @@ def _parse(descriptor: int) -> dict | None:
     limit = record.get("repository_limit", LEGACY_REPOSITORY_LIMIT)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         return None
+    arrived = record.get("arrived")
+    if arrived is not None and (isinstance(arrived, bool) or not isinstance(arrived, int) or arrived < 0):
+        return None
     return record
 
 
@@ -319,11 +333,13 @@ def _unlink(path: Path) -> None:
         pass
 
 
-def _probe(path: Path) -> tuple[int, bool] | None:
+def _probe(path: Path, shared: bool = False) -> tuple[int, bool] | None:
     """Open a ticket and try its lock: `(descriptor, locked_by_another)`, or None when it is refused.
 
     A process that has run out of descriptors learns nothing about the ticket, so that error is
-    raised rather than read as a refusal: a refused ticket is removed.
+    raised rather than read as a refusal: a refused ticket is removed. A `shared` probe takes a shared
+    lock, which only a waiter's exclusive lock refuses, so a reader's own shared probe never makes a
+    ticket nobody waits on look like a waiter's (issue 2492).
     """
     try:
         descriptor = open_shared(path)
@@ -332,7 +348,7 @@ def _probe(path: Path) -> tuple[int, bool] | None:
             raise
         return None
     try:
-        fcntl.flock(descriptor, _LOCK_NOW)
+        fcntl.flock(descriptor, (fcntl.LOCK_SH | fcntl.LOCK_NB) if shared else _LOCK_NOW)
     except BlockingIOError:
         return descriptor, True
     except BaseException:
@@ -347,8 +363,10 @@ def _close_probed(probed: Sequence[tuple[int, Path, int, bool]]) -> None:
 
 
 def join(directory: Path, key: str, live: bool, repository: str | None, now: float,
-         limit: int = LEGACY_REPOSITORY_LIMIT, lane: str = LONG_LANE) -> Ticket:
-    """Take back this request's reserved ticket or number a new one in `lane`; the caller holds the queue lock."""
+         limit: int = LEGACY_REPOSITORY_LIMIT, lane: str = LONG_LANE, arrived: int | None = None) -> Ticket:
+    """Take back this request's reserved ticket or number a new one in `lane`; the caller holds the queue lock.
+
+    `arrived`, an integer stamp, is written into the ticket and orders it ahead of the number (`service_order`)."""
     probed: list[tuple[int, Path, int, bool]] = []
     highest = 0
     try:
@@ -385,7 +403,7 @@ def join(directory: Path, key: str, live: bool, repository: str | None, now: flo
                 os.close(descriptor)
                 raise
             taken = (seq, path, descriptor)
-        _write(taken[2], _content(key, live, repository, None, limit))
+        _write(taken[2], _content(key, live, repository, None, limit, arrived))
     except BaseException:
         if taken is not None:
             os.close(taken[2])
@@ -394,7 +412,7 @@ def join(directory: Path, key: str, live: bool, repository: str | None, now: flo
         for _seq, _path, descriptor, _other in probed:
             if taken is None or descriptor != taken[2]:
                 os.close(descriptor)
-    return Ticket(taken[1], taken[2], taken[0], key, live, repository, limit, lane)
+    return Ticket(taken[1], taken[2], taken[0], key, live, repository, limit, lane, arrived)
 
 
 def waiters(directory: Path, own: Ticket, now: float) -> list[Waiter]:
@@ -404,7 +422,7 @@ def waiters(directory: Path, own: Ticket, now: float) -> list[Waiter]:
         for seq, path in _tickets(directory, own.lane):
             if path == own.path:
                 continue
-            result = _probe(path)
+            result = _probe(path, shared=True)
             if result is None:
                 _unlink(path)
                 continue
@@ -412,7 +430,7 @@ def waiters(directory: Path, own: Ticket, now: float) -> list[Waiter]:
     except BaseException:
         _close_probed(probed)
         raise
-    listed = [Waiter(own.seq, own.live, own.repository, own.key, own.limit)]
+    listed = [Waiter(own.seq, own.live, own.repository, own.key, own.limit, own.arrived)]
     locked = [own.seq] + [seq for seq, _path, _descriptor, other in probed if other]
     try:
         for seq, path, descriptor, other in probed:
@@ -420,7 +438,8 @@ def waiters(directory: Path, own: Ticket, now: float) -> list[Waiter]:
             if other:
                 if record is not None and record["reserved_until"] is None:
                     listed.append(Waiter(seq, record["live"], record["repository"], record["key"],
-                                         record.get("repository_limit", LEGACY_REPOSITORY_LIMIT)))
+                                         record.get("repository_limit", LEGACY_REPOSITORY_LIMIT),
+                                         record.get("arrived")))
                 continue
             until = None if record is None else record["reserved_until"]
             if until is None or (until <= now and not any(number > seq for number in locked)):
@@ -435,7 +454,7 @@ def reserve(ticket: Ticket, now: float) -> None:
     """Give the ticket's place back for `RESUME_SECONDS`: record the reservation, then release the lock."""
     try:
         _write(ticket.descriptor, _content(ticket.key, ticket.live, ticket.repository,
-                                           now + RESUME_SECONDS, ticket.limit))
+                                           now + RESUME_SECONDS, ticket.limit, ticket.arrived))
     finally:
         os.close(ticket.descriptor)
 
@@ -450,13 +469,17 @@ def leave(ticket: Ticket) -> None:
         os.close(ticket.descriptor)
 
 
-def record_holder(descriptor: int, repository: str | None, command: str) -> None:
+def record_holder(descriptor: int, repository: str | None, command: str,
+                  admitted: tuple[float, int] | None = None) -> None:
     """Describe this process as the holder of the slot file `descriptor` locks.
 
-    The command is cut to `MAX_COMMAND_CHARS` so the record always fits the reader's `_READ_BYTES`.
+    The command is cut to `MAX_COMMAND_CHARS` so the record fits the reader's `_READ_BYTES`; `admitted`,
+    `(epoch seconds, run_gib)` of a run a memory gate let in, counts against any earlier reading.
     """
-    data = json.dumps({"command": command[:MAX_COMMAND_CHARS], "pid": os.getpid(), "repository": repository},
-                      sort_keys=True).encode("utf-8")
+    record = {"command": command[:MAX_COMMAND_CHARS], "pid": os.getpid(), "repository": repository}
+    if admitted is not None:
+        record["at"], record["run_gib"] = admitted
+    data = json.dumps(record, sort_keys=True).encode("utf-8")
     _write(descriptor, data)
 
 
@@ -483,7 +506,11 @@ def _described(descriptor: int) -> Holder | None:
         return None
     except OSError:
         pass
-    return Holder(repository, command)
+    at, run_gib = record.get("at"), record.get("run_gib")
+    if isinstance(at, bool) or not isinstance(at, (int, float)) or isinstance(run_gib, bool) \
+            or not isinstance(run_gib, int) or run_gib < 1:
+        at = run_gib = None  # a record without both counts as no memory claim
+    return Holder(repository, command, at=at, run_gib=run_gib)
 
 
 def read_holders(directory: Path, lane: str = LONG_LANE) -> list[Holder]:

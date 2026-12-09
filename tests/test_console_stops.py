@@ -21,7 +21,7 @@ from agent_tools.console.event_log import EventLog
 from . import console_test_support as support
 from .test_console_answer import view_of
 from .test_console_briefs import GOAL_TEXT, JSON, PARTS
-from .test_console_manager_service import ManagerServiceTest
+from . import test_console_manager_service as manager_service
 from .test_console_reports import REPORT
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -772,7 +772,7 @@ class ColleagueAccountMoveTest(StopServiceTest):
                 account_add.added("colleague-1", self.COLLEAGUE, identity=identity),
                 signin.entry("colleague-1", signin.Status("signed_in", None, "c1@corp-zq.invalid")),
                 (capacity.READING, None, {"profile": "colleague-1",
-                                          **ManagerServiceTest.weekly(0.1)}),
+                                          **manager_service.ManagerServiceCase.weekly(0.1)}),
                 *(signin.entry(name, signin.Status("signed_out", None))
                   for name in ("work", "zeta"))])
         finally:
@@ -796,8 +796,8 @@ class ColleagueAccountMoveTest(StopServiceTest):
             svc._apply(svc.log.append([
                 signin.entry("work", signin.Status("signed_in", None, "w@corp-zq.invalid")),
                 signin.entry("zeta", signin.Status("signed_in", None, "z@corp-zq.invalid")),
-                (capacity.READING, None, {"profile": "work", **ManagerServiceTest.weekly(0.5)}),
-                (capacity.READING, None, {"profile": "zeta", **ManagerServiceTest.weekly(0.3)})]))
+                (capacity.READING, None, {"profile": "work", **manager_service.ManagerServiceCase.weekly(0.5)}),
+                (capacity.READING, None, {"profile": "zeta", **manager_service.ManagerServiceCase.weekly(0.3)})]))
         return svc
 
     def launched(self):
@@ -889,6 +889,68 @@ class ColleagueAccountMoveTest(StopServiceTest):
         self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
         (call,) = self.launched()
         self.assertEqual(call.profile, "zeta")
+
+    def test_the_account_out_cards_sign_out_signs_no_one_out_unless_its_sprint_still_waits_with_room_elsewhere(self):
+        svc = self.begin_pool()
+        sid = self.sids[0]
+        for label, sprint_id in (("the account has room", sid), ("no such sprint", "f" * 16)):
+            with self.subTest(label):
+                with self.assertRaises(sprints.Refused) as raised:
+                    svc.sign_out_account("colleague-1", sprint_id)
+                self.assertEqual(str(raised.exception), account_remove.CARD_STALE)
+                self.assertEqual(self.order, [])
+                self.assertEqual(self.rows("signin.acted"), [])
+        with self.subTest("the account is out and another has room"):
+            svc._apply(svc.log.append([(capacity.READING, None, {
+                "profile": "colleague-1", **manager_service.ManagerServiceCase.exhausted(int(T0) + 3600)})]))
+            svc.sign_out_account("colleague-1", sid)
+            self.assertEqual(self.order[0], ("signout", "colleague-1"))
+            self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
+
+    def test_the_sign_out_card_of_a_marked_sprint_is_current(self):
+        svc = self.begin_pool()
+        sid = self.sids[0]
+        svc._apply(svc.log.append([(capacity.READING, None, {
+            "profile": "colleague-1", **manager_service.ManagerServiceCase.exhausted(int(T0) + 3600)})]))
+        svc._apply(svc.log.append([("manager.no_progress", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL_TEXT, "status": None})]))
+        svc.sign_out_account("colleague-1", sid)
+        self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
+        started = [row for row in self.rows("manager.started") if row["sprint_id"] == sid][-1]
+        self.assertEqual((started["profile"], started.get("moved"), started.get("continued")), ("zeta", True, True))
+        self.assertNotIn(sid, svc._quota_held)  # no quota reset is announced for a manager that left the account
+
+    def test_a_sign_out_card_a_move_has_replaced_or_a_stopping_sprint_signs_no_one_out(self):
+        def cancelled(svc, sid):
+            svc._move_cancelled.add(sid)
+
+        def stopping(svc, sid):
+            svc._apply(svc.log.append([("sprint.stop_requested", "owner/p01", {"sprint_id": sid})]))
+
+        for label, change in (("a move is offered", cancelled), ("the sprint is stopping", stopping)):
+            with self.subTest(label):
+                self.setUp()
+                svc = self.begin_pool()
+                sid = self.sids[0]
+                svc._apply(svc.log.append([(capacity.READING, None, {
+                    "profile": "colleague-1", **manager_service.ManagerServiceCase.exhausted(int(T0) + 3600)})]))
+                change(svc, sid)
+                with self.assertRaises(sprints.Refused) as raised:
+                    svc.sign_out_account("colleague-1", sid)
+                self.assertEqual(str(raised.exception), account_remove.CARD_STALE)
+                self.assertEqual(self.order, [])
+                self.assertEqual(self.rows("signin.acted"), [])
+        with self.subTest("the sprint is marked: the mark no longer stales the card (#2418)"):
+            self.setUp()
+            svc = self.begin_pool()
+            sid = self.sids[0]
+            svc._apply(svc.log.append([(capacity.READING, None, {
+                "profile": "colleague-1", **manager_service.ManagerServiceCase.exhausted(int(T0) + 3600)})]))
+            svc._apply(svc.log.append([("manager.no_progress", "owner/p01", {
+                "sprint_id": sid, "goal": GOAL_TEXT, "status": None})]))
+            svc.sign_out_account("colleague-1", sid)
+            self.assertEqual(self.order[0], ("signout", "colleague-1"))
+            self.assertEqual(self.rows("signin.acted")[-1]["outcome"], "signed_out")
 
     def test_a_failed_sign_out_moves_nothing(self):
         svc = self.begin_pool()

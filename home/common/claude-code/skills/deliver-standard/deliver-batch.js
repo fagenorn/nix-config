@@ -71,10 +71,10 @@ export const meta = {
 // A not-converging row (the child stopped at fix-wave-review marked diverging) is final and reported in owner_actions
 // with the file, the waves, the worktree, the branch, the PR when one exists, the findings left open, the claim holder
 // and the child's cont. The worktree, the branch and the claim stay: a released claim would leave nothing on the
-// tracker, and a later batch would plan the issue afresh with its wave count at zero. A claim never lapses on its own:
+// tracker, and a later batch would plan the issue afresh with its wave count at zero. A claim lapses only when idle:
 
-// after 24h idle the status command posts a stale-claim owner action, and the owner or the finisher releases it with
-// the holder the entry names.
+// the status command posts no owner action for a stale one (24h idle); after 72h idle the next status or acquire
+// releases it, or the finisher releases it sooner with the holder the entry names.
 
 // A questions row is {issue, outcome: 'questions', lane?, questions, marker}: marker is the box prompt's comment id
 // when an unattended run posted it, else null (a session-launched run returns the questions to its session, and its
@@ -235,10 +235,15 @@ const LOCAL = BEFORE_PR ? setup.verification_before_pull_request.map(e => ({ id:
 // With the list set, every landing step that runs tests names its commands: the same texts in deliver-standard.js. The
 // batch has no formatter step, so what each landing prompt asks before committing is all that ONLY_PRE_COMMIT allows.
 const LOCAL_CMDS = JSON.stringify(LOCAL)
+// The pre-pull-request commands a landing step runs go through verify-slot, as in deliver-standard.js (the batch has no live lane), and a run that got no slot is run again, so none starts while the host's build slots are held.
+const SLOT_WAIT_SECONDS = 600
+const SLOT_ATTEMPTS = 12
+const LOCAL_SLOTTED = JSON.stringify(LOCAL.map(e => ({ id: e.id, argv: ['verify-slot', 'run', '--build', '--wait-limit', String(SLOT_WAIT_SECONDS), '--', ...e.argv], cwd: e.cwd })))
+const SLOT_RETRY = `An attempt that prints verify-slot: no verify slot came free within ${SLOT_WAIT_SECONDS}s; nothing ran and exits 75 ran nothing and is not a result of that command: run the same argv again, up to ${SLOT_ATTEMPTS} attempts in all, and after the last return status blocked with notes naming that command and that no slot came free.`
 const ONLY_PRE_COMMIT = 'only what this prompt says to run before committing'
 const RUN_LATER = `the delivery runs its pre-pull-request commands ${LOCAL_CMDS} itself, and the pull request's checks run the rest`
 const REVIEW_TESTS = `Run only the targeted tests a finding needs and no command the project declares: ${RUN_LATER}.`
-const SYNC_TESTS = (wt, int, from) => `For a clean merge that changes none of the pull request's files (no path that git -C ${wt} diff --no-renames --name-only ${from} HEAD prints is among the paths git -C ${wt} diff --no-renames --name-only origin/${int}...HEAD prints), run no test and, of the commands the project declares, ${ONLY_PRE_COMMIT}; for any other, run the pre-pull-request commands ${LOCAL_CMDS} as well.`
+const SYNC_TESTS = (wt, int, from) => `For a clean merge that changes none of the pull request's files (no path that git -C ${wt} diff --no-renames --name-only ${from} HEAD prints is among the paths git -C ${wt} diff --no-renames --name-only origin/${int}...HEAD prints), run no test and, of the commands the project declares, ${ONLY_PRE_COMMIT}; for any other, run the pre-pull-request commands ${LOCAL_SLOTTED} as well, each argv with <worktree>/<its cwd> as working directory. ${SLOT_RETRY}`
 const SETUP = setup
 const DECLARED = SETUP.required_checks || []
 const HOLDER = `${SETUP.host}/${BATCH}`
@@ -297,7 +302,7 @@ const FACTS_SCHEMA = {
   type: 'object',
   properties: {
     state: { type: 'string' }, labels: STRS, title: { type: 'string' }, branch: { type: 'string' }, branch_error: { type: 'string' },
-    claim: { type: 'object', properties: { verdict: { type: 'string', enum: ['free', 'held_by', 'stale', 'error'] }, by: { type: ['string', 'null'] } }, required: ['verdict'] },
+    claim: { type: 'object', properties: { verdict: { type: 'string', enum: ['free', 'held_by', 'stale', 'takeover-eligible', 'error'] }, by: { type: ['string', 'null'] } }, required: ['verdict'] },
     merged_refs: { type: 'array', items: { type: 'object', properties: { number: { type: 'integer' }, closes: { type: 'boolean' } }, required: ['number', 'closes'] } },
     landed: { type: 'array', items: { type: 'object', properties: { number: { type: 'integer' }, commits: STRS }, required: ['number', 'commits'] } },
     already_fixed: { anyOf: [{ type: 'object', properties: { commit: { type: 'string' }, evidence: { type: 'string' } }, required: ['commit', 'evidence'] }, { type: 'null' }] },
@@ -351,7 +356,7 @@ const landedRead = n => {
 const factsPrompt = n => `You read the facts of issue #${n} of ${SLUG} (the git repository at ${REPO}) for a batch delivery with claim holder ${HOLDER}. Change nothing (a git fetch is fine), apart from what forge-claim status itself posts. ${FORGE_TIMEOUT}
 1. gh issue view ${n} --repo ${SLUG} --json state,labels,title,body,createdAt,comments: return state, the label names as labels, and title; keep createdAt for step 7 and the comments for step 8 (they are not returned).
 2. branch: run alone and exactly issue-branch --repo-root ${REPO} --issue ${n} and return the branch member of the one JSON line it prints; on a non-zero exit omit branch and return branch_error: the exit code and the code and message of the JSON error it printed.
-3. claim: run alone and exactly forge-claim status --repo ${SLUG} --issue ${n} --holder ${HOLDER} and return its verdict (free, held_by or stale) and by; on exit 1 or 2 return verdict error.
+3. claim: run alone and exactly forge-claim status --repo ${SLUG} --issue ${n} --holder ${HOLDER} and return its verdict (free, held_by, stale or takeover-eligible) and by; on exit 1 or 2 return verdict error.
 4. merged_refs: one {number, closes} per merged PR referencing the issue (gh pr list --repo ${SLUG} --state merged --search ${n} --json number,closingIssuesReferences), closes true only when its closingIssuesReferences lists issue ${n}, [] when none.${landedRead(n)} open_pr: {number, head_branch} of an open PR referencing the issue, else null.
 5. native: run alone and exactly forge-issue read --repo ${SLUG} --issue ${n} and return the verdict, blocked_by, blocked_by_states and error of the one JSON line it prints, unchanged. blockers: one {issue, state} per issue #<n> of the body's "Blocked by" list whose ${SLUG}#<n> is not in blocked_by, with the state from gh issue view, [] when none.
 6. decision: run alone and exactly forge-claim owner-action status --repo ${SLUG} --issue ${n} --reason decision and return its verdict, comment_id and questions.
@@ -638,10 +643,10 @@ const IMPL = {
 const SYNC_REVIEW_SCHEMA = followup => (followup ? { ...FINDINGS, properties: { ...FINDINGS.properties, descends: { type: 'boolean' } }, required: [...FINDINGS.required, 'descends'] } : FINDINGS)
 const IMPL_RETURN = 'Return start_head (git rev-parse HEAD before you change anything) and commit (the full sha of HEAD after your last commit).'
 const WHOLE = files => BEFORE_PR
-  ? `run in full every test file among or covering ${files} (never a single test class) and the pre-pull-request commands ${LOCAL_CMDS} (each argv with <worktree>/<its cwd> as working directory) and, of the other commands the project declares, ${ONLY_PRE_COMMIT}; return tests: each command and its result`
+  ? `run in full every test file among or covering ${files} (never a single test class) and the pre-pull-request commands ${LOCAL_SLOTTED} (each argv with <worktree>/<its cwd> as working directory; ${SLOT_RETRY}) and, of the other commands the project declares, ${ONLY_PRE_COMMIT}; return tests: each command and its result`
   : `run in full every test file among or covering ${files} (never a single test class) and any fast suite the project declares, not the declared verification; return tests: each command and its result`
 // The same text in deliver-standard.js; the push_tests payload is what a test reads.
-const PUSH_TESTS = (guards, onFailure = 'fix-and-rerun') => `If you made a commit, then before pushing, run in full every test file among or covering the files you changed (never a single test class), the test files of their direct callers and checkers, and the declared cheap guards ${BEFORE_PR ? `(with none declared, the pre-pull-request commands ${LOCAL_CMDS}, each argv with <worktree>/<its cwd> as working directory) and, of the other commands the project declares, ${ONLY_PRE_COMMIT},` : '(with none declared, any fast suite the project declares), not the declared verification,'} as this payload lists them: ${JSON.stringify({ push_tests: { when: 'committed', scopes: ['touched', 'callers', 'guards'], guards, on_failure: onFailure, report: 'tests' } })}. touched: every test file among or covering the files you changed; callers: for each function, constant, option, command or file name the commit changed, added or removed, git grep the tree and take the test files of every file that uses or checks it; guards: each entry's argv, run with <worktree>/<its cwd> as working directory. on_failure fix-and-rerun: fix a run that fails and run it again; report: change nothing and return status blocked with the failing command in notes; either way a failing or unrun commit is never pushed. Then return tests: each command and its result, one entry per command; a commit whose report records no test command is refused`
+const PUSH_TESTS = (guards, onFailure = 'fix-and-rerun') => `If you made a commit, then before pushing, run in full every test file among or covering the files you changed (never a single test class), the test files of their direct callers and checkers, and the declared cheap guards ${BEFORE_PR ? `(with none declared, the pre-pull-request commands ${LOCAL_SLOTTED}, each argv with <worktree>/<its cwd> as working directory; ${SLOT_RETRY}) and, of the other commands the project declares, ${ONLY_PRE_COMMIT},` : '(with none declared, any fast suite the project declares), not the declared verification,'} as this payload lists them: ${JSON.stringify({ push_tests: { when: 'committed', scopes: ['touched', 'callers', 'guards'], guards, on_failure: onFailure, report: 'tests' } })}. touched: every test file among or covering the files you changed; callers: for each function, constant, option, command or file name the commit changed, added or removed, git grep the tree and take the test files of every file that uses or checks it; guards: each entry's argv, run with <worktree>/<its cwd> as working directory. on_failure fix-and-rerun: fix a run that fails and run it again; report: change nothing and return status blocked with the failing command in notes; either way a failing or unrun commit is never pushed. Then return tests: each command and its result, one entry per command; a commit whose report records no test command is refused`
 const tested = f => !!f && Array.isArray(f.tests) && f.tests.some(t => typeof t === 'string' && t.trim() !== '')
 const UNTESTED = 'the fix report records no test command, so its commit is not pushed'
 // What a conflicted sync merge's resolution tests, the same text in deliver-standard.js: the files it resolved.
@@ -1579,7 +1584,7 @@ ${RULES}`, `land-merge-${n}`, { ...lifecycleClerk, schema: withRenew(LAND_MERGE_
 // Any surprise before the merge step sweeps and falls back to land(), as does a merge refused as behind once a read
 // shows the car still open; any other surprise in the merge step stops its members, because the car may be merged.
 const TRAIN_MAX = 3
-// forge_land_lock.py lets another host take over a lock it watched unchanged for IDLE_AFTER, 45 minutes, and a train's
+// The land lock (dotnet/Claims, ForgeLand) lets another host take over a lock it watched unchanged for IDLE_AFTER, 45 minutes, and a train's
 // lock never changes: an acquire at the same sha answers already_held and restarts no waiter's watch. The one long wait
 // of a train is its car checks: TRAIN_CHECKS_WAIT_MIN, plus TRAIN_CHECKS_MORE_MIN once per train when a car is still
 // pending with no failed check. The two waits, 46 minutes, are longer than the idle bound, so every checks step
@@ -2446,4 +2451,3 @@ return {
   relaunch: open.length ? relaunchArgs() : null,
   ...(breaker ? { breaker } : {}),
 }
-// suppress-standard:B17 the batch's phases share module state (setup, the landing loop), so it stays one file
