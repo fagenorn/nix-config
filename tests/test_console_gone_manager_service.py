@@ -2,11 +2,13 @@
 
 Run: just agent-workflow-tests
 """
+import dataclasses
 import json
 import io
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from unittest import mock
 
@@ -101,6 +103,69 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])
         self.assertEqual(self.faults(), ["console: listing_unreadable home /srv/p01 not signed in"])
 
+    def test_an_unreadable_listing_is_a_console_fault_naming_the_account_until_it_reads_again(self):
+        unreadable = [True]
+
+        def full_listing(profile, cwd):
+            if profile == "home" and unreadable[0]:
+                raise nudge.ListingUnreadable("not signed in")
+            return ["s-1"] if profile == "work" else []  # the manager stays listed, so every pass reads again
+
+        svc, _ = self.presence_world(full_listing)
+
+        def texts():
+            return [fault["text"] for fault in json.loads(svc.view_bytes)["console_faults"]]
+
+        self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        (line,) = texts()
+        self.assertIn("home", line)
+        self.assertIn("managers on it that stopped may not be noticed", line)
+        self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()  # still unreadable: the same set, so nothing new is published
+        self.assertEqual(texts(), [line])
+        self.assertEqual(len(self.faults()), 1)  # the stderr line is unchanged: once
+
+        unreadable[0] = False
+        self.now[0] = T0 + 3 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(texts(), [])
+
+        unreadable[0] = True  # a colleague's account is named as the accounts list names it: its profile and its login
+        svc._account_owners = {"home": "colleague-login"}
+        self.now[0] = T0 + 4 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        (line,) = texts()
+        self.assertIn("home (colleague-login)", line)
+        self.assertNotIn("a colleague's account", line)
+
+        with svc._ingest:  # a profile that leaves the scanned profiles drops its faults
+            svc._profiles = svc._profiles - {"home"}
+        self.now[0] = T0 + 5 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(texts(), [])
+
+    def test_a_listing_fault_clears_when_no_manager_is_left_to_watch_that_root(self):
+        def full_listing(profile, cwd):
+            if profile == "home":
+                raise nudge.ListingUnreadable("not signed in")
+            return ["s-1"]
+
+        svc, _ = self.presence_world(full_listing)
+
+        def texts():
+            return [fault["text"] for fault in json.loads(svc.view_bytes)["console_faults"]]
+
+        self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(len(texts()), 1)
+
+        with svc._ingest:  # the manager is working: no pass asks for that listing any more
+            svc._sessions["s-1"] = dataclasses.replace(svc._sessions["s-1"], state="working")
+        self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(texts(), [])
+
     def test_a_manager_whose_own_profile_cannot_be_listed_is_not_read_as_gone(self):
         def full_listing(profile, cwd):
             if profile == "work":
@@ -179,6 +244,147 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])  # the manager's own profile was read
         self.assertEqual(self.faults(), [
             "console: listing_unreadable home /srv/p01 the listing did not return within 0.2 s"])
+
+    def test_a_listing_slower_than_the_bound_on_every_pass_still_gives_a_reading_and_reads_a_dropped_session_as_gone(self):
+        calls, gate = [], threading.Lock()
+        released = {}  # the call number -> the event that lets that call return
+
+        def full_listing(profile, cwd):
+            with gate:
+                calls.append(profile)
+                number = len(calls)
+                released[number] = event = threading.Event()
+            self.addCleanup(event.set)
+            event.wait(10)  # returns only after its pass has given up
+            return ["s-1"] if number <= 2 else []  # the first pass of each profile shows s-1, every later one drops it
+
+        def finish_pass(passes):
+            """Let every read of the pass return, and wait until their threads have ended."""
+            for event in list(released.values()):
+                event.set()
+            for _ in range(500):
+                with svc._ingest:
+                    if not svc._presence_reading:
+                        return
+                threading.Event().wait(0.01)
+            self.fail(f"the reads of pass {passes} did not end")
+
+        svc, _ = self.presence_world(full_listing)
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.05):
+            self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the first pass: nothing is back in time and there is no late result yet
+            self.assertEqual(len(self.faults()), 2)
+            finish_pass(1)
+            before = len(self.stderr.getvalue())
+
+            self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the second pass: the first pass's late result is its reading
+            self.assertEqual(self.rows("session.unlisted"), [])
+            self.assertEqual(svc._shown_under.get("s-1"), "home")  # a reading that shows s-1
+            self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
+            finish_pass(2)
+
+            self.now[0] = T0 + 3 * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the third pass reads what the second pass's reads dropped: one reading
+            self.assertEqual(self.rows("session.unlisted"), [])
+            self.assertEqual(svc._absences["s-1"].count, 1)
+            finish_pass(3)
+
+            self.now[0] = T0 + 4 * presence.PRESENCE_EVERY_MS / 1000
+            svc.read_presence()  # the fourth: the second reading of the drop
+            finish_pass(4)
+
+        self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])
+        self.assertNotIn("listing_unreadable", self.stderr.getvalue()[before:])
+
+    def test_a_listing_whose_submit_raised_or_was_cancelled_leaves_no_key_reading_and_is_read_next_pass(self):
+        asked = []
+
+        def full_listing(profile, cwd):
+            asked.append(profile)
+            return []
+
+        svc, _ = self.presence_world(full_listing)
+        keys = [("home", "/srv/p01"), ("work", "/srv/p01")]
+        real_submit = service.concurrent.futures.ThreadPoolExecutor.submit
+        now = int(T0 * 1000)
+
+        def refusing(pool, fn, *args):
+            if args[0] == "home":
+                raise RuntimeError("cannot start a new thread")
+            return real_submit(pool, fn, *args)
+
+        with mock.patch.object(service.concurrent.futures.ThreadPoolExecutor, "submit", refusing):
+            found = svc._presence_listings(keys, now)  # home's submit raises, so work, after it, is never submitted
+        self.assertEqual(found, {key: (None, "RuntimeError: cannot start a new thread") for key in keys})
+        self.assertEqual((svc._presence_reading, asked), (set(), []))
+        svc._presence_listings(keys, now)
+        self.assertEqual(sorted(asked), ["home", "work"])  # the next pass reads both again
+
+        for notified in (False, True):  # a cancelled future that is pending, and one among `done`
+            asked.clear()
+
+            def cancelled(pool, fn, *args):
+                future = service.concurrent.futures.Future()
+                future.cancel()
+                if notified:
+                    future.set_running_or_notify_cancel()
+                return future
+
+            later = now + 10 * service.PRESENCE_CACHE_MS * (1 + notified)
+            with (mock.patch.object(service.concurrent.futures.ThreadPoolExecutor, "submit", cancelled),
+                  mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.05)):
+                found = svc._presence_listings(keys, later)
+            self.assertEqual(sorted(found), keys)
+            self.assertTrue(all(listing is None and why for listing, why in found.values()), found)
+            self.assertEqual(svc._presence_reading, set())
+            svc._presence_listings(keys, later)
+            self.assertEqual(sorted(asked), ["home", "work"])
+
+    def test_the_wake_check_reads_every_profile_within_one_bound(self):
+        both = threading.Barrier(2, timeout=3)
+        release = threading.Event()
+        self.addCleanup(release.set)
+        late = [False]
+
+        def full_listing(profile, cwd):
+            if late[0]:  # the second half: `work` does not come back in time
+                if profile == "work":
+                    release.wait(10)
+                return []
+            both.wait()  # returns only when both profiles are being read at once
+            return ["s-1"] if profile == "home" else []
+
+        svc, sid = self.presence_world(full_listing)
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 5.0):
+            found = svc._wake_found(sid, "s-1", "work", "/srv/p01")
+        self.assertEqual(found, (None, None, "home"))  # bare, under the other profile that shows the session
+        self.assertEqual(svc._shown_under.get("s-1"), "home")
+        self.assertNotIn("listing_failed", self.stderr.getvalue())
+
+        late[0] = True
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.2):
+            settings, why, profile = svc._wake_found(sid, "s-1", "work", "/srv/p01")
+        release.set()
+        self.assertEqual((settings, profile), (None, "work"))  # a listing not back in time is unreadable: bare under the row's profile
+        self.assertIn("did not return within", why)
+
+    def test_the_wake_check_does_not_wait_on_other_profiles_once_the_row_profile_shows_the_session(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def full_listing(profile, cwd):
+            if profile == "home":
+                release.wait(10)  # another profile whose listing hangs
+            return ["s-1"] if profile == "work" else []
+
+        svc, sid = self.presence_world(full_listing)
+        started = time.monotonic()
+        with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 5.0):
+            found = svc._wake_found(sid, "s-1", "work", "/srv/p01")
+        release.set()
+        self.assertEqual(found, (None, None, "work"))
+        self.assertLess(time.monotonic() - started, 2.0)
 
     def test_a_listing_read_a_moment_ago_is_not_read_again(self):
         asked = []
@@ -324,7 +530,7 @@ class GoneManagerServiceTest(ReviveCase):
             if sent.route == "revive":
                 raise self.nudger_error
 
-        svc = self.begin(nudger=nudger, stopper=stopper, full_listing=lambda profile, cwd: ["s-1"])
+        svc = self.svc = self.begin(nudger=nudger, stopper=stopper, full_listing=lambda profile, cwd: ["s-1"])
         sid = self.on_track(svc)
         self.tick(svc, 0)
         self.gone(svc)
@@ -355,6 +561,121 @@ class GoneManagerServiceTest(ReviveCase):
                                           "not stopped: No job matching 'ffff9999'")
         self.assertIn(f"console: wake_copy_started {sid} ffff9999 not stopped: No job matching 'ffff9999'",
                       self.stderr.getvalue().splitlines())
+
+    def test_a_copy_that_cannot_be_stopped_is_tried_twice_and_is_a_console_fault_naming_the_sprint(self):
+        stops, failing = [], [2]  # how many more calls fail
+
+        def stopper(session_id, profile):
+            stops.append((session_id, profile))
+            if failing[0]:
+                failing[0] -= 1
+                raise manager.StopFailed("No job matching 'ffff9999'")
+
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            sid, woken = self.copy_wake(stopper)
+            self.assertEqual(stops, [("ffff9999", "work")] * 2)  # tried twice
+            self.assertIn("not stopped: No job matching 'ffff9999'", woken["reason"])
+            (fault,) = json.loads(self.svc.view_bytes)["console_faults"]
+            self.assertEqual(fault["kind"], "copy_standing")
+            self.assertIn(GOAL, fault["text"])
+            self.assertIn("second manager", fault["text"])
+            self.assertNotIn("ffff9999", fault["text"])
+            self.assertNotIn("Retry", fault["text"])
+            self.assertEqual(fault["sprint_id"], sid)
+
+            del stops[:]  # a later wake whose copy fails once and is then stopped: stopped, and no fault
+            failing[0] = 1
+            self.tick(self.svc, 600)
+            self.assertEqual(len(stops), 2)
+            self.assertEqual(self.rows("manager.woken")[-1]["reason"],
+                             "the wake started a copy of the session (ffff9999) and was stopped")
+            self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
+
+    def standing_copy(self):
+        """A wake's copy `ffff9999` that two stops could not stop: the sprint id, and the list of stops made since."""
+        stops, failing = [], [2]
+        self.stop_reason = "No job matching 'ffff9999'"  # what a failing stop says; a test may change it
+
+        def stopper(session_id, profile):
+            stops.append((session_id, profile))
+            if failing[0]:
+                failing[0] -= 1
+                raise manager.StopFailed(self.stop_reason)
+
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            sid, _ = self.copy_wake(stopper)
+        del stops[:]
+        return sid, stops, failing
+
+    def test_the_owner_stops_the_standing_copy_and_the_fault_goes(self):
+        sid, stops, _ = self.standing_copy()
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.svc.stop_copy(sid)
+        self.assertEqual(stops, [("ffff9999", "work")])
+        self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
+
+    def test_a_copy_the_owner_cannot_stop_is_tried_twice_stays_a_fault_and_says_why(self):
+        sid, stops, failing = self.standing_copy()
+        failing[0] = 2
+        self.stop_reason = "the stop exited 1"  # a stop that failed for real; "No job matching" is a copy already gone
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            with self.assertRaises(manager.StopFailed):
+                self.svc.stop_copy(sid)
+        self.assertEqual(stops, [("ffff9999", "work")] * 2)
+        (fault,) = json.loads(self.svc.view_bytes)["console_faults"]
+        self.assertEqual(fault["sprint_id"], sid)
+
+    def test_a_copy_the_stop_says_is_gone_is_stopped_and_the_press_is_answered_done(self):
+        sid, stops, failing = self.standing_copy()
+        failing[0] = 2  # both stops answer "No job matching 'ffff9999'": the session no longer exists
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.svc.stop_copy(sid)  # no raise: the press is done
+        self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
+
+    def test_a_fault_a_wake_records_for_another_copy_during_the_owners_stop_stays(self):
+        owner = [False]  # true while the owner's stop runs
+
+        def stopper(session_id, profile):
+            if session_id == "eeee8888" or not owner[0]:
+                raise manager.StopFailed("the stop exited 1")  # the wake's own copies cannot be stopped
+            owner[0] = False  # the owner's stop of ffff9999 is under way: a wake starts a second copy meanwhile
+            with self.assertRaises(nudge.NudgeFailed):
+                self.svc._stop_copy(self.nudges[-1], nudge.CopyStarted("eeee8888"))
+
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            sid, _ = self.copy_wake(stopper)
+            owner[0] = True
+            self.svc.stop_copy(sid)  # ffff9999 stops
+        (fault,) = json.loads(self.svc.view_bytes)["console_faults"]
+        self.assertEqual((fault["kind"], fault["sprint_id"]), ("copy_standing", sid))
+        self.assertEqual(self.svc._copy_faults[sid]["short_id"], "eeee8888")
+
+    def test_a_stop_of_a_copy_nothing_stands_for_is_refused(self):
+        sid, stops, _ = self.standing_copy()
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.svc.stop_copy(sid)
+            del stops[:]
+            with self.assertRaises(sprints.Refused):
+                self.svc.stop_copy(sid)
+        self.assertEqual(stops, [])
+
+    def test_the_stop_copy_route_is_an_owner_page_write_that_answers_204_and_409(self):
+        sid, stops, _ = self.standing_copy()
+        self.assertIn(service.STOP_COPY_PATH, service.PAGE_WRITES)
+        self.assertIn(service.STOP_COPY_PATH, service.OWNER_ONLY)
+        self.assertEqual(service.STOP_COPY_PATH, "/api/stop-copy")
+        headers = {"Origin": f"http://127.0.0.1:{self.svc.address[1]}", "X-Console-Token": self.token(),
+                   "Content-Type": "application/json"}
+
+        def post(body):
+            return support.post_page(self.svc.address, service.STOP_COPY_PATH, headers, body)
+
+        self.assertEqual(post(b'{"sprint_id": 3}')[0], 400)
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.assertEqual(post(json.dumps({"sprint_id": sid}).encode())[0], 204)
+            self.assertEqual(stops, [("ffff9999", "work")])
+            self.assertEqual(post(json.dumps({"sprint_id": sid}).encode())[0], 409)
+        self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
 
     def second_sprint(self, svc, unlisted=True):
         """A second sprint on track whose manager session s-2 the full listing has dropped (unless `unlisted` is false), with a wait stated an hour ahead."""

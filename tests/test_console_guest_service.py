@@ -78,7 +78,7 @@ TABLE = {
     "/api/looked": "owner", "/api/answer": "guest-write", "/api/check-answer": "guest-write",
     "/api/check-accept-all": "guest-write", "/api/goal": "guest-write",
     "/api/withdraw": "owner", "/api/approve": "guest-write", "/api/reply": "guest-write",
-    "/api/retry-manager": "guest-write", "/api/message": "guest-write", "/api/stop": "owner",
+    "/api/retry-manager": "guest-write", "/api/message": "guest-write", "/api/stop": "owner", "/api/stop-copy": "owner",
     "/api/round-answer": "guest-write", "/api/continue": "guest-write", "/api/exclusion": "owner", "/api/pin": "owner",
     "/api/signin": "owner", "/api/signin-code": "owner", "/api/signin-cancel": "owner",
     "/api/signin-link": "owner", "/api/account-add": "owner", "/api/account-remove": "owner",
