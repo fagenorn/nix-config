@@ -23,6 +23,7 @@ from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 TIER = "fast"  # a local service on a free port and its sqlite log
+HOOK_MS = 1_794_000_000_000
 WAITED = 2.5  # the seconds a held request's clock moves on while it waits; over the 2 s threshold
 CALLER_CHECK = 0.25  # the seconds the peer reader stand-in takes; exact in binary
 SLOW_LINE = re.compile(
@@ -265,6 +266,43 @@ class RequestTimingTest(Case):
         status, _, answer = answered["answer"]
         return status, answer, errors.getvalue()
 
+    def test_a_write_a_hook_and_a_poll_step_rebuild_the_view_with_the_lock_free(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [4_000_000_000.0]  # after the goal's stated time, which the log takes from its own clock
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600)
+        sid, secret = self.started(svc)
+        held = []  # `_ingest.locked()` as each derive starts
+        real_derive = service.derive_view
+
+        def watched(**kwargs):
+            held.append(svc._ingest.locked())
+            return real_derive(**kwargs)
+
+        def seen(text):
+            return text in json.dumps(support.published_view(svc))
+
+        with mock.patch.object(service, "derive_view", watched):
+            svc.post_notice(sid, secret, HEADS_UP)
+            self.assertTrue(held)
+            self.assertTrue(seen(HEADS_UP["text"]))
+            self.assertEqual(held, [False] * len(held))
+            self.assertEqual(svc._drawn, svc._marked)
+            held.clear()
+            before = svc.view_bytes
+            svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
+            self.assertTrue(held)
+            self.assertNotEqual(svc.view_bytes, before)
+            self.assertEqual(held, [False] * len(held))
+            self.assertEqual(svc._drawn, svc._marked)
+            held.clear()
+            before = svc.view_bytes
+            now[0] += 60
+            svc.poll_clock()
+            self.assertTrue(held)
+            self.assertNotEqual(svc.view_bytes, before)
+            self.assertEqual(held, [False] * len(held))
+            self.assertEqual(svc._drawn, svc._marked)
+
     def test_recap_notices_and_an_empty_inbox_answer_within_a_second_while_the_view_rebuilds(self):
         support.write_registry(self.registry, support.entries(2))
         svc = self.start()
@@ -298,7 +336,7 @@ class RequestTimingTest(Case):
                 answers = {}
                 for path in (service.RECAP_PATH, service.NOTICES_PATH, service.INBOX_PATH):
                     status, _, answer = support.post_page(svc.address, path, JSON, body)
-                    # answered with the rebuild still inside `_ingest` and its derive not yet returned
+                    # answered with the rebuild still deriving, outside `_ingest` (ADR-console-125)
                     answers[path] = (status, json.loads(answer), svc._ingest.locked(), derived.is_set())
             finally:
                 stop.set()
@@ -306,7 +344,7 @@ class RequestTimingTest(Case):
                 publisher.join()
         for path, (status, _, locked, returned) in answers.items():
             self.assertEqual(status, 200, path)
-            self.assertTrue(locked, path)
+            self.assertFalse(locked, path)
             self.assertFalse(returned, path)
         self.assertEqual(answers[service.RECAP_PATH][1]["sprint_id"], sid)
         self.assertEqual(answers[service.RECAP_PATH][1]["unread"], 0)

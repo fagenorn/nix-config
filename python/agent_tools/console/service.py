@@ -20,7 +20,7 @@ seconds its endpoint method waited for `_ingest`, the seconds it held it, and th
 When the whole request took over 2 s it writes one stderr line `console: slow_request <path> wait=<s> held=<s> peer=<s>`.
 The seconds are read from the service's `request_clock` (default `time.monotonic`, injected like `clock` and `monotonic`),
 which `do_POST` hands to `request_timing.begin` and `_owner_peer` measures with, so a test steps the clock it passes.
-`_publish(cause=...)` counts each page rebuild and its seconds in an in-memory tally per cause (`write` by default, the poll
+`_publish(cause=...)` marks the page stale under a cause, and a pass counts each rebuild and its seconds in an in-memory tally per cause (`write` by default, the poll
 step's own name for a poll step, `hook` for a hook, `permit` for a judged permit), lost on restart, and a rebuild over 1 s
 writes `console: slow_rebuild <cause> <s>`. Neither line is persisted.
 
@@ -29,10 +29,14 @@ immutable snapshot of `_sprints` and `_owner_notices` that every fold replaces a
 place, memory only), and check the secret against it by `_manager_sprint`'s rule. `read_inbox` takes today's locked path
 only when that snapshot shows unread messages. `retain()` re-folds neither mapping, so it replaces no snapshot.
 
-Rebuilds (#2473, ADR-console-121): `_publish` skips a rebuild when the arguments of its `derive_view` calls (the owner's and the
-guests'), read at the last rebuild's clock, equal the last rebuild's; the skip derives, encodes, bumps and counts nothing. A
-`clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the clock texts keep the
-`session_poll_seconds` refresh, and it retries a failed account-numbers write.
+Rebuilds (#2473, ADR-console-121; #2537, ADR-console-125): `_publish` only marks the view stale (the first cause since the last plan,
+the guests ORed in, `clock` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
+stale and no pass pending, runs one rebuild pass through `rebuild_dispatch` (default inline on the releasing thread). The pass
+plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
+to the writes it covers; no derive runs inside `_ingest` unless the key cannot be pickled. A pass is skipped when the arguments of its
+`derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the skip derives,
+encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
+clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write.
 
 Caller check once per command (#2473): a 200 answer to a manager route (`MANAGER_ROUTES`) or to `GET /api/sprint-status`
 carries `Keep-Alive: timeout=5` and leaves the connection open for `MANAGER_IDLE_SECONDS`, so the next call of the same
@@ -4830,6 +4834,46 @@ def _input_key(arguments: object) -> bytes:
     return stream.getvalue()
 
 
+class _IngestLock:
+    """`_ingest`: a `threading.Lock` whose release runs one pending rebuild pass (ADR-console-125).
+
+    It keeps `acquire`, `release`, `locked` and the context protocol, so the `Condition`s built on it and
+    `request_timing.timed` work as on a plain lock. `claim` is asked, with the lock still held, whether a pass
+    is pending; the job it returns runs on the releasing thread once the lock is free.
+    """
+
+    def __init__(self, claim: Callable[[], Callable[[], None] | None]):
+        self._lock = threading.Lock()
+        self._claim = claim
+        self._owner: int | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        got = self._lock.acquire(blocking, timeout)
+        if got:
+            self._owner = threading.get_ident()
+        return got
+
+    def release(self) -> None:
+        job = self._claim() if self._lock.locked() else None
+        self._owner = None
+        self._lock.release()
+        if job is not None:
+            job()
+
+    def locked(self) -> bool:
+        return self._lock.locked()
+
+    def held_here(self) -> bool:
+        """True when the calling thread holds the lock."""
+        return self._owner == threading.get_ident()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(self, *exc) -> None:
+        self.release()
+
+
 @dataclasses.dataclass(frozen=True)
 class _Reads:
     """What a manager's read answers from without `_ingest`: the folded sprints and the owner notices of one fold (ADR-console-121).
@@ -4938,6 +4982,7 @@ class ConsoleService(ActionPermit):
                  trust_at_start: bool = False,
                  approval_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  probe_dispatch: Callable[[Callable[[], None]], None] | None = None,
+                 rebuild_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  project_asker: Callable[[project_question.Ask, threading.Event | None],
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
@@ -5221,7 +5266,13 @@ class ConsoleService(ActionPermit):
         self._watcher: threading.Thread | None = None
         self._signature = None
         self.log: EventLog | None = None
-        self._ingest = threading.Lock()
+        # What a write marks and a pass clears, all set under `_ingest` and lost on restart (ADR-console-125).
+        self._stale: list | None = None  # [first cause, guests, forced] since the last plan
+        self._rebuilding = False  # a pass is pending or running
+        self._marked = 0  # the writes that marked the view stale so far
+        self._drawn = 0  # the writes the published view covers (set under `_published`)
+        self._rebuild_dispatch = (lambda job: job()) if rebuild_dispatch is None else rebuild_dispatch
+        self._ingest = self._ingest_lock = _IngestLock(self._claim_rebuild)
         self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -5588,30 +5639,164 @@ class ConsoleService(ActionPermit):
         return inputs
 
     def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
-        """Rebuild and publish the views unless they would come out the same, counting each rebuild under `cause` (#2473).
+        """Mark the views stale; the release of `_ingest` runs one rebuild pass that publishes them (ADR-console-125).
 
         `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook,
-        `permit` for a judged permit and `clock` for the poll round's rebuild for its clock texts. A rebuild
-        is skipped (no derive, no encode, no version bump, no count) when the arguments of its `derive_view`
-        calls, read at the last rebuild's clock, equal the last rebuild's: a `clock` rebuild is never
-        skipped, and it is what moves the age texts (ADR-console-121). A rebuild over
-        `request_timing.SLOW_REBUILD_SECONDS` writes `console: slow_rebuild <cause> <seconds>`.
+        `permit` for a judged permit and `clock` for the poll round's rebuild for its clock texts. The mark keeps
+        the first cause since the last plan, ORs the `guests` in and is forced by a `clock` cause (a pass of a
+        forced mark is never skipped, and it is what moves the age texts, ADR-console-121). A caller that does not
+        hold `_ingest` is given it for the mark.
         """
-        last = self._last_rebuild
-        if cause != "clock" and last is not None:
-            key = self._plan(guests, last[1]).key
-            if key is not None and key == last[0]:
-                return
-        started = time.monotonic()
+        if not self._ingest_lock.held_here():
+            with self._ingest:
+                self._publish(guests=guests, cause=cause)
+            return
+        self._marked += 1
+        forced = cause == "clock"
+        if self._stale is None:
+            self._stale = [cause, guests, forced]
+        else:
+            self._stale[1] = self._stale[1] or guests
+            self._stale[2] = self._stale[2] or forced
+
+    def _claim_rebuild(self) -> Callable[[], None] | None:
+        """The job that runs the pending passes, when the view is stale and no pass is pending; `_ingest` held."""
+        if self._stale is None or self._rebuilding:
+            return None
+        self._rebuilding = True
+        return lambda: self._rebuild_dispatch(self._run_passes)
+
+    def _run_passes(self) -> None:
+        """Run passes until no stale mark is left; the end of the last one clears the pending flag (ADR-console-125)."""
         try:
-            self._rebuild(guests)
+            while True:
+                self._rebuild_pass()
+                with self._ingest:
+                    if self._stale is None:
+                        self._rebuilding = False
+                        return
+        except BaseException:
+            with self._ingest:
+                self._rebuilding = False
+            raise
+
+    def _rebuild_pass(self) -> None:
+        """One pass: plan under `_ingest`, derive and encode outside it, publish under `_published`.
+
+        The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
+        (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls, read at
+        the last rebuild's clock, equal the last rebuild's. A pass counts under the cause that first marked it
+        (`clock` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
+        `console: slow_rebuild <cause> <seconds>`.
+        """
+        started = None
+        try:
+            with self._ingest:
+                first, guests, forced = self._stale
+                self._stale = None
+                covered = self._marked
+                cause = "clock" if forced else first
+                last = self._last_rebuild
+                if not forced and last is not None:
+                    key = self._plan(guests, last[1]).key
+                    if key is not None and key == last[0]:
+                        with self._published:
+                            self._drawn = covered
+                            self._published.notify_all()
+                        return
+                started = time.monotonic()
+                plan = self._plan(guests, self._real_clock())
+                self._keep_numbers(plan)
+                tailnet, epoch = self._tailnet_addresses, self._guest_epoch
+                derived = None
+                if plan.key is None:  # unpicklable: derive from the live inputs, under the lock
+                    derived = self._derive(plan.owner, plan.guests, guests)
+            if derived is None:
+                _, owner, members = pickle.loads(plan.key)
+                derived = self._derive(owner, members, guests)
+            self._publish_derived(plan, derived, tailnet, epoch, guests, covered)
         finally:
-            seconds = time.monotonic() - started
-            tally = self._rebuild_tally.setdefault(cause, [0, 0.0])
-            tally[0] += 1
-            tally[1] += seconds
-            if seconds > request_timing.SLOW_REBUILD_SECONDS:
-                print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+            if started is not None:
+                seconds = time.monotonic() - started
+                tally = self._rebuild_tally.setdefault(cause, [0, 0.0])
+                tally[0] += 1
+                tally[1] += seconds
+                if seconds > request_timing.SLOW_REBUILD_SECONDS:
+                    print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _keep_numbers(self, plan: "_RebuildPlan") -> None:
+        """Keep the plan's account numbers and write them when they differ from the last written; `_ingest` held.
+
+        The numbers are kept in `account-numbers.json` beside the event log, written when they change,
+        and a failed write keeps them in memory and is retried on every rebuild while they differ from
+        the last numbers written (ADR-console-086). A view that lists no profile before the profiles are
+        first read leaves them as they are, so a restart does not forget them; once they are read, an
+        empty list is a confirmed empty pool and ends the numbering, but a failed read of the profiles
+        directory is not a list (`_scan_profiles`) and leaves them as they are. The number of a
+        removed profile that a sprint still runs on is kept for that sprint, with the address the
+        profile had, while a profile still on that address holds the number, so the sprint keeps
+        its account label and a number given to another account never labels it; when none does,
+        or none had, the sprint is kept detached (a None number) so a profile name recreated for
+        another account never labels it. It is kept in
+        `account-numbers.json` too, so a restart keeps the label, and by sprint, so a profile name
+        given to another account later does not move it, with the profile the sprint's manager was on,
+        so it ends when the manager runs on another profile (a takeover): the sprint is then labelled
+        by the account of the profile it runs on. A write that fails and a profiles directory
+        that cannot be listed are each named once on stderr until the next good one (`numbers_unwritten`,
+        `profiles_unlistable`).
+        """
+        if plan.numbers is not None:
+            self._account_numbers, self._numbers_established, self._retired_numbers = plan.numbers
+        if (self._account_numbers, self._retired_numbers) != self._numbers_saved:
+            try:
+                guest.write_numbers(self._numbers_path, self._account_numbers,
+                                    self._retired_numbers)
+            except OSError as error:
+                self._warn_once(
+                    "numbers", f"console: numbers_unwritten {type(error).__name__}: {error}")
+            else:
+                self._numbers_saved = (dict(self._account_numbers), dict(self._retired_numbers))
+                self._unreadable.discard("numbers")
+
+    def _derive(self, owner: dict, members: list, guests: bool) -> tuple[bytes, dict, dict]:
+        """The owner's encoded view, and the guests' encoded views and picture ids when `guests`.
+
+        A guest view is derived from the clock (a sprint's age text), so recomputing it for a
+        guest-port reading would change a guest's bytes: the cached guest views are kept.
+        """
+        view = encode_view(derive_view(**owner))
+        views: dict[str, bytes] = {}
+        seen_pictures: dict[str, frozenset[str]] = {}
+        if guests:
+            for login, kwargs, pool, running, own, started, steered in members:
+                derived = guest.mark_steer(
+                    guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
+                views[login] = encode_view(derived)
+                seen_pictures[login] = guest.picture_ids(derived)
+        return view, views, seen_pictures
+
+    def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
+                         epoch: int, guests: bool, covered: int) -> None:
+        """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
+        view, views, seen_pictures = derived
+        with self._published:
+            if not guests:
+                if view != self._view:
+                    self._version += 1
+                self._view = view
+            else:
+                before = self._guest
+                revoked = before.revoked + (
+                    before.policy.name != plan.name or (before.policy.access.shared and not plan.access.shared))
+                if view != self._view or views != before.views or revoked != before.revoked:
+                    self._version += 1
+                self._view = view
+                self._guest = guest.Snapshot(
+                    guest.Policy(plan.access, plan.name, tailnet), views, seen_pictures, revoked, epoch)
+            self._track_evidence_card(plan.evidence_key)
+            self._drawn = covered
+            self._published.notify_all()
+        self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
 
     def _next_numbers(self, capacity: Mapping) -> tuple[dict, dict, dict]:
         """The account numbers, the profiles' established accounts and the retired numbers the capacity gives; nothing is kept."""
@@ -5697,77 +5882,6 @@ class ConsoleService(ActionPermit):
             return _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, key)
         finally:
             self._holding.at = None
-
-    def _rebuild(self, guests: bool) -> None:
-        """Derive and publish the views; `guests=False` publishes the owner's view alone.
-
-        The inputs are read once, with the clock held at one reading (`_plan`), and what they were is kept
-        as the key the next `_publish` compares with (ADR-console-121).
-
-        A guest view is derived from the clock (a sprint's age text), so recomputing it for a
-        guest-port reading would change a guest's bytes: the cached guest views are kept. The account
-        numbers are kept in `account-numbers.json` beside the event log, written when they change,
-        and a failed write keeps them in memory and is retried on every rebuild while they differ from
-        the last numbers written (ADR-console-086). A view that lists no profile before the profiles are
-        first read leaves them as they are, so a restart does not forget them; once they are read, an
-        empty list is a confirmed empty pool and ends the numbering, but a failed read of the profiles
-        directory is not a list (`_scan_profiles`) and leaves them as they are. The number of a
-        removed profile that a sprint still runs on is kept for that sprint, with the address the
-        profile had, while a profile still on that address holds the number, so the sprint keeps
-        its account label and a number given to another account never labels it; when none does,
-        or none had, the sprint is kept detached (a None number) so a profile name recreated for
-        another account never labels it. It is kept in
-        `account-numbers.json` too, so a restart keeps the label, and by sprint, so a profile name
-        given to another account later does not move it, with the profile the sprint's manager was on,
-        so it ends when the manager runs on another profile (a takeover): the sprint is then labelled
-        by the account of the profile it runs on. A write that fails and a profiles directory
-        that cannot be listed are each named once on stderr until the next good one (`numbers_unwritten`,
-        `profiles_unlistable`).
-        """
-        plan = self._plan(guests, self._real_clock())
-        if plan.numbers is not None:
-            self._account_numbers, self._numbers_established, self._retired_numbers = plan.numbers
-        if (self._account_numbers, self._retired_numbers) != self._numbers_saved:
-            try:
-                guest.write_numbers(self._numbers_path, self._account_numbers,
-                                    self._retired_numbers)
-            except OSError as error:
-                self._warn_once(
-                    "numbers", f"console: numbers_unwritten {type(error).__name__}: {error}")
-            else:
-                self._numbers_saved = (dict(self._account_numbers), dict(self._retired_numbers))
-                self._unreadable.discard("numbers")
-        access, name, evidence_key = plan.access, plan.name, plan.evidence_key
-        view = encode_view(derive_view(**plan.owner))
-        if not guests:
-            with self._published:
-                if view != self._view:
-                    self._version += 1
-                self._view = view
-                self._track_evidence_card(evidence_key)
-                self._published.notify_all()
-            self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
-            return
-        views: dict[str, bytes] = {}
-        seen_pictures: dict[str, frozenset[str]] = {}
-        for login, kwargs, pool, running, own, started, steered in plan.guests:
-            derived = guest.mark_steer(
-                guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
-            views[login] = encode_view(derived)
-            seen_pictures[login] = guest.picture_ids(derived)
-        with self._published:
-            before = self._guest
-            revoked = before.revoked + (
-                before.policy.name != name or (before.policy.access.shared and not access.shared))
-            if view != self._view or views != before.views or revoked != before.revoked:
-                self._version += 1
-            self._view = view
-            self._guest = guest.Snapshot(
-                guest.Policy(access, name, self._tailnet_addresses), views, seen_pictures, revoked,
-                self._guest_epoch)
-            self._track_evidence_card(evidence_key)
-            self._published.notify_all()
-        self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
 
     def _track_evidence_card(self, evidence_key: str | None) -> None:
         """Remember the version at which the evidence card appeared (call under `_published`)."""
