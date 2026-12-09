@@ -337,6 +337,26 @@ class TableScopeTest(unittest.TestCase):
         change = recipe_change("justfile", JUST_BASE, head)
         self.assertEqual((change.names, change.structural), (("build",), True))
 
+    def test_a_renamed_recipe_and_a_call_after_a_blank_body_line_still_select_their_callers(self):
+        members = ["tests/test_caller.py", "tests/test_above.py", "tests/test_other.py"]
+        texts = {"tests/test_caller.py": "x = 'caller'\n", "tests/test_above.py": "x = 'above'\n",
+                 "tests/test_other.py": "x = 'other'\n"}
+        renamed = "old:\n  echo one\n\ncaller:\n  just old\n\nabove: caller\n  echo two\n\nother:\n  echo x\n"
+        change = recipe_change("justfile", renamed, renamed.replace("old:", "new:", 1))
+        self.assertEqual(sorted(change.names), ["new", "old"])
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual(result["selected"], ["tests/test_caller.py", "tests/test_above.py"])
+        self.assertEqual(result["matched"][2:], ["justfile: caller (calls old)",
+                                                  "justfile: above (calls old)"])
+        self.assertNotIn("whole_because", result)
+        gapped = "target:\n  echo one\n\ncaller:\n  echo before\n\n  just target\n\nother:\n  echo x\n"
+        change = recipe_change("justfile", gapped, gapped.replace("echo one", "echo two"))
+        self.assertEqual((change.names, change.whole), (("target",), ()))
+        result = selection(["justfile"], members, reader(texts), tables=[change])
+        self.assertEqual(result["selected"], ["tests/test_caller.py"])
+        self.assertIn("justfile: caller (calls target)", result["matched"])
+        self.assertNotIn("whole_because", result)
+
     def test_a_changed_shared_part_of_the_justfile_selects_the_whole_tier(self):
         for old, new in [('tools := "x"', 'tools := "y"'), ('set shell := ["bash", "-c"]', "")]:
             with self.subTest(old=old):

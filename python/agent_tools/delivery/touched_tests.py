@@ -81,7 +81,9 @@ whose text holds the name as a whole word (not inside a longer `-`/`_` word), or
 it, found through the justfile's call graph taken to its closure: a recipe calls another when its
 header after the colon names it, when a body line (backslash continuations joined) runs `just` or
 `just_executable()` and names it, or when it uses a variable whose value, through the variables
-that value names, runs just and names it. `matched` states each caller as `<path>: <caller>
+that value names, runs just and names it; a blank line before an indented line stays in the
+body, and the graph is the union of both revisions, so a renamed or removed recipe still reaches the callers
+that name it. `matched` states each caller as `<path>: <caller>
 (calls <changed>)`. A recipe added or removed, or a row added, removed or changed in its value,
 also selects the members whose text holds the table's path, the readers of the table. The
 suite recipe is the exception: a member added to its list (the others unmoved) selects only the
@@ -488,17 +490,22 @@ def parse_recipes(text: str) -> tuple[dict[str, tuple[tuple[str, ...], ...]], li
     shared: list[str] = []
     pending: list[str] = []
     current: list[str] | None = None
+    blanks: list[str] = []
     for line in text.splitlines():
         if line[:1] in (" ", "\t"):
             if current is not None:
+                current.extend(blanks)  # just reads a blank line before an indented one as body
                 current.append(line)
             elif line.strip():
                 shared.append(line.strip())
+            blanks = []
             continue
         if not line.strip():
-            current = None
+            if current is not None:
+                blanks.append("")
             pending.clear()
             continue
+        blanks = []
         current = None
         header = _JUST_HEADER.match(line)
         if line.startswith("#") or line.startswith("["):
@@ -576,12 +583,18 @@ def _recipe_calls(definitions: Sequence[Sequence[str]], recipes: Sequence[str],
     return calls
 
 
-def _callers(recipes: Mapping[str, Sequence[Sequence[str]]], shared: Sequence[str],
+def _callers(revisions: Sequence[tuple[Mapping[str, Sequence[Sequence[str]]], Sequence[str]]],
              names: Sequence[str], known: Sequence[str]) -> tuple[tuple[str, str], ...]:
-    """The unchanged recipes that reach a changed one through calls, each with the changed recipe it reaches first."""
-    variables = _variable_calls(shared, known)
-    graph = {name: _recipe_calls(definitions, known, variables)
-             for name, definitions in recipes.items()}
+    """The unchanged recipes that reach a changed one through calls, each with the changed recipe it reaches first.
+
+    The graph is the union of every revision's, with an edge to any name in `known`, so a recipe
+    renamed or removed still reaches the callers that name it.
+    """
+    graph: dict[str, set[str]] = {}
+    for recipes, shared in revisions:
+        variables = _variable_calls(shared, known)
+        for name, definitions in recipes.items():
+            graph.setdefault(name, set()).update(_recipe_calls(definitions, known, variables))
     origin = {name: name for name in names}
     queue = list(names)
     while queue:
@@ -651,7 +664,8 @@ def recipe_change(path: str, base: str | None, head: str | None,
                 whole.append(f"{path}: the suite member list lost or reordered a member")
             else:
                 added = tuple(m for m in expand(new[2], path_listing(listing)) if m not in was)
-    callers = _callers(after, after_shared, names, [*after, *(n for n in before if n not in after)])
+    callers = _callers([(after, after_shared), (before, before_shared)], names,
+                       [*after, *(n for n in before if n not in after)])
     return TableChange(path, tuple(names), set(before) != set(after), tuple(whole), added, callers)
 
 
