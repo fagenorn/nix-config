@@ -113,12 +113,6 @@ among their `in` (a plan-refused run's `open-findings` then revise step, a split
 continue already left, a run at a `retry` or `nothing` stop and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 
-`engine trial-report [--history <file>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...` reads the run history (default: the
-engine's own; `--project` keeps one project's runs, and a history of several projects requires it) and prints one line of compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm` in the order given: the
-issue count, median and mean spend and agent turns per issue, sessions cut at a cap, fix-round spend per issue, the after-merge
-fault count and the count of changes that loosened the rule a check enforces (`trial_report` is the contract). It writes
-nothing; exit 0, or exit 2 with stdout empty and one stderr line for a malformed `--arm` or an unreadable input.
-
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
 one line of compact sorted-key JSON. The running `engine deliver` ends its current step's process group and exits 3 at
@@ -137,9 +131,7 @@ import shutil
 import sys
 from pathlib import Path
 
-from agent_tools.delivery import (
-    engine_batch, engine_check, engine_housekeeping, engine_ledger, engine_shell, engine_strays, procedure_terms,
-    trial_report)
+from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms
 from agent_tools.hosts import build_slot
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
@@ -199,25 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
     batch_parser.add_argument("--label", help="the open issues that carry this label, instead of listed issues")
     batch_parser.add_argument("--unattended", action="store_true")
     batch_parser.add_argument("--needs-file", type=Path, help="a JSON list of {issue, text}: what only a person can supply")
-    report_parser = commands.add_parser(
-        "trial-report", help="compare the arms of a trial over the engine's run history")
-    report_parser.add_argument("--history", type=Path, help="the history file (default: the engine's own)")
-    report_parser.add_argument("--faults", type=Path, help="JSON lines {issue, kind, at}: reverts and follow-up fixes")
-    report_parser.add_argument("--diffs", type=Path, help="a directory of <issue>.diff files, one per merged change")
-    report_parser.add_argument("--project", help="the project's slug: only its runs (a history of several needs one)")
-    report_parser.add_argument("--arm", action="append", required=True, metavar="NAME=on:SWITCH|off:SWITCH|FROM..TO")
     return parser
-
-
-def _trial_report(history: Path | None, faults: Path | None, diffs: Path | None, specs: list[str],
-                  project: str | None) -> int:
-    try:
-        arms = [trial_report.parse_arm(spec) for spec in specs]
-        document = trial_report.report(history or engine_housekeeping.history_path(), arms, faults, diffs, project)
-    except trial_report.ReportError as error:
-        return _usage(str(error))
-    sys.stdout.write(compact(document))
-    return 0
 
 
 def _usage(message: str) -> int:
@@ -339,8 +313,6 @@ def main(argv: list[str] | None = None) -> int:
         return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch)
     if args.command == "batch":
         return _batch(args.issues, args.label, args.unattended, args.needs_file)
-    if args.command == "trial-report":
-        return _trial_report(args.history, args.faults, args.diffs, args.arm, args.project)
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:

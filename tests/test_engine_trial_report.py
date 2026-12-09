@@ -1,4 +1,4 @@
-"""Contract tests for `engine trial-report` (#2525): the arms of a trial compared over the engine's run history.
+"""Contract tests for `trial-report` (#2525): the arms of a trial compared over the engine's run history.
 
 The fixture history holds the runs of three arms of one comparison: the switch-on arm (101 to 103), the switch-off arm
 (201 to 203, one of them a line written before the switch record existed) and the window 1 to 8 December. Every
@@ -15,7 +15,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine, trial_report
+from agent_tools.delivery import trial_report
 
 TIER = "fast"
 
@@ -117,14 +117,14 @@ class ReportTest(unittest.TestCase):
         self.history, self.faults, self.diffs = write_inputs(Path(directory.name))
 
     def arms(self, *specs: str, evidence: bool = True) -> dict[str, dict]:
-        argv = ["trial-report", "--history", str(self.history)]
+        argv = ["--history", str(self.history)]
         if evidence:
             argv += ["--faults", str(self.faults), "--diffs", str(self.diffs)]
         for spec in specs:
             argv += ["--arm", spec]
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = engine.main(argv)
+            code = trial_report.main(argv)
         self.assertEqual((code, err.getvalue()), (0, ""))
         return {each["arm"]: each for each in json.loads(out.getvalue())["arms"]}
 
@@ -185,7 +185,7 @@ class ReportTest(unittest.TestCase):
     def main(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = engine.main(["trial-report", *argv])
+            code = trial_report.main(argv)
         return code, out.getvalue(), err.getvalue()
 
     def write_history(self, *lines: dict) -> None:
@@ -246,7 +246,7 @@ class ReportTest(unittest.TestCase):
     def test_a_malformed_arm_is_a_usage_error(self):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = engine.main(["trial-report", "--history", str(self.history), "--arm", "nonsense"])
+            code = trial_report.main(["--history", str(self.history), "--arm", "nonsense"])
 
         self.assertEqual((code, out.getvalue()), (2, ""))
         self.assertIn("--arm", err.getvalue())

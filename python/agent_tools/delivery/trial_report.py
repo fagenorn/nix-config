@@ -1,4 +1,4 @@
-"""`engine trial-report`: the arms of a trial compared over the engine's run history (#2525).
+"""`trial-report`: the arms of a trial compared over the engine's run history (#2525).
 
 `report(history, arms, faults, diffs, project)` reads the history file (`engine_housekeeping`) and answers one entry per
 arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
@@ -35,8 +35,10 @@ Nothing here reads the forge or a repository: the faults and the diffs are the c
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
+import sys
 import re
 import statistics
 from collections import defaultdict
@@ -274,3 +276,28 @@ def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Pa
     if diffs is not None and not Path(diffs).is_dir():
         raise ReportError(f"the diffs directory {diffs} is not a directory")
     return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs)) for arm in arms]}
+
+
+def main(argv: list[str] | None = None) -> int:
+    """`trial-report [--history <file>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one line of
+    compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and one stderr
+    line for a malformed `--arm` or an unreadable input. It writes nothing."""
+    parser = argparse.ArgumentParser(prog="trial-report", description=__doc__)
+    parser.add_argument("--history", type=Path, help="the history file (default: the engine's own)")
+    parser.add_argument("--faults", type=Path, help="JSON lines {issue, kind, at}: reverts and follow-up fixes")
+    parser.add_argument("--diffs", type=Path, help="a directory of <issue>.diff files, one per merged change")
+    parser.add_argument("--project", help="the project's slug: only its runs (a history of several needs one)")
+    parser.add_argument("--arm", action="append", required=True, metavar="NAME=on:SWITCH|off:SWITCH|FROM..TO")
+    args = parser.parse_args(argv)
+    try:
+        arms = [parse_arm(spec) for spec in args.arm]
+        document = report(args.history or engine_housekeeping.history_path(), arms, args.faults, args.diffs, args.project)
+    except ReportError as error:
+        sys.stderr.write("trial-report: " + " ".join(str(error).split()) + "\n")
+        return 2
+    sys.stdout.write(json.dumps(document, sort_keys=True, separators=(",", ":")) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
