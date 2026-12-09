@@ -219,7 +219,10 @@ class PublishWaitTest(ApproveCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.2)
 
     def test_until_reads_steps_under_the_ingest_lock_and_the_view_once_they_are_drawn(self):
-        """Catches `until` returning a view older than the steps it found: the pass that draws them is held until the view read waits for it (ADR-console-125)."""
+        """Catches `until` returning a view older than the steps it found.
+
+        The pass that draws them is held until the view read waits for it (ADR-console-125).
+        """
         self.opened()
         held, passes, waits = [], [], []
 
