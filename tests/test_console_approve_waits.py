@@ -218,18 +218,29 @@ class PublishWaitTest(ApproveCase):
         self.assertIn("no registration result", str(raised.exception))
         self.assertGreaterEqual(time.monotonic() - started, 0.2)
 
-    def test_until_reads_steps_and_view_under_the_ingest_lock(self):
+    def test_until_reads_steps_under_the_ingest_lock_and_the_view_once_they_are_drawn(self):
+        """Catches `until` returning a view older than the steps it found: the view is read after the pass that draws them (ADR-console-125)."""
         self.opened()
-        held = []
+        held, marked, covered = [], [], []
         real_steps, real_view = self.steps, self.view
-        with mock.patch.object(self, "steps", side_effect=lambda: (
-                held.append(self.svc._ingest.locked()), real_steps())[1]), \
-                mock.patch.object(self, "view", side_effect=lambda: (
-                    held.append(self.svc._ingest.locked()), real_view())[1]):
+
+        def steps():
+            held.append(self.svc._ingest.locked())
+            marked.append(self.svc._marked)
+            return real_steps()
+
+        def view():
+            shown = real_view()
+            covered.append(self.svc._drawn >= marked[-1])
+            return shown
+
+        with mock.patch.object(self, "steps", side_effect=steps), mock.patch.object(self, "view", side_effect=view):
             shown = self.until("opened")
         self.assertEqual(shown, real_view()["registration"])
         self.assertTrue(held)
         self.assertTrue(all(held), held)
+        self.assertTrue(covered)
+        self.assertTrue(all(covered), covered)
 
 
 class ReconciledCopyTest(ApproveCase):
