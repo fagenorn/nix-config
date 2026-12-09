@@ -909,8 +909,9 @@ second read confirms them and the unconfirmed-read nudge stops; the fold treats 
 the reason, 500 `inbox confirm failed`, each with a stderr line like the inbox route's) calls
 `confirm_read(sprint_id, secret, through, ids)`: under the lock, `_manager_sprint`, then
 `Refused(NOT_SENT)` unless `through` and every id of `covers` (`ids`, the ids the reader printed, which
-the `sprint inbox` command always sends) is a message of the sprint with `fetched_at` set (a fetch is
-judged from the logged `sprint.fetched` rows, so a restart does not lose it), then exactly one
+the `sprint inbox` command always sends) is a message of the sprint with `fetches` of 1 or more (a fetch is
+judged from the logged `sprint.fetched` rows, so a restart does not lose it; a confirmation clears `fetched_at` but not
+`fetches`, so a repeated one still answers `{"covers":[]}` and is not refused, #2496), then exactly one
 `sprint.read` row `{"sprint_id", "through", "covers": [<ids>]}` over the fetched, unread messages
 named by `ids`, or up to `through` when the request has none, and 200 `{"covers": [<ids>]}`; a repeated confirmation appends nothing and answers
 `{"covers":[]}`. `answer_message(sprint_id, secret,
@@ -10012,7 +10013,7 @@ class ConsoleService(ActionPermit):
         `ids` is what the reader got whole; without it every fetched, unread message up to `through` is named."""
         with self._ingest:
             sprint = self._manager_sprint(sprint_id, secret)
-            sent = {message.message_id for message in sprint.messages if message.fetched_at is not None}
+            sent = {message.message_id for message in sprint.messages if message.fetches >= 1}
             if not {through, *(ids or ())} <= sent:
                 raise sprints.Refused(sprints.NOT_SENT)
             covers = [message.message_id for message in sprints.unread(sprint)

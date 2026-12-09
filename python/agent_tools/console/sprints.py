@@ -302,7 +302,9 @@ manager's read was handed) with an int `through` and a list of ids `covers` sets
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
 with an int (not bool) `through` and no `covers` sets `read_at` (the row's `at`) on every message up to that id still unread
 and not held, and resets `failed_nudges`; with a list of ids `covers` it sets `read_at` on exactly the listed messages that
-are unread and not held (a lower message not listed stays unread), and resets `failed_nudges` the same way. `sprint.nudged` with a
+are unread and not held (a lower message not listed stays unread), and resets `failed_nudges` the same way. Either form also clears
+`fetched_at` on each message it marks read (#2496): a confirmed message keeps `fetches` but no fetch mark, so a later lost turn and
+new owner message can never leave the row reading `NOT_CONFIRMED`. `sprint.nudged` with a
 bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
 to `through` without one and resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed
 messages instead: a message released after the nudge began, a look approval the console had held, was not told of), `ok`
@@ -3119,7 +3121,7 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         if _id(through) and (covers is None or (isinstance(covers, list)
                                                 and all(_id(item) for item in covers))):
             return replace(state, failed_nudges=0, messages=tuple(
-                replace(message, read_at=event.at)
+                replace(message, read_at=event.at, fetched_at=None)
                 if (message.read_at is None and not message.held
                     and (message.message_id <= through if covers is None
                          else message.message_id in covers)) else message

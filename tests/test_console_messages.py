@@ -24,7 +24,7 @@ from .test_console_view import (
 from .test_console_writes import Case
 from agent_tools.console import event_log
 from agent_tools.console.sprints import (
-    NUDGE_ACTION_TEXT, RETRY_ACTION_TEXT, TURN_ACTION_TEXT, sprint_states)
+    NOT_CONFIRMED_TEXT, NUDGE_ACTION_TEXT, RETRY_ACTION_TEXT, TURN_ACTION_TEXT, sprint_states)
 from agent_tools.console.view import derive_view
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -1538,6 +1538,20 @@ class MessageLifeViewTest(unittest.TestCase):
         rows.append(message_row(5, event_log.SPRINT_READ, {"through": 3, "covers": [3]}))
         (read,) = life(rows, AT + FIVE_MIN)["messages"]
         self.assertEqual((read["state"], read["state_text"]), ("picked_up", "picked up"))
+
+    def test_a_message_read_twice_then_confirmed_reads_picked_up_and_never_the_not_finished_sentence(self):
+        rows = message_rows(messaged_row(3, TEXT))
+        for seq in (4, 5):
+            rows.append(message_row(seq, event_log.SPRINT_FETCHED,
+                                    {"through": 3, "covers": [3], "confirms": True}))
+        rows.append(message_row(6, event_log.SPRINT_READ, {"through": 3, "covers": [3]}))
+        (read,) = life(rows, AT + FIVE_MIN)["messages"]
+        self.assertEqual((read["state"], read["state_text"]), ("picked_up", "picked up"))
+        rows.append(message_row(7, event_log.SPRINT_TURN_LOST, {"covers": [3], "error": "server_error"}))
+        rows.append(messaged_row(8, "and this"))
+        for entry in life(rows, AT + 60_000)["messages"]:
+            self.assertNotEqual(entry["state_text"], NOT_CONFIRMED_TEXT)
+            self.assertNotEqual(entry["state"], "not_confirmed")
 
     def test_without_a_nudger_or_a_started_manager_the_pickup_is_the_next_turn(self):
         rows = message_rows(messaged_row(3, TEXT))
