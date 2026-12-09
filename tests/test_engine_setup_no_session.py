@@ -6,11 +6,14 @@ blank an answer the engine cannot use: asked once more on the same session, then
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import re
 import unittest
 from unittest import mock
 
 from agent_tools.delivery import engine_commands, engine_core, engine_shell
+from tests.guard_policy_world import REPO_ROOT
 from tests.engine_route_walk import BRANCH, PREFLIGHT, preflighted, reported
 from tests.test_engine_check import PROCEDURES, SHIPPED_INPUTS, load
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
@@ -87,6 +90,14 @@ class SetupNoSessionTest(unittest.TestCase):
                           ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")])
         self.assertEqual([e for e in project.events(run) if e["event"] == "session_starting"], [])
         self.assertFalse(launches.exists() and launches.read_text(encoding="utf-8").strip())
+
+    def test_no_verify_check_judges_the_removed_applies_step(self):
+        checks = REPO_ROOT / "home/common/verify-pending/checks"
+        self.assertFalse((checks / "engine-applies-in-bound").exists())
+        self.assertIsNone(importlib.util.find_spec("agent_tools.verification.engine_applies_check"))
+        naming = [p.name for p in sorted(checks.iterdir())
+                  if p.is_file() and re.search(r"\bapplies\b", p.read_text(encoding="utf-8"))]
+        self.assertEqual(naming, [])
 
 
 FACTS = "src/greet.py:4 already returns the greeting; fixed by commit abc1234."
