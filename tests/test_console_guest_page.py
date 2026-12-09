@@ -26,7 +26,7 @@ from .test_console_inbox import page as tracker_page, read as tracker_read
 from .test_console_page import (
     ACTIVATION, APPROVED_TEXT, APPROVING_TEXT, BRIEF, CHECK, CHECK_ITEM, DONE_SPRINT, F3, FAILED_START, FAULT_ENTRY,
     HANDOFF_W, HARNESS, HEADSUP_W, NOW_S, OWNER_W, PAGE, PERMISSION_ITEM, PROGRESS, RELEASE_ITEM, REPORTED, SENT_TEXT,
-    SPRINT, STALL, START, UNDATED_WAIT,
+    SPRINT, STALL, START, UNDATED_WAIT, signed,
     box_open, check_item, frame as open_frame, full, has_class, message_entry, nodes, posted, project, question,
     real_capacity, role, view, with_check, with_notices, with_sprints)
 
@@ -691,7 +691,7 @@ def steer_frame(*, tracker: bool = True, rounds: bool = False, asked: dict = ASK
 
 def owner_frame_with(sprints: list, **extra: object) -> dict:
     return {**OWNER_FRAME, **extra, "entries": [
-        {**entry, "sprints": sprints} if entry["project_id"] == "owner/p01" else entry
+        {**entry, "sprints": [signed(s) for s in sprints]} if entry["project_id"] == "owner/p01" else entry
         for entry in OWNER_FRAME["entries"]]}
 
 
@@ -1085,7 +1085,7 @@ class GuestSteerPageTest(unittest.TestCase):
         mine = {**OWNER_SPRINT, "sprint_id": "a" * 16, "title": "Mine", "steer": True,
                 "started_by": COLLEAGUE}
         moving = {**OWNER_SPRINT, "sprint_id": "b" * 16, "title": "Moving", "steer": False,
-                  "turn": "moving", "turn_text": "moving on its own", "sign": "moving"}
+                  "turn": "moving", "turn_text": "moving on its own"}
         asked = question(0, "Which store?", ["sqlite", "files"], "files", project_id="owner/p01",
                          sprint_id="a" * 16, steer=True, started_by=COLLEAGUE)
         frame = owner_frame_with([mine, moving], inbox={"open": [asked], "answered": []})

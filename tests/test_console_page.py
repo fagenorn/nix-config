@@ -4426,8 +4426,21 @@ def goal_fail(snap: dict) -> list:
     return [full(n) for n in goal_named(snap, "fail")]
 
 
-def with_sprints(sprints: list) -> dict:
+def signed(sprint: dict) -> dict:
+    """The sprint row with the sign its turn gives it, the one the view draws from the readings table: the turn's own
+    name, and `nobody` for a moving turn whose ball is nobody (may be stuck). A row with no turn is left as it is."""
+    turn = sprint.get("turn")
+    if turn not in ("moving", "owner", "lead", "paused"):
+        return sprint
+    return {**sprint, "sign": "nobody" if turn == "moving" and sprint.get("ball") == "nobody" else turn}
+
+
+def with_signs_as_given(sprints: list) -> dict:
     return view([{**project(0, []), "sprints": sprints}])
+
+
+def with_sprints(sprints: list) -> dict:
+    return with_signs_as_given([signed(s) for s in sprints])
 
 
 def sprint_lines(snap: dict) -> list:
@@ -5894,8 +5907,7 @@ class PageSprintReportTest(unittest.TestCase):
 
     def test_a_reported_sprint_line_reads_state_progress_status_and_age(self) -> None:
         quiet = {**REPORTED, "state": "quiet", "state_text": "quiet for 16 min — may be stuck",
-                 "ball": "nobody", "ball_text": "nothing running, may be stuck", "turn_text": "may be stuck",
-                 "sign": "nobody"}
+                 "ball": "nobody", "ball_text": "nothing running, may be stuck", "turn_text": "may be stuck"}
         snap, stuck = render([
             {"start": {"focused": False, "clock": NOW_MS}},
             {"frame": with_sprints([REPORTED])}, {"snapshot": True},
@@ -6171,7 +6183,7 @@ class PageSprintBlockTest(unittest.TestCase):
                 "cwd": "/srv/p00", "deliveries": []}
         stuck = running_sprint(
             "a", state="on_track", state_text="on track", ball="nobody",
-            ball_text="nothing running, may be stuck", turn_text="may be stuck", sign="nobody", sessions=[idle])
+            ball_text="nothing running, may be stuck", turn_text="may be stuck", sessions=[idle])
         (snap,) = render([START, {"frame": with_sprints([stuck])}, {"snapshot": True}])
         (block,) = sprint_lines(snap)
         shown = visible_text(block)
@@ -6183,10 +6195,10 @@ class PageSprintBlockTest(unittest.TestCase):
 
     def test_only_the_owner_ball_is_peach(self) -> None:
         sprints = [
-            running_sprint("a", ball="manager", turn="moving", turn_text="moving on its own", sign="moving"),
-            running_sprint("b", ball="owner", turn="owner", turn_text="waits on you", sign="owner"),
-            running_sprint("c", ball="nobody", turn="moving", turn_text="may be stuck", sign="nobody"),
-            running_sprint("d", ball="owner", turn="lead", turn_text="waits on the lead", sign="lead"),
+            running_sprint("a", ball="manager", turn="moving", turn_text="moving on its own"),
+            running_sprint("b", ball="owner", turn="owner", turn_text="waits on you"),
+            running_sprint("c", ball="nobody", turn="moving", turn_text="may be stuck"),
+            running_sprint("d", ball="owner", turn="lead", turn_text="waits on the lead"),
         ]
         (snap,) = render([START, {"frame": with_sprints(sprints)}, {"snapshot": True}])
         tones = []
@@ -6679,18 +6691,17 @@ class PageSprintGlanceTest(unittest.TestCase):
 
     def test_only_an_owner_ball_reads_as_needs_you(self) -> None:
         cases = [
-            ("moving", "manager", "moving", "moving on its own", "sic-play", "st-go"),
-            ("owner", "owner", "owner", "waits on you", "sic-pause", "needs"),
-            ("moving", "nobody", "nobody", "may be stuck", "sic-dashed", "st-wait"),
-            ("lead", "waiting", "lead", "waits on the lead", "sic-pause", "st-dim"),
-            ("paused", "paused", "paused", "paused", "sic-pause", "st-dim"),
+            ("moving", "manager", "moving on its own", "sic-play", "st-go"),
+            ("owner", "owner", "waits on you", "sic-pause", "needs"),
+            ("moving", "nobody", "may be stuck", "sic-dashed", "st-wait"),
+            ("lead", "waiting", "waits on the lead", "sic-pause", "st-dim"),
+            ("paused", "paused", "paused", "sic-pause", "st-dim"),
         ]
         steps = [START]
-        for turn, ball, sign, words, _, _ in cases:
-            steps += [{"frame": with_sprints([{**REPORTED, "turn": turn, "turn_text": words, "ball": ball,
-                                               "sign": sign}])},
+        for turn, ball, words, _, _ in cases:
+            steps += [{"frame": with_sprints([{**REPORTED, "turn": turn, "turn_text": words, "ball": ball}])},
                       {"snapshot": True}]
-        for (turn, ball, _, words, icon_class, tone), snap in zip(cases, render(steps)):
+        for (turn, ball, words, icon_class, tone), snap in zip(cases, render(steps)):
             with self.subTest(turn=turn, ball=ball):
                 (line,) = sprint_lines(snap)
                 (said,) = [n for n in top(line) if has_class(n, "sprint-ball")]
@@ -6743,7 +6754,7 @@ class PageSprintGlanceTest(unittest.TestCase):
             for s in e["sprints"]))
         steps = [START]
         for frame in frames:
-            steps += [{"frame": with_sprints([frame])}, {"snapshot": True}]
+            steps += [{"frame": with_signs_as_given([frame])}, {"snapshot": True}]
         drawn = render(steps)[:len(frames)]
         seen = set()
         for frame, snap in zip(frames, drawn):
@@ -6766,7 +6777,7 @@ class PageSprintGlanceTest(unittest.TestCase):
         with self.subTest("a frame with no sign"):
             signless = {k: v for k, v in frames[0].items() if k != "sign"}
             with self.assertRaisesRegex(AssertionError, "unknown sprint sign"):
-                render([START, {"frame": with_sprints([signless])}, {"snapshot": True}])
+                render([START, {"frame": with_signs_as_given([signless])}, {"snapshot": True}])
 
     def test_a_manager_session_reads_as_words_until_the_detail_opens(self) -> None:
         name = "owner/p00 sprint " + "a" * 16
@@ -6814,8 +6825,7 @@ class PageSprintGlanceTest(unittest.TestCase):
     def test_the_turn_decides_the_look_and_the_ball_only_tells_a_stuck_sprint_from_a_moving_one(self) -> None:
         for turn, ball, tone in (("owner", "bogus", "needs"), ("lead", None, "st-dim"), ("paused", "nobody", "st-dim"),
                                  ("moving", "bogus", "st-go"), ("moving", "nobody", "st-wait")):
-            sign = turn if turn != "moving" else "nobody" if ball == "nobody" else "moving"
-            sprint = {**REPORTED, "turn": turn, "turn_text": "label", "ball": ball, "sign": sign}
+            sprint = {**REPORTED, "turn": turn, "turn_text": "label", "ball": ball}
             with self.subTest(turn=turn, ball=ball):
                 (snap,) = render([START, {"frame": with_sprints([sprint])}, {"snapshot": True}])
                 (line,) = sprint_lines(snap)
