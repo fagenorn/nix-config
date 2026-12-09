@@ -7,14 +7,16 @@ import json
 import os
 import re
 import socket
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from io import StringIO
 from pathlib import Path
 from unittest import mock
@@ -415,10 +417,9 @@ class SprintCommandTest(Case):
         before = len(support.log_rows(self.store))
         got = run_sprint("report", "--sprint", sid, "--secret-file", secret,
                          "--report-file", "-", "--port", port, stdin=json.dumps(REPORT))
-        self.assertEqual((got.returncode, got.stdout, got.stderr),
-                         (0, "sprint: report sent\n", ""))
-        rows = support.log_rows(self.store)
-        self.assertEqual((len(rows), rows[-1][2]), (before + 1, "sprint.reported"))
+        self.assertEqual((got.returncode, got.stderr), (0, ""))  # the same report again is a repeat (ADR-console-122)
+        self.assertRegex(got.stdout, r"^sprint: the console already had this report, stored at \S+\n$")
+        self.assertEqual(len(support.log_rows(self.store)), before)
 
     def test_a_refused_report_exits_1_with_the_console_reason(self):
         svc = self.open()
@@ -767,7 +768,7 @@ class SprintCommandTest(Case):
     def test_inbox_reads_the_notices_before_the_messages(self):
         paths = []
 
-        def fake(port, method, path, body=None, headers=None):
+        def fake(port, method, path, body=None, headers=None, check=None, retry=False):
             paths.append(path)
             if path == service.NOTICES_PATH:
                 raise sprint.Refused("sprint: refused 403: secret refused")
@@ -963,7 +964,13 @@ class SprintCommandTest(Case):
         first = run_sprint("ask", *common, "--round-file", plain)
         self.assertEqual((first.returncode, first.stderr), (0, no_steps_lines(self.asked_rows()[-1][0], [Q0])))
         got = self.assert_unchanged(svc, lambda: run_sprint(
-            "ask", *common, "--round-file", plain))
+            "ask", *common, "--round-file", plain))  # the round again whole is a repeat, not a refusal (ADR-console-122)
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (
+            0, f"sprint: the console already had this round: round {self.asked_rows()[0][0]}, 1 question\n", ""))
+        beside = self.store.parent / "beside.json"
+        beside.write_text(json.dumps({"questions": [Q0, Q1]}))
+        got = self.assert_unchanged(svc, lambda: run_sprint(
+            "ask", *common, "--round-file", beside))
         self.assertEqual((got.returncode, got.stdout, got.stderr), (
             1, "", "sprint: refused 409: " + sprints.REPEATS_OPEN.format(
                 n=1, round=self.asked_rows()[0][0], index=0) + "\n"))
@@ -987,10 +994,10 @@ class SprintCommandTest(Case):
         common = ("--sprint", sid, "--secret-file", secret, "--port", port)
         (before,) = [i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"]
         reason = sprints.REPEATS_OPEN.format(n=1, round=r, index=0)
-        for name, round_ in (("plain", {"questions": [Q0]}),
+        for name, round_ in (("beside a new question", {"questions": [Q0, Q1]}),
                              ("blocker", {"questions": [Q0], "blocker": True})):
             with self.subTest(round=name):
-                path = self.store.parent / f"{name}.json"
+                path = self.store.parent / f"{name.split()[0]}.json"
                 path.write_text(json.dumps(round_))
                 got = self.assert_unchanged(svc, lambda: run_sprint(
                     "ask", *common, "--round-file", path))
@@ -1369,6 +1376,112 @@ class OldConsoleInboxTest(unittest.TestCase):
             self.assertIn(words, err.getvalue())
         self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.INBOX_PATH])
         self.assertEqual(requests[1][1]["confirms"], True)
+
+
+class StubbedConsoleTimeoutTest(unittest.TestCase):
+    """The command's wording when the console does not answer, and when it answers a repeat (#2473)."""
+    REPEAT_AT = "2026-12-08T10:00:00.000000Z"
+
+    def serve(self, answer, hang=None):
+        """An in-process console; `answer` None accepts a request and never answers it. The request paths seen.
+
+        `hang` is how many leading requests are accepted and never answered (all of them when `answer` is None)."""
+        seen, release = [], threading.Event()
+
+        class Console(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                seen.append(self.path)
+                if answer is None or len(seen) <= (hang or 0):
+                    release.wait(10)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer((service.HOST, 0), Console)
+        server.daemon_threads = True
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop():
+            release.set()
+            server.shutdown()
+            server.server_close()
+            thread.join()
+
+        self.addCleanup(stop)
+        return server.server_address[1], seen
+
+    def run_command(self, port, *args):
+        out, err = StringIO(), StringIO()
+        with mock.patch.dict(os.environ, {manager.ID_ENV: "a" * 16, manager.SECRET_ENV: "s"}), \
+                mock.patch.object(sprint, "TIMEOUT_SECONDS", 0.2), \
+                redirect_stdout(out), redirect_stderr(err):
+            code = sprint.main([*map(str, args), "--port", str(port)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_timed_out_send_says_it_may_be_taken_and_a_repeat_answer_says_the_console_had_it(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        report, reply = directory / "report.json", directory / "reply.txt"
+        report.write_text(json.dumps(REPORT))
+        reply.write_text("yes, go ahead")
+        sends = {"report": ("report", "--report-file", report), "reply": ("reply", "--message", 3, "--reply-file", reply)}
+        port, seen = self.serve(None)
+        code, out, err = self.run_command(port, *sends["report"])
+        self.assertEqual((code, out, len(seen)), (1, "", 1))
+        self.assertIn("may have taken", err)
+        self.assertIn("`sprint recap`", err)
+        self.assertNotIn("unreachable", err)
+        code, out, err = self.run_command(port, *sends["reply"])
+        self.assertEqual((code, out, len(seen)), (1, "", 2))
+        self.assertIn("may have taken", err)
+        self.assertIn("send the same again", err)
+        self.assertNotIn("`sprint recap`", err)
+        self.assertNotIn("unreachable", err)
+
+        port, seen = self.serve(json.dumps({"at": self.REPEAT_AT, "repeat": True}).encode())
+        code, out, err = self.run_command(port, *sends["report"])
+        self.assertEqual((code, err, len(seen)), (0, "", 1))
+        self.assertIn("the console already had this", out)
+        self.assertIn(self.REPEAT_AT, out)
+        self.assertNotIn("report sent", out)
+
+    def test_a_timed_out_withdrawal_or_close_names_the_refusal_a_second_send_would_get(self):
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory)
+        closing = directory / "closing.json"
+        closing.write_text("{}")
+        port, seen = self.serve(None)
+        sends = (("withdraw-question", "--round", 1, "--index", 1),
+                 ("withdraw-notice", "--notice", 3),
+                 ("close", "--closing-file", closing))
+        for send in sends:
+            with self.subTest(command=send[0]):
+                code, out, err = self.run_command(port, *send)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("may have taken", err)
+                self.assertIn("a refusal that says it was already taken back or has ended", err)
+                self.assertNotIn("answers a repeat without storing it twice", err)  # a withdrawal repeated is refused
+                self.assertNotIn("`sprint recap`", err)  # recap does not show a withdrawal or a close
+        self.assertEqual(len(seen), len(sends))
+
+    def test_a_read_only_call_that_times_out_is_sent_once_more(self):
+        answer = json.dumps({"notices": [], "overlaps": []})
+        for command in ("recap", "notices"):
+            with self.subTest(command=command):
+                port, seen = self.serve(answer.encode(), hang=1)
+                code, out, err = self.run_command(port, command)
+                self.assertEqual((code, out.strip(), err, len(seen)), (0, answer, "", 2))
+        port, seen = self.serve(None)
+        code, out, err = self.run_command(port, "recap")
+        self.assertEqual((code, out, len(seen)), (1, "", 2))
+        self.assertIn("sprint: ", err)
 
 
 class ManagerContractTest(unittest.TestCase):

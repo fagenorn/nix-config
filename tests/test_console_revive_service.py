@@ -602,7 +602,7 @@ class ReviveServiceTest(ReviveCase):
                         "s-9", "/srv/p01", 1, "busy", None, "a delivery", None)
                 if held == "engine":
                     running = RunState(
-                        run="run-12", project="owner/p01", issue=12, stage="building", step=None,
+                        run="12-20261121T160000Z-ab12", project="owner/p01", issue=12, stage="building", step=None,
                         wait=None, stop=None, done=False, last_event=None, process=None,
                         alive=False, engine_alive=True)
                     svc._engine = mock.Mock(poll=lambda: engine_runs.EnginePoll((running,), ()))

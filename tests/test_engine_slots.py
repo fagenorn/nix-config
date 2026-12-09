@@ -77,6 +77,16 @@ def kill_quietly(pid: int) -> None:
         pass
 
 
+def heavy(document: dict) -> dict:
+    """`document`, a command step, marked `heavy`: the engine holds a build slot around its processes."""
+    return {**document, "heavy": True}
+
+
+def started(project: EngineProject) -> list[dict]:
+    """The `process_started` events of every run of `project`."""
+    return [e for run in project.runs() for e in project.events(run) if e["event"] == "process_started"]
+
+
 def wait_for(test: unittest.TestCase, condition, message: str, seconds: float = 30) -> None:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -352,38 +362,95 @@ class BatchSlotsTest(unittest.TestCase):
 
 
 class HostBuildSlotsTest(unittest.TestCase):
+    def project_with_slots(self, builds: int = 1, directory: Path | None = None) -> tuple[EngineProject, Path]:
+        """A project whose host declares `builds` build slots, in a slot directory of its own (or `directory`)."""
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        slots = directory or project.tmp / "build-slots"
+        project.env["BUILD_SLOT_DIR"] = str(slots)
+        project.env["VERIFY_SLOT_DIR"] = str(project.tmp / "verify-slots")
+        project.declare({**ONE_SLOT, "build_slots": builds})
+        return project, slots
+
+    def hold_slot(self, project: EngineProject, slots: Path, ready: Path) -> subprocess.Popen:
+        """A holder fixture that joins the line for the one build slot and writes `ready` once it has it."""
+        holder = subprocess.Popen(
+            [sys.executable, str(BUILD_HOLDER), "1", str(ready)],
+            env={**os.environ, "BUILD_SLOT_DIR": str(slots), "PYTHONPATH": str(REPO_ROOT / "python")})
+        self.addCleanup(holder.wait)  # cleanups run last-in first: kill, then reap
+        self.addCleanup(holder.kill)
+        return holder
+
+    def deliver_process(self, project: EngineProject, procedures: Path, issue: int = 1512) -> subprocess.Popen:
+        argv, options = project.command("deliver", str(issue), "--procedures", str(procedures), "--plan", "blueprint",
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        process = subprocess.Popen(argv, **options)
+        self.addCleanup(process.communicate)  # cleanups run last-in first: kill, then reap
+        self.addCleanup(process.kill)
+        self.addCleanup(project.release.write_text, "go", encoding="utf-8")
+        return process
+
+    def test_a_run_holds_a_build_slot_only_during_its_heavy_steps_and_another_run_takes_it_while_its_agent_step_runs(self) -> None:
+        project, slots = self.project_with_slots()
+        copy_roles(project, "implementer")
+        log = install_launcher(project, "block")
+        procedures = write_procedures(project, [
+            heavy(step("a", "standin-nested", "draft")),
+            agent_step("draft", "implementer", {"drafted": "c", "stuck": "needs-owner"}),
+            heavy(step("c", "standin-block", "done"))])
+        process = self.deliver_process(project, procedures)
+        nested = project.tmp / "nested.code"
+        wait_for(self, nested.exists, "the first heavy step never ran its nested verify-slot")
+        ready = project.tmp / "ready"
+        holder = self.hold_slot(project, slots, ready)
+        wait_for(self, lambda: len(list(slots.glob("ticket-*.lock"))) == 1, "the holder never joined the line")
+        time.sleep(1.0)
+        self.assertFalse(ready.exists(), "the holder took the slot while the first heavy step ran")
+        project.release.write_text("go", encoding="utf-8")
+        wait_for(self, lambda: ready.exists() and Path(f"{log}.pid").exists(),
+                 "the holder did not take the slot while the agent session ran")
+        self.assertIsNone(process.poll())
+        (run,) = project.runs()
+        self.assertNotIn(("step_entered", "c"), [(e["event"], e.get("step")) for e in project.events(run)])
+        Path(f"{log}.release").write_text("go", encoding="utf-8")
+        wait_for(self, lambda: any(e["event"] == "wait_started" for e in project.events(run)),
+                 "the second heavy step never waited for the slot")
+        time.sleep(1.0)
+        self.assertFalse(any(e["event"] == "process_started" and e["step"] == "c" for e in project.events(run)))
+        holder.kill()  # its slot frees with it
+        holder.wait()
+        stdout, stderr = process.communicate(timeout=60)
+
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertEqual(nested.read_text(encoding="utf-8"), "0")  # the nested `--build` inherited the step's slot
+        events = project.events(run)
+        self.assertEqual([(e["event"], e["wait"]) for e in events if e["event"] in ("wait_started", "wait_ended")],
+                         [("wait_started", "host-build"), ("wait_ended", "host-build")])
+        order = [(e["event"], e.get("step")) for e in events]
+        self.assertLess(order.index(("step_entered", "c")), order.index(("wait_started", None)))
+        self.assertLess(order.index(("wait_started", None)), order.index(("wait_ended", None)))
+        self.assertLess(order.index(("wait_ended", None)), order.index(("process_started", "c")))
+        self.assertLess(order.index(("process_started", "a")), order.index(("session_starting", "draft")))
+        self.assertLess(order.index(("session_starting", "draft")), order.index(("step_entered", "c")))
+
     def test_delivers_of_two_accounts_hold_at_most_the_declared_host_builds_and_a_sigkilled_one_frees_its_slot(self) -> None:
         shared = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: shutil.rmtree(shared, ignore_errors=True))
-        declaration = {**ONE_SLOT, "build_slots": 2}
-        projects, logs, processes = [], [], []
+        projects, processes = [], []
         for issue in (1512, 1513, 1514):  # each project has its own HOME and holder; the slot directory is shared
-            project = EngineProject(self)
-            project.env.pop("CLAUDE_ACCOUNT", None)
-            project.env["BUILD_SLOT_DIR"] = str(shared / "slots")
-            copy_roles(project, "implementer")
-            project.declare(declaration)
-            log = install_launcher(project, "block")
-            self.addCleanup(lambda log=log: Path(f"{log}.release").write_text("go", encoding="utf-8"))
-            procedures = one_step(project)
-            argv, options = project.command("deliver", str(issue), "--procedures", str(procedures),
-                                            "--plan", "blueprint", stdout=subprocess.PIPE,
-                                            stderr=subprocess.PIPE)
-            projects.append((project, argv, options))
-            logs.append(log)
+            project, _ = self.project_with_slots(2, shared / "slots")
+            procedures = project.procedures([heavy(step("a", "standin-block", "done"))])
+            projects.append((project, procedures, issue))
         self.assertEqual(len({project.world.home for project, _, _ in projects}), 3)
 
         def start(index: int) -> subprocess.Popen:
-            _, argv, options = projects[index]
-            process = subprocess.Popen(argv, **options)
-            self.addCleanup(process.communicate)  # cleanups run last-in first: kill, then reap
-            self.addCleanup(process.kill)
-            processes.append(process)
-            return process
+            project, procedures, issue = projects[index]
+            processes.append(self.deliver_process(project, procedures, issue))
+            return processes[-1]
 
         for index in (0, 1):
             start(index)
-            wait_for(self, logs[index].exists, f"delivery {index} never launched its session", 60)
+            wait_for(self, lambda index=index: started(projects[index][0]), f"delivery {index} never started its step", 60)
         start(2)
         third = projects[2][0]
         wait_for(self, lambda: any(e["event"] == "wait_started" for run in third.runs()
@@ -391,60 +458,46 @@ class HostBuildSlotsTest(unittest.TestCase):
         time.sleep(1.0)
         (run,) = third.runs()
         waiting = third.events(run)
-        launched = logs[2].exists()
         processes[0].send_signal(signal.SIGKILL)
         processes[0].wait()
-        # SIGKILL ends the engine and leaves its session running: the session is a build still, so its slot stays held.
-        pids = [int(Path(f"{log}.pid").read_text(encoding="utf-8")) for log in logs[:2]]
+        # SIGKILL ends the engine and leaves its step running: the step is a build still, so its slot stays held.
+        pids = [started(project)[0]["pid"] for project, _, _ in projects[:2]]
         time.sleep(2.0)
         self.assertTrue(alive(pids[0]))
-        self.assertFalse(logs[2].exists(), "the third delivery launched while the killed one's session still built")
+        self.assertEqual(started(third), [], "the third delivery started while the killed one's step still built")
         kill_quietly(pids[0])  # only now does the killed delivery's work end
-        wait_for(self, logs[2].exists, "the third delivery did not launch on the freed slot", 60)
-        pids.append(int(Path(f"{logs[2]}.pid").read_text(encoding="utf-8")))
-        wait_for(self, lambda: not alive(pids[0]), "the killed delivery's session is still alive", 30)
+        wait_for(self, lambda: started(third), "the third delivery did not start on the freed slot", 60)
+        pids.append(started(third)[0]["pid"])
+        wait_for(self, lambda: not alive(pids[0]), "the killed delivery's step is still alive", 30)
         self.assertEqual([alive(pid) for pid in pids], [False, True, True])  # never three builds at once
-        for log in logs:
-            Path(f"{log}.release").write_text("go", encoding="utf-8")
+        for project, _, _ in projects:
+            project.release.write_text("go", encoding="utf-8")
         for process in processes[1:]:
             stdout, stderr = process.communicate(timeout=60)
             self.assertEqual(process.returncode, 0, stderr)
 
-        self.assertFalse(launched)
         (started_wait,) = [e for e in waiting if e["event"] == "wait_started"]
         self.assertEqual({k: v for k, v in started_wait.items() if k != "at"},
                          {"event": "wait_started", "wait": "host-build", "until": None})
-        self.assertEqual([e for e in waiting if e["event"] in ("session_starting", "wait_ended")], [])
+        self.assertEqual([e for e in waiting if e["event"] in ("process_started", "wait_ended")], [])
         events = third.events(run)
         (ended,) = [e for e in events if e["event"] == "wait_ended"]
         self.assertEqual(ended["wait"], "host-build")
         order = [(e["event"], e.get("step")) for e in events]
+        self.assertLess(order.index(("step_entered", "a")), order.index(("wait_started", None)))
         self.assertLess(order.index(("wait_started", None)), order.index(("wait_ended", None)))
-        self.assertLess(order.index(("wait_ended", None)), order.index(("session_starting", "draft")))
+        self.assertLess(order.index(("wait_ended", None)), order.index(("process_started", "a")))
         for project, _, _ in projects[:2]:  # the first two found a slot free, so recorded no wait
             for run in project.runs():
                 self.assertEqual([e for e in project.events(run) if e["event"] == "wait_started"], [])
 
     def test_a_stop_request_ends_a_delivery_that_waits_for_a_build_slot(self) -> None:
-        project = EngineProject(self)
-        project.env.pop("CLAUDE_ACCOUNT", None)
-        slots = project.tmp / "build-slots"
-        project.env["BUILD_SLOT_DIR"] = str(slots)
-        copy_roles(project, "implementer")
-        project.declare({**ONE_SLOT, "build_slots": 1})
-        procedures = one_step(project)
+        project, slots = self.project_with_slots()
+        procedures = project.procedures([heavy(step("a", "standin-block", "done"))])
         ready = project.tmp / "ready"
-        holder = subprocess.Popen(
-            [sys.executable, str(BUILD_HOLDER), "1", str(ready)],
-            env={**os.environ, "BUILD_SLOT_DIR": str(slots), "PYTHONPATH": str(REPO_ROOT / "python")})
-        self.addCleanup(holder.wait)  # cleanups run last-in first: kill, then reap
-        self.addCleanup(holder.kill)
+        self.hold_slot(project, slots, ready)
         wait_for(self, ready.exists, "the holder never took the build slot")
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        process = subprocess.Popen(argv, **options)
-        self.addCleanup(process.communicate)
-        self.addCleanup(process.kill)
+        process = self.deliver_process(project, procedures)
         wait_for(self, lambda: any(e["event"] == "wait_started" for run in project.runs()
                                    for e in project.events(run)), "the delivery never waited for a build slot")
         # The waiting run shows its place in line and its age (issue 2492).
@@ -467,47 +520,54 @@ class HostBuildSlotsTest(unittest.TestCase):
         self.assertEqual(names, [("wait_started", "host-build"), ("wait_ended", "host-build"),
                                  ("stop_reached", "stopped-by-request")])
 
-    def test_a_sigterm_while_waiting_for_a_build_slot_records_the_end_of_the_wait(self) -> None:
-        project = EngineProject(self)
-        project.env.pop("CLAUDE_ACCOUNT", None)
-        slots = project.tmp / "build-slots"
-        project.env["BUILD_SLOT_DIR"] = str(slots)
-        copy_roles(project, "implementer")
-        project.declare({**ONE_SLOT, "build_slots": 1})
-        procedures = one_step(project)
-        ready = project.tmp / "ready"
-        holder = subprocess.Popen(
-            [sys.executable, str(BUILD_HOLDER), "1", str(ready)],
-            env={**os.environ, "BUILD_SLOT_DIR": str(slots), "PYTHONPATH": str(REPO_ROOT / "python")})
-        self.addCleanup(holder.wait)
-        self.addCleanup(holder.kill)
-        wait_for(self, ready.exists, "the holder never took the build slot")
-        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        process = subprocess.Popen(argv, **options)
-        self.addCleanup(process.communicate)
-        self.addCleanup(process.kill)
-        wait_for(self, lambda: any(e["event"] == "wait_started" for run in project.runs()
-                                   for e in project.events(run)), "the delivery never waited for a build slot")
-        self.assertEqual(len(list(slots.glob("ticket-*.lock"))), 1)
+    def test_a_sigterm_while_waiting_for_or_holding_a_build_slot_ends_the_wait_and_frees_the_slot(self) -> None:
+        with self.subTest("waiting"):
+            project, slots = self.project_with_slots()
+            procedures = project.procedures([heavy(step("a", "standin-block", "done"))])
+            ready = project.tmp / "ready"
+            self.hold_slot(project, slots, ready)
+            wait_for(self, ready.exists, "the holder never took the build slot")
+            process = self.deliver_process(project, procedures)
+            wait_for(self, lambda: any(e["event"] == "wait_started" for run in project.runs()
+                                       for e in project.events(run)), "the delivery never waited for a build slot")
+            self.assertEqual(len(list(slots.glob("ticket-*.lock"))), 1)
 
-        process.send_signal(signal.SIGTERM)
-        process.communicate(timeout=30)
+            process.send_signal(signal.SIGTERM)
+            process.communicate(timeout=30)
 
-        # An exit (128 + SIGTERM), not the default kill (-SIGTERM): the wait's end is recorded and the line left (issue 2492).
-        self.assertEqual(process.returncode, 128 + signal.SIGTERM)
-        (run,) = project.runs()
-        names = [(e["event"], e.get("wait")) for e in project.events(run) if e["event"] in ("wait_started", "wait_ended")]
-        self.assertEqual(names, [("wait_started", "host-build"), ("wait_ended", "host-build")])
-        self.assertEqual(list(slots.glob("ticket-*.lock")), [])
+            # An exit (128 + SIGTERM), not the default kill (-SIGTERM): the wait's end is recorded and the line left (issue 2492).
+            self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+            (run,) = project.runs()
+            names = [(e["event"], e.get("wait")) for e in project.events(run) if e["event"] in ("wait_started", "wait_ended")]
+            self.assertEqual(names, [("wait_started", "host-build"), ("wait_ended", "host-build")])
+            self.assertEqual(list(slots.glob("ticket-*.lock")), [])
+        with self.subTest("holding"):
+            project, slots = self.project_with_slots()
+            procedures = project.procedures([heavy(step("a", "standin-block", "done"))])
+            process = self.deliver_process(project, procedures)
+            wait_for(self, lambda: started(project), "the delivery never started its heavy step")
+            (pid,) = [e["pid"] for e in started(project)]
+            ready = project.tmp / "ready"
+            holder = self.hold_slot(project, slots, ready)
+            wait_for(self, lambda: len(list(slots.glob("ticket-*.lock"))) == 1, "the holder never joined the line")
+            time.sleep(0.5)
+            self.assertFalse(ready.exists(), "the holder took the slot while the step held it")
+
+            process.send_signal(signal.SIGTERM)
+            process.communicate(timeout=30)
+
+            # The engine ends the step's group before it exits, so the step's descriptor and ticket are gone with it.
+            self.assertEqual(process.returncode, 128 + signal.SIGTERM)
+            wait_for(self, ready.exists, "the holder did not take the slot after the engine's end")
+            self.assertFalse(alive(pid))
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(pid, 0)
+            self.assertEqual(list(slots.glob("ticket-*.lock")), [])
+            self.assertIsNone(holder.poll())
 
     def test_engine_stop_ends_a_continued_delivery_that_waits_for_a_build_slot(self) -> None:
-        project = EngineProject(self)
-        project.env.pop("CLAUDE_ACCOUNT", None)
-        slots = project.tmp / "build-slots"
-        project.env["BUILD_SLOT_DIR"] = str(slots)
-        project.declare({**ONE_SLOT, "build_slots": 1})
-        procedures = project.procedures([step("a", "standin-block", "done")])
+        project, slots = self.project_with_slots()
+        procedures = project.procedures([heavy(step("a", "standin-block", "done"))])
         deliver_argv, deliver_options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         stop_argv, stop_options = project.command("stop", "1512")
@@ -529,11 +589,7 @@ class HostBuildSlotsTest(unittest.TestCase):
         stopped(first)
 
         ready = project.tmp / "ready"
-        holder = subprocess.Popen(
-            [sys.executable, str(BUILD_HOLDER), "1", str(ready)],
-            env={**os.environ, "BUILD_SLOT_DIR": str(slots), "PYTHONPATH": str(REPO_ROOT / "python")})
-        self.addCleanup(holder.wait)
-        self.addCleanup(holder.kill)
+        self.hold_slot(project, slots, ready)
         wait_for(self, ready.exists, "the holder never took the build slot")
         (run,) = project.runs()
         second = subprocess.Popen(deliver_argv, **deliver_options)
