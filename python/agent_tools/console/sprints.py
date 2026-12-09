@@ -302,16 +302,14 @@ manager's read was handed) with an int `through` and a list of ids `covers` sets
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
 with an int (not bool) `through` and no `covers` sets `read_at` (the row's `at`) on every message up to that id still unread
 and not held, and resets `failed_nudges`; with a list of ids `covers` it sets `read_at` on exactly the listed messages that
-are unread and not held (a lower message not listed stays unread), and resets `failed_nudges` the same way. Either form also clears
-`fetched_at` on each message it marks read (#2496): a confirmed message keeps `fetches` but no fetch mark, so a later lost turn and
-new owner message can never leave the row reading `NOT_CONFIRMED`. `sprint.nudged` with a
-bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
+are unread and not held (a lower message not listed stays unread), and resets `failed_nudges` the same way. Either form also clears `fetched_at` and
+`unconfirmed_nudges` and makes `fetches` at least 1 on each message it marks read (#2496). `sprint.nudged` with a bool `ok` and an int `through` sets `last_nudge_at` and `last_nudge_ok`; `ok` true sets `delivered_at` on every message up
 to `through` without one and resets `failed_nudges` (when the row carries `covers`, a list of ids, on exactly the listed
 messages instead: a message released after the nudge began, a look approval the console had held, was not told of), `ok`
 false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `relays` and sets `relayed_at` (the row's
 `at`) on the same messages (a message already relayed twice keeps both, so later traffic never moves its wake), and one
-whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); an `ok` row of any route also adds one to `unconfirmed_nudges` on each such message that has `fetched_at` and no `read_at` (#2496; an ok nudge never resets it, the count is folded from the kept rows at every replay, and it stops mattering once the message is read or replied); a failed row, a null route or any other route
-changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
+whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); an `ok` row of any route also adds one to `unconfirmed_nudges` on each
+such message with `fetched_at` and no `read_at` (#2496; only a read resets it); a failed row, a null route or any other route changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
 sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
 sprint keeps nothing.
 
@@ -378,9 +376,7 @@ message_id, reply)`. All three are as strict as `parse_reply` (`ValueError` othe
 characters>}` and returns the frozen `PermitRequest` of those six members, `ValueError` for any other body (#1377).
 `inbox_entry(message)` is the wire entry `{"id", "kind", "version", "text", "at"}`, and for a
 `MESSAGE_ANSWER` message also `"question"`, `"round"`, `"chosen"` and `"words"` (see below).
-A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too, and one an earlier
-`sprint.fetched` row already handed over (`fetches` of 1 or more, #2496) carries `"repeat": <fetches>`, the count of earlier
-hand-overs; a first hand-over has no `repeat` key. `retry_due(state,
+A message a lost turn gave back (`lost_at` set, #2398) carries `"earlier_turn_ended": true` too, and one handed over before (`fetches` of 1 or more, #2496) carries `"repeat": <fetches>`. `retry_due(state,
 now_ms)` is the ids of the messages `retry_step` finds due.
 
 Rounds of questions (#891) are what an approved sprint's manager asks the owner. Three rows carry
@@ -1127,8 +1123,7 @@ _NOTICE_LIMITS = {"text": MAX_NOTICE_TEXT_CHARS, "what": MAX_CLAIM_WHAT_CHARS,
                   "until": MAX_CLAIM_UNTIL_CHARS}
 NOT_AN_OPTION = "choose one of the question's options"
 UNREACHABLE_TEXT = "manager not reachable"
-UNREACHABLE_AFTER = 2
-UNCONFIRMED_NUDGE_LIMIT = 2
+UNREACHABLE_AFTER, UNCONFIRMED_NUDGE_LIMIT = 2, 2
 RENUDGE_AFTER_MS = 60_000
 UNREAD_AGAIN_MS = 300_000
 RELAY_AGAIN, WAKE_UNREAD = "relay_again", "wake_unread"
@@ -2316,9 +2311,8 @@ def pending_looks(state: SprintState) -> tuple[Question, ...]:
 
 
 def unreachable(state: SprintState) -> bool:
-    return (state.failed_nudges >= UNREACHABLE_AFTER
-            or any(message.unconfirmed_nudges >= UNCONFIRMED_NUDGE_LIMIT and message.lost_at is None
-                   for message in unread(state)))
+    return state.failed_nudges >= UNREACHABLE_AFTER or any(
+        m.unconfirmed_nudges >= UNCONFIRMED_NUDGE_LIMIT and m.lost_at is None for m in unread(state))
 
 
 def unread_step(state: SprintState, now_ms: int) -> str | None:
@@ -2906,11 +2900,10 @@ def notice_block(entries: Iterable[Mapping], sprint_id: str, now_ms: int) -> str
 def inbox_entry(message: Message) -> dict:
     entry = {"id": message.message_id, "kind": message.kind, "version": message.version,
              "text": message.text, "at": message.at}
-    entry.update({k: v for k, v in (("by", message.by), ("check", message.check)) if v is not None})
+    entry.update({k: v for k, v in (("by", message.by), ("check", message.check),
+                                    ("repeat", message.fetches or None)) if v is not None})
     if message.lost_at is not None:
         entry["earlier_turn_ended"] = True
-    if message.fetches >= 1:
-        entry["repeat"] = message.fetches
     if message.kind == MESSAGE_ANSWER:
         words = (message.words if message.words is not None
                  else message.text if message.chosen is None else None)
@@ -3083,10 +3076,8 @@ def _landed_claims(state: SprintState, at: str) -> SprintState:
 
 
 def _nudged_message(message: Message, at: str, route: object) -> Message:
-    if message.delivered_at is None:
-        message = replace(message, delivered_at=at)
-    if message.fetched_at is not None and message.read_at is None:
-        message = replace(message, unconfirmed_nudges=message.unconfirmed_nudges + 1)
+    unconfirmed = message.unconfirmed_nudges + (message.fetched_at is not None and message.read_at is None)
+    message = replace(message, delivered_at=message.delivered_at or at, unconfirmed_nudges=unconfirmed)
     if route == "relay":
         if message.relays >= 2:
             return message
@@ -3127,7 +3118,7 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         if _id(through) and (covers is None or (isinstance(covers, list)
                                                 and all(_id(item) for item in covers))):
             return replace(state, failed_nudges=0, messages=tuple(
-                replace(message, read_at=event.at, fetched_at=None)
+                replace(message, read_at=event.at, fetched_at=None, unconfirmed_nudges=0, fetches=max(message.fetches, 1))
                 if (message.read_at is None and not message.held
                     and (message.message_id <= through if covers is None
                          else message.message_id in covers)) else message
