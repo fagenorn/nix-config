@@ -54,7 +54,7 @@ root. A pending reload with a model loaded waits for an idle server, and
 
 oMLX is the only held daemon. Every other daemon still reloads when its plist
 changes: `omlx-models`, `iogpu-wired-limit` (which re-runs the sysctl),
-`colima` and `docker-socket`, the GitHub runners, `fseventsd-trim`, `memory-floor`, `memory-census`, and the owner's
+`colima` and `docker-socket`, the GitHub runners, `fseventsd-trim`, `memory-floor`, `memory-census`, `python-starts`, and the owner's
 `agent-console`, `verify-pending`, `claude-cache-proxy`, `omlx-memory-watch` and
 `sops-nix` daemons. The serve script carries the relaunch gate, so a changed
 `floorGiB` or `fastSampleSeconds` becomes a pending oMLX reload at the next
@@ -513,6 +513,50 @@ The kinds:
 - `omlx_restarted`: the watcher restarted oMLX, or a restart it began was interrupted
   (once per episode).
 
+### CPU use
+
+Each watch sample also records where the host's CPU went (`agent_tools.hosts.omlx_cpu_watch`). The
+sample line (`samples/<day>.jsonl`) gains `user_pct`, `system_pct` and `idle_pct`, the shares of the
+host's cumulative CPU ticks (read through `host_statistics`, so no process starts) that passed since the
+previous sample, which makes them the exact average over the minute. They add up to 100, with `nice` time
+counted as user. The line also gains `top_cpu`, the ten busiest processes from
+`ps -axwwo pid=,%cpu=,comm=` as `{name, pid, pct}`, busiest first. `%cpu` is the kernel's decaying average over
+about a minute, a share of one core (a process on four cores shows about 400), and `name` is the last path
+component of `comm`, cut to 60 characters.
+
+The shares are null on the first sample, on the sample after a reboot (a count lower than the last one, which
+a wrap of the 32-bit counts also gives) and when the ticks
+cannot be read; `top_cpu` is null when `ps` fails. Neither is a failed reading: the sample is still
+recorded and exits 0. The state keeps the last counts in `cpu_ticks_seen` across days.
+
+The day line (`memory-peaks.jsonl`) gains `peak_user_pct`, `peak_system_pct` and `peak_idle_pct`, each with
+its `_at`, the first sample that held it (the idle peak is the day's highest idle share, its quietest minute),
+and `peak_cpu_processes`, the day's ten largest `{name, pid, pct, at}`, each `(name, pid)` at its largest.
+The peaks and the list reset at the day rollover.
+
+### Python start-ups
+
+The `python-starts` daemon (`omlx-memory-watch starts`) runs as root and counts the python processes that start,
+under the name of each one's parent executable (the last component of its executable path and nothing else, so no argument, `argv[0]` included, is published). Every 250 ms it
+reads the kernel process table (sysctl `KERN_PROC_ALL`, so no process starts) and counts each python (a `comm`
+beginning `python`, a leading dot ignored so a nix wrapper counts) whose pid and start time it has not seen: a pid seen twice counts once, and a pid reused with
+a new start time counts again. It counts only a process that started at or after the poller's own start, so a
+restart (a switch or a crash) never counts the live table as new starts; it counts from nothing on disk, but a restart keeps the finished minutes the record already holds. Each minute it
+replaces `/var/db/memory-watch/starts.json` (mode 0600, owned by the owner's account, `--owner`) with the last ten finished minutes, each `{minute, partial, by_parent}`
+(`partial` for the minute the poller started in, for a minute the poll skipped over, where only the survivors count, and, after a gap of more than a minute without a successful poll, for the minute before the gap and the minute after it), and logs to `/var/log/python-starts.log`.
+
+The watch's sampler (`--starts-record`) folds each finished minute newer than the last one it folded, so a minute
+counts once. The sample line gains `python_starts` and `python_starts_by_parent`; the day line gains
+`peak_python_starts` with `peak_python_starts_minute` and `top_start_parents` (that minute's five largest parents),
+and `starts_minutes_covered` (the folded minutes that are not `partial`: how much of an hour the poller saw). A fully observed minute with no start sets the peak at 0, so a quiet day shows a peak of 0 and a day nothing covered shows none.
+A record more than 150 s old, a missing one and one that is not JSON are stale: the sample's figures are null,
+nothing is folded and the day's `starts_stale_samples` rises.
+
+The count is a floor. A python that lives less than one poll (250 ms) is never seen. A minute in which the poller
+was down, including the restart gap of a switch, has no entry: it shows as uncovered in `starts_minutes_covered`,
+not as zero starts. A minute from before midnight that the sampler reads only after the rollover, or one of a day after the one being summarized, is in the sample's
+figures, in no peak and no coverage of the day it is not of. The poller's own CPU share shows in `top_cpu`.
+
 ### What makes fseventsd grow
 
 `fseventsd` is the macOS file-event daemon. `fseventsd-trim` runs as root every
@@ -548,6 +592,43 @@ and at 51 GiB. So no exclusion is applied. An exclusion changes which paths are
 indexed or logged, not fseventsd's buffering for each client. The trim's
 record and `peak_fseventsd_gib` date the next growth, which is what to compare
 with the clients running then.
+
+## Background load
+
+`background-load.nix` states the load that nothing on this host uses (issue 1790). Spotlight is left on: the
+activation runs no `mdutil` command.
+
+### audiomxd and configd
+
+`background-load.nix` states, for each of the two daemons, `{ cause; share_pct; stop; routed; follow_up; }`, and
+writes the statement to `/etc/memory-watch/background-load.json`. A `stop` is a command and the activation runs it
+(its stop lines are built from the statement's non-null `stop`s, so a stated stop is a stop that runs); with no
+`stop`, `routed` says where the stop went (`security-service`, `product-component` or `not-found`) and `follow_up`
+is the issue that carries it.
+
+Both entries are `not-found`, routed to #2443, from the investigation on 2026-12-08 (root `log show`, root `top`):
+
+- `audiomxd` is a SIP-protected Apple system daemon (`csrutil status`: enabled), so the host cannot unload it.
+  Its log shows one loop: `audioaccessoryd died`, then `UpdateAudioState ... failed to start XPC: kUnexpectedErr
+  (No user logged in)`, then `TargetUserSession, but no console user?`, in bursts of about five a minute. That is
+  too few events to explain a core, and the host has no console user. Highest earlier reading: 70.7% of one core.
+- `configd` is a SIP-protected Apple system daemon too. Its log shows ordinary en1 traffic only (a DHCP renew about
+  every fifteen minutes, IPv6 RDNSS expiry, an Apple80211 bind and close about every eight minutes) and no
+  SCDynamicStore client loop. Highest earlier reading: 43.9% of one core.
+
+Neither daemon was spinning when root `top` and the logs were read (both outside the top 40 processes), so the
+spin under a delivery's load was not caught, and the stop is not known. `/bin/ps -axwwo pid=,%cpu=,comm=`, the CPU
+reader's source, reads real shares on this macOS (checked on 2026-12-08 under load: python3 100.5, a .NET compiler
+100.0); the `ps` first on a shell's PATH is the Nix `procps` one, which reads 0.0 for every process, so a manual
+check names `/bin/ps`. #2443 carries both.
+
+### Spotlight
+
+Spotlight (`mds`, `mds_stores`) stays on, and its CPU share is not yet established. The earlier quiet-minute
+reading may not have seen `mds` and `mds_stores` at all. The memory watch's per-minute `top_cpu` runs as the
+owner. Before an `mds` or `mds_stores` figure goes to the owner, its first day line must show a non-zero CPU
+figure for at least one root process, such as `configd`; without one the reading cannot be trusted. No Spotlight
+share is stated here as measured.
 
 ## Daily proof run
 
