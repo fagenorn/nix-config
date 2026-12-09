@@ -180,7 +180,7 @@ class GuestWriteCase(GuestCase):
         sid = self.waiting(svc, project_id, by)
         svc.approve_brief(project_id, sid, 1)
         self.ask(svc, sid, pictures, owner_only)
-        svc.read_inbox(sid, self.secret(sid))
+        support.read_whole(svc, sid, self.secret(sid))
         return sid
 
     def bodies(self, brief_sid, q_sid, project_id="owner/p01"):
