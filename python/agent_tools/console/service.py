@@ -934,7 +934,8 @@ named by `ids`, or up to `through` when the request has none, and 200 `{"covers"
 message_id, reply)`, under the lock, is `_manager_sprint`, `Refused(UNKNOWN_MESSAGE)` unless
 `message_id` is one of the sprint's messages, `sprints.checked_reply`, then exactly one
 `sprint.answered` row `{"sprint_id", "message", "reply"}` with the reply exactly as sent; it
-answers 200 `{"at": <row at>}`. Every refusal appends and publishes nothing, and neither the
+answers 200 `{"at": <row at>}`. A reply exactly equal to a reply already stored to the same message (no time window) appends nothing and answers
+200 `{"at": <that first reply's at>, "repeat": true}` (`reply_sent`, #2473, ADR-console-122). Every refusal appends and publishes nothing, and neither the
 secret nor the owner's text appears in a stderr line.
 
 Recap (#893): `POST /api/recap` is a manager write dispatched like `/api/inbox`, before `PAGE_WRITES`:
@@ -1233,7 +1234,8 @@ before the members; the members, then a `pictures` list), then each picture, fro
 not store (`PART_PICTURE_UNKNOWN`, or `PART_PICTURE_FOREIGN` when another sprint did) or whose file
 is gone, with `owner` "report". It appends exactly one `sprint.reported` row `{"sprint_id", "goal",
 "report"}` with the checked report, plus the top-level `"pictures"` (the unique ids, first-seen
-order) only when the report names any, folds and publishes, and returns the row's `at`. A report
+order) only when the report names any, folds and publishes, and returns the row's `at`. A checked report equal to the sprint's latest, stored at most 5 minutes
+before the console clock, appends nothing and answers 200 `{"at": <that report's at>, "repeat": true}` (`report_sent`, #2473, ADR-console-122). A report
 with none logs exactly today's row. A `sprints.SecretRefused`
 is one stderr line `console: report_refused <sprint_id> secret refused` and 403 `secret refused`;
 any other `sprints.Refused` is `console: report_refused <sprint_id> <reason>` and 409 with the
@@ -3230,7 +3232,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             if dry_run:
                 console.check_report(sprint_id, secret, report)
             else:
-                at = console.send_report(sprint_id, secret, report)
+                at, repeat = console.report_sent(sprint_id, secret, report)
         except sprints.SecretRefused:
             print(f"console: report_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3240,7 +3242,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except Exception as error:
             print(f"console: report_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "report failed")
-        answer = {"checked": True} if dry_run else {"at": at}
+        answer = {"checked": True} if dry_run else {"at": at, **({"repeat": True} if repeat else {})}
         self._send(200, "application/json", json.dumps(answer, separators=(",", ":")).encode())
 
     def _close_request(self):
@@ -3351,7 +3353,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return self._refuse(400, "bad message reply")
         try:
-            at = self.server.console.answer_message(sprint_id, secret, message, reply)
+            at, repeat = self.server.console.reply_sent(sprint_id, secret, message, reply)
         except sprints.SecretRefused:
             print(f"console: message_reply_refused {sprint_id} {sprints.SECRET_REFUSED}",
                   file=sys.stderr)
@@ -3363,7 +3365,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             print(f"console: message_reply_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
             return self._refuse(500, "message reply failed")
-        self._send(200, "application/json", json.dumps({"at": at}, separators=(",", ":")).encode())
+        answer = {"at": at, **({"repeat": True} if repeat else {})}
+        self._send(200, "application/json", json.dumps(answer, separators=(",", ":")).encode())
 
     def _ask_request(self):
         """The manager's route: a round of questions sent with the sprint's secret."""
@@ -8701,14 +8704,21 @@ class ConsoleService(ActionPermit):
 
     def send_report(self, sprint_id: str, secret: str, report: dict) -> str:
         """Append one `sprint.reported` event for an approved sprint whose secret is presented; its at."""
+        return self.report_sent(sprint_id, secret, report)[0]
+
+    def report_sent(self, sprint_id: str, secret: str, report: dict) -> tuple[str, bool]:
+        """`send_report`'s at and whether the report was a repeat: the same as the sprint's latest, stored at most 5 minutes ago, answered with that at and not stored again (ADR-console-122)."""
         with request_timing.timed(self._ingest):
             sprint, checked = self._checked_report(sprint_id, secret, report)
+            repeated = sprints.repeated_report(sprint, checked, self._clock())
+            if repeated is not None:
+                return repeated, True
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "report": checked}
             if "pictures" in checked:
                 payload["pictures"] = sprints.picture_ids(checked["pictures"])
             appended = self.log.append([(SPRINT_REPORTED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].at
+            return appended[-1].at, False
 
     def _checked_report(self, sprint_id: str, secret: str,
                         report: dict) -> tuple[sprints.SprintState, dict]:
@@ -10197,15 +10207,23 @@ class ConsoleService(ActionPermit):
 
     def answer_message(self, sprint_id: str, secret: str, message_id: int, reply: str) -> str:
         """Append one `sprint.answered` event under a message of the sprint; its at."""
+        return self.reply_sent(sprint_id, secret, message_id, reply)[0]
+
+    def reply_sent(self, sprint_id: str, secret: str, message_id: int, reply: str) -> tuple[str, bool]:
+        """`answer_message`'s at and whether the reply was a repeat: the same as any stored reply to the message, answered with that reply's at and not stored again (ADR-console-122)."""
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
-            if all(message.message_id != message_id for message in sprint.messages):
+            found = next((message for message in sprint.messages if message.message_id == message_id), None)
+            if found is None:
                 raise sprints.Refused(sprints.UNKNOWN_MESSAGE)
             sprints.checked_reply(reply)
+            repeated = sprints.repeated_reply(found, reply)
+            if repeated is not None:
+                return repeated, True
             appended = self.log.append([(SPRINT_ANSWERED, sprint.project_id, {
                 "sprint_id": sprint_id, "message": message_id, "reply": reply})])
             self._apply(appended)
-            return appended[-1].at
+            return appended[-1].at, False
 
     def _own_picture(self, sprint: sprints.SprintState, picture_id: str, unknown: str,
                      foreign: str) -> None:

@@ -310,7 +310,7 @@ false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `r
 `at`) on the same messages (a message already relayed twice keeps both, so later traffic never moves its wake), and one
 whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); an `ok` row of any route also adds one to `unconfirmed_nudges` on each
 such message with `fetched_at` and no `read_at` (#2496; only a read resets it); a failed row, a null route or any other route changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
-sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
+sets that message's `reply` and `reply_at` (the latest row wins) and adds the pair to its `replies`, every reply with its time (#2473, ADR-console-122). Every other such row changes nothing, and a withdrawn
 sprint keeps nothing.
 
 A lost turn (#2398, ADR-console-116) gives a message back with two more kept rows, both with the project in
@@ -1276,6 +1276,7 @@ class Message:
     unconfirmed_nudges: int = 0
     reply: str | None = None
     reply_at: str | None = None
+    replies: tuple[tuple[str, str], ...] = ()  # every stored reply with its time, in order (#2473)
     question: str | None = None
     round_id: int | None = None
     chosen: str | None = None
@@ -2272,6 +2273,31 @@ def checked_reply(text: str) -> str:
     return text
 
 
+def repeated_reply(message: Message, reply: str) -> str | None:
+    """The time of the first stored reply to `message` that is exactly `reply`, else None (#2473, ADR-console-122)."""
+    return next((at for text, at in message.replies if text == reply), None)
+
+
+REPORT_REPEAT_SECONDS = 5 * 60
+
+
+def repeated_report(state: "SprintState", checked: dict, now_seconds: float) -> str | None:
+    """The time of the sprint's latest report when `checked` says the same and it was stored at most 5 minutes
+    before `now_seconds`, else None (#2473, ADR-console-122). `checked` is `checked_report`'s answer."""
+    report = state.report
+    if report is None or now_seconds - _ms(report.at) / 1000 > REPORT_REPEAT_SECONDS:
+        return None
+    same = (
+        (report.status, report.phase, report.milestone, report.tracker_url, report.issues, report.inbox,
+         report.next_step, report.wait_until, report.paused, report.wait_reason, report.pictures)
+        == (checked["status"], checked["phase"], checked["milestone"], checked["tracker_url"],
+            tuple((row["issue"], row["stage"]) for row in checked["issues"]), tuple(checked["inbox"]),
+            checked["next"], checked.get("wait_until"), checked.get("paused"), checked.get("wait_reason"),
+            tuple(QuestionPicture(p["picture"], p["line"], p.get("pair"))
+                  for p in checked.get("pictures", ()))))
+    return report.at if same else None
+
+
 def checked_message(text: str) -> str:
     if not text.strip():
         raise Refused(EMPTY_MESSAGE)
@@ -3155,7 +3181,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         target, reply = payload.get("message"), payload.get("reply")
         if _id(target) and isinstance(reply, str):
             return replace(state, messages=tuple(
-                replace(message, reply=reply, reply_at=event.at)
+                replace(message, reply=reply, reply_at=event.at,
+                        replies=(*message.replies, (reply, event.at)))
                 if message.message_id == target else message for message in state.messages))
     return state
 
