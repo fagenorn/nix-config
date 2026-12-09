@@ -5,6 +5,8 @@ Run: just agent-workflow-tests
 import json
 from datetime import datetime, timedelta, timezone
 
+from agent_tools.console import sprint
+
 from . import test_console_sprint_command as commands
 from .test_console_reports import REPORT
 from .test_console_sprint_command import run_sprint
@@ -67,8 +69,21 @@ class ContractHelperWaitTest(Case):
                 "a background job or agent you started yourself",
                 "`wait_until` at most 30 minutes ahead",
                 "`wait_reason` that names the helper",
-                "the engine delivery of the slot-wait change",
+                "the check of the importer change",
                 "a longer wait on a helper is made of fresh reports, each checking the helper first",
+                "so a helper that has died is found within 30 minutes",
+                "or on a helper (below)",
                 "a quota reset, keeps the 24 hours"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, rule)
+
+    def test_the_report_help_gives_the_30_minute_limit_for_a_helper(self):
+        helped = " ".join(run_sprint("report", "--help").stdout.split())
+        self.assertIn("at most 30 minutes for a wait on a helper you started", helped)
+
+    def test_the_helper_example_wait_reason_the_owner_reads_is_in_plain_words(self):
+        rule = next(p for p in run_sprint("contract").stdout.split("\n")
+                    if p.startswith("Optionally `wait_until`"))
+        example = "the check of the importer change"
+        self.assertIn(f'"{example}"', rule)
+        self.assertEqual([f.word for f in sprint.words_found(example)], [])
