@@ -41,6 +41,18 @@ not reach a process started with an environment built from scratch or with its o
 `GIT_CONFIG_PARAMETERS`, nor the receive-pack of a push to a local repository, so that
 receiving repository still runs automatic maintenance.
 
+Build slots (issue 2492). A test must never take one of the host's real build slots
+(`/tmp/agent-build-slots`, shared by every run of every account): a test that holds one starves the
+deliveries that need it (ADR-delivery-006: a test gets its own temporary location). Every call of the
+runner (the whole suite, `test-touched`, `test-files`, `test-proof` and each CI shard) creates a
+`build-slots-*` directory in its scratch directory (the inherited temporary directory where it has none)
+and gives it to every member, serial or parallel, whole, case or part, as `BUILD_SLOT_DIR`, replacing
+an inherited value, and drops an inherited `AGENT_BUILD_SLOT` from the members' environment
+(`member_environment`). A member variable (`member_env`, `SUITE_RUNNER_MEMBER_ENV`) naming either is dropped
+too, so the isolation always wins. The directory is removed when the run ends; nothing lasts between runs. A
+member that needs another directory sets `BUILD_SLOT_DIR` itself in its own process, and a runner nested in a
+member makes its own.
+
 Scratch directory (issue 1283). Members write their temporary files where `TMPDIR` points.
 Unless `SUITE_RUNNER_SCRATCH` says otherwise the runner creates one `suite-runner-tmp-*`
 directory per run under `/dev/shm` when that is a directory with 2 GiB free where a script
@@ -240,6 +252,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
 from agent_tools.delivery import engine_stop, host_admission, suite_member_env
+from agent_tools.hosts import build_slot
 from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
@@ -628,6 +641,9 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
     a runner nested in a member runs its whole list. `parent` is not modified, and every other variable is
     copied unchanged.
 
+    An inherited `build_slot.ENV` (`AGENT_BUILD_SLOT`) is dropped, so a member never counts as holding the
+    outer process's host build slot (issue 2492); `run_suite` gives every member its own `BUILD_SLOT_DIR`.
+
     The three part variables a split member's parts get are dropped as well, so a nested
     runner's parts never read an outer run's.
 
@@ -643,6 +659,7 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
     environment.pop(REPORT_ENV, None)
     environment.pop(SHARD_ENV, None)
     environment.pop(suite_member_env.ENV, None)
+    environment.pop(build_slot.ENV, None)
     for name in (PART_ENV, PART_DIR_ENV, PART_MEMBER_ENV):
         environment.pop(name, None)
     inherited = environment.get("GIT_CONFIG_PARAMETERS", "")
@@ -1263,6 +1280,13 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
                 tempfile.TemporaryDirectory(prefix=SCRATCH_PREFIX, dir=parent))
             if root is not None:
                 environment["TMPDIR"] = scratch
+        # Issue 2492: a member never takes a slot of the host's build slots (a test of the engine, of fail-proof
+        # or of verify-slot starts real holders): it gets a build slot directory of its own, in the scratch
+        # directory (the inherited temporary one without it), removed with the run, over any inherited value.
+        environment[build_slot.DIR_ENV] = stack.enter_context(
+            tempfile.TemporaryDirectory(prefix="build-slots-", dir=scratch))
+        member_env = {member: {name: value for name, value in own.items() if name not in (build_slot.DIR_ENV, build_slot.ENV)}
+                      for member, own in member_env.items()}
         started = time.monotonic()
         failed_parts: dict[str, list[str]] = {}
         if jobs == 1:
@@ -1452,8 +1476,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not members:
             parser.error(f"shard {index} of {count} has no member")
     try:
-        kept, member_env = suite_member_env.resolve(
-            members, os.environ.get(suite_member_env.ENV, ""), os.environ, Path.cwd(), sys.stderr)
+        # Issue 2492: a member variable naming a build slot variable is never resolved (its command could fail and
+        # skip every member it matches); `run_suite` would drop its value anyway.
+        text = os.environ.get(suite_member_env.ENV, "")
+        if text and suite_member_env.parse(text)[1] in (build_slot.DIR_ENV, build_slot.ENV):
+            text = ""
+        kept, member_env = suite_member_env.resolve(members, text, os.environ, Path.cwd(), sys.stderr)
     except ValueError as error:
         parser.error(str(error))
     if len(kept) < len(members) and not kept:
