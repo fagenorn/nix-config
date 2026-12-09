@@ -1651,6 +1651,11 @@ def parse_stop(body: bytes) -> tuple[str, str]:
     return value["project_id"], _sprint_id(value["sprint_id"])
 
 
+def parse_stop_copy(body: bytes) -> str:
+    """The owner's stop of a sprint's second manager (#2528): `{"sprint_id"}`."""
+    return _sprint_id(_object(body, {"sprint_id"}, project=False)["sprint_id"])
+
+
 def parse_message(body: bytes) -> tuple[str, str, str]:
     value = _object(body, {"project_id", "sprint_id", "text"})
     if not isinstance(value["text"], str):

@@ -133,7 +133,7 @@ class WriteRouteTest(Case):
         self.assertEqual(service.PAGE_WRITES,
                          {"/api/looked", "/api/answer", "/api/check-answer", "/api/check-accept-all", "/api/goal",
                           "/api/withdraw", "/api/approve", "/api/reply",
-                          "/api/retry-manager", "/api/message", "/api/stop",
+                          "/api/retry-manager", "/api/message", "/api/stop", "/api/stop-copy",
                           "/api/round-answer", "/api/continue", "/api/exclusion", "/api/pin",
                           "/api/signin", "/api/signin-code", "/api/signin-cancel",
                           "/api/signin-link", "/api/account-add",
