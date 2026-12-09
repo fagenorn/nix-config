@@ -113,6 +113,12 @@ dotnet_env := 'if [ -z "${AGENT_TOOLS_DOTNET:-}" ]; then AGENT_TOOLS_DOTNET="$('
 # `dotnet_env` found none. A command that fails skips those members (`suite_member_env`).
 dotnet_member_env := 'tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET='
 
+# The command that runs what follows it in one of this host's build slots, from the source tree
+# (`agent_tools.hosts.build_slot_run`, ADR-delivery-042): it waits at most 600 s for a slot, then prints its no-slot line and
+# exits 75 with nothing run (ADR-delivery-014 D9, ADR-delivery-022; the caller runs the identical call again). A slot the
+# caller already holds (an engine heavy step's) is used and none is taken; a host that declares no build slots has no bound.
+build_slot := 'PYTHONPATH=' + quote(agent_tools_path) + ' python3 -m agent_tools.hosts.build_slot_run run --wait-limit 600 --'
+
 # Run the lints (verification command `lint`): every member runs and each failing one is named.
 lint:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.verification_command lint
@@ -121,9 +127,14 @@ lint:
 test:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.verification_command test
 
-# Run the named test files, classes (`file.py::Class`) and methods (`file.py::Class.method`) in parallel through the suite runner and name each failed file (the `test-files` command); `--changed-since REF` first adds the test cases the working tree changed since REF (a method, a class, or a whole file with its reason printed on a `suite-runner: whole` line); the runner's own default sets the parallelism. It runs inside one of the host's verify slots and waits at most 600 s for one (ADR-delivery-014 D9): when none comes free it exits 75 with verify-slot's no-slot line and nothing ran, and the caller runs the identical call again (same files, same order, same directory), which takes back its reserved queue place (ADR-delivery-022). The recipe does not retry.
+# Run the named test files, classes (`file.py::Class`) and methods (`file.py::Class.method`) in parallel through the suite runner and name each failed file (the `test-files` command); `--changed-since REF` first adds the test cases the working tree changed since REF (a method, a class, or a whole file with its reason printed on a `suite-runner: whole` line); the runner's own default sets the parallelism. It runs its whole body in one of the host's build slots and then inside one of its verify slots (ADR-delivery-042), and there are two bounded waits, the build slot and then the verify slot, of at most 600 s each (ADR-delivery-014 D9): when none comes free it exits 75 with that slot's no-slot line and nothing ran, and the caller runs the identical call again (same files, same order, same directory), which takes back the verify queue's reserved place (ADR-delivery-022). The recipe does not retry.
 [positional-arguments]
 test-files +files:
+  {{build_slot}} {{quote(just_executable())}} --justfile {{quote(justfile())}} --working-directory "$PWD" _test-files "$@"
+
+# The body of `test-files`, which runs it in a build slot (the private recipe takes none of its own).
+[positional-arguments]
+_test-files +files:
   {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform.tools')" && test -n "$tools" || exit 1; member_cmd={{quote(dotnet_build)}}; platform="$(nix build --no-link --print-out-paths '{{justfile_directory()}}#agent-platform')"; if [ -z "$platform" ]; then if {{dotnet_build}} >/dev/null; then exit 1; fi; echo "test-files: the .NET build failed, so the platform package did not build: the verify slot comes from the source tree" >&2; member_cmd=false; fi; slot() { if [ -n "$platform" ]; then "$platform/bin/verify-slot" "$@"; else python3 -m agent_tools.delivery.verify_slot "$@"; fi; }; export AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="{{agent_tools_path}}" SUITE_RUNNER_MEMBER_ENV="{{dotnet_member_env}}$member_cmd"; slot run --wait-limit 600 -- python3 -m agent_tools.delivery.suite_runner "$@"
 
 # The nix-config adapter of the fail proof (`fail-proof prove`, issue 2139): run each test case of the test files named after BASE, the base sha the engine passes, that changed since BASE (every case of a new file) as a member of its own, and write each case's name, verdict and seconds to `.test-proof/results.json` (gitignored; each run replaces it) in the common results form. The row of each case the change neither adds nor edits carries "untouched": true, so only an added or edited case that passes without the change stops the run (ADR-delivery-039). The engine runs it in its throwaway checkout, first with the change and then with the change's non-test part removed on a second, clean checkout, and names the same test paths both times: only those paths are read (`--proof-base`), so no other changed path and no suite judge adds a member and both runs select the same cases. A file that gains only module-level names (an import alias, a constant, a helper class) is measured as its added or edited cases plus the tests that reach an added name, not whole (ADR-delivery-039); any other module-level change keeps the whole file. It calls the suite runner straight from this tree's python, builds nothing from the checkout's flake, and takes no verify slot (a slot comes from a platform build of that flake). `AGENT_PLATFORM_TOOLS`, when the engine's environment has it, reaches the tests through the contract's `env` entry.

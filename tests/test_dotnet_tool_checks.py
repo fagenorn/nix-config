@@ -111,9 +111,12 @@ class LocalRunner(unittest.TestCase):
             # The saved build is looked up in the justfile's own directory, so the recipe runs from a copy there.
             shutil.copy(JUSTFILE, work / "justfile")
             seen = work / "seen"
-            # `-m agent_tools.delivery.verify_slot` is the source tree's slot: it runs what follows `--`.
+            # `-m agent_tools.delivery.verify_slot` is the source tree's slot: it runs what follows `--`; so does
+            # `-m agent_tools.hosts.build_slot_run`, the build slot a wrapped recipe runs in.
             stub(work / "bin" / "python3",
                  f'if [ "$2" = agent_tools.delivery.verify_slot ]; then echo source > "{work}/slot"; '
+                 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"; fi\n'
+                 'if [ "$2" = agent_tools.hosts.build_slot_run ]; then '
                  'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"; fi\n'
                  f'printf "tools=%s\\ndotnet=%s\\nmember_env=%s\\nargv=%s\\n" "$AGENT_PLATFORM_TOOLS" '
                  f'"${{AGENT_TOOLS_DOTNET-{UNSET}}}" "${{SUITE_RUNNER_MEMBER_ENV-{UNSET}}}" "$*" > "{seen}"\n'
