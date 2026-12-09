@@ -271,7 +271,7 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
                 result.pop("structured_output", None)
                 return
             entry = reply
-        if re.match(r"(implement|outline)\b", name) and isinstance(entry, dict):  # these schemas also require `obsolete_facts`
+        if re.match(r"(implement\b|outline\b|plan(-revise)?(?![\w-]))", name) and isinstance(entry, dict):  # these schemas also require `obsolete_facts`
             entry = {"obsolete_facts": "", **entry}
         result["structured_output"] = entry
 

@@ -180,7 +180,7 @@ class DirectProcedureTest(unittest.TestCase):
     def test_the_plan_reply_schema_takes_a_blocked_reply_with_empty_members_and_requires_the_task_numbers(self):
         schema = json.loads((PROCEDURES / "plan.reply.json").read_text(encoding="utf-8"))
         blocked = {"status": "blocked", "evidence": "", "tasks": [], "task_numbers": [], "declines": [],
-                   "notes": "Which option?"}
+                   "notes": "Which option?", "obsolete_facts": ""}
         self.assertIsNone(engine_reply.reply_problem(schema, blocked))
         self.assertIsNotNone(engine_reply.reply_problem(schema, {k: v for k, v in blocked.items()
                                                                  if k != "task_numbers"}))

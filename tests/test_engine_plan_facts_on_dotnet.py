@@ -17,7 +17,7 @@ PROCEDURES = REPO_ROOT / "python/agent_tools/delivery/procedures"
 BODY = ("Add a greet() to `fixture/greet.py`, next to `secrets/x.yaml`.\n\n## Acceptance criteria\n\n"
         "- [ ] [code] greet() returns the greeting\n")
 PLAN_STEPS = ("plan", "plan-revise")
-PLAN_MEMBERS = {"id", "stage", "kind", "role", "prompt", "reply", "outcome_from", "holds", "mutates", "in", "on"}
+PLAN_MEMBERS = {"id", "stage", "kind", "role", "prompt", "reply", "outcome_from", "holds", "mutates", "in", "on", "nonblank"}
 APPENDED = ["start.details", "start.merged_refs", "plan-preflight.routed", "plan-preflight.route_detail"]
 
 

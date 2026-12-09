@@ -96,6 +96,29 @@ class FirstAgentGoneTest(unittest.TestCase):
                 self.assertEqual(walked & {"outline-mapped", "outline-proven", "outline-tested", "outline-read",
                                            "design-review", "build", "lite-group", "checks"}, set())
 
+    def test_the_blueprint_planner_answering_no_longer_applies_posts_its_facts_and_stops_for_the_owner(self):
+        procedure = load(PROCEDURES, "deliver")
+        started = {"items": [{"end": "done"}], "details": "d", "merged_refs": [], "branch": BRANCH, "worktree_path": "/w"}
+        cleared = {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH, "integration_branch": "main",
+                   "routed": [], "route_detail": "", "adopted": None}
+        reply = {"status": "no-longer-applies", "obsolete_facts": FACTS}
+        inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
+        events = [event for walked in (("start", "done", started),
+                                       ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
+                                       ("plan-preflight", "clear", cleared))
+                  for event in reported(*walked)] + reported("plan", "no-longer-applies", reply)
+        replay = engine_core.replay(procedure, inputs, events)
+        self.assertIsInstance(replay.action, engine_core.RunCommand)
+        self.assertEqual((replay.action.step, replay.action.command, replay.action.subcommand),
+                         ("gone-note", "issue-setup", "note"))
+        self.assertIn(("plan.obsolete_facts", FACTS), replay.action.args)
+        replay = engine_core.replay(procedure, inputs, events + reported("gone-note", "posted", {"verdict": "posted"}))
+        self.assertEqual(replay.action, engine_core.Stop("setup", "owner-decision", "start"))
+        walked = {t.step for t in replay.transitions}
+        self.assertEqual(walked & {"plan-tested", "plan-review", "build", "lite-group", "checks"}, set())
+        (plan,) = [s for s in procedure["steps"] if s["id"] == "plan"]
+        self.assertEqual(plan["nonblank"], {"no-longer-applies": ["obsolete_facts"]})
+
 
 if __name__ == "__main__":
     unittest.main()
