@@ -689,6 +689,20 @@ class FoldTableTest(unittest.TestCase):
         self.assertEqual(engine_ledger.fold(RUN, waited, never).stop["name"], "engine-fault")
         self.assertIsNone(engine_ledger.fold(RUN, walked, never).stop)
 
+    def test_a_host_build_wait_shows_its_place_and_an_age_that_grows_with_the_clock(self):
+        since = "2026-11-21T16:00:00Z"
+        started = NOW.replace(minute=0, second=0)
+        build = {"wait": "host-build", "since": since, "until": None}
+        for seconds in (5, 9):
+            viewed = engine_ledger.wait_view(build, 2, started + timedelta(seconds=seconds))
+            self.assertEqual(viewed, {**build, "place": 2, "seconds": seconds})
+        self.assertEqual(engine_ledger.wait_view(build, None, started)["seconds"], 0)
+        self.assertIsNone(engine_ledger.wait_view(build, None, started)["place"])
+        self.assertNotIn("place", build)  # the recorded wait is not changed
+        quota = {"wait": "usage-limit", "since": since, "until": AT}
+        self.assertEqual(engine_ledger.wait_view(quota, 2, started + timedelta(seconds=5)), quota)
+        self.assertIsNone(engine_ledger.wait_view(None, 2, started))
+
     def test_the_fold_reads_no_file_and_no_clock(self):
         events = engine_ledger.replay(FIXTURES / "orphan.jsonl")
 

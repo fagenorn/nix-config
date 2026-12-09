@@ -303,6 +303,29 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
             pass
 
+    def test_the_line_reader_gives_each_waiter_its_place_and_creates_nothing(self) -> None:
+        # No slot directory yet: the reader answers None and creates nothing.
+        self.assertIsNone(build_slot.place("a"))
+        self.assertFalse(self.slots.exists())
+
+        directory = build_slot.slot_dir()
+        line = {name: build_slot.join(directory, name, False) for name in ("a", "b", "c")}
+        for waiting in line.values():
+            self.addCleanup(build_slot.leave, waiting)
+        before = sorted(path.name for path in directory.iterdir())
+        self.assertEqual([build_slot.place(name) for name in ("a", "b", "c")], [1, 2, 3])
+        self.assertIsNone(build_slot.place("not-in-line"))
+        # A live waiter is served first, whatever its ticket number.
+        late = build_slot.join(directory, "late-live", True)
+        self.addCleanup(build_slot.leave, late)
+        self.assertEqual([build_slot.place(name) for name in ("late-live", "a", "c")], [1, 2, 4])
+        build_slot.leave(late)
+        build_slot.leave(line["a"])
+        self.assertIsNone(build_slot.place("a"))
+        self.assertEqual(build_slot.place("b"), 1)
+        self.assertEqual(sorted(path.name for path in directory.iterdir()),
+                         [name for name in before if name != "ticket-000000000001.lock"])
+
     def test_a_waiter_killed_in_line_leaves_it_and_the_next_waiter_takes_the_freed_slot(self) -> None:
         occupant, _ = self.start_holder("occupant", 1)
         tickets = lambda: sorted(self.slots.glob("ticket-*.lock"))

@@ -447,6 +447,13 @@ class HostBuildSlotsTest(unittest.TestCase):
         self.addCleanup(process.kill)
         wait_for(self, lambda: any(e["event"] == "wait_started" for run in project.runs()
                                    for e in project.events(run)), "the delivery never waited for a build slot")
+        # The waiting run shows its place in line and its age (issue 2492).
+        status_argv, status_options = project.command("status", "1512")
+        shown = subprocess.run(status_argv, capture_output=True, timeout=30, **status_options)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        wait = json.loads(shown.stdout)["wait"]
+        self.assertEqual((wait["wait"], wait["place"]), ("host-build", 1))
+        self.assertGreaterEqual(wait["seconds"], 0)
         stop_argv, stop_options = project.command("stop", "1512")
         asked = subprocess.run(stop_argv, capture_output=True, timeout=30, **stop_options)
         self.assertEqual(asked.returncode, 0, asked.stderr)

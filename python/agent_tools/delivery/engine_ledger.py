@@ -845,7 +845,10 @@ def release(held: list[int]) -> None:
 
 @dataclass(frozen=True)
 class RunState:
-    """What a run's recorded events say it is doing; the console reads it too."""
+    """What a run's recorded events say it is doing; the console reads it too.
+
+    `wait` is the open wait, `{wait, since, until}`; `engine status` shows an open `host-build` one through `wait_view`,
+    which adds `place` and `seconds`. The fold never sets them: they are read live, from the slot directory and the clock."""
 
     run: str
     project: str
@@ -877,6 +880,16 @@ class RunState:
                 "process": self.process, "alive": self.alive, "engine": self.engine,
                 "engine_alive": self.engine_alive, "fanout": self.fanout,
                 "answer_unread": self.answer_unread}
+
+
+def wait_view(wait: dict | None, place: int | None, now: datetime) -> dict | None:
+    """`wait` as `engine status` shows it: an open `host-build` wait gains `place` (its 1-based place in the host's
+    build slot line, None when it is in none) and `seconds` (`now` minus `since`, never below 0); any other wait,
+    or no wait, is returned as it is. `wait` is not changed."""
+    if wait is None or wait["wait"] != BUILD_WAIT:
+        return wait
+    seconds = (now - parse_rfc3339_utc(wait["since"])).total_seconds()
+    return {**wait, "place": place, "seconds": max(0, seconds)}
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],

@@ -24,7 +24,9 @@ and whether it lives. It writes nothing and creates no directory:
 - exit 0: the folded state (`engine_ledger.RunState.as_json()` as `read_state` reads it: no end and no held lock is
   `no-record`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
   the live processes with no controlling tty in a worktree the run recorded, empty when there are none or the run's lock
-  has a live holder;
+  has a live holder. An open `host-build` wait (the run waits for a build slot of the host) also carries `place` (its
+  1-based place in the host's build slot line, read from the slot directory by `build_slot.place`, which writes and
+  creates nothing; null when the run is in no line) and `seconds` (how long it has waited: now minus `since`);
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
 - exit 2, stdout empty and one stderr line: a usage error, an issue that is not an integer
   of 1 or more, runs of several projects with no `--project`, an unreadable `run.json`, or
@@ -128,9 +130,12 @@ import json
 import os
 import shutil
 import sys
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms
+from agent_tools.hosts import build_slot
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
@@ -216,6 +221,9 @@ def _status(issue: int, project: str | None) -> int:
             break
     except (engine_ledger.LedgerError, OSError, KeyError) as error:
         return _usage(str(error))
+    if state.wait is not None and state.wait["wait"] == procedure_terms.BUILD_WAIT:
+        state = replace(state, wait=engine_ledger.wait_view(
+            state.wait, build_slot.place(state.run), datetime.now(timezone.utc)))
     sys.stdout.write(compact({**state.as_json(), "strays": engine_strays.strays(run_dir)}))
     return 0
 

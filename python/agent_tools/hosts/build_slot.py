@@ -44,7 +44,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterator, Mapping
 
-from agent_tools.delivery import host_admission, verify_queue
+from agent_tools.delivery import host_admission, verify_history, verify_queue
 
 DEFAULT_SLOT_DIR = "/tmp/agent-build-slots"
 DIR_ENV = "BUILD_SLOT_DIR"
@@ -207,7 +207,12 @@ def _free(directory: Path, count: int) -> int:
 def join(directory: Path, key: str, live: bool) -> Waiting:
     """Join the line behind every waiter already in it: number a ticket under `queue.lock` and register in line."""
     with _queue(directory):
-        ticket = verify_queue.join(directory, key, live, None, time.time())
+        while True:
+            try:
+                ticket = verify_queue.join(directory, key, live, None, time.time())
+                break
+            except BlockingIOError:  # `place` probed the new ticket before it was locked: its probe is over in a moment
+                time.sleep(QUEUE_RETRY_SECONDS)
     waiting = Waiting(ticket)
     try:
         waiting.marker = _register(directory)
@@ -247,6 +252,42 @@ def leave(waiting: Waiting) -> None:
     finally:
         if marker is not None:
             os.close(marker)
+
+
+def place(key: str) -> int | None:
+    """The 1-based place in line of the waiter named `key`, or None when no waiter of that name is in line.
+
+    A read-only reader for `engine status`: it takes no `queue.lock`, creates no directory or file and removes
+    nothing. It lists the tickets whose lock another process holds (a ticket nobody holds is no waiter; the next
+    queue read of a waiter removes it) in service order. The only side effect is a shared `flock` probe held for
+    an instant, which `join` outlasts by retrying (the reader holds no `queue.lock`, so it can probe a ticket in the
+    moment between its creation and its lock)."""
+    directory = Path(os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR)
+    waiters = []
+    try:
+        listed = verify_queue._tickets(directory)
+    except OSError:
+        return None
+    for seq, path in listed:
+        try:
+            descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+        except OSError:
+            continue
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                record = verify_queue._parse(descriptor)
+                if record is not None and record["reserved_until"] is None:
+                    waiters.append(verify_queue.Waiter(seq, record["live"], record["repository"], record["key"]))
+            except OSError:
+                pass
+        finally:
+            os.close(descriptor)
+    for index, waiter in enumerate(verify_queue.service_order(waiters)):
+        if waiter.key == key:
+            return index + 1
+    return None
 
 
 @contextlib.contextmanager
