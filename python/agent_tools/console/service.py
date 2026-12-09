@@ -7261,7 +7261,15 @@ class ConsoleService(ActionPermit):
 
         Every failed apply of the root is cleaned and forgotten, not only the shown plan's: a shown
         failure can carry no plan id while an earlier attempt still keeps its copy (#1088).
+
+        The answer reads the published evidence card, so it waits, holding no lock, until the view is drawn
+        from every write stored before the cancel (#2537, ADR-console-125): the answer is the one a
+        synchronous rebuild gives, and no refusal is added.
         """
+        with self._ingest:
+            target = self._marked
+        with self._published:
+            self._published.wait_for(lambda: self._drawn >= target)
         with self._ingest:
             latest = self._cancellable(root)
             failed = self._failed_applies(root)
