@@ -74,7 +74,7 @@ class AcceptAllTest(unittest.TestCase):
             owner_path=self.recorder, criterion_path=self.criterion, slug_of=lambda root: SLUG,
             activity=lambda root: time.time(), session_dirs=lambda: [], profile_dirs=lambda: [],
             repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
-            clock=lambda: self.now, **kwargs)
+            clock=lambda: self.now, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
         svc.poll_tracker()
         svc.start()

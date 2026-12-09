@@ -587,7 +587,7 @@ class ActivationServiceTest(Trees):
     def opened(self, reader):
         svc = service.ConsoleService(
             self.store, self.registry, port=0, session_dirs=lambda: [], repo_of=lambda cwd: cwd,
-            activation_reader=reader, activation_seconds=3600)
+            activation_reader=reader, activation_seconds=3600, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
         return svc
 

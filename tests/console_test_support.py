@@ -347,6 +347,9 @@ def OWNER_PEER(client, server):
     return (peer.Holder(os.getpid(), os.geteuid(), "python3"),)
 
 
+SYNC_REBUILD = {"rebuild_dispatch": lambda job: job(), "rebuild_interval": 0}  # a pass runs on the releasing thread, so a test reads the view right after its write (ADR-console-125)
+
+
 def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, profile_dirs=(),
             **kwargs):
     kwargs.setdefault("branch_pattern_of", lambda repo: "issue-<num>-<slug>")

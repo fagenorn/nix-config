@@ -70,7 +70,7 @@ class Case(unittest.TestCase):
         # No session poll of the host: these tests assert on the log's rows, and a live session would add some.
         kwargs.setdefault("session_dirs", lambda: [])
         kwargs.setdefault("repo_of", lambda cwd: cwd)
-        svc = service.ConsoleService(self.store, self.registry, port=0, tracker=tracker, **kwargs)
+        svc = service.ConsoleService(self.store, self.registry, port=0, tracker=tracker, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
         return svc
 
@@ -358,7 +358,7 @@ class OwnerCheckPictureTest(Case):
         kwargs.setdefault("slug_of", lambda root: "octo/p00")
         kwargs.setdefault("session_dirs", lambda: [])
         kwargs.setdefault("repo_of", lambda cwd: cwd)
-        svc = service.ConsoleService(self.store, self.registry, port=0, tracker=tracker, **kwargs)
+        svc = service.ConsoleService(self.store, self.registry, port=0, tracker=tracker, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
         return svc
 

@@ -319,7 +319,7 @@ from .console_screenshot_desk_rows import (
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
-from .console_test_support import hook_body, write_registry
+from .console_test_support import SYNC_REBUILD, hook_body, write_registry
 
 STOPPED_RUNS_STATE = "stopped-runs"
 ACTIVATION_CARDS_STATE = "activation-cards"
@@ -3106,7 +3106,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         activity=lambda root: None,
         slug_of=(lambda root: "owner/web") if fixture.holding or fixture.titled or fixture.stopping else (lambda root: None),
         branch_pattern_of=lambda repo: "issue-<num>-<slug>" if fixture.holding else None,
-        dispatch=lambda job: job(),
+        dispatch=lambda job: job(), **SYNC_REBUILD,
         repo_of=lambda cwd: cwd, ping_log=lambda: None,
         **({} if guest_dir is None else guest_door_kwargs(ConsoleService, guest_dir)),
         **_tailnet_kwargs(guest_dir, tailnet_readable, bound), **(stand_ins.title_kwargs(ConsoleService) if fixture.titled else {}), **(stand_ins.state_kwargs(ConsoleService) if fixture.stopping else {}), **stand_ins.host_kwargs(ConsoleService),

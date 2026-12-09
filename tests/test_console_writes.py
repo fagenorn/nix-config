@@ -175,7 +175,7 @@ class AnswerRouteTest(Case):
             self.store, self.registry, port=0, tracker_seconds=3600,
             slug_of=lambda root: SLUG, activity=lambda root: time.time(), session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd,
-            branch_pattern_of=lambda repo: "issue-<num>-<slug>", **kwargs)
+            branch_pattern_of=lambda repo: "issue-<num>-<slug>", **support.SYNC_REBUILD, **kwargs)
         svc.poll_tracker()
         svc.start()
         self.addCleanup(svc.close)

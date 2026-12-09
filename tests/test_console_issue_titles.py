@@ -62,7 +62,7 @@ class TitlesServiceTest(Case):
             branch_pattern_of=lambda repo: "issue-<num>-<slug>", dispatch=lambda job: job(),
             clock=lambda: self.now, slug_of=lambda root: slug, pull_reader=None,
             title_reader=title_reader, write_sleep=lambda seconds: None,
-            monotonic=lambda: 0.0, **kwargs)
+            monotonic=lambda: 0.0, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
         return svc
 
