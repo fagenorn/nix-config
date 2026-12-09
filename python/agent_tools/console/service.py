@@ -1800,7 +1800,7 @@ manager session showed idle. `read_presence()`, the step of `_presence_loop` (a 
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
 profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
 (`_presence_listings`; a listing that ends after its pass gave up is kept in memory as that key's late result and is the next pass's reading when its own read is late too, #2528), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
-reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds, and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds (and, with no late result, a console fault in memory per `(profile, root)` that names its account, drops when it reads or its profile leaves, and publishes the view when the set changes, #2528), and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
 `_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
@@ -5049,6 +5049,7 @@ class ConsoleService(ActionPermit):
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
         self._presence_late: dict[tuple[str, str], tuple[frozenset[str] | None, str | None]] = {}  # in memory, never written (#2528)
+        self._listing_faults: dict[tuple[str, str], str] = {}  # (profile, root) of an unreadable listing -> its account label; in memory (#2528)
         listed = (
             (lambda: sessions.read_session_registry(self._session_dirs()))
             if listing is None else listing)
@@ -5585,6 +5586,8 @@ class ConsoleService(ActionPermit):
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
             moves=self._move_notes, room=self._room, no_room=self._no_room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
             closed_issues=self._closed_numbers(),
+            console_faults=[{"kind": "listing_unreadable", "account": label, "root": root}
+                            for (_, root), label in self._listing_faults.items()],
             owner_view=True)
         return inputs
 
@@ -11500,7 +11503,9 @@ class ConsoleService(ActionPermit):
         A listing that cannot be read is one `console: listing_unreadable` line until a read succeeds, and it hides no manager
         except one that listing could show: the profiles that must be read for a session (`presence.reading`'s `must_read`) are
         the row's own and the one that last showed it (`_shown_under`, also set by the wake check), so a live manager is never
-        marked gone because the profile that shows it was unreadable; a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
+        marked gone because the profile that shows it was unreadable; each such listing with no late result to fall back on is also a
+        console fault kept in memory per `(profile, root)` with its account label (a colleague's account by that name, never the
+        profile), removed when the listing reads or its profile leaves the scanned ones, and the view is published when that set changes (#2528); a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
         reads twice again. The row is written only if the session is still folded as it was read.
         """
         if self._full_listing is None:
@@ -11518,6 +11523,8 @@ class ConsoleService(ActionPermit):
                     self._sprints[sprint_id].manager.profile)
                    for sprint_id, session_id in presence.due(self._sprints, self._sessions, self._absences, now)
                    if self._sprints[sprint_id].project_id in self._states]
+            if self._drop_listing_faults(profiles):
+                self._publish()
         if not due or not profiles:
             return
         listed = self._presence_listings(sorted({(profile, root) for _, _, root, _ in due for profile in profiles}), now)
@@ -11525,13 +11532,20 @@ class ConsoleService(ActionPermit):
             if self._stop.is_set():
                 return
             now = int(self._clock() * 1000)
+            faults = dict(self._listing_faults)
             for (profile, root), (shown, fault) in listed.items():
                 key = f"presence {profile} {root}"
                 if shown is not None:
                     self._unreadable.discard(key)
+                    faults.pop((profile, root), None)
                 elif fault is not None:
                     label = "a colleague's account" if profile in self._account_owners else profile
                     self._warn_once(key, f"console: listing_unreadable {label} {root} {fault}")
+                    faults[profile, root] = label
+            faults = {key: label for key, label in faults.items() if key[0] in profiles}
+            if faults != self._listing_faults:
+                self._listing_faults = faults
+                self._publish()
             rows = []
             for sprint_id, session_id, root, own in due:
                 sprint, folded = self._sprints.get(sprint_id), self._sessions.get(session_id)
@@ -11551,6 +11565,13 @@ class ConsoleService(ActionPermit):
                     rows.append((sessions.UNLISTED, sprint.project_id, {"session_id": session_id}))
             if rows:
                 self._apply(self.log.append(rows), cause="read_presence")
+
+    def _drop_listing_faults(self, profiles: list[str]) -> bool:
+        """Under the ingest lock: drop the listing faults of a profile no longer scanned (#2528); True when one was dropped."""
+        kept = {key: label for key, label in self._listing_faults.items() if key[0] in profiles}
+        changed = kept != self._listing_faults
+        self._listing_faults = kept
+        return changed
 
     def _presence_listings(self, keys: list[tuple[str, str]], now: int
                            ) -> dict[tuple[str, str], tuple[frozenset[str] | None, str | None]]:

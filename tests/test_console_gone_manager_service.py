@@ -101,6 +101,48 @@ class GoneManagerServiceTest(ReviveCase):
         self.assertEqual(self.rows("session.unlisted"), [{"session_id": "s-1"}])
         self.assertEqual(self.faults(), ["console: listing_unreadable home /srv/p01 not signed in"])
 
+    def test_an_unreadable_listing_is_a_console_fault_naming_the_account_until_it_reads_again(self):
+        unreadable = [True]
+
+        def full_listing(profile, cwd):
+            if profile == "home" and unreadable[0]:
+                raise nudge.ListingUnreadable("not signed in")
+            return ["s-1"] if profile == "work" else []  # the manager stays listed, so every pass reads again
+
+        svc, _ = self.presence_world(full_listing)
+
+        def texts():
+            return [fault["text"] for fault in json.loads(svc.view_bytes)["console_faults"]]
+
+        self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        (line,) = texts()
+        self.assertIn("home", line)
+        self.assertIn("managers on it that stopped may not be noticed", line)
+        self.now[0] = T0 + 2 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()  # still unreadable: the same set, so nothing new is published
+        self.assertEqual(texts(), [line])
+        self.assertEqual(len(self.faults()), 1)  # the stderr line is unchanged: once
+
+        unreadable[0] = False
+        self.now[0] = T0 + 3 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(texts(), [])
+
+        unreadable[0] = True  # a colleague's account is named by its label, never the profile
+        svc._account_owners = {"home": "colleague-login"}
+        self.now[0] = T0 + 4 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        (line,) = texts()
+        self.assertIn("a colleague's account", line)
+        self.assertNotIn("home", line)
+
+        with svc._ingest:  # a profile that leaves the scanned profiles drops its faults
+            svc._profiles = svc._profiles - {"home"}
+        self.now[0] = T0 + 5 * presence.PRESENCE_EVERY_MS / 1000
+        svc.read_presence()
+        self.assertEqual(texts(), [])
+
     def test_a_manager_whose_own_profile_cannot_be_listed_is_not_read_as_gone(self):
         def full_listing(profile, cwd):
             if profile == "work":
