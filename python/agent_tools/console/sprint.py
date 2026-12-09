@@ -585,12 +585,24 @@ CHECK_AGAIN = "send the same again: the console answers a repeat without storing
 
 
 def ask(port: int, method: str, path: str, body: bytes | None = None,
-        headers: dict[str, str] | None = None, check: str | None = None) -> str:
+        headers: dict[str, str] | None = None, check: str | None = None, retry: bool = False) -> str:
     """The console's answer text to one request, or `Refused` carrying the stderr line.
 
-    Given `headers`, exactly those are sent; otherwise a body is sent as JSON. A request that timed out
-    is never sent again here; given `check` (a send, which the console may have taken), the line says so
-    and names that check, else it says the console is unreachable (#2473)."""
+    Given `headers`, exactly those are sent; otherwise a body is sent as JSON. A send is never sent again
+    here; given `check` (a send, which the console may have taken), a timeout says so and names that check,
+    else it says the console is unreachable. Given `retry` (a call that is safe to repeat), a request that
+    timed out is sent once more, on a timeout only: a refused connection or a non-200 answer is not (#2473)."""
+    try:
+        return ask_once(port, method, path, body, headers, check)
+    except Refused as refused:
+        if retry and isinstance(refused.__cause__, TimeoutError):
+            return ask_once(port, method, path, body, headers, check)
+        raise
+
+
+def ask_once(port: int, method: str, path: str, body: bytes | None, headers: dict[str, str] | None,
+             check: str | None) -> str:
+    """One request over its own connection; see `ask`."""
     if headers is None:
         headers = {"Content-Type": "application/json"} if body is not None else {}
     connection = http.client.HTTPConnection(service.HOST, port, timeout=TIMEOUT_SECONDS)
@@ -1249,7 +1261,7 @@ def send_live_fault(args: argparse.Namespace, sprint: str) -> str:
 def read_notices(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return ask(args.port, "POST", service.NOTICES_PATH, body)
+    return ask(args.port, "POST", service.NOTICES_PATH, body, retry=True)
 
 
 def send_notice_withdrawal(args: argparse.Namespace, sprint: str) -> str:
@@ -1280,7 +1292,7 @@ def send_closing(args: argparse.Namespace, sprint: str) -> str:
 def read_notice_block(port: int, sprint: str, secret: str) -> str:
     """The open-notice block of the sprint's project, or `""` when no other sprint has a notice."""
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    text = ask(port, "POST", service.NOTICES_PATH, body)
+    text = ask(port, "POST", service.NOTICES_PATH, body, retry=True)
     try:
         entries = json.loads(text)["notices"]
         if not isinstance(entries, list):
@@ -1345,7 +1357,7 @@ def read_inbox(args: argparse.Namespace, sprint: str) -> int:
 
 
 def read_status(args: argparse.Namespace, sprint: str) -> str:
-    line = ask(args.port, "GET", f"{service.STATUS_PATH}?sprint_id={sprint}")
+    line = ask(args.port, "GET", f"{service.STATUS_PATH}?sprint_id={sprint}", retry=True)
     try:
         decision = json.loads(line)["decision"]
     except (ValueError, KeyError, TypeError) as error:
@@ -1364,7 +1376,7 @@ def read_status(args: argparse.Namespace, sprint: str) -> str:
 def read_recap(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return ask(args.port, "POST", service.RECAP_PATH, body)
+    return ask(args.port, "POST", service.RECAP_PATH, body, retry=True)
 
 
 def send_reply(args: argparse.Namespace, sprint: str) -> str:

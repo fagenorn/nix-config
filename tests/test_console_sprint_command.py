@@ -768,7 +768,7 @@ class SprintCommandTest(Case):
     def test_inbox_reads_the_notices_before_the_messages(self):
         paths = []
 
-        def fake(port, method, path, body=None, headers=None):
+        def fake(port, method, path, body=None, headers=None, check=None, retry=False):
             paths.append(path)
             if path == service.NOTICES_PATH:
                 raise sprint.Refused("sprint: refused 403: secret refused")
@@ -1382,15 +1382,17 @@ class StubbedConsoleTimeoutTest(unittest.TestCase):
     """The command's wording when the console does not answer, and when it answers a repeat (#2473)."""
     REPEAT_AT = "2026-12-08T10:00:00.000000Z"
 
-    def serve(self, answer):
-        """An in-process console; `answer` None accepts a request and never answers it. The request paths seen."""
+    def serve(self, answer, hang=None):
+        """An in-process console; `answer` None accepts a request and never answers it. The request paths seen.
+
+        `hang` is how many leading requests are accepted and never answered (all of them when `answer` is None)."""
         seen, release = [], threading.Event()
 
         class Console(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 seen.append(self.path)
-                if answer is None:
+                if answer is None or len(seen) <= (hang or 0):
                     release.wait(10)
                     return
                 self.send_response(200)
@@ -1449,6 +1451,18 @@ class StubbedConsoleTimeoutTest(unittest.TestCase):
         self.assertIn("the console already had this", out)
         self.assertIn(self.REPEAT_AT, out)
         self.assertNotIn("report sent", out)
+
+    def test_a_read_only_call_that_times_out_is_sent_once_more(self):
+        answer = json.dumps({"notices": [], "overlaps": []})
+        for command in ("recap", "notices"):
+            with self.subTest(command=command):
+                port, seen = self.serve(answer.encode(), hang=1)
+                code, out, err = self.run_command(port, command)
+                self.assertEqual((code, out.strip(), err, len(seen)), (0, answer, "", 2))
+        port, seen = self.serve(None)
+        code, out, err = self.run_command(port, "recap")
+        self.assertEqual((code, out, len(seen)), (1, "", 2))
+        self.assertIn("sprint: ", err)
 
 
 class ManagerContractTest(unittest.TestCase):
