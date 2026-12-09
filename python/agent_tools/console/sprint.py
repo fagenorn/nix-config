@@ -593,25 +593,79 @@ def read_object(name: str, what: str) -> dict:
     return value
 
 
+CHECK_RECAP = "run `sprint recap` to see whether it was stored"
+CHECK_AGAIN = "send the same again: the console answers a repeat without storing it twice"
+CHECK_REFUSAL = ("send the same again: a refusal that says it was already taken back or has ended "
+                 "means the console had it")  # a withdrawal or a close repeated is refused, never answered as a repeat
+
+
 def ask(port: int, method: str, path: str, body: bytes | None = None,
-        headers: dict[str, str] | None = None) -> str:
+        headers: dict[str, str] | None = None, check: str | None = None, retry: bool = False) -> str:
     """The console's answer text to one request, or `Refused` carrying the stderr line.
 
-    Given `headers`, exactly those are sent; otherwise a body is sent as JSON."""
+    Given `headers`, exactly those are sent; otherwise a body is sent as JSON. Given `check` (a send the
+    console may have taken), a timeout names it, else says the console is unreachable. Given `retry`
+    (a call safe to repeat), a timed-out request is sent once more; a refusal or non-200 answer is not (#2473)."""
+    try:
+        return ask_once(port, method, path, body, headers, check)
+    except Refused as refused:
+        if retry and isinstance(refused.__cause__, TimeoutError):
+            return ask_once(port, method, path, body, headers, check)
+        raise
+
+
+OPEN_CONNECTIONS: dict[int, http.client.HTTPConnection] = {}
+
+
+def drop_connection(port: int) -> None:
+    connection = OPEN_CONNECTIONS.pop(port, None)
+    if connection is not None:
+        connection.close()
+
+
+def close_connections() -> None:
+    """Close every connection this command run kept open; `main` calls it when the run ends."""
+    for port in list(OPEN_CONNECTIONS):
+        drop_connection(port)
+
+
+def ask_once(port: int, method: str, path: str, body: bytes | None, headers: dict[str, str] | None,
+             check: str | None) -> str:
+    """One request; see `ask`.
+
+    A command run's calls share one connection, so the caller check runs once per command (#2473). It is
+    kept only when the answer says `Keep-Alive` (an older console says nothing); a refusal, a timeout
+    or any failure closes it, and the next call opens a new one."""
     if headers is None:
         headers = {"Content-Type": "application/json"} if body is not None else {}
-    connection = http.client.HTTPConnection(service.HOST, port, timeout=TIMEOUT_SECONDS)
+    connection = OPEN_CONNECTIONS.get(port)
+    if connection is None:
+        connection = http.client.HTTPConnection(service.HOST, port, timeout=TIMEOUT_SECONDS)
+        OPEN_CONNECTIONS[port] = connection
     try:
         connection.request(method, path, body=body, headers=headers)
         response = connection.getresponse()
         text = response.read().decode("utf-8", "replace").strip()
     except (OSError, http.client.HTTPException) as error:
+        drop_connection(port)
+        if check is not None and isinstance(error, TimeoutError):
+            raise Refused(f"sprint: the console on {service.HOST}:{port} did not answer in "
+                          f"{TIMEOUT_SECONDS:g} s and may have taken this send: {check}") from error
         raise Refused(f"sprint: console unreachable on {service.HOST}:{port}: {error}") from error
-    finally:
-        connection.close()
+    if response.will_close or response.status != 200 or response.getheader("Keep-Alive") is None:
+        drop_connection(port)
     if response.status != 200:
         raise Refused(f"sprint: refused {response.status}: {text}")
     return text
+
+
+def repeat_answer(text: str) -> dict | None:
+    """The answer when the console says it already had this send (`"repeat": true`), else None (#2473)."""
+    try:
+        answer = json.loads(text)
+    except ValueError:
+        return None
+    return answer if isinstance(answer, dict) and answer.get("repeat") is True else None
 
 
 def resolve_sprint(args: argparse.Namespace) -> str:
@@ -1105,7 +1159,7 @@ def send_part(args: argparse.Namespace, sprint: str, secret: str, what: str, val
         ids = {id(m): upload(args.port, sprint, secret, data) for m, data in zip(members, files)}
         value = with_part_ids(value, ids)
     body = json.dumps({"sprint_id": sprint, "secret": secret, what: value}).encode()
-    return ask(args.port, "POST", path, body)
+    return ask(args.port, "POST", path, body, check=CHECK_RECAP)
 
 
 def send_brief(args: argparse.Namespace, sprint: str) -> str:
@@ -1174,7 +1228,7 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
         ids = {id(m): upload(args.port, sprint, secret, data) for m, data in zip(members, files)}
         round_ = with_ids(round_, ids)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": round_}).encode()
-    text = ask(args.port, "POST", service.ASK_PATH, body)
+    text = ask(args.port, "POST", service.ASK_PATH, body, check=CHECK_AGAIN)
     try:
         answer = json.loads(text)
         sent, questions = answer["round"], answer["questions"]
@@ -1182,9 +1236,11 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
             raise TypeError("round and questions are not both integers")
     except (ValueError, KeyError, TypeError) as error:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
+    noun = "question" if questions == 1 else "questions"
+    if answer.get("repeat") is True:
+        return f"sprint: the console already had this round: round {sent}, {questions} {noun}"
     warn(round_texts(round_))
     warn_no_steps(sent, answer.get("no_steps"), round_)
-    noun = "question" if questions == 1 else "questions"
     return f"sprint: round {sent} sent, {questions} {noun}"
 
 
@@ -1192,7 +1248,7 @@ def send_withdrawal(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "round": args.round,
                        "index": args.index}).encode()
-    text = ask(args.port, "POST", service.WITHDRAW_QUESTION_PATH, body)
+    text = ask(args.port, "POST", service.WITHDRAW_QUESTION_PATH, body, check=CHECK_REFUSAL)
     try:
         answer = json.loads(text)
         round_, index = answer["round"], answer["index"]
@@ -1207,8 +1263,10 @@ def send_notice(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     notice = read_object(args.notice_file, "notice")
     body = json.dumps({"sprint_id": sprint, "secret": secret, "notice": notice}).encode()
-    text = ask(args.port, "POST", service.NOTICE_PATH, body)
+    text = ask(args.port, "POST", service.NOTICE_PATH, body, check=CHECK_AGAIN)
     posted = answered_notice(text)
+    if repeat_answer(text) is not None:
+        return f"sprint: the console already had this notice: notice {posted}"
     warn(notice_texts(notice))
     return f"sprint: notice {posted} posted"
 
@@ -1227,7 +1285,7 @@ def send_live_fault(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     fault = read_object(args.fault_file, "live fault")
     body = json.dumps({"sprint_id": sprint, "secret": secret, "fault": fault}).encode()
-    text = ask(args.port, "POST", service.LIVE_FAULT_PATH, body)
+    text = ask(args.port, "POST", service.LIVE_FAULT_PATH, body, check=CHECK_RECAP)
     try:
         declared = json.loads(text)["fault"]
         if type(declared) is not int:
@@ -1240,20 +1298,22 @@ def send_live_fault(args: argparse.Namespace, sprint: str) -> str:
 def read_notices(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return ask(args.port, "POST", service.NOTICES_PATH, body)
+    return ask(args.port, "POST", service.NOTICES_PATH, body, retry=True)
 
 
 def send_notice_withdrawal(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "notice": args.notice}).encode()
-    text = ask(args.port, "POST", service.WITHDRAW_NOTICE_PATH, body)
+    text = ask(args.port, "POST", service.WITHDRAW_NOTICE_PATH, body, check=CHECK_REFUSAL)
     return f"sprint: notice {answered_notice(text)} withdrawn"
 
 
 def send_report(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     report = read_object(args.report_file, "report")
-    send_part(args, sprint, secret, "report", report)
+    answer = repeat_answer(send_part(args, sprint, secret, "report", report))
+    if answer is not None:
+        return f"sprint: the console already had this report, stored at {answer.get('at')}"
     warn(report_texts(report))
     return "sprint: report sent"
 
@@ -1262,14 +1322,14 @@ def send_closing(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     closing = read_object(args.closing_file, "closing report")
     body = json.dumps({"sprint_id": sprint, "secret": secret, "closing": closing}).encode()
-    ask(args.port, "POST", service.CLOSE_PATH, body)
+    ask(args.port, "POST", service.CLOSE_PATH, body, check=CHECK_REFUSAL)
     return "sprint: closing report sent"
 
 
 def read_notice_block(port: int, sprint: str, secret: str) -> str:
     """The open-notice block of the sprint's project, or `""` when no other sprint has a notice."""
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    text = ask(port, "POST", service.NOTICES_PATH, body)
+    text = ask(port, "POST", service.NOTICES_PATH, body, retry=True)
     try:
         entries = json.loads(text)["notices"]
         if not isinstance(entries, list):
@@ -1334,7 +1394,7 @@ def read_inbox(args: argparse.Namespace, sprint: str) -> int:
 
 
 def read_status(args: argparse.Namespace, sprint: str) -> str:
-    line = ask(args.port, "GET", f"{service.STATUS_PATH}?sprint_id={sprint}")
+    line = ask(args.port, "GET", f"{service.STATUS_PATH}?sprint_id={sprint}", retry=True)
     try:
         decision = json.loads(line)["decision"]
     except (ValueError, KeyError, TypeError) as error:
@@ -1353,7 +1413,7 @@ def read_status(args: argparse.Namespace, sprint: str) -> str:
 def read_recap(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
-    return ask(args.port, "POST", service.RECAP_PATH, body)
+    return ask(args.port, "POST", service.RECAP_PATH, body, retry=True)
 
 
 def send_reply(args: argparse.Namespace, sprint: str) -> str:
@@ -1361,7 +1421,10 @@ def send_reply(args: argparse.Namespace, sprint: str) -> str:
     reply = read_text(args.reply_file)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "message": args.message,
                        "reply": reply}).encode()
-    ask(args.port, "POST", service.MESSAGE_REPLY_PATH, body)
+    answer = repeat_answer(ask(args.port, "POST", service.MESSAGE_REPLY_PATH, body, check=CHECK_AGAIN))
+    if answer is not None:
+        return (f"sprint: the console already had this reply to message {args.message}, "
+                f"stored at {answer.get('at')}")
     return f"sprint: reply to message {args.message} sent"
 
 
@@ -1406,7 +1469,7 @@ def upload(port: int, sprint: str, secret: str, data: bytes) -> str:
     check_header_secret(secret)
     text = ask(port, "POST", service.PICTURE_PATH, data,
                {"Content-Type": "image/png", service.SPRINT_HEADER: sprint,
-                service.SECRET_HEADER: secret})
+                service.SECRET_HEADER: secret}, check=CHECK_AGAIN)
     try:
         picture = json.loads(text)["picture"]
         if not isinstance(picture, str) or PICTURE_ID.fullmatch(picture) is None:
@@ -1423,6 +1486,13 @@ def send_picture(args: argparse.Namespace, sprint: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return run(argv)
+    finally:
+        close_connections()
+
+
+def run(argv: list[str] | None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "contract":
         sys.stdout.write(CONTRACT.read_text(encoding="utf-8"))

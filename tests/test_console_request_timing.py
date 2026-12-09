@@ -1,0 +1,142 @@
+"""A manager's request records what it waited for, and a slow one is named on stderr (#2473).
+
+Run: just agent-workflow-tests
+"""
+import contextlib
+import io
+import json
+import re
+import threading
+import time
+import unittest
+from unittest import mock
+
+from agent_tools.console import prompt_card, service
+
+from . import console_test_support as support
+from .test_console_briefs import GOAL_TEXT, JSON, PARTS
+from .test_console_notices import HEADS_UP
+from .test_console_reports import REPORT, REPORT_PATH
+from .test_console_writes import Case
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
+TIER = "fast"  # a local service on a free port and its sqlite log
+HOLD_SECONDS = 2.2
+REBUILD_SECONDS = 3.0
+ANSWER_SECONDS = 1.0
+SLOW_LINE = re.compile(
+    r"^console: slow_request (?P<path>\S+) wait=(?P<wait>[0-9.]+) held=(?P<held>[0-9.]+) "
+    r"peer=(?P<peer>[0-9.]+)$", re.MULTILINE)
+
+
+class RequestTimingTest(Case):
+    def started(self, svc):
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+        svc.send_brief(sid, secret, PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        return sid, secret
+
+    def test_a_manager_write_held_behind_the_lock_logs_its_wait_hold_and_caller_check(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start()
+        sid, secret = self.started(svc)
+        body = json.dumps({"sprint_id": sid, "secret": secret, "report": REPORT}).encode()
+        holding, release = threading.Event(), threading.Event()
+
+        def hold():
+            with svc._ingest:
+                holding.set()
+                release.wait(HOLD_SECONDS)
+
+        holder = threading.Thread(target=hold)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            holder.start()
+            self.assertTrue(holding.wait(5))
+            status, _, answer = support.post_page(svc.address, REPORT_PATH, JSON, body)
+            holder.join()
+        self.assertEqual(status, 200, answer)
+        lines = [m for m in SLOW_LINE.finditer(errors.getvalue())]
+        self.assertEqual([m["path"] for m in lines], [REPORT_PATH], errors.getvalue())
+        self.assertGreaterEqual(float(lines[0]["wait"]), 2.0)
+        self.assertLess(float(lines[0]["held"]), 1.0)
+
+    def test_a_brief_a_permit_and_a_prompt_held_behind_the_lock_log_their_wait(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start()
+        sid, secret = self.started(svc)
+        prompt = {"sprint_id": sid, "phase": "wait", "session_id": "s-1", "prompt": 1,
+                  "nonce": "a" * 32}
+        prompt["auth"] = prompt_card.request_auth(secret, prompt_card.signed_bytes(prompt))
+        requests = {
+            service.BRIEF_PATH: {"sprint_id": sid, "secret": secret, "brief": PARTS},
+            service.PERMIT_PATH: {"sprint_id": sid, "secret": secret, "phase": "judge",
+                                  "session_id": "s-1", "tool_use_id": "t-1",
+                                  "command": "git status"},
+            service.PROMPT_PATH: prompt}
+        for path, body in requests.items():
+            with self.subTest(path=path):
+                holding, release = threading.Event(), threading.Event()
+
+                def hold():
+                    with svc._ingest:
+                        holding.set()
+                        release.wait(HOLD_SECONDS)
+
+                holder = threading.Thread(target=hold)
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    holder.start()
+                    self.assertTrue(holding.wait(5))
+                    status, _, answer = support.post_page(
+                        svc.address, path, JSON, json.dumps(body).encode())
+                    holder.join()
+                self.assertIn(status, (200, 409), answer)  # the wait is what is measured, not the verdict
+                lines = [m for m in SLOW_LINE.finditer(errors.getvalue())]
+                self.assertEqual([m["path"] for m in lines], [path], errors.getvalue())
+                self.assertGreaterEqual(float(lines[0]["wait"]), 2.0)
+                self.assertLess(float(lines[0]["held"]), 1.0)
+
+    def test_recap_notices_and_an_empty_inbox_answer_within_a_second_while_the_view_rebuilds(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start()
+        sid, secret = self.started(svc)
+        notice_id = svc.post_notice(sid, secret, HEADS_UP)
+        for message in svc.read_inbox(sid, secret, confirms=True):  # the brief's approval is unread until it is read
+            svc.confirm_read(sid, secret, message["id"])
+        body = json.dumps({"sprint_id": sid, "secret": secret}).encode()
+        rebuilding, stop = threading.Event(), threading.Event()
+
+        def slow(**_):
+            rebuilding.set()
+            time.sleep(REBUILD_SECONDS)
+            return real_derive(**_)
+
+        def publish():
+            while not stop.is_set():
+                with svc._ingest:
+                    svc._publish(cause="clock")
+
+        real_derive = service.derive_view
+        with mock.patch.object(service, "derive_view", slow):
+            publisher = threading.Thread(target=publish)
+            publisher.start()
+            try:
+                self.assertTrue(rebuilding.wait(5))
+                answers = {}
+                for path in (service.RECAP_PATH, service.NOTICES_PATH, service.INBOX_PATH):
+                    asked = time.monotonic()
+                    status, _, answer = support.post_page(svc.address, path, JSON, body)
+                    answers[path] = (status, json.loads(answer), time.monotonic() - asked)
+            finally:
+                stop.set()
+                publisher.join()
+        for path, (status, _, seconds) in answers.items():
+            self.assertEqual(status, 200, path)
+            self.assertLess(seconds, ANSWER_SECONDS, path)
+        self.assertEqual(answers[service.RECAP_PATH][1]["sprint_id"], sid)
+        self.assertEqual(answers[service.RECAP_PATH][1]["unread"], 0)
+        self.assertEqual([entry["id"] for entry in answers[service.NOTICES_PATH][1]["notices"]],
+                         [notice_id])
+        self.assertEqual(answers[service.INBOX_PATH][1], {"messages": []})

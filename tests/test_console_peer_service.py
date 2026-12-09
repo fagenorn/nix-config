@@ -13,9 +13,10 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
-from agent_tools.console import peer, service, write_guard
+from agent_tools.console import peer, service, sprint, write_guard
 
 from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -275,6 +276,24 @@ class OwnerTest(Case):
         statuses.append(response.status)
         self.assertEqual(len(rec.calls), 2)
         self.assertEqual(statuses, [200, 200, 200])
+
+    def test_one_sprint_inbox_run_looks_up_its_caller_once(self):
+        rec = Recording(owner_as("python3"))
+        svc = self.start(rec)
+        sid = svc.state_goal("owner/p01", "make the importer resumable")
+        secret = self.store.parent / "sprint-secrets" / sid
+        svc.send_brief(sid, secret.read_text().removesuffix("\n"), PARTS)
+        message = svc.send_message("owner/p01", sid, "leave the importer's schema alone")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = sprint.main(["inbox", "--sprint", sid, "--secret-file", str(secret),
+                                "--port", str(svc.address[1])])
+        self.assertEqual(code, 0)
+        self.assertIn(f'"id":{message}', out.getvalue())
+        self.assertEqual(json.loads(out.getvalue().splitlines()[0])["messages"][0]["id"], message)
+        # the notice read, the fetch and the confirm are three calls over one connection (#2473)
+        self.assertEqual(len(rec.calls), 1)
+        self.assertEqual(svc.recap(sid, secret.read_text().removesuffix("\n"))["unread"], 0)
 
     @unittest.skipUnless(PLATFORM_READER, "no platform peer reader")
     def test_a_half_closed_owner_connection_keeps_its_answer(self):

@@ -14,6 +14,29 @@ one lookup per connection, and at most `PEER_LOOKUPS` lookups run at once: a con
 no free slot is answered as `unreadable` (fail closed) rather than queued. The guest door is not judged by this rule; it has its own (below). A request line or header block the
 inherited parser refuses as malformed is answered `400` before this check; it is not a route of the port and carries nothing of the console.
 
+Slow calls (#2473, `request_timing`): a manager route (`MANAGER_WRITES`: brief, report, close, inbox, inbox-confirm, message-reply,
+ask, withdraw-question, notice, notices, withdraw-notice, live-fault, permit, permission-prompt, picture and recap) records, for the one request, the
+seconds its endpoint method waited for `_ingest`, the seconds it held it, and the seconds the caller check (`_owner_peer`) took.
+When the whole request took over 2 s it writes one stderr line `console: slow_request <path> wait=<s> held=<s> peer=<s>`.
+`_publish(cause=...)` counts each page rebuild and its seconds in an in-memory tally per cause (`write` by default, the poll
+step's own name for a poll step, `hook` for a hook, `permit` for a judged permit), lost on restart, and a rebuild over 1 s
+writes `console: slow_rebuild <cause> <s>`. Neither line is persisted.
+
+Reads (#2473, ADR-console-121): `recap`, `list_notices` and `read_inbox` take no `_ingest`. They read `_reads` once, an
+immutable snapshot of `_sprints` and `_owner_notices` that every fold replaces after replacing both (never changed in
+place, memory only), and check the secret against it by `_manager_sprint`'s rule. `read_inbox` takes today's locked path
+only when that snapshot shows unread messages. `retain()` re-folds neither mapping, so it replaces no snapshot.
+
+Rebuilds (#2473, ADR-console-121): `_publish` skips a rebuild when the arguments of its `derive_view` calls (the owner's and the
+guests'), read at the last rebuild's clock, equal the last rebuild's; the skip derives, encodes, bumps and counts nothing. A
+`clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the clock texts keep the
+`session_poll_seconds` refresh, and it retries a failed account-numbers write.
+
+Caller check once per command (#2473): a 200 answer to a manager route (`MANAGER_ROUTES`) or to `GET /api/sprint-status`
+carries `Keep-Alive: timeout=5` and leaves the connection open for `MANAGER_IDLE_SECONDS`, so the next call of the same
+`sprint` run over it skips `_owner_peer`'s lookup (the verdict lives on the connection, nothing is persisted). A refusal
+still answers `Connection: close`, and a connection idle past the timeout is closed by the handler.
+
 Routes (every response carries `Cache-Control: no-store`, except a picture read's 200, which
 carries `Cache-Control: private`, and `X-Content-Type-Options: nosniff`, and every one but the
 stream `Content-Length`):
@@ -916,7 +939,8 @@ named by `ids`, or up to `through` when the request has none, and 200 `{"covers"
 message_id, reply)`, under the lock, is `_manager_sprint`, `Refused(UNKNOWN_MESSAGE)` unless
 `message_id` is one of the sprint's messages, `sprints.checked_reply`, then exactly one
 `sprint.answered` row `{"sprint_id", "message", "reply"}` with the reply exactly as sent; it
-answers 200 `{"at": <row at>}`. Every refusal appends and publishes nothing, and neither the
+answers 200 `{"at": <row at>}`. A reply exactly equal to a reply already stored to the same message (no time window) appends nothing and answers
+200 `{"at": <that first reply's at>, "repeat": true}` (`reply_sent`, #2473, ADR-console-122). Every refusal appends and publishes nothing, and neither the
 secret nor the owner's text appears in a stderr line.
 
 Recap (#893): `POST /api/recap` is a manager write dispatched like `/api/inbox`, before `PAGE_WRITES`:
@@ -953,7 +977,7 @@ picture is not among the sprint's own stored pictures but another sprint has sto
 `Refused(PICTURE_UNKNOWN)` when no sprint has, then `Refused(PICTURE_UNKNOWN)` when
 `pictures.present` finds no regular file for it (the check writes nothing and runs under the lock
 every sweep holds; a sprint's own pictures also include those a kept `questions.asked` row names, so
-retention does not end the ownership), then `Refused(REPEATS_OPEN)` (#2307) for the first question
+retention does not end the ownership), then, for a round identical to the sprint's still-open round (every question of one round open, the same questions in the same order, the same blocker, none with `replaces`, pictures compared by stored content, left out of the comparison for a dry run without `uploading`: `sprints.repeated_round`, ADR-console-122, #2473), it appends nothing and answers 200 with that round's id and size and `"repeat":true`, else `Refused(REPEATS_OPEN)` (#2307) for the first question
 whose ask equals that of an open question its own `replaces` does not name (a twin already open beside the question it replaces, with that very ask, is no repeat unless `sprints.unchanged` finds the replacement equals that twin, #2343), then `Refused(REPLACES_UNCHANGED)` (#2332) for the first question whose `replaces` names an open question that
 `sprints.unchanged` finds it equals (nothing to change: the open card stays as it is; not for a dry run without `uploading`, whose
 question lacks its file members); it appends exactly one
@@ -1028,7 +1052,7 @@ Success is 200 `application/json` (sorted keys, compact): `{"notice":<id>}` for 
 `SecretRefused`), then `sprints.postable_notice` against every other folded sprint, with a folder test built from the
 sprint's project root (a stat per part of a claim's `what`, so a claim naming a directory is refused; a project not
 registered has no folder); it appends exactly one `notice.posted` row (project the sprint's project) `{"sprint_id",
-"goal", "notice": <checked>}`, folds, publishes and returns the row's `seq`. `withdraw_notice` is `_manager_sprint`
+"goal", "notice": <checked>}`, folds, publishes and returns the row's `seq`; a checked notice identical to an open notice of the sprint (`sprints.repeated_notice`, no time window) appends nothing and answers 200 `{"notice": <that id>, "repeat": true}` (ADR-console-122, #2473). `withdraw_notice` is `_manager_sprint`
 then `sprints.withdrawable_notice`; it appends exactly one `notice.withdrawn` row `{"sprint_id", "goal", "notice":
 <id>}` and returns the id. `list_notices` is `_manager_sprint` then `sprints.project_notices` over every folded sprint
 of the project, and appends and publishes nothing. None of the three nudges anybody, and none calls `tick`,
@@ -1215,7 +1239,8 @@ before the members; the members, then a `pictures` list), then each picture, fro
 not store (`PART_PICTURE_UNKNOWN`, or `PART_PICTURE_FOREIGN` when another sprint did) or whose file
 is gone, with `owner` "report". It appends exactly one `sprint.reported` row `{"sprint_id", "goal",
 "report"}` with the checked report, plus the top-level `"pictures"` (the unique ids, first-seen
-order) only when the report names any, folds and publishes, and returns the row's `at`. A report
+order) only when the report names any, folds and publishes, and returns the row's `at`. A checked report equal to the sprint's latest, stored at most 5 minutes
+before the console clock, appends nothing and answers 200 `{"at": <that report's at>, "repeat": true}` (`report_sent`, #2473, ADR-console-122). A report
 with none logs exactly today's row. A `sprints.SecretRefused`
 is one stderr line `console: report_refused <sprint_id> secret refused` and 403 `secret refused`;
 any other `sprints.Refused` is `console: report_refused <sprint_id> <reason>` and 409 with the
@@ -2066,6 +2091,7 @@ import errno
 import fcntl
 import glob
 import hmac
+import io
 import http.server
 import json
 import socket
@@ -2073,10 +2099,12 @@ import socketserver
 import stat
 import sys
 import os
+import pickle
 import threading
 import tempfile
 import time
 import traceback
+import types
 import uuid
 import collections
 from collections import OrderedDict
@@ -2088,7 +2116,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2326,9 +2354,14 @@ GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGN
                                                   GUEST_ACCOUNT_REMOVE_PATH})
 OWNER_ONLY: frozenset[str] = ((PAGE_WRITES - GUEST_WRITES - GUEST_ACCOUNT_WRITES) | MANAGER_WRITES
                               | frozenset(POST_LIMITS) | OWNER_READS)
+MANAGER_ROUTES: frozenset[str] = frozenset({
+    REPORT_PATH, CLOSE_PATH, INBOX_PATH, INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, ASK_PATH,
+    WITHDRAW_QUESTION_PATH, NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH, LIVE_FAULT_PATH,
+    PICTURE_PATH, RECAP_PATH})  # the routes that keep their connection open (`_keepable`)
 ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
                           | {PICTURE_PREFIX})
 SESSION_POLL_SECONDS = 5.0
+MANAGER_IDLE_SECONDS = 5.0  # how long a manager connection kept open after a 200 waits for its next call
 SESSION_THREAD = "console-session-poll"
 TRACKER_SECONDS = 120.0
 TRACKER_THREAD = "console-tracker-poll"
@@ -2411,8 +2444,15 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         for name, value in headers:
             self.send_header(name, value)
+        if status == 200 and not self.close_connection_sent(headers) and self._keepable():
+            self.send_header("Keep-Alive", f"timeout={MANAGER_IDLE_SECONDS:g}")
+            self._kept = True
         self.end_headers()
         self.wfile.write(body)
+
+    @staticmethod
+    def close_connection_sent(headers) -> bool:
+        return any(name.lower() == "connection" for name, _ in headers)
 
     _peer_admitted = False
 
@@ -2423,6 +2463,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         console = self.server.console
         reader = console.peer_reader
         holders = None
+        asked = time.monotonic()
         if reader is not None and console.peer_slots.acquire(blocking=False):
             try:
                 holders = reader(self.client_address[:2], self.server.server_address[:2])
@@ -2430,6 +2471,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 holders = None
             finally:
                 console.peer_slots.release()
+        request_timing.add_peer(time.monotonic() - asked)
         found = peer.refusal(holders, self.server.console.owner_uid)
         if found is None:
             self._peer_admitted = True
@@ -2478,7 +2520,40 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return None
         return int(length)
 
+    keeps_manager_connection = True  # the guest handler answers and closes
+    _kept = False
+
+    def _keepable(self) -> bool:
+        """Whether this request is a manager call whose 200 answer leaves the connection open (#2473)."""
+        route = self.path.split("?", 1)[0]
+        return self.keeps_manager_connection and (
+            (self.command == "POST" and route in MANAGER_ROUTES)
+            or (self.command == "GET" and route == STATUS_PATH))
+
+    def _keep(self) -> None:
+        """After a 200 answer that said `Keep-Alive`, leave the connection open for the same command's next call.
+
+        The caller check (`_owner_peer`) is made once per connection, so a second call on it skips the
+        lookup (#2473, ADR-console-121). The connection idles out after `MANAGER_IDLE_SECONDS`, so a client
+        that walks away leaves no handler thread blocked; a refusal closed the connection and keeps it so."""
+        if self._kept:
+            self.close_connection = False
+            self.connection.settimeout(MANAGER_IDLE_SECONDS)
+
     def do_POST(self):
+        request_timing.begin()
+        self._kept = False
+        try:
+            self._post()
+            self._keep()
+        finally:
+            timing = request_timing.end()
+            route = self.path.split("?", 1)[0]
+            if (timing is not None and route in MANAGER_WRITES
+                    and timing[1] > request_timing.SLOW_REQUEST_SECONDS):
+                print(request_timing.slow_request_line(route, timing[0]), file=sys.stderr)
+
+    def _post(self):
         if not self._loopback():
             return
         route = self.path.split("?", 1)[0]
@@ -3192,7 +3267,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             if dry_run:
                 console.check_report(sprint_id, secret, report)
             else:
-                at = console.send_report(sprint_id, secret, report)
+                at, repeat = console.report_sent(sprint_id, secret, report)
         except sprints.SecretRefused:
             print(f"console: report_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3202,7 +3277,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except Exception as error:
             print(f"console: report_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "report failed")
-        answer = {"checked": True} if dry_run else {"at": at}
+        answer = {"checked": True} if dry_run else {"at": at, **({"repeat": True} if repeat else {})}
         self._send(200, "application/json", json.dumps(answer, separators=(",", ":")).encode())
 
     def _close_request(self):
@@ -3313,7 +3388,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return self._refuse(400, "bad message reply")
         try:
-            at = self.server.console.answer_message(sprint_id, secret, message, reply)
+            at, repeat = self.server.console.reply_sent(sprint_id, secret, message, reply)
         except sprints.SecretRefused:
             print(f"console: message_reply_refused {sprint_id} {sprints.SECRET_REFUSED}",
                   file=sys.stderr)
@@ -3325,7 +3400,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             print(f"console: message_reply_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
             return self._refuse(500, "message reply failed")
-        self._send(200, "application/json", json.dumps({"at": at}, separators=(",", ":")).encode())
+        answer = {"at": at, **({"repeat": True} if repeat else {})}
+        self._send(200, "application/json", json.dumps(answer, separators=(",", ":")).encode())
 
     def _ask_request(self):
         """The manager's route: a round of questions sent with the sprint's secret."""
@@ -3343,7 +3419,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                 count, no_steps = self.server.console.check_round(
                     sprint_id, secret, round_, uploading)
             else:
-                round_id, count, no_steps = self.server.console.ask_questions(sprint_id, secret, round_)
+                round_id, count, no_steps, repeat = self.server.console.round_asked(sprint_id, secret, round_)
         except sprints.SecretRefused:
             print(f"console: ask_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3353,7 +3429,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except Exception as error:
             print(f"console: ask_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "ask failed")
-        answer = {"questions": count, **({} if dry_run else {"round": round_id}), **({"no_steps": no_steps} if no_steps else {})}
+        answer = {"questions": count, **({} if dry_run else {"round": round_id}), **({"no_steps": no_steps} if no_steps else {}),
+                  **({"repeat": True} if not dry_run and repeat else {})}
         self._send(200, "application/json", json.dumps(
             answer, sort_keys=True, separators=(",", ":")).encode())
 
@@ -3395,7 +3472,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return self._refuse(400, "bad notice")
         try:
-            notice_id = self.server.console.post_notice(sprint_id, secret, notice)
+            notice_id, repeat = self.server.console.notice_posted(sprint_id, secret, notice)
         except sprints.SecretRefused:
             print(f"console: notice_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
             return self._refuse(403, sprints.SECRET_REFUSED)
@@ -3406,7 +3483,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             print(f"console: notice_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "notice failed")
         self._send(200, "application/json", json.dumps(
-            {"notice": notice_id}, sort_keys=True, separators=(",", ":")).encode())
+            {"notice": notice_id, **({"repeat": True} if repeat else {})},
+            sort_keys=True, separators=(",", ":")).encode())
 
     def _live_fault_request(self):
         """The manager's route: one live fault declared for its sprint, with the sprint's secret."""
@@ -4126,6 +4204,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
 
     def do_GET(self):
+        self._kept = False
         if not self._loopback():
             return
         route, _, query = self.path.partition("?")
@@ -4143,6 +4222,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                          console.delivered)
         elif route == STATUS_PATH:
             self._status_request()
+            self._keep()
         elif route == PROFILE_PATH:
             body = json.dumps(self.server.console.session_answer(query == "all_out=1"),
                               sort_keys=True, separators=(",", ":")).encode()
@@ -4234,6 +4314,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
 
 class GuestHandler(ConsoleHandler):
     """The guest port's one handler (#1237); it never calls the owner's route methods."""
+
+    keeps_manager_connection = False
 
     handle_expect_100 = http.server.BaseHTTPRequestHandler.handle_expect_100
     snapshot = guest.NO_SNAPSHOT
@@ -4695,6 +4777,42 @@ class _MoveReservation:
     """A launch reservation made by a move: the manager's account was signed out or removed, so it starts again (#1345)."""
 
 
+def _read_only(members: dict) -> types.MappingProxyType:
+    return types.MappingProxyType(members)
+
+
+def _input_key(arguments: object) -> bytes:
+    """The pickled bytes of a rebuild's arguments: equal bytes mean equal values, unequal bytes may still mean equal ones."""
+    stream = io.BytesIO()
+    pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
+    pickler.fast = True  # no memo: whether two equal values are one object must not change the bytes
+    pickler.dispatch_table = {types.MappingProxyType: lambda proxy: (_read_only, (dict(proxy),))}
+    pickler.dump(arguments)
+    return stream.getvalue()
+
+
+@dataclasses.dataclass(frozen=True)
+class _Reads:
+    """What a manager's read answers from without `_ingest`: the folded sprints and the owner notices of one fold (ADR-console-121).
+
+    A fold replaces both mappings, never changes one in place, and then replaces this; it lives in memory only."""
+    sprints: Mapping[str, sprints.SprintState]
+    owner_notices: Mapping[str, tuple[sprints.Notice, ...]]
+
+
+@dataclasses.dataclass(frozen=True)
+class _RebuildPlan:
+    """What one rebuild derives from (`ConsoleService._plan`); `key` is the pickled argument set, None when unavailable."""
+    at: float
+    numbers: tuple[dict, dict, dict] | None
+    owner: dict
+    guests: list
+    evidence_key: str | None
+    access: object
+    name: str | None
+    key: bytes | None
+
+
 @dataclasses.dataclass
 class _Move:
     """One started manager on a profile being signed out or removed, until its launch is dispatched or released."""
@@ -5012,7 +5130,10 @@ class ConsoleService(ActionPermit):
         self._rerun_record: dict[tuple[str | None, str], tuple[permit.Rerun, ...]] = {}
         self._patterns: dict[str, str] = {}
         self._activity = activity
-        self._clock = clock
+        self._real_clock = clock
+        self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
+        self._clock = self._read_clock
+        self._last_rebuild: tuple[bytes, float] | None = None  # the last rebuild's input key and clock; in memory only
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
@@ -5048,6 +5169,8 @@ class ConsoleService(ActionPermit):
         self._signature = None
         self.log: EventLog | None = None
         self._ingest = threading.Lock()
+        self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
+        self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
         self._storing = threading.Lock()
         self._idle = threading.Condition(self._ingest)
@@ -5126,6 +5249,7 @@ class ConsoleService(ActionPermit):
             self._sprints = sprints.sprint_states(events)
             self._withdrawn = sprints.withdrawn_ids(events)
             self._owner_notices = sprints.owner_notices(events)
+            self._reads = _Reads(self._sprints, self._owner_notices)
             self._project_questions = project_question.asked_questions(events)
             self._question_keys = project_question.question_keys(events)
             self._activation_run = activation_run.fold(events)
@@ -5258,6 +5382,11 @@ class ConsoleService(ActionPermit):
         """Record that the view of `version` was written to a page stream (ADR-console-071)."""
         with self._published:
             self._delivered = max(self._delivered, version)
+
+    def _read_clock(self) -> float:
+        """The clock a rebuild holds on this thread while it reads its inputs, else the real clock."""
+        held = getattr(self._holding, "at", None)
+        return self._real_clock() if held is None else held
 
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), timezone.utc)
@@ -5404,13 +5533,127 @@ class ConsoleService(ActionPermit):
             owner_view=True)
         return inputs
 
-    def _publish(self, *, guests: bool = True) -> None:
+    def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
+        """Rebuild and publish the views unless they would come out the same, counting each rebuild under `cause` (#2473).
+
+        `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook,
+        `permit` for a judged permit and `clock` for the poll round's rebuild for its clock texts. A rebuild
+        is skipped (no derive, no encode, no version bump, no count) when the arguments of its `derive_view`
+        calls, read at the last rebuild's clock, equal the last rebuild's: a `clock` rebuild is never
+        skipped, and it is what moves the age texts (ADR-console-121). A rebuild over
+        `request_timing.SLOW_REBUILD_SECONDS` writes `console: slow_rebuild <cause> <seconds>`.
+        """
+        last = self._last_rebuild
+        if cause != "clock" and last is not None:
+            key = self._plan(guests, last[1]).key
+            if key is not None and key == last[0]:
+                return
+        started = time.monotonic()
+        try:
+            self._rebuild(guests)
+        finally:
+            seconds = time.monotonic() - started
+            tally = self._rebuild_tally.setdefault(cause, [0, 0.0])
+            tally[0] += 1
+            tally[1] += seconds
+            if seconds > request_timing.SLOW_REBUILD_SECONDS:
+                print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _next_numbers(self, capacity: Mapping) -> tuple[dict, dict, dict]:
+        """The account numbers, the profiles' established accounts and the retired numbers the capacity gives; nothing is kept."""
+        numbers = guest.account_numbers(capacity, self._account_numbers, self._numbers_established)
+        before = self._numbers_established
+        established = {entry["profile"]: entry["account"] for entry in capacity["profiles"]
+                       if entry["account"] is not None}
+        managers = guest.running_managers(self._sprints)
+        held = {sprint_id: entry for sprint_id, entry in self._retired_numbers.items()
+                if managers.get(sprint_id) == entry[2]}
+        gone = {**{sprint_id: (
+                     (self._account_numbers[name], before[name], name)
+                     if name in self._account_numbers and name in before else (None, "", name))
+                   for sprint_id, name in managers.items()
+                   if name not in numbers and sprint_id not in held},
+                **held}
+        retired = {
+            sprint_id: (number, address, name) if number is not None and any(
+                numbers[other] == number and now == address
+                for other, now in established.items())
+            else (None, address, name)
+            for sprint_id, (number, address, name) in gone.items()}
+        return numbers, established, retired
+
+    def _plan(self, guests: bool, at: float) -> "_RebuildPlan":
+        """Everything a rebuild derives from, read with the clock held at `at`; `_ingest` held, nothing is kept or written.
+
+        `key` is the pickled argument set of the owner's and the guests' `derive_view` calls and what else
+        the published bytes depend on (None when it cannot be pickled, which never equals another key)."""
+        self._holding.at = at
+        try:
+            inputs = self._view_inputs()
+            numbers = None
+            if inputs["capacity"]["profiles"] or self._profiles_read:
+                numbers = self._next_numbers(inputs["capacity"])
+            account_numbers, _, retired = numbers or (
+                self._account_numbers, self._numbers_established, self._retired_numbers)
+            latest = self._registration
+            access = self._access
+            name = self._tailnet_name
+            owner = dict(inputs, engine_events=self._engine_events, engine_roots=self._engine_roots,
+                         engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name,
+                         sharing=guest.sharing_entry(
+                             access, name,
+                             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
+                             self._guest_reading, self.guest_socket,
+                             other_device_seen=self._other_device_seen))
+            found = self._adoptions.get(latest["plan_id"]) if latest is not None else None
+            evidence_key = None
+            if found is not None and found["step"] == "apply_failed" and found.get("evidence") is not None:
+                evidence_key = next((item["key"] for item in inputs["apply_items"]), None)
+            members = []
+            if guests and self._guest_server is not None and access.shared and name is not None:
+                tracker_starters = {}
+                for slot, record in self._inbox.items():
+                    sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
+                    if sprint is not None and sprint.started_by is not None:
+                        tracker_starters[slot] = sprint.started_by
+                owners = self._owners_now()
+                for login, projects in access.colleagues.items():
+                    mine = {profile for profile, owner_login in owners.items() if owner_login == login}
+                    started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
+                                        if sprint.started_by == login)
+                    members.append((
+                        login,
+                        dict(guest.scoped(inputs, projects, started), activity=self._worked),
+                        guest.pool_view(
+                            inputs["capacity"], account_numbers, mine,
+                            guest.own_tokens(account_numbers, self._bound_identities(), mine)),
+                        guest.sprint_labels(
+                            self._sprints, guest.profile_labels(account_numbers, mine),
+                            guest.retired_labels(retired, account_numbers, mine)),
+                        guest.own_signin(inputs["signin_runs"], owners, login),
+                        started,
+                        frozenset(slot for slot, starter in tracker_starters.items() if starter == login)))
+            shared = (guests, evidence_key, access, name, self._tailnet_addresses, self._guest_epoch,
+                      self._guest_server is not None)
+            try:
+                key = _input_key((shared, owner, members))
+            except Exception as error:
+                self._warn_once("rebuild_key", f"console: rebuild_key_unavailable {type(error).__name__}: {error}")
+                key = None
+            return _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, key)
+        finally:
+            self._holding.at = None
+
+    def _rebuild(self, guests: bool) -> None:
         """Derive and publish the views; `guests=False` publishes the owner's view alone.
+
+        The inputs are read once, with the clock held at one reading (`_plan`), and what they were is kept
+        as the key the next `_publish` compares with (ADR-console-121).
 
         A guest view is derived from the clock (a sprint's age text), so recomputing it for a
         guest-port reading would change a guest's bytes: the cached guest views are kept. The account
         numbers are kept in `account-numbers.json` beside the event log, written when they change,
-        and a failed write keeps them in memory and is retried on every publish while they differ from
+        and a failed write keeps them in memory and is retried on every rebuild while they differ from
         the last numbers written (ADR-console-086). A view that lists no profile before the profiles are
         first read leaves them as they are, so a restart does not forget them; once they are read, an
         empty list is a confirmed empty pool and ends the numbering, but a failed read of the profiles
@@ -5427,30 +5670,9 @@ class ConsoleService(ActionPermit):
         that cannot be listed are each named once on stderr until the next good one (`numbers_unwritten`,
         `profiles_unlistable`).
         """
-        inputs = self._view_inputs()
-        if inputs["capacity"]["profiles"] or self._profiles_read:
-            numbers = guest.account_numbers(
-                inputs["capacity"], self._account_numbers, self._numbers_established)
-            before = self._numbers_established
-            self._numbers_established = {
-                entry["profile"]: entry["account"] for entry in inputs["capacity"]["profiles"]
-                if entry["account"] is not None}
-            managers = guest.running_managers(self._sprints)
-            held = {sprint_id: entry for sprint_id, entry in self._retired_numbers.items()
-                    if managers.get(sprint_id) == entry[2]}
-            gone = {**{sprint_id: (
-                         (self._account_numbers[name], before[name], name)
-                         if name in self._account_numbers and name in before else (None, "", name))
-                       for sprint_id, name in managers.items()
-                       if name not in numbers and sprint_id not in held},
-                    **held}
-            self._retired_numbers = {
-                sprint_id: (number, address, name) if number is not None and any(
-                    numbers[other] == number and now == address
-                    for other, now in self._numbers_established.items())
-                else (None, address, name)
-                for sprint_id, (number, address, name) in gone.items()}
-            self._account_numbers = numbers
+        plan = self._plan(guests, self._real_clock())
+        if plan.numbers is not None:
+            self._account_numbers, self._numbers_established, self._retired_numbers = plan.numbers
         if (self._account_numbers, self._retired_numbers) != self._numbers_saved:
             try:
                 guest.write_numbers(self._numbers_path, self._account_numbers,
@@ -5461,19 +5683,8 @@ class ConsoleService(ActionPermit):
             else:
                 self._numbers_saved = (dict(self._account_numbers), dict(self._retired_numbers))
                 self._unreadable.discard("numbers")
-        latest = self._registration
-        apply_items = inputs["apply_items"]
-        access = self._access
-        name = self._tailnet_name
-        view = encode_view(derive_view(**inputs, engine_events=self._engine_events, engine_roots=self._engine_roots, engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name, sharing=guest.sharing_entry(
-            access, name,
-            guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
-            self._guest_reading, self.guest_socket,
-            other_device_seen=self._other_device_seen)))
-        found = self._adoptions.get(latest["plan_id"]) if latest is not None else None
-        evidence_key = None
-        if found is not None and found["step"] == "apply_failed" and found.get("evidence") is not None:
-            evidence_key = next((item["key"] for item in apply_items), None)
+        access, name, evidence_key = plan.access, plan.name, plan.evidence_key
+        view = encode_view(derive_view(**plan.owner))
         if not guests:
             with self._published:
                 if view != self._view:
@@ -5481,34 +5692,15 @@ class ConsoleService(ActionPermit):
                 self._view = view
                 self._track_evidence_card(evidence_key)
                 self._published.notify_all()
+            self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
             return
         views: dict[str, bytes] = {}
         seen_pictures: dict[str, frozenset[str]] = {}
-        if self._guest_server is not None and access.shared and name is not None:
-            tracker_starters = {}
-            for slot, record in self._inbox.items():
-                sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
-                if sprint is not None and sprint.started_by is not None:
-                    tracker_starters[slot] = sprint.started_by
-            owners = self._owners_now()
-            for login, projects in access.colleagues.items():
-                mine = {profile for profile, owner in owners.items() if owner == login}
-                pool = guest.pool_view(
-                    inputs["capacity"], self._account_numbers, mine,
-                    guest.own_tokens(self._account_numbers, self._bound_identities(), mine))
-                running = guest.sprint_labels(
-                    self._sprints, guest.profile_labels(self._account_numbers, mine),
-                    guest.retired_labels(self._retired_numbers, self._account_numbers, mine))
-                own = guest.own_signin(inputs["signin_runs"], owners, login)
-                started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
-                                    if sprint.started_by == login)
-                derived = guest.mark_steer(
-                    guest.scrub(derive_view(**guest.scoped(inputs, projects, started), activity=self._worked), pool, running,
-                                own_signin=own),
-                    login, started,
-                    frozenset(slot for slot, started in tracker_starters.items() if started == login))
-                views[login] = encode_view(derived)
-                seen_pictures[login] = guest.picture_ids(derived)
+        for login, kwargs, pool, running, own, started, steered in plan.guests:
+            derived = guest.mark_steer(
+                guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
+            views[login] = encode_view(derived)
+            seen_pictures[login] = guest.picture_ids(derived)
         with self._published:
             before = self._guest
             revoked = before.revoked + (
@@ -5521,6 +5713,7 @@ class ConsoleService(ActionPermit):
                 self._guest_epoch)
             self._track_evidence_card(evidence_key)
             self._published.notify_all()
+        self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
 
     def _track_evidence_card(self, evidence_key: str | None) -> None:
         """Remember the version at which the evidence card appeared (call under `_published`)."""
@@ -5541,9 +5734,9 @@ class ConsoleService(ActionPermit):
                 self._publish()
             return appended
 
-    def _apply(self, appended: list[Event]) -> None:
+    def _apply(self, appended: list[Event], *, cause: str = "write") -> None:
         self._fold(appended)
-        self._publish()
+        self._publish(cause=cause)
 
     def received_ms(self) -> int:
         """The time, in epoch milliseconds, a hook is received; taken before it is answered."""
@@ -5571,7 +5764,7 @@ class ConsoleService(ActionPermit):
                 rows += self._lost_turn(payload["session_id"], payload.get("error"),
                                         None if previous is None else previous.turn_ms, received_ms)
             appended = self.log.append(rows)
-            self._apply(appended)
+            self._apply(appended, cause="hook")
             return appended
 
     def _lost_turn(self, session_id: str, error: str | None, since_ms: int | None, end_ms: int) -> list[tuple]:
@@ -5664,7 +5857,7 @@ class ConsoleService(ActionPermit):
     def ask_prompt(self, sprint_id: str, secret: str, session_id: str, command: str,
                    description: str | None) -> tuple[int | None, str]:
         """Hold one prompt of the sprint's manager as a card; see the module docstring."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if (refusal := prompt_card.ask_refusal(sprint, session_id, description)) is not None:
                 return None, refusal
@@ -5676,7 +5869,7 @@ class ConsoleService(ActionPermit):
 
     def prompt_secret(self, sprint_id: str, auth: str, signed: bytes) -> str:
         """The sprint's secret, when `auth` is the hook's HMAC under it of `signed` (the secret is never sent)."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             if sprint_id not in self._sprints:
                 raise sprints.Refused(sprints.NOT_OPEN)
             expected = sprints.read_secret(self._sprint_secrets, sprint_id)
@@ -5687,7 +5880,7 @@ class ConsoleService(ActionPermit):
 
     def prompt_state(self, sprint_id: str, secret: str, session_id: str, prompt_id: int) -> str:
         """The state of a held prompt as its hook's wait reads it; see the module docstring."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             prompt = self._held_prompt(sprint_id, secret, session_id, prompt_id)
             if prompt.state != prompt_card.OPEN:
                 return prompt_card.wire_state(prompt)
@@ -5702,7 +5895,7 @@ class ConsoleService(ActionPermit):
 
     def close_prompt(self, sprint_id: str, secret: str, session_id: str, prompt_id: int) -> str:
         """The hook gives a prompt up: closed, unless the owner's answer was accepted first."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             prompt = self._held_prompt(sprint_id, secret, session_id, prompt_id)
             self._prompt_contact.pop(prompt_id, None)
             if prompt.state != prompt_card.OPEN:
@@ -8490,7 +8683,7 @@ class ConsoleService(ActionPermit):
 
     def send_brief(self, sprint_id: str, secret: str, brief: dict) -> int:
         """Append one `brief.sent` event for an open sprint whose secret is presented; its version."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint, checked = self._checked_brief(sprint_id, secret, brief)
             version = (sprint.brief.version if sprint.brief else 0) + 1
             payload = {"sprint_id": sprint_id, "version": version, "goal": sprint.goal,
@@ -8518,12 +8711,12 @@ class ConsoleService(ActionPermit):
 
     def check_brief(self, sprint_id: str, secret: str, brief: dict) -> None:
         """Refuse a brief `send_brief` would refuse now; nothing is written."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             self._checked_brief(sprint_id, secret, brief)
 
     def store_picture(self, sprint_id: str, secret: str, data: bytes) -> str:
         """Keep one PNG of an open sprint whose secret is presented and log it; the picture's id."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             pictures.checked_png(data)
             picture_id, _ = pictures.store(self.pictures_dir, data)
@@ -8539,9 +8732,10 @@ class ConsoleService(ActionPermit):
             print(f"console: picture_sweep_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
 
-    def _manager_sprint(self, sprint_id: str, secret: str) -> sprints.SprintState:
-        """The open sprint whose secret is presented (the caller holds the ingest lock)."""
-        sprint = self._sprints.get(sprint_id)
+    def _manager_sprint(self, sprint_id: str, secret: str,
+                        folded: Mapping[str, sprints.SprintState] | None = None) -> sprints.SprintState:
+        """The open sprint whose secret is presented (the caller holds the ingest lock, or passes one `_reads` snapshot's sprints)."""
+        sprint = (self._sprints if folded is None else folded).get(sprint_id)
         if sprint is None:
             raise sprints.Refused(sprints.NOT_OPEN)
         expected = sprints.read_secret(self._sprint_secrets, sprint_id)
@@ -8551,14 +8745,21 @@ class ConsoleService(ActionPermit):
 
     def send_report(self, sprint_id: str, secret: str, report: dict) -> str:
         """Append one `sprint.reported` event for an approved sprint whose secret is presented; its at."""
-        with self._ingest:
+        return self.report_sent(sprint_id, secret, report)[0]
+
+    def report_sent(self, sprint_id: str, secret: str, report: dict) -> tuple[str, bool]:
+        """`send_report`'s at and whether the report was a repeat: the same as the sprint's latest, stored at most 5 minutes ago, answered with that at and not stored again (ADR-console-122)."""
+        with request_timing.timed(self._ingest):
             sprint, checked = self._checked_report(sprint_id, secret, report)
+            repeated = sprints.repeated_report(sprint, checked, self._clock())
+            if repeated is not None:
+                return repeated, True
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "report": checked}
             if "pictures" in checked:
                 payload["pictures"] = sprints.picture_ids(checked["pictures"])
             appended = self.log.append([(SPRINT_REPORTED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].at
+            return appended[-1].at, False
 
     def _checked_report(self, sprint_id: str, secret: str,
                         report: dict) -> tuple[sprints.SprintState, dict]:
@@ -8575,12 +8776,12 @@ class ConsoleService(ActionPermit):
 
     def check_report(self, sprint_id: str, secret: str, report: dict) -> None:
         """Refuse a report `send_report` would refuse now; nothing is written."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             self._checked_report(sprint_id, secret, report)
 
     def send_closing(self, sprint_id: str, secret: str, closing: dict) -> str:
         """Append one `sprint.closed` event for a sprint that may close; its at."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if sprint.closing is not None or sprint.stopped_at is not None:
                 raise sprints.Refused(sprints.ENDED)
@@ -9990,7 +10191,9 @@ class ConsoleService(ActionPermit):
         With `confirms` true it marks nothing read. With it false or absent (a reader built before #2462) it
         also appends one `sprint.read` covering the messages an earlier fetch had already returned: the old
         reader's second read is its confirmation."""
-        with self._ingest:
+        if not sprints.unread(self._manager_sprint(sprint_id, secret, self._reads.sprints)):
+            return []  # nothing unread in the last fold: answered without `_ingest` (ADR-console-121)
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             unread = sprints.unread(sprint)
             if not unread:
@@ -10009,7 +10212,7 @@ class ConsoleService(ActionPermit):
         """Mark read the fetched, unread messages the confirmation names; the ids marked, none when confirmed.
 
         `ids` is what the reader got whole; without it every fetched, unread message up to `through` is named."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             sent = {message.message_id for message in sprint.messages if message.fetches >= 1}
             if not {through, *(ids or ())} <= sent:
@@ -10025,36 +10228,43 @@ class ConsoleService(ActionPermit):
 
     def recap(self, sprint_id: str, secret: str) -> dict:
         """What a manager needs to pick the sprint up; a read that appends and marks nothing."""
-        with self._ingest:
-            sprint = self._manager_sprint(sprint_id, secret)
-            brief, report = sprint.brief, sprint.report
-            return {
-                "sprint_id": sprint_id,
-                "goal": sprint.goal,
-                "brief": None if brief is None else {
-                    "version": brief.version, "decision": brief.decision,
-                    "reply": brief.reply, "parts": brief.parts},
-                "report": None if report is None else {
-                    "at": report.at, "status": report.status, "phase": report.phase,
-                    "milestone": report.milestone, "tracker_url": report.tracker_url,
-                    "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
-                    "inbox": list(report.inbox), "next": report.next_step,
-                    **{key: value for key, value in (("wait_until", report.wait_until), (
-                        "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
-                "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
-                "unread": len(sprints.unread(sprint))}
+        sprint = self._manager_sprint(sprint_id, secret, self._reads.sprints)  # one snapshot, no `_ingest` (ADR-console-121)
+        brief, report = sprint.brief, sprint.report
+        return {
+            "sprint_id": sprint_id,
+            "goal": sprint.goal,
+            "brief": None if brief is None else {
+                "version": brief.version, "decision": brief.decision,
+                "reply": brief.reply, "parts": brief.parts},
+            "report": None if report is None else {
+                "at": report.at, "status": report.status, "phase": report.phase,
+                "milestone": report.milestone, "tracker_url": report.tracker_url,
+                "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
+                "inbox": list(report.inbox), "next": report.next_step,
+                **{key: value for key, value in (("wait_until", report.wait_until), (
+                    "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
+            "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
+            "unread": len(sprints.unread(sprint))}
 
     def answer_message(self, sprint_id: str, secret: str, message_id: int, reply: str) -> str:
         """Append one `sprint.answered` event under a message of the sprint; its at."""
-        with self._ingest:
+        return self.reply_sent(sprint_id, secret, message_id, reply)[0]
+
+    def reply_sent(self, sprint_id: str, secret: str, message_id: int, reply: str) -> tuple[str, bool]:
+        """`answer_message`'s at and whether the reply was a repeat: the same as any stored reply to the message, answered with that reply's at and not stored again (ADR-console-122)."""
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
-            if all(message.message_id != message_id for message in sprint.messages):
+            found = next((message for message in sprint.messages if message.message_id == message_id), None)
+            if found is None:
                 raise sprints.Refused(sprints.UNKNOWN_MESSAGE)
             sprints.checked_reply(reply)
+            repeated = sprints.repeated_reply(found, reply)
+            if repeated is not None:
+                return repeated, True
             appended = self.log.append([(SPRINT_ANSWERED, sprint.project_id, {
                 "sprint_id": sprint_id, "message": message_id, "reply": reply})])
             self._apply(appended)
-            return appended[-1].at
+            return appended[-1].at, False
 
     def _own_picture(self, sprint: sprints.SprintState, picture_id: str, unknown: str,
                      foreign: str) -> None:
@@ -10068,11 +10278,13 @@ class ConsoleService(ActionPermit):
 
     def _checked_ask(self, sprint_id: str, secret: str, round_: dict,
                      files_withheld: bool = False, uploading: frozenset[str] = frozenset()
-                     ) -> tuple[sprints.SprintState, dict]:
-        """Every refusal of a round, in order, with nothing written (the caller holds the lock).
+                     ) -> tuple[sprints.SprintState, dict, int | None]:
+        """Every refusal of a round, in order, with nothing written (the caller holds the lock), and the id of the open round it repeats, else None.
 
         `uploading` names the pictures a dry run is about to upload: they are not yet the sprint's own,
-        so only they skip the ownership check."""
+        so only they skip the ownership check. A round identical to the sprint's open round (ADR-console-122)
+        is judged after the picture ownership check and returns at once: its questions repeat open ones, which
+        the refusals below would refuse."""
         sprint = self._manager_sprint(sprint_id, secret)
         if sprint.state != sprints.STARTING:
             raise sprints.Refused(sprints.NOT_STARTED)
@@ -10086,6 +10298,9 @@ class ConsoleService(ActionPermit):
                 self._own_picture(sprint, member["picture"],
                                   sprints.PICTURE_UNKNOWN.format(n=n, m=m),
                                   sprints.PICTURE_FOREIGN.format(n=n, m=m))
+        again = sprints.repeated_round(sprint, checked, None if files_withheld else self._same_picture)
+        if again is not None:
+            return sprint, checked, again
         others = [other for key, other in self._sprints.items() if key != sprint_id]
         replaced = {}
         for n, question in enumerate(checked["questions"], 1):
@@ -10111,21 +10326,34 @@ class ConsoleService(ActionPermit):
             if not files_withheld and sprints.unchanged(checked["questions"][n - 1], old, checked["blocker"]):
                 raise sprints.Refused(sprints.REPLACES_UNCHANGED.format(
                     n=n, round=old.round_id, index=old.index))
-        return sprint, checked
+        return sprint, checked, None
+
+    def _same_picture(self, new: str, old: str) -> bool:
+        """Whether two picture ids name one picture: the same id, or stored files with the same content."""
+        if new == old:
+            return True
+        found, was = (pictures.read(self.pictures_dir, new), pictures.read(self.pictures_dir, old))
+        return found is not None and found == was
 
     def check_round(self, sprint_id: str, secret: str, round_: dict,
                     uploading: frozenset[str] | None = None) -> tuple[int, list[dict]]:
         """The question count and the `no_steps` list of a round `ask_questions` would take now; nothing is written.
 
         `uploading` None means the round's file members were left out; a set, even an empty one, means it is whole."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             checked = self._checked_ask(sprint_id, secret, round_, uploading is None, uploading or frozenset())[1]["questions"]
             return len(checked), card_parts.no_steps(checked)
 
     def ask_questions(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict]]:
         """Append one `questions.asked` event for an approved sprint; the round's id and size and its `no_steps`."""
-        with self._ingest:
-            sprint, checked = self._checked_ask(sprint_id, secret, round_)
+        return self.round_asked(sprint_id, secret, round_)[:3]
+
+    def round_asked(self, sprint_id: str, secret: str, round_: dict) -> tuple[int, int, list[dict], bool]:
+        """`ask_questions`'s answer and whether the round was a repeat: identical to the sprint's open round, answered with that round's id and not stored again (ADR-console-122)."""
+        with request_timing.timed(self._ingest):
+            sprint, checked, again = self._checked_ask(sprint_id, secret, round_)
+            if again is not None:
+                return again, len(checked["questions"]), card_parts.no_steps(checked["questions"]), True
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "blocker": checked["blocker"],
                        "questions": checked["questions"]}
             if listed := sprints.round_pictures(checked):
@@ -10137,11 +10365,11 @@ class ConsoleService(ActionPermit):
                     payload["look_repo"] = bound
             appended = self.log.append([(QUESTIONS_ASKED, sprint.project_id, payload)])
             self._apply(appended)
-            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"])
+            return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"]), False
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if not sprints.takes_questions(sprint):
                 raise sprints.Refused(sprints.ENDED)
@@ -10155,7 +10383,11 @@ class ConsoleService(ActionPermit):
 
     def post_notice(self, sprint_id: str, secret: str, notice: dict) -> int:
         """Append one `notice.posted` event for the sprint's project; its seq, the notice's id."""
-        with self._ingest:
+        return self.notice_posted(sprint_id, secret, notice)[0]
+
+    def notice_posted(self, sprint_id: str, secret: str, notice: dict) -> tuple[int, bool]:
+        """`post_notice`'s id and whether the notice was a repeat: identical to an open notice of the sprint, answered with that id and not stored again (ADR-console-122)."""
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             others = [other for key, other in self._sprints.items() if key != sprint_id]
             project = self._states.get(sprint.project_id)
@@ -10167,14 +10399,17 @@ class ConsoleService(ActionPermit):
                         os.path.join(glob.escape(root), path)))
 
             checked = sprints.postable_notice(sprint, notice, others, is_folder)
+            repeated = sprints.repeated_notice(sprint, checked)
+            if repeated is not None:
+                return repeated, True
             appended = self.log.append([(NOTICE_POSTED, sprint.project_id, {
                 "sprint_id": sprint_id, "goal": sprint.goal, "notice": checked})])
             self._apply(appended)
-            return appended[-1].seq
+            return appended[-1].seq, False
 
     def declare_live_fault(self, sprint_id: str, secret: str, fault: dict) -> int:
         """Append one `fault.declared` event for the sprint's project; its seq, the fault's id."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             checked = sprints.declarable_fault(sprint, fault)
             appended = self.log.append([(FAULT_DECLARED, sprint.project_id, {
@@ -10264,11 +10499,11 @@ class ConsoleService(ActionPermit):
 
     def list_notices(self, sprint_id: str, secret: str) -> list[dict]:
         """The open notices of the sprint's project in id order; appends and publishes nothing."""
-        with self._ingest:
-            sprint = self._manager_sprint(sprint_id, secret)
-            return sprints.project_notices(
-                self._sprints.values(), sprint.project_id,
-                owner=sprints.open_owner_notices(self._owner_notices, sprint.project_id))
+        reads = self._reads  # one snapshot, no `_ingest` (ADR-console-121)
+        sprint = self._manager_sprint(sprint_id, secret, reads.sprints)
+        return sprints.project_notices(
+            reads.sprints.values(), sprint.project_id,
+            owner=sprints.open_owner_notices(reads.owner_notices, sprint.project_id))
 
     @staticmethod
     def _permit_active(sprint: sprints.SprintState) -> bool:
@@ -10324,14 +10559,14 @@ class ConsoleService(ActionPermit):
         self._apply(self.log.append([(PERMIT_JUDGED, sprint.project_id, {
             "sprint_id": sprint.sprint_id, "session_id": session_id, "tool_use_id": tool_use_id,
             "repo": slug, "verb": verdict.verb, "decision": verdict.decision, "reason": verdict.reason,
-            "target": dict(verdict.target), **permit.rule_member(verdict, slug)})]))
+            "target": dict(verdict.target), **permit.rule_member(verdict, slug)})]), cause="permit")
         return verdict
 
     def permit(self, sprint_id: str, secret: str, session_id: str, tool_use_id: str,
                command: str) -> permit.Verdict:
         """The console's verdict on one command of the sprint's manager session (#1377, ADR-console-094)."""
         verb = permit.verb_of(command)
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             if verb is None:
                 return permit.Verdict(None, "", None, {})
@@ -10341,12 +10576,12 @@ class ConsoleService(ActionPermit):
             sets = None if refusal is not None else self._permit_sets(sprint)
         slug, pattern, strategy, delete_branch = self._permit_reads(root)
         if refusal is not None:
-            with self._ingest:
+            with request_timing.timed(self._ingest):
                 return self._permit_record(sprint, session_id, tool_use_id, slug, refusal)
         memo = permit.memoized(self._permit_forge)
         first = permit.judge(command, permit.Grant(
             slug, root, strategy, delete_branch, pattern, *sets), memo)
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             verdict = first
             try:
                 fresh = self._manager_sprint(sprint_id, secret)
@@ -10367,7 +10602,7 @@ class ConsoleService(ActionPermit):
     def permit_landed(self, sprint_id: str, secret: str, session_id: str, tool_use_id: str,
                       command: str) -> bool:
         """Record a merge or rerun the console allowed and the manager's session ran; False records nothing."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             state = self._states.get(sprint.project_id)
             root = None if state is None else state.root
@@ -10379,7 +10614,7 @@ class ConsoleService(ActionPermit):
         if landing is None:
             return False
         key = (sprint_id, session_id, tool_use_id, slug, *landing[1])
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             self._manager_sprint(sprint_id, secret)
             judged = self._permit_allows.get(key)
             if judged is None or self._clock() - judged > PERMIT_LANDED_SECONDS:
@@ -10391,7 +10626,7 @@ class ConsoleService(ActionPermit):
 
     def withdraw_notice(self, sprint_id: str, secret: str, notice_id: int) -> int:
         """Append one `notice.withdrawn` event for an open notice of the sprint; the notice's id."""
-        with self._ingest:
+        with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             others = [other for key, other in self._sprints.items() if key != sprint_id]
             sprints.withdrawable_notice(
@@ -10693,7 +10928,7 @@ class ConsoleService(ActionPermit):
                 self._profiles, self._profiles_read = scanned, True
             if appended:
                 self._fold(appended)
-            self._publish()
+            self._publish(cause="poll_sessions")
             self._note_choice(self._session_choice(self._profiles))
             waits = sessions.waiting_snapshot(self._sessions)
             # The registry's own time of a wait it still shows: a session first read late is not newer than it.
@@ -10709,7 +10944,7 @@ class ConsoleService(ActionPermit):
             moved = self.log.append(sessions.moved_on(self._sessions, turns, project_of, marks))
             if moved:
                 self._fold(moved)
-                self._publish()
+                self._publish(cause="poll_sessions")
         return appended + moved
 
     def _session_view(self, profiles: frozenset[str], excluded: frozenset[str] | None = None,
@@ -10990,7 +11225,7 @@ class ConsoleService(ActionPermit):
                 self._deliveries, readings, scanned, lambda sid: project_for(scanned[sid].repo, self._states), terminal))
             if appended:
                 self._fold(appended)
-            self._publish()
+            self._publish(cause="poll_deliveries")
             return appended
 
     def poll_engine_runs(self) -> None:
@@ -11010,7 +11245,7 @@ class ConsoleService(ActionPermit):
             appended = self.log.append(engine_runs.ended_changes(poll.states, self._engine_ended, int(self._clock() * 1000)))
             if appended:
                 self._fold(appended)
-            self._publish()
+            self._publish(cause="poll_engine_runs")
             reserved = self._post_stops()
         for sprint_id in reserved:
             self._dispatch_nudge(sprint_id)
@@ -11057,10 +11292,17 @@ class ConsoleService(ActionPermit):
         self._apply(self.log.append(rows))
         return [sid for sid in dict.fromkeys(row[2]["sprint_id"] for row in rows) if self._reserve_nudge(sid)]
 
+    def poll_clock(self) -> None:
+        """Rebuild the views for their clock texts, ending each poll round (ADR-console-121)."""
+        with self._ingest:
+            if not self._closed:
+                self._publish(cause="clock")
+
     def _poll_loop(self) -> None:
         polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
                  ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
-                 ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"))
+                 ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
+                 ("poll_clock", "clock_poll"))
         while not self._stop.wait(self._session_poll_seconds):
             for method, label in polls:
                 try:
@@ -11103,6 +11345,7 @@ class ConsoleService(ActionPermit):
         self._sprints = sprints.sprint_states(appended, self._sprints)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
+        self._reads = _Reads(self._sprints, self._owner_notices)
         self._project_questions = project_question.asked_questions(appended, self._project_questions)
         self._question_keys = project_question.question_keys(appended, self._question_keys)
         self._activation_run = activation_run.fold(appended, self._activation_run)
@@ -11200,7 +11443,7 @@ class ConsoleService(ActionPermit):
                 snapshot, today=today.isoformat(),
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
-            self._publish()
+            self._publish(cause="poll_spend")
 
     def _spend_step(self, *, only_without_view: bool = False) -> None:
         try:
@@ -11289,7 +11532,7 @@ class ConsoleService(ActionPermit):
                 self._activation_after = None
             if found != self._activation or self._shown_activation() != before:
                 self._activation = found
-                self._publish()
+                self._publish(cause="poll_activation")
         if found is not None:
             self._close_activated(found, began)
 
@@ -11391,7 +11634,7 @@ class ConsoleService(ActionPermit):
             if (name is not None and self._guest_reading_name is not None
                     and name != self._guest_reading_name):
                 self._guest_reading = None  # judged under a name that has gone (ADR-console-079)
-            self._publish()
+            self._publish(cause="poll_serve")
 
     def activate(self, commit: str) -> None:
         """Start one activation of `commit`, the shown tip; see the module docstring."""
@@ -11887,7 +12130,7 @@ class ConsoleService(ActionPermit):
             for project_id in dropped:
                 del self._movement[project_id]
             if dropped and not self._closed:
-                self._publish()
+                self._publish(cause="poll_movement")
         registry = None
         for project_id, root in sorted(roots.items()):
             if self._stop.is_set():
@@ -11931,7 +12174,7 @@ class ConsoleService(ActionPermit):
                 self._movement[project_id] = movement.merged(
                     self._movement.get(project_id), pulls, int(self._clock() * 1000), local,
                     locking=locking, live=live)
-                self._publish()
+                self._publish(cause="poll_movement")
 
     def poll_suite_time(self) -> None:
         """One local read of the suite time of every registered project; see the module docstring."""
@@ -11958,13 +12201,13 @@ class ConsoleService(ActionPermit):
                     del self._suite_time[project_id]
                 else:
                     self._suite_time[project_id] = reading
-                self._publish()
+                self._publish(cause="poll_suite_time")
         with self._ingest:
             dropped = [project_id for project_id in self._suite_time if project_id not in roots]
             for project_id in dropped:
                 del self._suite_time[project_id]
             if dropped and not self._closed:
-                self._publish()
+                self._publish(cause="poll_suite_time")
 
     def _forge_read(self, project_id: str, line: str, read: Callable[[], object]) -> tuple[bool, object]:
         """`read()` with retries: (True, None) when the poll ended, (False, None) on a failure, else (False, answer)."""
@@ -12004,7 +12247,7 @@ class ConsoleService(ActionPermit):
                     if found:
                         self._titles.setdefault(project_id, {}).update(found)
                     self._titles_asked[project_id] = asked
-                    self._publish()
+                    self._publish(cause="poll_titles")
 
     def poll_issue_states(self) -> None:
         """One read of the states of the issues of the shown stopped runs; see the module docstring."""
@@ -12028,7 +12271,7 @@ class ConsoleService(ActionPermit):
             for project_id in self._states_turn.keys() - wanted.keys():
                 del self._states_turn[project_id]
             if changed and not self._closed:
-                self._publish()
+                self._publish(cause="poll_issue_states")
         for project_id, trackers in sorted(wanted.items()):
             if self._stop.is_set():
                 return
@@ -12066,7 +12309,7 @@ class ConsoleService(ActionPermit):
                             self._closed_issues[project_id] = kept
                         else:
                             self._closed_issues.pop(project_id, None)
-                        self._publish()
+                        self._publish(cause="poll_issue_states")
                     reserved = self._post_stops()
             for sprint_id in reserved:
                 self._dispatch_nudge(sprint_id)

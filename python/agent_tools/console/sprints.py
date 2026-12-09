@@ -310,7 +310,7 @@ false adds one to it. An `ok` row whose `route` is `"relay"` also adds one to `r
 `at`) on the same messages (a message already relayed twice keeps both, so later traffic never moves its wake), and one
 whose `route` is `"wake"` sets `woken_at` on them (the latest row wins); an `ok` row of any route also adds one to `unconfirmed_nudges` on each
 such message with `fetched_at` and no `read_at` (#2496; only a read resets it); a failed row, a null route or any other route changes none of the three. `sprint.answered` with an int `message` naming one of the sprint's messages and a string `reply`
-sets that message's `reply` and `reply_at` (the latest row wins). Every other such row changes nothing, and a withdrawn
+sets that message's `reply` and `reply_at` (the latest row wins) and adds the pair to its `replies`, every reply with its time (#2473, ADR-console-122). Every other such row changes nothing, and a withdrawn
 sprint keeps nothing.
 
 A lost turn (#2398, ADR-console-116) gives a message back with two more kept rows, both with the project in
@@ -1276,6 +1276,7 @@ class Message:
     unconfirmed_nudges: int = 0
     reply: str | None = None
     reply_at: str | None = None
+    replies: tuple[tuple[str, str], ...] = ()  # every stored reply with its time, in order (#2473)
     question: str | None = None
     round_id: int | None = None
     chosen: str | None = None
@@ -2226,6 +2227,51 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
             == [(p.picture, p.line, p.pair) for p in old.pictures])
 
 
+def repeated_round(state: SprintState, checked: dict, same_picture: Callable[[str, str], bool] | None) -> int | None:
+    """The id of the sprint's still-open round that `checked` repeats whole, else None (#2473, ADR-console-122).
+
+    A round repeats when it has the same questions in the same order and the same blocker, each question
+    saying what `unchanged` compares, none of them replacing another, and every question of that round is
+    still open. `same_picture(new, old)` says whether two picture ids are one picture (the caller compares the
+    stored content); None leaves the pictures out of the comparison, for a dry run whose files are not stored."""
+    marked = checked["questions"]
+    if any("replaces" in question for question in marked):
+        return None
+    for round_id in sorted({question.round_id for question in state.questions}):
+        old = sorted((question for question in state.questions if question.round_id == round_id),
+                     key=lambda question: question.index)
+        if len(old) != len(marked) or any(
+                question.answer is not None or question.withdrawn_at is not None for question in old):
+            continue
+        if all(unchanged(_as_pictured(asked, was, same_picture), was, checked["blocker"])
+               for asked, was in zip(marked, old)):
+            return round_id
+    return None
+
+
+def _as_pictured(asked: dict, old: Question, same_picture: Callable[[str, str], bool] | None) -> dict:
+    """`asked` with each picture that is the stored picture `old` has in its place named as `old` names it."""
+    if same_picture is None:
+        return {**asked, "pictures": [{"picture": p.picture, "line": p.line, **({} if p.pair is None else {"pair": p.pair})}
+                                      for p in old.pictures]}
+    members = asked.get("pictures", ())
+    if len(members) != len(old.pictures):
+        return asked
+    return {**asked, "pictures": [
+        {**member, "picture": was.picture} if same_picture(member["picture"], was.picture) else member
+        for member, was in zip(members, old.pictures)]}
+
+
+def repeated_notice(state: SprintState, checked: dict) -> int | None:
+    """The id of the sprint's open notice that `checked` repeats, else None; no time window (#2473, ADR-console-122)."""
+    for notice in open_notices(state):
+        if (notice.kind, notice.text, notice.what, notice.until, notice.to, notice.issue, notice.live_fault) == (
+                checked["kind"], checked.get("text", ""), checked.get("what"), checked.get("until"),
+                checked.get("to"), checked.get("issue"), checked.get("live_fault", False)):
+            return notice.notice_id
+    return None
+
+
 def replaced(checked: dict) -> list[tuple[int, int]]:
     """The `(round, index)` each question's `replaces` names in a checked round, in question order."""
     return [(row["replaces"]["round"], row["replaces"]["index"])
@@ -2270,6 +2316,31 @@ def checked_reply(text: str) -> str:
     if len(text) > MAX_REPLY_CHARS:
         raise Refused(REPLY_TOO_LONG)
     return text
+
+
+def repeated_reply(message: Message, reply: str) -> str | None:
+    """The time of the first stored reply to `message` that is exactly `reply`, else None (#2473, ADR-console-122)."""
+    return next((at for text, at in message.replies if text == reply), None)
+
+
+REPORT_REPEAT_SECONDS = 5 * 60
+
+
+def repeated_report(state: "SprintState", checked: dict, now_seconds: float) -> str | None:
+    """The time of the sprint's latest report when `checked` says the same and it was stored at most 5 minutes
+    before `now_seconds`, else None (#2473, ADR-console-122). `checked` is `checked_report`'s answer."""
+    report = state.report
+    if report is None or now_seconds - _ms(report.at) / 1000 > REPORT_REPEAT_SECONDS:
+        return None
+    same = (
+        (report.status, report.phase, report.milestone, report.tracker_url, report.issues, report.inbox,
+         report.next_step, report.wait_until, report.paused, report.wait_reason, report.pictures)
+        == (checked["status"], checked["phase"], checked["milestone"], checked["tracker_url"],
+            tuple((row["issue"], row["stage"]) for row in checked["issues"]), tuple(checked["inbox"]),
+            checked["next"], checked.get("wait_until"), checked.get("paused"), checked.get("wait_reason"),
+            tuple(QuestionPicture(p["picture"], p["line"], p.get("pair"))
+                  for p in checked.get("pictures", ()))))
+    return report.at if same else None
 
 
 def checked_message(text: str) -> str:
@@ -2624,7 +2695,7 @@ def postable_notice(state: SprintState, notice: object, others: Iterable[SprintS
         if not any(other.sprint_id == to and other.project_id == state.project_id
                    and takes_notices(other) for other in others):
             raise Refused(NOTICE_TO_REFUSED)
-    if len(open_notices(state)) >= MAX_OPEN_NOTICES:
+    if len(open_notices(state)) >= MAX_OPEN_NOTICES and repeated_notice(state, checked) is None:
         raise Refused(NOTICE_LIMIT)
     return checked
 
@@ -3155,7 +3226,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
         target, reply = payload.get("message"), payload.get("reply")
         if _id(target) and isinstance(reply, str):
             return replace(state, messages=tuple(
-                replace(message, reply=reply, reply_at=event.at)
+                replace(message, reply=reply, reply_at=event.at,
+                        replies=(*message.replies, (reply, event.at)))
                 if message.message_id == target else message for message in state.messages))
     return state
 
