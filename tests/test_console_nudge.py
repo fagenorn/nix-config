@@ -320,7 +320,7 @@ class NudgeCommandTest(unittest.TestCase):
             for value in kwargs["env"].values():
                 self.assertNotIn(RESTART_TEXT, value)
                 self.assertNotIn(NUDGE_TEXT, value)
-            self.assertIs(subprocess.DEVNULL, kwargs["stdout"])
+            self.assertTrue(hasattr(kwargs["stdout"], "write"))  # read for a copy's `backgrounded` line (#2445)
             self.assertEqual(nudge_module.WAKE_TIMEOUT, kwargs["timeout"])
 
     def test_a_relay_is_delivered_only_when_it_prints_sent(self):
@@ -330,6 +330,19 @@ class NudgeCommandTest(unittest.TestCase):
             run_nudge(self.nudge(RELAY), platform="linux", environ={},
                       run=self.fake(stdout="FAILED\n"))
         self.assertEqual("the relay did not confirm the message", str(raised.exception))
+
+    def test_a_wake_that_prints_the_id_of_another_session_started_a_copy(self):
+        resumed = "abcd1234-0000-4000-8000-000000000000"
+        for route in (WAKE, REVIVE, nudge_module.RETRY_WAKE):
+            with self.subTest(route=route), self.assertRaises(nudge_module.CopyStarted) as raised:
+                run_nudge(self.nudge(route, session_id=resumed), platform="linux", environ={},
+                          run=self.fake(stdout="\x1b[2mbackgrounded \u00b7 ffff9999 \u00b7 " + NAME + "\x1b[0m\n"))
+            self.assertEqual("ffff9999", raised.exception.short_id)
+            self.assertIsInstance(raised.exception, NudgeFailed)
+        for printed in ("", "backgrounded \u00b7 abcd1234\n", "resumed\n"):  # the same session, or no id at all
+            with self.subTest(printed=printed):
+                run_nudge(self.nudge(WAKE, session_id=resumed), platform="linux", environ={},
+                          run=self.fake(stdout=printed))
 
     def test_a_continue_relay_is_delivered_only_when_it_prints_sent(self):
         run = self.fake(stdout="SENT\n")
@@ -376,10 +389,7 @@ class NudgeCommandTest(unittest.TestCase):
             self.assertIs(subprocess.DEVNULL, kwargs["stdin"])
             self.assertNotEqual(subprocess.PIPE, kwargs["stderr"])
             self.assertTrue(hasattr(kwargs["stderr"], "write"))
-            if route == RELAY:
-                self.assertTrue(hasattr(kwargs["stdout"], "write"))
-            else:
-                self.assertIs(subprocess.DEVNULL, kwargs["stdout"])
+            self.assertTrue(hasattr(kwargs["stdout"], "write"))
             self.assertIs(True, kwargs["start_new_session"])
             self.assertEqual(self.root, kwargs["cwd"])
             self.assertEqual(timeout, kwargs["timeout"])

@@ -16,7 +16,22 @@ sprint has no brief or its brief's decision is `changes` (a brief waiting on the
 `WINDOW_MS` before `now_ms` (strictly after `now_ms - WINDOW_MS`) that are takeovers, or wakes
 that are `ok` and `back`. A wake has failed when `not (ok and back)`.
 
-`next_step(state, waiting, last_listed_ms, now_ms, can_wake, out=False, room_elsewhere=False)` returns `sprints.WAKE`,
+`cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)` is why the sprint needs its manager
+back (#2445, ADR-console-124), the first that holds: `WORK` (`has_work`), `MESSAGE` (`sprints.unread` is not
+empty, the sprint neither stopped, stopping, closing nor done; an approved brief the manager has not read counts), `CARD` (the shown state is waiting on the owner:
+`waiting` is above 0 on an open sprint), `LIMIT_STOP` (`limit_stopped`: the manager stopped on its usage
+limit) or `RUN_ENDED` (`ended_run_ms` is after `last_listed_ms`: a run of the sprint ended after the manager
+was last listed), else `None`. `has_work` alone stays what the idle nudge reads: a sprint that waits on
+the owner is never nudged to go on. `limit_stopped` is the service's reading of a usage-limit stop and `ended_run_ms` the latest ending of a run of
+the sprint's issues (`run_endings`, #2445).
+
+`run_endings(events, known)` adds to `known` (project id, issue number) -> milliseconds the latest `delivery.gone`
+(each issue of its payload, the row's project or the payload's) and `engine_run.ended` (its `issue`, the row's project)
+row of `events`, at the row's time. The service keeps it and reads, for a sprint, the latest over the issues of its
+report (`view.sprint_issue_numbers`) as `ended_run_ms`.
+
+`next_step(state, waiting, last_listed_ms, now_ms, can_wake, out=False, room_elsewhere=False, limit_stopped=False,
+ended_run_ms=None, asked=False)` returns `sprints.WAKE`,
 `sprints.TAKEOVER`, `STALL` or `None` (no step). The first rule that matches wins:
 
 1. The sprint has no manager or it is stalled: `None`. The no-progress mark (`no_progress_at`, the owner's
@@ -24,15 +39,22 @@ that are `ok` and `back`. A wake has failed when `not (ok and back)`.
    and after its account's reset brought back, as an unmarked one is, bounded by `LIMIT` and the stall.
 2. The manager is neither `STARTED` nor (`FAILED` or `WAITING` with `takeover` true): `None`. A
    first launch that failed or waits is the owner's retry, not a bring-back.
-3. `has_work(state, waiting)` is false: `None`.
+3. `cause(...)` is `None` (#2445, ADR-console-124): no cause, no step.
 4. The report states a wait whose time `now_ms` has not reached (`sprints.stated_hold` is a
-   `WAIT_UNTIL` hold) and not (`out` and `room_elsewhere`): `None`, so nothing wakes,
-   replaces or stalls a manager that said it waits; out with room elsewhere the quota move of
-   rule 8 goes on, and a stated pause holds nothing here.
+   `WAIT_UNTIL` hold), the cause is not `MESSAGE`, no run of the sprint ended after the manager was last listed
+   (`ended_run_ms` after `last_listed_ms`, whatever the cause: a sprint with work included) and not (`out` and
+   `room_elsewhere`): `None`, so nothing wakes, replaces or stalls a manager that said it waits;
+   out with room elsewhere the quota move of rule 8 goes on, and a stated pause holds nothing here.
+   An unread message or an ended run passes the wait.
 5. `since` is the latest of `last_listed_ms` (when the manager was last listed), the manager row's
    time and the last revival's time; while `now_ms - since < GONE_AFTER_MS` the manager is not
    gone: `None`. A takeover `WAITING` manager with a string `until` also gets `None` while
    `now_ms < until`.
+
+   `asked` (#2445, ADR-console-124) is the owner's Continue or Retry on a manager the console reads as
+   gone: rules 3, 4 and 5 are skipped (no cause, no stated wait and no two minutes are asked for) and the
+   rest stands, so the stall, the limit and the room checks still decide. A stopped, stopping, closing or
+   done sprint is never asked for.
 6. `counted(state, now_ms) >= LIMIT`: `STALL`, or `None` while the wait of rule 4 stands (the
    limit stops the quota move, and the wait stays in force).
 7. The manager is `FAILED` or `WAITING` (a takeover), or `not can_wake`, or the sprint has no
@@ -41,7 +63,7 @@ that are `ok` and `back`. A wake has failed when `not (ok and back)`.
    it: the step is `TAKEOVER` when `room_elsewhere` (a new session would get a profile with room,
    #1278), else `None`; `STALL` and the `TAKEOVER` of step 7 are unchanged.
 
-`quota_move(state, waiting, last_listed_ms, now_ms, can_wake)`: the step were the account not out
+`quota_move(state, waiting, last_listed_ms, now_ms, can_wake, limit_stopped=False, ended_run_ms=None)`: the step were the account not out
 and no wait stated is `sprints.WAKE`, or it is `sprints.TAKEOVER` while a stated wait stands (only
 the quota authorizes that takeover); the service reads it to tell a takeover that is a quota move
 and so binds its target.
@@ -67,6 +89,7 @@ joined by newlines. No line holds `The goal: `, which the prompt's goal parsing 
 from collections.abc import Collection, Iterable, Sequence
 
 from agent_tools.console import deliveries, engine_runs, sprints, view
+from agent_tools.console.sessions import at_ms as sessions_at_ms
 from agent_tools.console.sprints import SprintState
 from agent_tools.delivery.engine_ledger import RunState
 
@@ -81,6 +104,29 @@ WINDOW_MS = 3_600_000
 FAILED_WAKES = 2
 STALL = "stall"
 GONE_AGAIN_TEXT = "the manager stopped again after it was brought back"
+WORK = "work"
+MESSAGE = "message"
+CARD = "card"
+LIMIT_STOP = "limit"
+RUN_ENDED = "run_ended"
+
+
+def run_endings(events: Iterable, known: dict[tuple[str, int], int] | None = None) -> dict[tuple[str, int], int]:
+    found = dict(known or {})
+    for event in events:
+        payload = event.payload
+        if not isinstance(payload, dict) or event.kind not in (deliveries.DELIVERY_GONE, engine_runs.ENGINE_RUN_ENDED):
+            continue
+        project = event.project if isinstance(event.project, str) else payload.get("project")
+        moment = sessions_at_ms(event.at)
+        rows = payload.get("issues") if event.kind == deliveries.DELIVERY_GONE else [payload]
+        if not isinstance(project, str) or moment is None or not isinstance(rows, list):
+            continue
+        for row in rows:
+            issue = row.get("issue") if isinstance(row, dict) else None
+            if isinstance(issue, int) and not isinstance(issue, bool):
+                found[(project, issue)] = max(moment, found.get((project, issue), moment))
+    return found
 
 
 def has_work(state: SprintState, waiting: int) -> bool:
@@ -88,6 +134,28 @@ def has_work(state: SprintState, waiting: int) -> bool:
     if name == sprints.DRAFTING:
         return state.brief is None or state.brief.decision == sprints.CHANGES
     return name in (sprints.STARTING, sprints.ON_TRACK)
+
+
+def cause(state: SprintState, waiting: int, limit_stopped: bool, ended_run_ms: int | None,
+          last_listed_ms: int) -> str | None:
+    if has_work(state, waiting):
+        return WORK
+    name = view.sprint_state(state, None, waiting)[0]
+    if sprints.unread(state) and name not in (sprints.STOPPED, sprints.STOPPING, sprints.CLOSING, sprints.DONE):
+        return MESSAGE
+    if name == sprints.WAITING:
+        return CARD
+    if limit_stopped:
+        return LIMIT_STOP
+    if ended_run_ms is not None and ended_run_ms > last_listed_ms:
+        return RUN_ENDED
+    return None
+
+
+def askable(state: SprintState, waiting: int) -> bool:
+    """Whether the owner may ask for the sprint's manager (#2445): not a stopped, stopping, closing or done sprint."""
+    return view.sprint_state(state, None, waiting)[0] not in (
+        sprints.STOPPED, sprints.STOPPING, sprints.CLOSING, sprints.DONE)
 
 
 def counted(state: SprintState, now_ms: int) -> int:
@@ -101,36 +169,41 @@ def _failed_wake(revival: sprints.Revival) -> bool:
 
 
 def next_step(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,
-              can_wake: bool, out: bool = False, room_elsewhere: bool = False) -> str | None:
+              can_wake: bool, out: bool = False, room_elsewhere: bool = False,
+              limit_stopped: bool = False, ended_run_ms: int | None = None, asked: bool = False) -> str | None:
     hold = sprints.stated_hold(state, now_ms)
-    return _step(state, waiting, last_listed_ms, now_ms, can_wake, out, room_elsewhere,
-                 hold is not None and hold[0] == sprints.WAIT_UNTIL)
+    why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)
+    asked = asked and askable(state, waiting)
+    ended = ended_run_ms is not None and ended_run_ms > last_listed_ms
+    return _step(state, last_listed_ms, now_ms, can_wake, out, room_elsewhere,
+                 hold is not None and hold[0] == sprints.WAIT_UNTIL and why != MESSAGE and not ended, why, asked)
 
 
 def quota_move(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,
-               can_wake: bool) -> bool:
-    step = _step(state, waiting, last_listed_ms, now_ms, can_wake, False, False, False)
+               can_wake: bool, limit_stopped: bool = False, ended_run_ms: int | None = None) -> bool:
+    why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)
+    step = _step(state, last_listed_ms, now_ms, can_wake, False, False, False, why)
     hold = sprints.stated_hold(state, now_ms)
     return step == sprints.WAKE or (
         step == sprints.TAKEOVER and hold is not None and hold[0] == sprints.WAIT_UNTIL)
 
 
-def _step(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int, can_wake: bool,
-          out: bool, room_elsewhere: bool, held: bool) -> str | None:
+def _step(state: SprintState, last_listed_ms: int, now_ms: int, can_wake: bool,
+          out: bool, room_elsewhere: bool, held: bool, why: str | None, asked: bool = False) -> str | None:
     manager = state.manager
     if manager is None or state.stalled is not None:
         return None
     retried = manager.state in (sprints.FAILED, sprints.WAITING) and manager.takeover
     if manager.state != sprints.STARTED and not retried:
         return None
-    if not has_work(state, waiting):
+    if why is None and not asked:
         return None
-    if held and not (out and room_elsewhere):
+    if held and not asked and not (out and room_elsewhere):
         return None
     since = max(last_listed_ms, sprints._ms(manager.at))
     if state.revivals:
         since = max(since, sprints._ms(state.revivals[-1].at))
-    if now_ms - since < GONE_AFTER_MS:
+    if now_ms - since < GONE_AFTER_MS and not asked:
         return None
     if retried and manager.state == sprints.WAITING and manager.until is not None \
             and now_ms < sprints._ms(manager.until):

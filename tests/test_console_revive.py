@@ -138,15 +138,16 @@ class NextStepTest(unittest.TestCase):
         self.assertIsNone(revive.next_step(state, 0, listed, woken + 119_999, True))
         self.assertEqual(revive.next_step(state, 0, listed, woken + 120_000, True), "wake")
 
-    def test_no_step_for_a_sprint_without_work_however_long_gone(self):
+    def test_no_step_for_a_sprint_without_a_cause_however_long_gone_and_a_wake_for_an_open_card(self):
         later = BASE + 10 * DAY
         table = [("brief waiting", lambda: _drafting(), 0),
-                 ("waiting on the owner", lambda: with_rows(lambda rows: []), 1),
                  ("closing", lambda: with_rows(lambda rows: [], phase="closing"), 0),
                  ("done", lambda: with_rows(lambda rows: [], phase="done"), 0)]
         for name, build, waiting in table:
             with self.subTest(name):
                 self.assertIsNone(revive.next_step(build(), waiting, BASE, later, True))
+        waiting = with_rows(lambda rows: [])
+        self.assertEqual(revive.next_step(waiting, 1, BASE, later, True), "wake")
 
     def test_no_step_for_a_first_launch_waiting_or_failed_manager_or_none(self):
         later = BASE + 10 * DAY

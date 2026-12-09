@@ -50,7 +50,9 @@ outlives the console unit (ADR-console-015). On macOS there is no scope: the wak
 supervisor it starts is no part of the console's process group (ADR-console-075). `--resume <id>
 --bg` wakes a stopped session in place under the same id, but starts a copy of a session that is running; the caller must therefore use the
 wake only for a session the session listing does not show (issue #831). A wake with no session id
-raises `NudgeFailed(UNKNOWN_SESSION)` and runs nothing.
+raises `NudgeFailed(UNKNOWN_SESSION)` and runs nothing. A wake that exits 0 and prints the `backgrounded
+· <id>` line (`manager.printed_short_id`) of a session other than the one it resumed started a copy: it
+raises `CopyStarted` (a `NudgeFailed`, `short_id` the copy's) and the caller stops the copy.
 
 `Nudge.settings` is the sprint's settings file path, or None for a bare wake. With a path the argv
 carries `--name <session name> --settings <path>` right after `--bg` and before the sentence (the
@@ -67,11 +69,11 @@ for a session the full listing does not show (issue #949).
 `RESTART_TEXT` is `The console restarted this session because it had stopped while its sprint had
 work. Run "sprint contract", then "sprint recap", and go on.` The revive resumes a stopped manager
 the console brings back, not one that was told of a message; it follows the wake's rules in every
-other respect (the same command shape, `WAKE_TIMEOUT`, stdout to the null device, no `SENT` check,
+other respect (the same command shape, `WAKE_TIMEOUT`, stdout read as the wake's is, no `SENT` check,
 and a revive with no session id raises `NudgeFailed(UNKNOWN_SESSION)` and runs nothing).
 
 Runner. `run_nudge` starts the command with no terminal (`stdin` to the null device; `stdout` to
-a temporary file for the relay and to the null device for the wake; stderr to a temporary file,
+a temporary file for the relay and for the wake alike; stderr to a temporary file,
 never a pipe), in its own session, in the project root, within `RELAY_TIMEOUT` or `WAKE_TIMEOUT`
 seconds (a command that exceeds them has its whole process group killed, `manager.run_in_own_group`), in the environment `manager.client_environment(profile, environ)`. `NUDGE_TOOLS` names
 every program a nudge runs by name on `PATH` on Linux; `nudge_tools(platform)` is that tuple on
@@ -140,6 +142,14 @@ LISTING_TIMEOUT = 30
 
 class NudgeFailed(Exception):
     """The manager was not nudged; `str` is the one-line reason."""
+
+
+class CopyStarted(NudgeFailed):
+    """The wake exited 0 but the client printed the short id of a session other than the one resumed: a copy; `short_id` is the copy's."""
+
+    def __init__(self, short_id: str):
+        super().__init__(f"the wake started a copy of the session ({short_id})")
+        self.short_id = short_id
 
 
 class ListingUnreadable(Exception):
@@ -215,7 +225,7 @@ def run_nudge(nudge: Nudge, *, platform: str = sys.platform, run=manager.run_in_
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             result = run(argv, cwd=nudge.cwd, env=env, stdin=subprocess.DEVNULL,
-                         stdout=out if relay else subprocess.DEVNULL, stderr=err,
+                         stdout=out, stderr=err,
                          start_new_session=True, timeout=timeout, check=False)
         except FileNotFoundError as error:
             raise NudgeFailed(f"{argv[0]} is not installed") from error
@@ -229,6 +239,9 @@ def run_nudge(nudge: Nudge, *, platform: str = sys.platform, run=manager.run_in_
         raise NudgeFailed(_last_line(stderr) or f"the nudge exited {result.returncode}")
     if relay and _last_line(stdout) != SENT_MARK:
         raise NudgeFailed(UNCONFIRMED_TEXT)
+    printed = None if relay else manager.printed_short_id(stdout)
+    if printed is not None and printed != manager.short_id(nudge.session_id):
+        raise CopyStarted(printed)
 
 
 def listing_command() -> list[str]:
