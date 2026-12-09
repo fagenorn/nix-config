@@ -6674,7 +6674,7 @@ class PageSprintEndTest(unittest.TestCase):
             {"click": "stop-copy"}, {"snapshot": True},
         ])
         self.assertEqual([full(n) for n in of_class(snap["statement"], "span", "fail")],
-                         ["Could not stop: No job matching 'ffff9999'"])
+                         ["The second session could not be stopped. Try again."])
         self.assertEqual(len(of_class(snap["statement"], "button", "stop-copy")), 1)
 
 

@@ -1730,7 +1730,7 @@ profile's full listing shows, stopped ones included, then each other scanned pro
 record was removed and the client would otherwise resume it under another name without its settings.
 A listing that raises is a bare wake whose row carries `"listing_failed": <reason>` (a
 `nudge.ListingUnreadable`'s text, else `<Type>: <message>`) and one stderr line `console:
-listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile (a stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS`; a copy still standing is a console fault in memory per sprint that names it in the view with a "Stop the second session" button on its line (`POST /api/stop-copy`, owner-only, body `{"sprint_id"}`: `stop_copy` stops the copy as a wake does, with the same one retry, and removes the fault; no fault for the sprint is 409 `NO_COPY`, a stop that fails twice is 409 with its reason and the fault stays), removed by a later wake that starts no copy or stops its copy, or when the sprint is no longer open, #2528), prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
+listing_failed <sprint_id> <reason>`; the wake is still sent and `ok` is its own outcome. A wake's stdout is read (`nudge.CopyStarted`): when it prints the id of another session a copy was started, and `_send_nudge` stops that copy under the wake's profile (a stop that raises is tried once more after `COPY_STOP_RETRY_SECONDS`; a copy still standing is a console fault in memory per sprint that names it in the view with a "Stop the second session" button on its line (`POST /api/stop-copy`, owner-only, body `{"sprint_id"}`: `stop_copy` stops the copy as a wake does, with the same one retry, and removes the fault it stopped, a stop answering `No job matching` meaning the copy is already gone and counting as stopped; no fault for the sprint is 409 `NO_COPY`, a stop that fails twice is 409 with its reason and the fault stays), removed by a later wake that starts no copy or stops its copy, or when the sprint is no longer open, #2528), prints `console: wake_copy_started <sprint_id> <short id> <stopped | not stopped: why>` and fails the wake with the same words. Before every wake or revive, bare or not,
 `_refresh_settings` writes the sprint's settings file again with `manager.write_settings` from the stored
 secret (ADR-console-021), so a sprint started before that decision gets the isolation and permission members;
 the refresh writes the mode `permission.read` chooses for the sprint's project, read again off the lock
@@ -6727,19 +6727,29 @@ class ConsoleService(ActionPermit):
         """The owner's button on a console fault: stop the sprint's standing second manager, retrying the stop as a wake's does (#2528).
 
         `sprints.Refused` (`NO_COPY`) when no copy fault stands for the sprint; a stop that fails twice raises its `StopFailed`
-        and the fault stays. A copy that stops removes the fault and publishes.
+        and the fault stays; a stop that answers `No job matching` means the copy is already gone and counts as stopped. A copy that stops
+        removes the fault if it still names that copy, and publishes.
         """
         with self._ingest:
             fault = self._copy_faults.get(sprint_id)
         if fault is None:
             raise sprints.Refused(NO_COPY)
-        self._stop_copy_session(fault["short_id"], fault["profile"])
-        self._clear_copy_fault(sprint_id)
+        try:
+            self._stop_copy_session(fault["short_id"], fault["profile"])
+        except manager.StopFailed as error:
+            if "No job matching" not in str(error):  # the session no longer exists: the copy is gone
+                raise
+        self._clear_copy_fault(sprint_id, fault["short_id"])
 
-    def _clear_copy_fault(self, sprint_id: str) -> None:
-        """Off the ingest lock: remove the sprint's copy fault, if it has one, and publish (#2528)."""
+    def _clear_copy_fault(self, sprint_id: str, short_id: str | None = None) -> None:
+        """Off the ingest lock: remove the sprint's copy fault, if it has one, and publish (#2528).
+
+        With `short_id`, only a fault that still names that copy goes: a wake that recorded another copy meanwhile keeps its own.
+        """
         with self._ingest:
-            if self._copy_faults.pop(sprint_id, None) is not None:
+            fault = self._copy_faults.get(sprint_id)
+            if fault is not None and (short_id is None or fault["short_id"] == short_id):
+                del self._copy_faults[sprint_id]
                 self._publish()
 
     def _stop_one(self, session_id: str, profile: str) -> None:

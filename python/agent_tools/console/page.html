@@ -3485,7 +3485,7 @@ function renderStatement(view) {
     if (state !== undefined && state.phase !== "failed") button.setAttribute("disabled", "");
     markBusy(button, state !== undefined && state.phase === "sending");
     line.appendChild(button);
-    if (state !== undefined && state.phase === "failed") line.appendChild(el("span", "fail", "Could not stop: " + state.reason));
+    if (state !== undefined && state.phase === "failed") line.appendChild(el("span", "fail", "The second session could not be stopped. Try again."));
     nodes.push(line);
   }
   if (typeof view.new_replies_text === "string") nodes.push(el("p", "new-replies", view.new_replies_text));

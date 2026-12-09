@@ -594,12 +594,13 @@ class GoneManagerServiceTest(ReviveCase):
     def standing_copy(self):
         """A wake's copy `ffff9999` that two stops could not stop: the sprint id, and the list of stops made since."""
         stops, failing = [], [2]
+        self.stop_reason = "No job matching 'ffff9999'"  # what a failing stop says; a test may change it
 
         def stopper(session_id, profile):
             stops.append((session_id, profile))
             if failing[0]:
                 failing[0] -= 1
-                raise manager.StopFailed("No job matching 'ffff9999'")
+                raise manager.StopFailed(self.stop_reason)
 
         with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
             sid, _ = self.copy_wake(stopper)
@@ -616,12 +617,38 @@ class GoneManagerServiceTest(ReviveCase):
     def test_a_copy_the_owner_cannot_stop_is_tried_twice_stays_a_fault_and_says_why(self):
         sid, stops, failing = self.standing_copy()
         failing[0] = 2
+        self.stop_reason = "the stop exited 1"  # a stop that failed for real; "No job matching" is a copy already gone
         with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
             with self.assertRaises(manager.StopFailed):
                 self.svc.stop_copy(sid)
         self.assertEqual(stops, [("ffff9999", "work")] * 2)
         (fault,) = json.loads(self.svc.view_bytes)["console_faults"]
         self.assertEqual(fault["sprint_id"], sid)
+
+    def test_a_copy_the_stop_says_is_gone_is_stopped_and_the_press_is_answered_done(self):
+        sid, stops, failing = self.standing_copy()
+        failing[0] = 2  # both stops answer "No job matching 'ffff9999'": the session no longer exists
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            self.svc.stop_copy(sid)  # no raise: the press is done
+        self.assertEqual(json.loads(self.svc.view_bytes)["console_faults"], [])
+
+    def test_a_fault_a_wake_records_for_another_copy_during_the_owners_stop_stays(self):
+        owner = [False]  # true while the owner's stop runs
+
+        def stopper(session_id, profile):
+            if session_id == "eeee8888" or not owner[0]:
+                raise manager.StopFailed("the stop exited 1")  # the wake's own copies cannot be stopped
+            owner[0] = False  # the owner's stop of ffff9999 is under way: a wake starts a second copy meanwhile
+            with self.assertRaises(nudge.NudgeFailed):
+                self.svc._stop_copy(self.nudges[-1], nudge.CopyStarted("eeee8888"))
+
+        with mock.patch.object(service, "COPY_STOP_RETRY_SECONDS", 0):
+            sid, _ = self.copy_wake(stopper)
+            owner[0] = True
+            self.svc.stop_copy(sid)  # ffff9999 stops
+        (fault,) = json.loads(self.svc.view_bytes)["console_faults"]
+        self.assertEqual((fault["kind"], fault["sprint_id"]), ("copy_standing", sid))
+        self.assertEqual(self.svc._copy_faults[sid]["short_id"], "eeee8888")
 
     def test_a_stop_of_a_copy_nothing_stands_for_is_refused(self):
         sid, stops, _ = self.standing_copy()
