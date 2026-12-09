@@ -10,18 +10,22 @@ reads no `./result`: it gives the on-dotnet members it selects a fresh build's e
 runner stubbed.
 """
 
+import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 from agent_tools.delivery import suite_runner
+from agent_tools.hosts import build_slot_run
 from tests.test_branch_protection import (
     DOTNET_FINAL_JOB,
     DOTNET_SHARD_ARTIFACT,
@@ -274,8 +278,69 @@ class TouchedRecipeTest(unittest.TestCase):
         "{check}"
     )
 
-    def run_touched(self, *, edit=("tests/test_plain.py", "tests/test_fixture_on_dotnet.py"), build_fails=False, env=None):
-        """Return (completed process, what each member saw by stem, number of .NET builds, work directory)."""
+    def run_under_whole_run_holder(self, work, recipe, run_env, build_slots):
+        """Run `recipe` as the child of a holder that hands nothing down (today's installed engine), with every one of the
+        `build_slots` taken: one by an unrelated holder, one by that holder. The recipe's call is followed, still inside the
+        holder, by a count of the slot files that are locked. A run that outlasts its timeout is ended and fails the test."""
+        declaration = json.loads(
+            (JUSTFILE.parent / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text(encoding="utf-8"))
+        target = work / ".agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({**declaration, "build_slots": build_slots}), encoding="utf-8")
+        holder_env = {**run_env, "PYTHONPATH": str(JUSTFILE.parent / "python")}
+        holder = str(JUSTFILE.parent / "tests/fixtures/build-slot/holder.py")
+        count_locked = (
+            "import fcntl, glob, os, subprocess, sys\n"
+            "code = subprocess.run(sys.argv[1:]).returncode\n"
+            "locked = 0\n"
+            "for name in sorted(glob.glob(os.path.join(os.environ['BUILD_SLOT_DIR'], 'slot-*.lock'))):\n"
+            "    probe = os.open(name, os.O_RDWR)\n"
+            "    try:\n"
+            "        fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)\n"
+            "    except BlockingIOError:\n"
+            "        locked += 1\n"
+            "    os.close(probe)\n"
+            "print(f'locked={locked}')\n"
+            "sys.exit(code)\n")
+        processes = []
+        try:
+            unrelated = work / "ready-unrelated"
+            processes.append(subprocess.Popen([sys.executable, holder, str(build_slots), str(unrelated)],
+                                              env=holder_env, start_new_session=True))
+            self.wait_until(unrelated.exists, "the unrelated holder never held a slot")
+            ready = work / "ready-whole-run"
+            whole_run = subprocess.Popen(
+                [sys.executable, holder, "--hand-nothing", str(build_slots), str(ready),
+                 sys.executable, "-c", count_locked, *recipe],
+                cwd=work, env=holder_env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                start_new_session=True)
+            processes.append(whole_run)
+            try:
+                stdout, stderr = whole_run.communicate(timeout=90)
+            except subprocess.TimeoutExpired:
+                os.killpg(whole_run.pid, signal.SIGKILL)
+                stdout, stderr = whole_run.communicate()
+                self.fail(f"the wrapped recipe did not finish within 90 s under the whole-run holder: {stderr}")
+            self.assertIsNone(processes[0].poll(), "the unrelated holder lost its slot")
+            return subprocess.CompletedProcess(recipe, whole_run.returncode, stdout, stderr)
+        finally:
+            for process in processes:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+
+    def wait_until(self, condition, message):
+        deadline = time.monotonic() + 30
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(condition(), message)
+
+    def run_touched(self, *, edit=("tests/test_plain.py", "tests/test_fixture_on_dotnet.py"), build_fails=False, env=None,
+                    build_slots=None):
+        """Return (completed process, what each member saw by stem, number of .NET builds, work directory). With
+        `build_slots`, the recipe runs as the child of a holder that hands nothing down, every slot of that many held."""
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()
             (work / "seen").mkdir()
@@ -316,11 +381,15 @@ class TouchedRecipeTest(unittest.TestCase):
             git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "edit")
             path = ":".join([str(work / "fakebin"), str(Path(sys.executable).parent), str(Path(JUST).parent),
                              str(Path(shutil.which("git")).parent), "/usr/bin", "/bin"])
-            done = subprocess.run(
-                [JUST, "--justfile", str(JUSTFILE), "--working-directory", str(work), "test-touched"],
-                cwd=work, capture_output=True, text=True, timeout=300, check=False,
-                env={"PATH": path, "HOME": str(work), "BUILD_SLOT_DIR": str(work / "build-slots"), **git_env,
-                     **(env or {})})
+            run_env = {"PATH": path, "HOME": str(work), "BUILD_SLOT_DIR": str(work / "build-slots"), **git_env,
+                       **(env or {})}
+            recipe = [JUST, "--justfile", str(JUSTFILE), "--working-directory", str(work), "test-touched"]
+            if build_slots is None:
+                done = subprocess.run(recipe, cwd=work, capture_output=True, text=True, timeout=300, check=False,
+                                      env=run_env)
+            else:
+                done = self.run_under_whole_run_holder(work, recipe, run_env, build_slots)
+                self.locked = done.stdout.rsplit("locked=", 1)[1].split()[0]
             seen = {p.stem: p.read_text(encoding="utf-8") for p in (work / "seen").glob("*.txt")}
             builds = work / "dotnet-builds.txt"
             count = len(builds.read_text().splitlines()) if builds.exists() else 0
@@ -348,6 +417,17 @@ class TouchedRecipeTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(seen["test_fixture_on_dotnet"], "/given/agent-tools")
         self.assertEqual(builds, 0)
+
+    def test_a_wrapped_test_touched_under_a_whole_run_holder_that_passes_no_slot_starts_at_once_with_every_slot_held(self):
+        # Two slots, one held by an unrelated holder and one by the holder the recipe runs under, which passes it neither
+        # the descriptor nor AGENT_BUILD_SLOT: a recipe that took a slot of its own would wait for ever (#2511, 9 Dec).
+        done, seen, builds, _ = self.run_touched(build_slots=2)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn(build_slot_run.WAITING_LINE.format(count=2), done.stderr)
+        self.assertEqual(seen["test_plain"], UNSET)  # its members ran
+        self.assertRegex(seen["test_fixture_on_dotnet"], r"/dotnet-store/bin/agent-tools$")
+        self.assertEqual(builds, 1)
+        self.assertEqual(self.locked, "2")  # both holders still held their slots when it ended
 
     def test_a_change_touching_no_on_dotnet_member_builds_nothing(self):
         done, seen, builds, _ = self.run_touched(edit=("tests/test_plain.py",))
