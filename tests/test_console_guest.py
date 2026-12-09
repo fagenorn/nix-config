@@ -599,9 +599,11 @@ class ScopeTest(unittest.TestCase):
         owner_view["spend"] = {"x": 1}
         owner_view["unmanaged"] = [{"root": "/srv/x"}]
         owner_view["profile_sessions"] = {"work": 1}
+        owner_view["console_faults"] = [{"kind": "listing_unreadable",
+                                         "text": f"The sessions of {COLLEAGUE} could not be read"}]
         result = guest.scrub(owner_view)
         self.assertNotIn("sharing", result)
-        resets = {"unmanaged": [], "profile_sessions": {}, "signin_runs": {},
+        resets = {"unmanaged": [], "profile_sessions": {}, "signin_runs": {}, "console_faults": [],
                   "accounts_added": [], "pin": None, "pin_launches": [], "registration": None,
                   "digest": None, "activation": None, "spend": None,
                   "capacity": dict(capacity_module.EMPTY), "pool": guest.EMPTY_POOL}
