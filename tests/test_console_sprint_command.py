@@ -1272,7 +1272,7 @@ class RecapTest(Case):
         svc.approve_brief("owner/p01", sid, 1)
         svc.send_message("owner/p01", sid, "hello")
         self.assert_unchanged(svc, lambda: svc.recap(sid, secret))
-        self.assertEqual([m["kind"] for m in svc.read_inbox(sid, secret)],
+        self.assertEqual([m["kind"] for m in svc.read_inbox(sid, secret, confirms=True)],
                          ["approved", "text"])
 
     def test_recap_is_refused_without_the_secret(self):

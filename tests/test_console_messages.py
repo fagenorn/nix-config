@@ -2,10 +2,12 @@
 
 Run: just agent-workflow-tests
 """
+import ast
 import contextlib
 import io
 import json
 import dataclasses
+import pathlib
 import socket
 import threading
 import time
@@ -934,7 +936,7 @@ class NudgeServiceTest(MessageRouteTest):
         self.now[0] += 120
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
-        self.assertEqual([m["text"] for m in svc.read_inbox(sid, self.secret(sid))], [TEXT])
+        self.assertEqual([m["text"] for m in svc.read_inbox(sid, self.secret(sid), confirms=True)], [TEXT])
 
     def test_a_first_failure_is_retried_once_after_a_minute_and_not_before(self):
         svc = self.begin()
@@ -1014,7 +1016,7 @@ class NudgeServiceTest(MessageRouteTest):
         self.queued.run_next()
         self.assertEqual(self.routes(0), ["relay", "relay"])
         self.now[0] += 10
-        (entry,) = svc.read_inbox(sid, self.secret(sid))
+        (entry,) = svc.read_inbox(sid, self.secret(sid), confirms=True)
         start = len(self.nudges)
         self.now[0] += wait - 1
         svc.renudge()
@@ -1030,6 +1032,24 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_every_manager_read_in_the_tests_fetches_with_confirms_outside_the_old_reader_case(self):
+        unconfirmed = []
+
+        def scan(node, path, in_old_reader):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                in_old_reader = in_old_reader or "old_reader" in node.name
+            if (isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "read_inbox"
+                    and not in_old_reader
+                    and not any(kw.arg == "confirms" and isinstance(kw.value, ast.Constant)
+                                and kw.value.value is True for kw in node.keywords)):
+                unconfirmed.append(f"{path.name}:{node.lineno}")
+            for child in ast.iter_child_nodes(node):
+                scan(child, path, in_old_reader)
+
+        for path in sorted(pathlib.Path(__file__).parent.glob("*.py")):
+            scan(ast.parse(path.read_text(), filename=str(path)), path, False)
+        self.assertEqual(unconfirmed, [])
+
     def test_an_old_readers_second_read_confirms_the_message_and_ends_its_nudges(self):
         svc = self.begin()
         sid = self.running(svc)
@@ -1038,12 +1058,12 @@ class NudgeServiceTest(MessageRouteTest):
         svc.send_message("owner/p01", sid, TEXT)
         self.queued.run_next()
         reads = lambda: [json.loads(row[4]) for row in support.log_rows(self.store) if row[2] == "sprint.read"]
-        (first,) = svc.read_inbox(sid, secret)
+        (first,) = svc.read_inbox(sid, secret, confirms=False)
         self.assertEqual(reads(), [])
         self.assertEqual(sprints.message_state(self.sprint_state(svc, sid).messages[0], None),
                          sprints.NOT_CONFIRMED)
         self.now[0] += 10
-        (second,) = svc.read_inbox(sid, secret)
+        (second,) = svc.read_inbox(sid, secret, confirms=False)
         self.assertEqual(second, first)
         self.assertEqual(reads(), [{"sprint_id": sid, "through": first["id"], "covers": [first["id"]]}])
         self.assertEqual(sprints.message_state(self.sprint_state(svc, sid).messages[0], None),
