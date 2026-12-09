@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import prompt_card, service
+from agent_tools.console import prompt_card, request_timing, service
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT, JSON, PARTS
@@ -59,6 +59,32 @@ class SteppingClock:
         """The caller check takes `CALLER_CHECK` seconds of this clock and finds the owner."""
         self.advance(CALLER_CHECK)
         return support.OWNER_PEER(client, server)
+
+
+class SlowLineWatch(io.StringIO):
+    """Stderr for a test that reads what the service wrote: the handler writes its slow line after the answer is sent.
+
+    `collect` hands over the event for that line, and `collecting` is set once the test reads (`getvalue`) or waits for it.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.logged, self.collecting = threading.Event(), threading.Event()
+
+    def write(self, text):
+        written = super().write(text)
+        if "slow_request" in text:
+            self.logged.set()
+        return written
+
+    def getvalue(self):
+        self.collecting.set()
+        return super().getvalue()
+
+    def collect(self):
+        """The event that is set when the slow line is written, after marking that the test now waits for it."""
+        self.collecting.set()
+        return self.logged
 
 
 class LockWatchedBy:
@@ -182,7 +208,24 @@ class RequestTimingTest(Case):
                 self.assertLess(float(lines[0]["held"]), 1.0)
                 self.assertEqual(float(lines[0]["peer"]), CALLER_CHECK)
 
-    def post_behind_the_lock(self, svc, clock, path, body):
+    def test_a_slow_line_written_after_the_answer_reaches_the_stderr_the_test_reads(self):
+        support.write_registry(self.registry, support.entries(2))
+        clock = SteppingClock()
+        svc = self.start(request_clock=clock, peer_reader=clock.peer_reader)
+        sid, secret = self.started(svc)
+        body = json.dumps({"sprint_id": sid, "secret": secret, "report": REPORT}).encode()
+        watch, real_end = SlowLineWatch(), request_timing.end
+
+        def end_once_the_test_reads_stderr():
+            watch.collecting.wait()  # the handler ends its request only after the test reads or waits for stderr
+            return real_end()
+
+        with mock.patch.object(request_timing, "end", end_once_the_test_reads_stderr):
+            status, answer, errors = self.post_behind_the_lock(svc, clock, REPORT_PATH, body, watch)
+        self.assertEqual(status, 200, answer)
+        self.assertEqual([m["path"] for m in SLOW_LINE.finditer(errors)], [REPORT_PATH], errors)
+
+    def post_behind_the_lock(self, svc, clock, path, body, errors=None):
         """POST while another thread holds `_ingest`; the clock moves on only once the request waits for it.
 
         Returns the status, the answer and what the service wrote on stderr. The holder waits on an event
@@ -205,7 +248,7 @@ class RequestTimingTest(Case):
             answered["answer"] = support.post_page(svc.address, path, JSON, body)
 
         holder, poster = threading.Thread(target=hold), threading.Thread(target=post)
-        errors = io.StringIO()
+        errors = SlowLineWatch() if errors is None else errors
         with contextlib.redirect_stderr(errors):
             holder.start()
             try:
@@ -218,6 +261,7 @@ class RequestTimingTest(Case):
                 holder.join()
                 if poster.ident is not None:
                     poster.join()
+            self.assertTrue(errors.collect().wait(5), "the slow line was never written")
         status, _, answer = answered["answer"]
         return status, answer, errors.getvalue()
 
