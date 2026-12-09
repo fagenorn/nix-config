@@ -126,6 +126,38 @@ class GoneManagerServiceTest(ReviveCase):
         self.tick(svc, 400)
         self.assertEqual(self.revives(), [nudge.Nudge(sid, "revive", self.name(sid), "s-1", "home", "/srv/p01")])
 
+    def test_a_manager_listed_only_under_another_profile_is_not_read_as_gone_while_that_listing_cannot_be_read(self):
+        for how in ("raises", "runs over the bound"):
+            with self.subTest(how=how):
+                self.setUp()
+                release, healthy = threading.Event(), [True]
+                self.addCleanup(release.set)
+
+                def full_listing(profile, cwd):
+                    if profile == "work":
+                        return []
+                    if healthy[0]:
+                        return ["s-1"]
+                    if how == "raises":
+                        raise nudge.ListingUnreadable("not signed in")
+                    release.wait(10)
+                    return ["s-1"]
+
+                svc, _ = self.presence_world(full_listing)
+                self.now[0] = T0 + presence.PRESENCE_EVERY_MS / 1000
+                svc.read_presence()  # `home` shows the session: it is the profile that last showed it
+                healthy[0] = False
+                with mock.patch.object(service, "PRESENCE_BOUND_SECONDS", 0.2):
+                    for passes in (2, 3):
+                        self.now[0] = T0 + passes * presence.PRESENCE_EVERY_MS / 1000
+                        svc.read_presence()
+                self.tick(svc, 400)
+                release.set()
+
+                self.assertEqual(self.rows("session.unlisted"), [])
+                self.assertEqual(self.revives(), [])
+                self.assertEqual(self.rows("manager.woken"), [])
+
     def test_the_listings_of_a_pass_are_read_in_parallel_within_a_bound_and_a_late_one_is_a_fault_that_hides_nothing(self):
         both = threading.Barrier(2, timeout=10)
         release = threading.Event()

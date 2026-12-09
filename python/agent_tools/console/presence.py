@@ -20,7 +20,7 @@ session needs no reading), and the session has no reading younger than `PRESENCE
 reading. `reading(seen, session_id, listings, now_ms)` returns the new `Absence` and whether a
 `session.unlisted` row is due. `listings` holds one set of session ids per scanned profile, `None` for a
 profile whose listing could not be read. No readable listing, or an unreadable one among the indexes of
-`must_read` (all of them when None; the service passes the manager's own profile), is no reading: the
+`must_read` (all of them when None; the service passes the manager's own profile and the one that last showed the session), is no reading: the
 count stays and only the time moves, while an unreadable listing outside `must_read` is ignored, so a signed-out
 profile cannot hide every manager. A readable listing that shows the session resets the count to 0, whatever
 is unreadable. The count reaching `GONE_READINGS` says unlisted.

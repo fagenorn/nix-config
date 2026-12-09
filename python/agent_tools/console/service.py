@@ -1721,7 +1721,7 @@ held.
 The WAKE route (#949) first asks the `full_listing`
 seam (`nudge.full_lister_for(sys.platform)`, called `full_listing(profile, cwd)` with the manager row's
 profile and the project's root; None means every wake is bare and no read is made) which sessions the
-profile's full listing shows, stopped ones included, then each other scanned profile's until one does (`_wake_found`: the wake goes out under the profile that showed the session, #2445): `_wake_settings` gives `Nudge.settings` None
+profile's full listing shows, stopped ones included, then each other scanned profile's until one does (`_wake_found`: the wake goes out under the profile that showed the session, #2445): `_wake_found` gives the wake's settings and profile from that scan, while `_wake_settings` (a launch's resume) reads only the launch's own profile, so a launch under another account than the one holding the record carries its name and settings: `Nudge.settings` None
 (bare: no `--name`, no `--settings`) for a session the listing shows, and the sprint's settings file
 (`manager.settings_path` in the sprint secrets directory) for one it does not show, because its
 record was removed and the client would otherwise resume it under another name without its settings.
@@ -1798,7 +1798,7 @@ manager session showed idle. `read_presence()`, the step of `_presence_loop` (a 
 `manager_session` whose folded session is not working, read at most once a minute) it reads `full_listing(profile, root)` under every scanned
 profile, off the ingest lock, in parallel, within `PRESENCE_BOUND_SECONDS` and no more than once in `PRESENCE_CACHE_MS` for a profile and root
 (`_presence_listings`), on the `_presence_loop` thread of its own so no listing holds up a poll, nudge or revive, and under the lock counts the readings that show the session under no profile (`_absences`, in memory: a restart
-reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds, and is no reading only when it is the manager's own profile (or no listing was read); any profile that shows the session resets the count. The second
+reads twice again). A profile whose listing cannot be read is one stderr line `console: listing_unreadable <profile> <root> <reason>` until a read succeeds, and is no reading when it is the manager's own profile or the profile that last showed the session (`_shown_under`, also set when a wake finds it; a session never seen under any profile needs the own profile alone), or when no listing was read; any profile that shows the session resets the count. The second
 absent reading appends one `session.unlisted {session_id}` row, which `sessions.session_states` folds as the `ended` tombstone at the row's time,
 so a registry reading that is not newer cannot bring the session back; a later SessionStart hook or a newer registry reading does. `_listing` and
 `_conclusive_listing` (`_without_unlisted`) drop a session held as unlisted while its registry reading is not newer, so the wake and takeover
@@ -5042,6 +5042,7 @@ class ConsoleService(ActionPermit):
         self._moved: dict[str, int] = {}
         self._worked = worked_activity.Fold()
         self._absences: dict[str, presence.Absence] = {}
+        self._shown_under: dict[str, str] = {}  # the profile whose full listing last showed a session (#2445)
         self._presence_cache: dict[tuple[str, str], tuple[int, frozenset[str] | None, str | None]] = {}
         self._presence_reading: set[tuple[str, str]] = set()
         listed = (
@@ -9145,15 +9146,39 @@ class ConsoleService(ActionPermit):
 
     def _wake_settings(self, sprint_id: str, session_id: str, profile: str,
                        cwd: str) -> tuple[str | None, str | None]:
-        """Off the ingest lock: the settings path a wake of `session_id` must carry, and why it is unknown (`_wake_found` without the profile)."""
-        return self._wake_found(sprint_id, session_id, profile, cwd)[:2]
+        """Off the ingest lock: the settings path a launch or wake under `profile` of `session_id` must carry, and why it is unknown.
+
+        Only `profile`'s own full listing (stopped sessions included) answers: it shows the session, so the launch is bare
+        `(None, None)`; it does not (the record was removed, or another account holds it), so it passes the sprint's name and
+        settings file again, `(path, None)`. No seam, or a listing that cannot be read, is a bare launch (a copy is the worse
+        failure); an unreadable one also returns its reason.
+        """
+        if self._full_listing is None:
+            return None, None
+        shown, failed = self._listing_shows(profile, cwd, session_id)
+        if shown is None:
+            return None, failed
+        if shown:
+            return None, None
+        return str(manager.settings_path(self._sprint_secrets, sprint_id)), None
+
+    def _listing_shows(self, profile: str, cwd: str, session_id: str) -> tuple[bool | None, str | None]:
+        """Off the ingest lock: whether `profile`'s full listing shows `session_id`; None and why when it cannot be read."""
+        try:
+            with self._client_run(profile):
+                return session_id in self._full_listing(profile, cwd), None
+        except (_ProfileRemoving, nudge.ListingUnreadable) as error:
+            return None, str(error)
+        except Exception as error:
+            return None, f"{type(error).__name__}: {error}"
 
     def _wake_found(self, sprint_id: str, session_id: str, profile: str,
                     cwd: str) -> tuple[str | None, str | None, str]:
         """Off the ingest lock: `(settings, why unknown, profile)` for a wake of `session_id`: the profile it is found under (#2445).
 
         The row's `profile` is read first, then every other scanned profile until one full listing (stopped
-        sessions included) shows the session: the wake is bare `(None, None, <that profile>)` under it. None does: the
+        sessions included) shows the session: the wake is bare `(None, None, <that profile>)` under it, and that
+        profile is kept as the one that last showed the session (`_shown_under`). None does: the
         record was removed, so the wake passes the sprint's name and settings file again, `(path, None, profile)`. No seam,
         or a profile whose listing cannot be read while none shows the session, is a bare wake under `profile` (a copy is
         the worse failure) with the first reason.
@@ -9164,16 +9189,12 @@ class ConsoleService(ActionPermit):
             others = sorted(self._profiles - self._removing - {profile})
         failed = None
         for candidate in [profile, *others]:
-            try:
-                with self._client_run(candidate):
-                    shown = self._full_listing(candidate, cwd)
-            except (_ProfileRemoving, nudge.ListingUnreadable) as error:
-                failed = failed or str(error)
-                continue
-            except Exception as error:
-                failed = failed or f"{type(error).__name__}: {error}"
-                continue
-            if session_id in shown:
+            shown, why = self._listing_shows(candidate, cwd, session_id)
+            if shown is None:
+                failed = failed or why
+            elif shown:
+                with self._ingest:
+                    self._shown_under[session_id] = candidate
                 return None, None, candidate
         if failed is not None:
             return None, failed, profile
@@ -11454,7 +11475,9 @@ class ConsoleService(ActionPermit):
         off the ingest lock, in parallel and within `PRESENCE_BOUND_SECONDS`, once per profile and root in a pass
         and no more than once in `PRESENCE_CACHE_MS` (`_presence_listings`); `_presence_loop` runs it, never the poll loop.
         A listing that cannot be read is one `console: listing_unreadable` line until a read succeeds, and it hides no manager
-        whose own profile's listing was read (`presence.reading`'s `must_read`). The counts (`_absences`) are in memory: a restart
+        except one that listing could show: the profiles that must be read for a session (`presence.reading`'s `must_read`) are
+        the row's own and the one that last showed it (`_shown_under`, also set by the wake check), so a live manager is never
+        marked gone because the profile that shows it was unreadable; a session never seen under any profile needs the row's alone. The counts (`_absences`) are in memory: a restart
         reads twice again. The row is written only if the session is still folded as it was read.
         """
         if self._full_listing is None:
@@ -11466,6 +11489,8 @@ class ConsoleService(ActionPermit):
             profiles = sorted(self._profiles - self._removing)
             for session_id in [sid for sid in self._absences if sid not in self._sessions]:
                 del self._absences[session_id]
+            for session_id in [sid for sid in self._shown_under if sid not in self._sessions]:
+                del self._shown_under[session_id]
             due = [(sprint_id, session_id, self._states[self._sprints[sprint_id].project_id].root,
                     self._sprints[sprint_id].manager.profile)
                    for sprint_id, session_id in presence.due(self._sprints, self._sessions, self._absences, now)
@@ -11490,9 +11515,15 @@ class ConsoleService(ActionPermit):
                 if (sprint is None or sprint.manager_session != session_id or folded is None
                         or folded.state not in sessions.STATES or folded.state == sessions.WORKING):
                     continue
+                readings = [listed[profile, root][0] for profile in profiles]
+                shown = [profile for profile, reading in zip(profiles, readings)
+                         if reading is not None and session_id in reading]
+                if shown and self._shown_under.get(session_id) not in shown:
+                    self._shown_under[session_id] = shown[0]
                 self._absences[session_id], unlisted = presence.reading(
-                    self._absences, session_id, [listed[profile, root][0] for profile in profiles], now,
-                    [profiles.index(own)] if own in profiles else [])
+                    self._absences, session_id, readings, now,
+                    [profiles.index(profile) for profile in {own, self._shown_under.get(session_id)}
+                     if profile in profiles])
                 if unlisted:
                     rows.append((sessions.UNLISTED, sprint.project_id, {"session_id": session_id}))
             if rows:
