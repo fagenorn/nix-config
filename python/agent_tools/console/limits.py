@@ -12,18 +12,24 @@ The lines, in order:
     sprint age: <age>
     running deliveries: <n> | none
       issue <n>: <stage>, running for <age>
-    build slot <i>: free | taken, holder not named | taken by <command> in <repository>
-    check slot <i>: (the same three)
+    build slot <i>: free | unreadable, not known whether taken | taken, holder not named | taken by <command> in <repository>
+    check slot <i>: (the same four)
     check queue: <n> waiting | empty
       <k>. <repository>[, live]
+    short check slot <i>, short check queue: (the same, for a host that declares a short lane)
 
 An account has room as `manager.has_room` and the console's choice say (ADR-console-023): a reading that is not out, not
-signed out, not excluded, and not a second profile on an account already counted. Build slots are the host's
-`build_slots` `flock` files, which hold nothing (ADR-delivery-042), so a taken one names no holder unless a record in
-it does; check slots are the verify queue's `slot-<i>.lock` files, whose record names the command and repository, and the
-queue is its `ticket-<n>.lock` files that a live waiter still locks, live runs first, then by number
-(`verify_queue.service_order`). A slot nobody has taken yet has no file and reads free; the counts are the host
-declaration's `build_slots` and `verify_slots`, else the files present (a host with no `build_slots` has no build bound and prints `build slots: no bound declared`).
+signed out, not excluded, and not a second profile on an account already counted; the manager's own account, under any
+of its profiles, is never listed among the others. Build slots are the host's
+`build_slots` `flock` files, whose record names the command and repository of the holder (ADR-delivery-042; a file
+with none, written by an older holder, reads `holder not named`); check slots are the verify queue's `slot-<i>.lock`
+files, whose record names the same, and the queue is its `ticket-<n>.lock` files that a live waiter still locks, live
+runs first, then by number (`verify_queue.service_order`). The short lane has its own `short-slot-<i>.lock` and
+`short-ticket-<n>.lock` files (`verify_queue.slot_name`). A slot nobody has taken yet has no file and reads free; a
+file that cannot be opened or locked reads unreadable, never free. The slots listed are the host declaration's count
+(`build_slots`, `verify_slots`, the short lane's `slots`) and, beyond it, each slot file present that is still taken
+or unreadable (a count lowered under a holder); a free file past the count is no slot. A host with no `build_slots`
+has no build bound and prints `build slots: no bound declared`.
 """
 
 from __future__ import annotations
@@ -43,8 +49,7 @@ from agent_tools.delivery import host_admission, verify_queue
 READ_BYTES = 4096
 NO_ACCOUNT = "account: none yet (no manager has started on a profile)"
 _OPEN = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-_SLOT = re.compile(r"slot-(\d+)\.lock")
-_TICKET = re.compile(r"ticket-(\d{12})\.lock")
+FREE, HELD, UNKNOWN = "free", "held", "unknown"
 
 
 def age_words(seconds: float) -> str:
@@ -92,7 +97,8 @@ def account_lines(view: Mapping, sprint: Mapping) -> list[str]:
     mine = next((e for e in profiles if e["profile"] == own), None)
     left = "no reading of its weekly allowance yet" if mine is None or mine.get("week_left") is None \
         else f"{mine['week_left']}% of its weekly allowance left"
-    return [f"account: {own}, {left}", _others([e for e in profiles if e["profile"] != own and _room(e)])]
+    account = {own, *(mine or {}).get("same_account_as", ())}
+    return [f"account: {own}, {left}", _others([e for e in profiles if e["profile"] not in account and _room(e)])]
 
 
 def _room(entry: Mapping) -> bool:
@@ -117,25 +123,27 @@ def delivery_lines(sprint: Mapping, now: float) -> list[str]:
     return lines
 
 
-def _probe(path: Path) -> tuple[bool, bytes]:
-    """`(held, content)` of a slot or ticket file: whether some process holds its lock, and what it says.
+def _probe(path: Path) -> tuple[str, bytes]:
+    """`(state, content)` of a slot or ticket file: `FREE` (absent, or no process holds its lock), `HELD` with what the
+    file says, or `UNKNOWN` (it exists but cannot be opened, is not a regular file or cannot be locked).
 
-    A file that is absent, not a regular file or cannot be opened is not held and says nothing. Nothing is written and
-    the lock this probe may take is released at once."""
+    Nothing is written and the lock this probe may take is released at once."""
     try:
         descriptor = os.open(path, _OPEN)
+    except FileNotFoundError:
+        return FREE, b""
     except OSError:
-        return False, b""
+        return UNKNOWN, b""
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            return False, b""
+            return UNKNOWN, b""
         try:
             fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            return True, os.pread(descriptor, READ_BYTES, 0)
+            return HELD, os.pread(descriptor, READ_BYTES, 0)
         except OSError:
-            return False, b""
-        return False, b""
+            return UNKNOWN, b""
+        return FREE, b""
     finally:
         os.close(descriptor)
 
@@ -156,46 +164,55 @@ def _holder(content: bytes) -> str | None:
     return command if not isinstance(repository, str) else f"{command} in {repository}"
 
 
-def _count(directory: Path, declared: int | None) -> int:
-    """The slots to list: the declared count, or more when higher-numbered files exist; the files alone when undeclared."""
-    present = 0
+def _prefix(lane: str) -> str:
+    """The file-name prefix of `lane` (`verify_queue.slot_name` is the one place that says it)."""
+    return verify_queue.slot_name(lane, 0).removesuffix("slot-0.lock")
+
+
+def _present(directory: Path, pattern: re.Pattern) -> list[int]:
     try:
-        for name in os.listdir(directory):
-            match = _SLOT.fullmatch(name)
-            if match:
-                present = max(present, int(match.group(1)) + 1)
+        names = os.listdir(directory)
     except OSError:
-        pass
-    return max(present, declared or 0)
+        return []
+    return sorted(int(match.group(1)) for match in map(pattern.fullmatch, names) if match)
 
 
-def slot_lines(label: str, directory: Path, declared: int | None) -> list[str]:
-    """One line per slot of `directory`: free, or taken with its holder where the file's record names one."""
+def slot_lines(label: str, directory: Path, declared: int | None, lane: str = verify_queue.LONG_LANE) -> list[str]:
+    """One line per slot of `directory`: the declared slots, and each higher-numbered file that is still not free.
+
+    A slot reads free, unreadable, taken without a name or taken by the holder its record names."""
+    pattern = re.compile(re.escape(_prefix(lane)) + r"slot-(\d+)\.lock")
+    wanted = declared or 0
+    probed = {index: _probe(directory / verify_queue.slot_name(lane, index)) for index in range(wanted)}
+    for index in _present(directory, pattern):
+        if index >= wanted:
+            probed[index] = _probe(directory / verify_queue.slot_name(lane, index))
+    shown = {index: probe for index, probe in probed.items() if index < wanted or probe[0] != FREE}
+    if not shown:
+        return [f"{label} slots: no bound declared"] if label == "build" else []
     lines = []
-    total = _count(directory, declared)
-    if total == 0:
-        return [f"{label} slots: no bound declared"]
-    for index in range(total):
-        held, content = _probe(directory / f"slot-{index}.lock")
-        holder = _holder(content) if held else None
-        lines.append(f"{label} slot {index}: " + ("free" if not held else
-                                                  "taken, holder not named" if holder is None else f"taken by {holder}"))
+    for index, (state, content) in sorted(shown.items()):
+        holder = _holder(content) if state == HELD else None
+        lines.append(f"{label} slot {index}: " + (
+            "free" if state == FREE else "unreadable, not known whether taken" if state == UNKNOWN
+            else "taken, holder not named" if holder is None else f"taken by {holder}"))
     return lines
 
 
-def queue_lines(directory: Path) -> list[str]:
-    """The runs waiting for a check slot, live runs first and then by ticket number."""
+def queue_lines(directory: Path, label: str = "check", lane: str = verify_queue.LONG_LANE) -> list[str]:
+    """The runs waiting for a slot of `lane`, live runs first and then by ticket number."""
+    pattern = re.compile(re.escape(_prefix(lane)) + r"ticket-(\d{12})\.lock")
     waiting = []
     try:
         names = sorted(os.listdir(directory))
     except OSError:
         names = []
     for name in names:
-        match = _TICKET.fullmatch(name)
+        match = pattern.fullmatch(name)
         if match is None:
             continue
-        held, content = _probe(directory / name)
-        record = _record(content) if held else None
+        state, content = _probe(directory / name)
+        record = _record(content) if state == HELD else None
         if record is None or record.get("reserved_until") is not None:
             continue
         repository = record.get("repository")
@@ -203,29 +220,34 @@ def queue_lines(directory: Path) -> list[str]:
                         repository if isinstance(repository, str) else verify_queue.OUTSIDE,
                         record.get("live") is True))
     if not waiting:
-        return ["check queue: empty"]
-    return [f"check queue: {len(waiting)} waiting",
+        return [f"{label} queue: empty"]
+    return [f"{label} queue: {len(waiting)} waiting",
             *(f"  {place}. {repository}" + (", live" if live else "")
               for place, (_, _, repository, live) in enumerate(sorted(waiting), 1))]
 
 
-def declared_counts() -> tuple[int | None, int | None]:
-    """The host declaration's `build_slots` (None when it states none or none is readable) and its verify slot count."""
+def declared_counts() -> tuple[int | None, int | None, int | None]:
+    """The host declaration's `build_slots` (None when it states none or none is readable), its verify slot count and its
+    short lane's slot count (None when it declares no short lane)."""
     try:
         declaration = host_admission.load_optional_declaration()
     except (host_admission.DeclarationError, OSError):
         declaration = None
     if declaration is None:
-        return None, host_admission.DEFAULT_VERIFY_SLOTS
-    return declaration.get("build_slots"), host_admission.verify_slots(declaration)
+        return None, host_admission.DEFAULT_VERIFY_SLOTS, None
+    return (declaration.get("build_slots"), host_admission.verify_slots(declaration),
+            declaration.get("verify_short_lane", {}).get("slots"))
 
 
 def limits_lines(view: Mapping, sprint_id: str, now: float, build_dir: Path, check_dir: Path,
-                 declared: tuple[int | None, int | None]) -> list[str] | None:
+                 declared: tuple[int | None, int | None, int | None]) -> list[str] | None:
     """Every line before the console's answer time, or None when the published view does not list the sprint."""
     sprint = find_sprint(view, sprint_id)
     if sprint is None:
         return None
-    build, check = declared
+    build, check, short = declared
+    short_lane = verify_queue.SHORT_LANE
     return [*account_lines(view, sprint), *delivery_lines(sprint, now),
-            *slot_lines("build", build_dir, build), *slot_lines("check", check_dir, check), *queue_lines(check_dir)]
+            *slot_lines("build", build_dir, build), *slot_lines("check", check_dir, check), *queue_lines(check_dir),
+            *slot_lines("short check", check_dir, short, short_lane),
+            *(queue_lines(check_dir, "short check", short_lane) if short else [])]

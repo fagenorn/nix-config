@@ -312,8 +312,8 @@ so the deny rules and the `PreToolUse` hooks keep judging the call.
 `sprint limits` (#2479) sends `GET /api/state` (the view the page draws, which needs no secret) and reads the host's build
 and check slot files, and prints plain lines (`agent_tools.console.limits` says which and in what order): the manager's
 account and the share of its weekly allowance left, every other account with room, the sprint's age, each running
-delivery's issue and age, each build slot and check slot taken or free with its holder where the slot's record names one,
-the check queue in order, and last `console answered in <n> ms`, how long the console took to answer the call (measured
+delivery's issue and age, each build slot and check slot (and the short lane's) taken, free or unreadable with the command
+and repository holding it, the check queue in order, and last `console answered in <n> ms`, how long the console took to answer the call (measured
 around the request). It reads only the published copy and the slot files, never takes the console's ingest lock and
 writes nothing, so it answers while the console is busy writing. A sprint the view does not list is
 `sprint: refused: the console's state does not list this sprint` and exit 1.

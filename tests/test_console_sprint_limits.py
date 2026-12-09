@@ -15,7 +15,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.console import engine_runs, sprint
+from agent_tools.console import engine_runs, limits, sprint
 from agent_tools.delivery import verify_queue
 
 from . import console_test_support as support
@@ -29,6 +29,8 @@ DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declaration.json"
 SPRINT_AGE = 2 * 3600  # seconds from the sprint's start to the call
 RUN_AGE = 3600  # seconds from the delivery's start to the call
 RUN_STARTED = "2027-01-15T09:00:00Z"  # T0 + 3600 seconds in the fixture's clock (T0 is 2027-01-15T08:00:00Z)
+QUEUED_STARTED = "2027-01-15T09:30:00Z"  # the second delivery's start
+RETAKEN = "2027-01-15T09:45:00Z"  # when a continue took the first delivery's lock again: never its age
 
 
 class SprintLimitsTest(ReviveCase):
@@ -39,7 +41,9 @@ class SprintLimitsTest(ReviveCase):
         self.tmp = Path(tmp.name)
         (home := self.tmp / "home" / ".agents/share").mkdir(parents=True)
         (home / "host-declaration.json").write_text(
-            json.dumps({**json.loads(DECLARATION.read_text()), "build_slots": 2, "verify_slots": 2}), encoding="utf-8")
+            json.dumps({**json.loads(DECLARATION.read_text()), "build_slots": 2, "verify_slots": 2,
+                        "verify_short_lane": {"slots": 1, "bound_seconds": 30,
+                                              "commands": {"owner/p01": [["just", "lint"]]}}}), encoding="utf-8")
         self.build_dir, self.check_dir = self.tmp / "build-slots", self.tmp / "verify-slots"
         for directory in (self.build_dir, self.check_dir):
             directory.mkdir()
@@ -59,18 +63,23 @@ class SprintLimitsTest(ReviveCase):
 
     def world(self):
         """A console whose sprint's manager runs on `work` (60 left of the week) beside `home` (90 left), with one running
-        delivery of issue 12, a taken build slot, a taken check slot that names its holder and two waiters."""
+        delivery of issue 12 (continued, so its lock is newer than the run), one of issue 13 still queued for a build
+        slot before its first step, a taken build slot and a taken check slot and a taken short slot that name their
+        holders and three waiters."""
         runs = self.tmp / "runs"
         runs.mkdir()
-        run = runs / "12-20270115T090000Z-ab12"
-        run.mkdir()
-        document = {member: "x" for member in ("host", "platform_revision", "procedure")}
-        document.update(inputs={}, issue=12, project="owner/p01", run=run.name, sequence=1,
-                        started=RUN_STARTED)
-        (run / "run.json").write_text(json.dumps(document))
-        (run / "events.jsonl").write_text(json.dumps(
-            {"at": RUN_STARTED, "event": "step_entered", "stage": "building", "step": "build", "visit": 1}) + "\n")
-        (run / "lock").write_text(json.dumps({"pid": 4242, "started": RUN_STARTED}))
+        for issue, name, started, event in (
+                (12, "12-20270115T090000Z-ab12", RUN_STARTED,
+                 {"at": RUN_STARTED, "event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+                (13, "13-20270115T093000Z-cd34", QUEUED_STARTED,
+                 {"at": QUEUED_STARTED, "event": "wait_started", "until": None, "wait": "host-build"})):
+            run = runs / name
+            run.mkdir()
+            document = {member: "x" for member in ("host", "platform_revision", "procedure")}
+            document.update(inputs={}, issue=issue, project="owner/p01", run=name, sequence=1, started=started)
+            (run / "run.json").write_text(json.dumps(document))
+            (run / "events.jsonl").write_text(json.dumps(event) + "\n")
+            (run / "lock").write_text(json.dumps({"pid": 4242, "started": RETAKEN}))
         dirs = self.profiles(work=None, home=None)
         svc = self.begin(profile_dirs=list(dirs.values()), engine_runs_root=runs)
         svc._engine = engine_runs.EngineRuns(runs, alive=lambda pid, started: True)
@@ -79,10 +88,14 @@ class SprintLimitsTest(ReviveCase):
         self.readings(svc, lambda profile: self.weekly(0.4 if profile == "work" else 0.1))
         self.now[0] = T0 + SPRINT_AGE
         svc.poll_engine_runs()
-        self.hold(self.build_dir / "slot-0.lock")
+        verify_queue.record_holder(self.hold(self.build_dir / "slot-0.lock"), "owner/p01", "engine deliver issue 12")
         verify_queue.record_holder(self.hold(self.check_dir / "slot-0.lock"), "owner/p01", "just test")
-        for key, live, repository in (("first", False, "owner/p02"), ("second", True, "owner/p03")):
-            ticket = verify_queue.join(self.check_dir, key, live, repository, T0)
+        short = verify_queue.SHORT_LANE
+        verify_queue.record_holder(self.hold(self.check_dir / verify_queue.slot_name(short, 0)), "owner/p01", "just lint")
+        for key, live, repository, lane in (("first", False, "owner/p02", verify_queue.LONG_LANE),
+                                            ("second", True, "owner/p03", verify_queue.LONG_LANE),
+                                            ("third", False, "owner/p04", short)):
+            ticket = verify_queue.join(self.check_dir, key, live, repository, T0, lane=lane)
             self.descriptors.append(ticket.descriptor)
             self.addCleanup(os.close, ticket.descriptor)
         return svc, sid
@@ -102,17 +115,48 @@ class SprintLimitsTest(ReviveCase):
             "account: work, 60% of its weekly allowance left",
             "other accounts with room: home (90% left)",
             "sprint age: 2 h 0 min",
-            "running deliveries: 1",
+            "running deliveries: 2",
             "  issue 12: building, running for 1 h 0 min",
-            "build slot 0: taken, holder not named",
+            "  issue 13: waiting for a free build slot on this host, running for 30 min",
+            "build slot 0: taken by engine deliver issue 12 in owner/p01",
             "build slot 1: free",
             "check slot 0: taken by just test in owner/p01",
             "check slot 1: free",
             "check queue: 2 waiting",
             "  1. owner/p03, live",
             "  2. owner/p02",
+            "short check slot 0: taken by just lint in owner/p01",
+            "short check queue: 1 waiting",
+            "  1. owner/p04",
         ])
         self.assertRegex(answered, r"^console answered in \d+ ms$")
+
+    def test_a_slot_file_past_the_count_is_listed_only_while_held_and_one_that_cannot_be_read_is_not_free(self):
+        svc, sid = self.world()
+        (self.check_dir / "slot-9.lock").write_text("")  # left behind by a larger count: no slot
+        self.hold(self.check_dir / "slot-3.lock")  # still held under a lowered count: a slot
+        unreadable = self.build_dir / "slot-1.lock"
+        unreadable.write_text("")
+        os.chmod(unreadable, 0)
+        self.addCleanup(os.chmod, unreadable, 0o600)
+        lines = self.limits(svc, sid)
+        self.assertIn("check slot 3: taken, holder not named", lines)
+        self.assertNotIn("check slot 9: free", lines)
+        self.assertEqual([line for line in lines if line.startswith("check slot")],
+                         ["check slot 0: taken by just test in owner/p01", "check slot 1: free", "check slot 3: taken, holder not named"])
+        self.assertIn("build slot 1: unreadable, not known whether taken", lines)
+
+    def test_the_answer_time_is_what_the_console_took_to_answer(self):
+        svc, sid = self.world()
+        asked = sprint.ask
+
+        def slow(*arguments):
+            time.sleep(0.3)
+            return asked(*arguments)
+
+        with mock.patch.object(sprint, "ask", slow):
+            *_, answered = self.limits(svc, sid)
+        self.assertGreaterEqual(int(answered.split()[3]), 300)
 
     def test_limits_answers_within_two_seconds_while_another_writer_holds_the_ingest_lock(self):
         svc, sid = self.world()
@@ -139,9 +183,24 @@ class SprintLimitsTest(ReviveCase):
         with redirect_stdout(out):
             self.assertEqual(sprint.main(["contract"]), 0)
         (line,) = [line for line in out.getvalue().splitlines() if "`sprint limits`" in line]
-        for words in ("weekly allowance", "other accounts with room", "age", "running delivery", "build slot",
-                      "check slot", "queue", "how long the console took"):
+        for words in ("weekly allowance", "other accounts with room", "sprint's age", "running delivery and its age",
+                      "build slot and check slot", "command and repository holding it", "check queue",
+                      "how long the console took"):
             self.assertIn(words, line)
+
+
+class AccountLinesTest(unittest.TestCase):
+    @staticmethod
+    def entry(profile, account, others, duplicate_of=None):
+        return {"profile": profile, "state": "ok", "week_left": 70, "excluded": False, "signin": {"state": "signed_in"},
+                "account": account, "same_account_as": others, "duplicate_of": duplicate_of}
+
+    def test_every_profile_of_the_managers_account_stays_out_of_the_other_accounts_with_room(self):
+        profiles = [self.entry("alpha", "one@x", ["beta"], duplicate_of="beta"), self.entry("beta", "one@x", ["alpha"]),
+                    self.entry("gamma", "two@x", [])]
+        lines = limits.account_lines({"capacity": {"profiles": profiles}}, {"manager_profile": "alpha"})
+        self.assertEqual(lines, ["account: alpha, 70% of its weekly allowance left",
+                                 "other accounts with room: gamma (70% left)"])
 
 
 if __name__ == "__main__":
