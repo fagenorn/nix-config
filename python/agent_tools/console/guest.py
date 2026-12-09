@@ -302,6 +302,7 @@ OWNER_ONLY_TEXT = "Only the console's owner can do that."
 NUDGE_ACTION_TEXT_GUEST = "Tell the manager again."
 NOT_YOUR_PROJECT_TEXT = "That project is not shared with you."
 NOT_YOUR_SPRINT_TEXT = "You can steer only the sprints you started."
+MANAGER_ONLY_ENTRY = ("manager_profile", "running")  # `sprint limits` reads these (#2479); a guest never sees them
 REVOKED_TEXT = "Your access changed while you were sending that. Reload the page and try again."
 CONSENT_TEXT = "Tick that you agree before you sign in."
 NO_OWN_SIGNIN_TEXT = "No sign-in of yours is running."
@@ -926,6 +927,8 @@ def scrub(view: Mapping, pool: Mapping | None = None,
             result = {key: labelled(member) for key, member in node.items()}
             if node.get("type") == "sprint":
                 result["account_label"] = accounts.get(node.get("sprint_id"))
+                for owner_only in MANAGER_ONLY_ENTRY:
+                    result.pop(owner_only, None)
                 if result.get("stop_text") is not None:
                     result["stop_text"] = STOP_FAILED_TEXT
                 if node.get("manager_state") == "stalled":
