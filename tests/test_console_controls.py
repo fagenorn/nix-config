@@ -61,7 +61,7 @@ DESK_CONTROLS: dict = {
         QUIET_ONLY, "tell-open", "tell-send", "retry", "stop", "stop-confirm", "stop-cancel",
         "more-open", "acct-toggle", "acct-pin", "acct-signin", "acct-signout", "acct-remove-cancel", "acct-close",
         "signin-send", "signin-cancel", "give-goal", "notice-open", "notice-send",
-        "notice-cancel", "notice-withdraw", "live-fault-withdraw", "ask-open", "ask-send", "ask-cancel", "ask-goal", "follow-open", "follow-send",
+        "notice-cancel", "notice-withdraw", "live-fault-withdraw", "stop-copy", "ask-open", "ask-send", "ask-cancel", "ask-goal", "follow-open", "follow-send",
         "follow-cancel", "thread-open", "reading-close", "reading-delete", "reading-delete-keep", "ask-choice", "ask-deep", "ask-deep-start", "ask-deep-cancel", "reply-send", "undo", *ANS_PLAIN, "goal-project",
         "detail-open", "kept-words-dismiss", "account-add-open", "account-add-send", "account-add-cancel",
         "account-code-send", "account-signin-cancel", "account-link-get", "register-open",
@@ -277,7 +277,11 @@ def desk_scenarios() -> list:
         drawn_notice,
         # a sprint's live fault with its Withdraw (#1432)
         [START, {"frame": fault_frame([FAULT_ENTRY])}, snapshot],
-        [begin, {"frame": view([own_notice])}, {"open": "notices:owner/p00"}, snapshot],
+        # a console fault's second manager line with its Stop the second session (#2528)
+        [START, {"frame": {**view([]), "console_faults": [
+            {"kind": "copy_standing", "sprint_id": "a" * 16, "text": "A second manager may be running for Importer"}]}},
+         snapshot],
+        [begin,{"frame": view([own_notice])}, {"open": "notices:owner/p00"}, snapshot],
         # the goal box open with projects, and a quiet project's Give it a goal
         [START, {"frame": GOAL_FRAME}, {"key": "g"}, snapshot],
         # the goal box holding a pasted picture's preview and its Remove

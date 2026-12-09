@@ -207,7 +207,7 @@ class PageTest(unittest.TestCase):
              "/api/guest-signin-cancel", "/api/adoption-merge", "/api/account-signout",
              "/api/guest-account-signout", "/api/guest-account-remove",
              "/api/project-question-delete", "/api/release-answer", "/api/permission-answer",
-             "/api/check-accept-all", "/api/live-fault-withdraw", "/api/host-alerts-save", "/api/host-alerts-switch",
+             "/api/check-accept-all", "/api/live-fault-withdraw", "/api/stop-copy", "/api/host-alerts-save", "/api/host-alerts-switch",
              "/api/host-alerts-chats", "/api/host-alerts-test"},
         )
         self.assertEqual(
@@ -217,7 +217,7 @@ class PageTest(unittest.TestCase):
     def test_the_page_takes_its_view_only_from_the_stream(self) -> None:
         # A separate snapshot request can answer after a newer streamed frame
         # and render over it; the stream's first frame is already the snapshot.
-        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 63)
+        self.assertEqual(len(re.findall(r"\bfetch\(", self.text)), 64)
         self.assertIsNotNone(
             re.search(r'fetch\("/api/looked",\s*\{\s*method:\s*"POST"', self.text)
         )
@@ -6638,6 +6638,44 @@ class PageSprintEndTest(unittest.TestCase):
             {"snapshot": True},
         ])
         self.assertEqual([full(n) for n in of_class(snap["statement"], "p", "unstopped")], [text])
+
+    def test_console_faults_are_shown_under_the_statement(self) -> None:
+        texts = ["The sessions of colleague-a could not be read, so managers on it that stopped may not be noticed",
+                 "A second manager may be running for Make the importer resumable: if it is left, two managers answer the same sprint"]
+        (snap,) = render([
+            START,
+            {"frame": {**view([]), "console_faults": [
+                {"kind": "listing_unreadable", "text": texts[0]},
+                {"kind": "copy_standing", "sprint_id": "a" * 16, "text": texts[1]}]}},
+            {"snapshot": True},
+        ])
+        self.assertEqual([full(n) for n in of_class(snap["statement"], "p", "console-fault")], texts)
+
+    def copy_frame(self) -> dict:
+        return {"frame": {**view([]), "console_faults": [
+            {"kind": "listing_unreadable", "text": "The sessions of colleague-a could not be read"},
+            {"kind": "copy_standing", "sprint_id": "a" * 16, "text": "A second manager may be running for Importer"}]}}
+
+    def test_the_second_manager_line_has_a_button_that_stops_the_second_session_and_the_listing_line_has_none(self) -> None:
+        idle, sent = render([START, self.copy_frame(), {"snapshot": True}, {"click": "stop-copy"}, {"snapshot": True}])
+        self.assertEqual([full(n) for n in of_class(idle["statement"], "button", "stop-copy")], ["Stop the second session"])
+        listing, copy = of_class(idle["statement"], "p", "console-fault")
+        self.assertEqual(of_class(listing, "button", "stop-copy"), [])
+        self.assertEqual([p["url"] for p in idle["posts"]], [])
+        (post,) = [p for p in sent["posts"] if p["url"] == "/api/stop-copy"]
+        self.assertEqual(post["method"], "POST")
+        self.assertEqual(post["headers"], GOAL_HEADERS)
+        self.assertEqual(json.loads(post["body"]), {"sprint_id": "a" * 16})
+
+    def test_a_stop_the_console_could_not_make_is_said_beside_the_button(self) -> None:
+        (snap,) = render([
+            START, self.copy_frame(),
+            {"respond": {"status": 409, "text": "No job matching 'ffff9999'\n"}},
+            {"click": "stop-copy"}, {"snapshot": True},
+        ])
+        self.assertEqual([full(n) for n in of_class(snap["statement"], "span", "fail")],
+                         ["The second session could not be stopped. Try again."])
+        self.assertEqual(len(of_class(snap["statement"], "button", "stop-copy")), 1)
 
 
 class PageSprintGlanceTest(unittest.TestCase):
