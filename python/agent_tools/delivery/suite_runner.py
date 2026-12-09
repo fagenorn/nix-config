@@ -48,8 +48,10 @@ runner (the whole suite, `test-touched`, `test-files`, `test-proof` and each CI 
 `build-slots-*` directory in its scratch directory (the inherited temporary directory where it has none)
 and gives it to every member, serial or parallel, whole, case or part, as `BUILD_SLOT_DIR`, replacing
 an inherited value, and drops an inherited `AGENT_BUILD_SLOT` from the members' environment
-(`member_environment`). The directory is removed when the run ends; nothing lasts between runs. A member
-that needs another directory sets `BUILD_SLOT_DIR` itself, and a runner nested in a member makes its own.
+(`member_environment`). A member variable (`member_env`, `SUITE_RUNNER_MEMBER_ENV`) naming either is dropped
+too, so the isolation always wins. The directory is removed when the run ends; nothing lasts between runs. A
+member that needs another directory sets `BUILD_SLOT_DIR` itself in its own process, and a runner nested in a
+member makes its own.
 
 Scratch directory (issue 1283). Members write their temporary files where `TMPDIR` points.
 Unless `SUITE_RUNNER_SCRATCH` says otherwise the runner creates one `suite-runner-tmp-*`
@@ -1283,6 +1285,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
         # directory (the inherited temporary one without it), removed with the run, over any inherited value.
         environment[build_slot.DIR_ENV] = stack.enter_context(
             tempfile.TemporaryDirectory(prefix="build-slots-", dir=scratch))
+        member_env = {member: {name: value for name, value in own.items() if name not in (build_slot.DIR_ENV, build_slot.ENV)}
+                      for member, own in member_env.items()}
         started = time.monotonic()
         failed_parts: dict[str, list[str]] = {}
         if jobs == 1:

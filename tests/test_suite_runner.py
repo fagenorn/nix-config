@@ -32,7 +32,7 @@ from unittest import mock
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import engine_stop, suite_runner
+from agent_tools.delivery import engine_stop, suite_member_env, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
 from agent_tools.hosts import build_slot
 from tests.process_liveness import process_alive
@@ -399,6 +399,7 @@ SLOT_PROBE_MEMBER = textwrap.dedent('''\
             try:
                 with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
                     record["held"] = True
+                    record["slot"] = os.environ.get(build_slot.ENV)
             except build_slot.NoBuildSlot:
                 record["held"] = False
             record["dir_exists"] = Path(record["dir"]).is_dir()
@@ -1505,9 +1506,31 @@ class BuildSlotDirectoryTest(RunnerCase):
                 seen = json.loads((self.barrier / "seen" / member).read_text(encoding="utf-8"))
                 self.assertNotIn(seen["dir"], (str(held_dir), build_slot.DEFAULT_SLOT_DIR))
                 self.assertTrue(seen["held"], seen)
+                self.assertEqual(Path(seen["slot"].rsplit(":", 1)[0]).parent, Path(seen["dir"]), seen)
                 self.assertTrue(seen["dir_exists"], seen)
                 self.assertIsNone(seen["inherited_slot"], seen)
                 self.assertFalse(Path(seen["dir"]).exists(), seen)
+
+    def test_a_member_variable_naming_a_build_slot_directory_does_not_move_the_probe_to_it(self):
+        real_dir = self.work.parent / "real-slots"
+        real_dir.mkdir()
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs), mock.patch.dict(os.environ):
+                os.environ.pop(build_slot.DIR_ENV, None)
+                os.environ.pop(build_slot.ENV, None)
+                for old in (self.barrier / "seen").iterdir():
+                    old.unlink()
+                member = self.member("test_slot_probe.py", SLOT_PROBE_MEMBER)
+                result = self.run_suite(
+                    "--jobs", jobs, member,
+                    env={suite_member_env.ENV: f"*test_slot_probe.py={build_slot.DIR_ENV}=echo {real_dir}"})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                seen = json.loads((self.barrier / "seen" / member).read_text(encoding="utf-8"))
+                # The file the probe took its slot from is not under the directory the member variable named.
+                self.assertTrue(seen["held"], seen)
+                self.assertNotEqual(Path(seen["slot"].rsplit(":", 1)[0]).parent, real_dir, seen)
+                self.assertNotEqual(seen["dir"], str(real_dir), seen)
+                self.assertEqual(list(real_dir.iterdir()), [])
 
 
 class RecipeWiringTest(unittest.TestCase):
