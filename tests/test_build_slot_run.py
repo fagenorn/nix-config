@@ -284,6 +284,28 @@ class BuildSlotRunTest(unittest.TestCase):
             self.assertEqual(wrapped.wait(30), 143)
             self.assertGreaterEqual(only_record(143)["waited_seconds"], 1)
 
+    def test_a_run_whose_history_cannot_be_written_runs_and_exits_with_the_commands_code(self) -> None:
+        command = [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
+                   sys.executable, "-c", "print('ran'); raise SystemExit(7)"]
+        env = self.env(self.home("agent", build_slots=1))
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.write_text("")
+        self.history.parent.mkdir()
+        self.history.symlink_to(elsewhere)  # the history never follows a link
+        broken = self.tmp / "not-a-directory"
+        broken.write_text("")
+        for case, environment, path in (
+                ("a history that is a link", env, self.history),
+                ("a slot directory that is a file", {**env, "VERIFY_SLOT_DIR": str(broken)}, broken / "history.jsonl")):
+            with self.subTest(case):
+                completed = subprocess.run(command, env=environment, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+                self.assertEqual((completed.returncode, completed.stdout), (7, "ran\n"), completed.stderr)
+                lost = [line for line in completed.stderr.splitlines() if line.startswith("build-slot: cannot record")]
+                self.assertEqual(len(lost), 1, completed.stderr)
+                self.assertTrue(lost[0].startswith(f"build-slot: cannot record this run in {path}: "), lost[0])
+                self.assertNotIn("cannot take a build slot", completed.stderr)
+        self.assertEqual(elsewhere.read_text(), "")
+
 
 if __name__ == "__main__":
     unittest.main()
