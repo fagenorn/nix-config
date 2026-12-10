@@ -16,20 +16,27 @@ import subprocess
 import sys
 import time
 
+from agent_tools.system.process_programs import PS
+
 SANDBOXED = "this shell cannot see or signal processes (sandboxed): not measured"
 PROBE_LIMIT_SECONDS = 30
 REAP_LIMIT_SECONDS = 2  # how long the probe waits for its child after its own kill, which a sandbox may refuse
 
 
 def process_alive(pid: int) -> bool:
-    """True when `pid` exists and is not a zombie (state `Z`); raises when `ps` cannot answer."""
+    """True when `pid` exists and is not a zombie (state `Z`); raises when `ps` cannot answer.
+
+    The state is read through the system `ps` by absolute path (`process_programs.PS`), never a bare `ps`: the procps `ps`
+    first on PATH drops the first letter of the state column, so a sleeping or stopped process reads blank and a zombie's
+    `Zs` reads `s` (ADR-system-008).
+    """
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         pass
-    answer = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+    answer = subprocess.run([PS, "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
                             check=False)
     state = answer.stdout.strip()
     if answer.returncode == 1 and not state and not answer.stderr.strip():
