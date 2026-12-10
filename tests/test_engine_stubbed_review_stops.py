@@ -11,10 +11,11 @@ are the ones `independent_review.reply` builds. No repository is built and no ch
 
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 
-from agent_tools.delivery import engine_core, independent_review
+from agent_tools.delivery import engine_core, engine_reply, independent_review
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import LITE_CLEAN, SHA, DirectWalk, edges_of, fixed, reported
@@ -96,6 +97,20 @@ class ReviewStopsTest(DirectWalk):
                               reported("lite-fix", "done", fixed(commit="", start_head=SHA)))
         self.assertIn(("lite-fixed", "done"), edges_of(unfixed))
         self.assertEqual((type(unfixed.action), unfixed.action.step), (engine_core.RunCall, "lite-repush"))
+
+    def test_a_fix_that_reports_the_rule_it_could_not_pass_without_changing_stops_direct_fix_naming_it(self):
+        reason = "the delivery code's size cap: passing needs it raised, which a fixer never does"
+        blocked = fixed(commit="", start_head=SHA, status="blocked", notes=reason)
+        findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
+        schema = json.loads((PROCEDURES / "direct-fix.reply.json").read_text(encoding="utf-8"))
+
+        replay = self.direct(self.built(), self.lite_group(findings), self.marked("lite"),
+                             reported("lite-fix", "blocked", blocked))
+
+        self.assertIsNone(engine_reply.reply_problem(schema, blocked))
+        self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "preflight"))
+        self.assertIn(("lite-fixed", "not-done"), edges_of(replay))
+        self.assertNotIn("lite-rereview", {step for step, _ in edges_of(replay)})
 
 
 if __name__ == "__main__":

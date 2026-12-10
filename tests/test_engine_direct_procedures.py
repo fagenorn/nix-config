@@ -233,6 +233,25 @@ class DirectProcedureTest(unittest.TestCase):
                 self.assertNotIn("higher seams", path.read_text(encoding="utf-8"))
         self.assertTrue(any("cheapest level" in line for line in skill.read_text(encoding="utf-8").splitlines()))
 
+    def test_every_builder_and_fixer_step_renders_the_line_that_no_check_rule_is_changed_to_pass(self):
+        rule = brief_evidence.RULE
+        # An implementer step that merges, marks a branch stale, runs the tests or drafts a toy builds and fixes nothing.
+        other = {"land-sync.md", "land-resolve.md", "land-stale.md", "prove-resolve.md", "restack-resolve.md",
+                 "toy-draft.md", "verify-retest.md"}
+        steps = [(path.name, step) for path in sorted(PROCEDURES.glob("*.json")) if not path.name.endswith(".reply.json")
+                 for step in json.loads(path.read_text(encoding="utf-8")).get("steps", [])
+                 if step["kind"] == "agent" and step["role"] == "implementer" and step["prompt"] not in other]
+        self.assertGreaterEqual(len(steps), 20)
+        for procedure, step in steps:
+            with self.subTest(f"{procedure} {step['id']}"):
+                text = (PROCEDURES / step["prompt"]).read_text(encoding="utf-8")
+                args = [(word, "x") for word in re.findall(r"\{\{([^}]+)\}\}", text)]
+                self.assertIn(rule, engine_session.render_prompt(text, args).splitlines())
+        for needle in ("cap", "pin", "exception", "allowed list", "line count", "drops out of what a check measures",
+                       "blocked", "notes", "acceptance criteria"):
+            with self.subTest(needle):
+                self.assertIn(needle, rule)
+
     def test_the_new_brief_wording_names_no_project_language_or_test_tool(self):
         def named(lines):
             return [line for line in lines if LISTED_NAMES.search(line)]

@@ -23,6 +23,14 @@ EVIDENCE = ("Give the change evidence that fails without it, at the cheapest lev
 KEEP = ("Never weaken, skip or delete a test to make a failing test pass; a named replacement is not a deletion. "
         "Never weaken, skip or disable a check to make it pass.")
 
+# A builder and fix brief never changes a check's rule to pass it: it stops and reports the rule instead.
+RULE = ("Never change a check's rule to make the check pass, neither its number nor what it measures: no raised or "
+        "lowered cap, limit or ceiling, no moved test pin of such a number, no added exception, no widened allowed "
+        "list in a lint, layout or size table, no lines joined or rewritten only to pass a line count, and no code "
+        "moved or imports changed only so that code still in use drops out of what a check measures; when the only "
+        "way to pass is such a change, change nothing for it, return status blocked and name which rule and why in "
+        "notes, and the run stops for the owner; a change the issue's acceptance criteria ask for is allowed.")
+
 # A review brief asks for a finding on a test that costs more than the fault needs.
 COSTLY_TEST = ("Report a test that costs more than the fault needs, of kind costly-test: one at the wrong level, "
                "a duplicate of an existing test, or broader than the decision it proves, judged against the "
@@ -33,7 +41,7 @@ PLAN_FIELDS = ("Name for each part where its decision is made (decided_in), the 
                "or the word none (extends), and a reason when it adds a test at the level the project's testing "
                "standard calls expensive (expensive_reason, else an empty string).")
 
-SENTENCES = (EVIDENCE, KEEP, COSTLY_TEST, PLAN_FIELDS)
+SENTENCES = (EVIDENCE, KEEP, RULE, COSTLY_TEST, PLAN_FIELDS)
 
 
 def standards_section(standards: Sequence[str]) -> str:
