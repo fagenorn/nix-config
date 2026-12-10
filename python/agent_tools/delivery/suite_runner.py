@@ -152,9 +152,9 @@ list of member paths (`load_by_class`; a file that is missing or is not such a l
 and read on every sharded run, like the run-alone list, so a change takes effect on the next run. In a sharded run,
 before the partition, each listed member that is among the run's members is replaced, in place, by one
 `<file>::<Class>` case per class `test_classes` lists (`split_by_class`), so the classes of a slow file spread over
-the shards and each runs through `suite_part --only`, with no part variables. A listing that fails or is empty is a
-usage error (exit 2): every shard lists alone, so one that ran the file whole would partition differently from its
-siblings. The member runs whole when the listing lists fewer than two classes, or names a class imported from another module (`<module>:Class`). A case
+the shards and each runs through `suite_part --only`, with no part variables. A listing that fails or is empty, or that names a nested
+class (a dotted name with no `:`, which a case cannot select on its own), is a usage error (exit 2): every shard lists
+alone, so one that ran the file whole would partition differently from its siblings. The member runs whole when the listing lists fewer than two classes, or names a class imported from another module (`<module>:Class`). A case
 weighs its own recorded row, else its file's row times the case's share of the file's tests, else the default
 estimate. An unsharded run is unchanged, and an entry must never be a module that joins its parts through
 `SUITE_RUNNER_PART_DIR` (the engine step-coverage modules), because a case gets no part directory and the shards
@@ -629,8 +629,10 @@ def split_by_class(members: Sequence[str], by_class: Collection[str], timings: M
     """`members` with each member whose file is an entry of `by_class` (resolved against `cwd`) replaced, in
     place, by one `<file>::<Class>` case per class `classes` lists for it, and `timings` with each case's weight.
     A case weighs its own row when `timings` has one, else its file's row times the case's share of the file's
-    tests, else it has none (the default estimate). A member stays whole when the listing is empty or has fewer
-    than two classes, or names a class that is imported (`module:Class`) or is not a case name."""
+    tests, else it has none (the default estimate). A held member whose listing is empty, or names a nested class
+    (a `.` and no `:`, which cannot be selected as a case on its own), is a `UsageError`, checked before the
+    whole-or-split decision so every shard refuses alike. A member stays whole when the listing has fewer than two
+    classes, or names a class that is imported (`module:Class`) or is not a case name."""
     held = {(cwd / entry).resolve() for entry in by_class}
     planned: list[str] = []
     weights = dict(timings)
@@ -639,6 +641,11 @@ def split_by_class(members: Sequence[str], by_class: Collection[str], timings: M
         if not listed and (cwd / member).resolve() in held:
             raise UsageError(f"{member}: the class listing failed or was empty, so this shard cannot plan "
                              f"the by-class split its siblings plan; run the listing: suite_part {member} --list")
+        nested = next((name for name, _ in listed if "." in name and ":" not in name), None)
+        if nested is not None:
+            raise UsageError(f"{member}: the class {nested} is nested, and a nested class cannot be selected as a case "
+                             f"on its own, so a by-class file cannot list it; unlist {member} from suite_by_class.json "
+                             f"or move {nested} to the top level")
         if len(listed) < 2 or any(CASE_NAME.fullmatch(name) is None for name, _ in listed):
             planned.append(member)
             continue
