@@ -84,6 +84,38 @@ class LocalRunMembersTest(unittest.TestCase):
             local_suite.local_run_members([], "build:\n  true\n", REPO_ROOT)
 
 
+class OnlineOnlyNeedTest(unittest.TestCase):
+    PLANTED = "tests/test_planted_fast.py"
+
+    def judged(self, entries, members, timings):
+        return local_suite.needless_online_only(timings, members, entries, local_members())
+
+    def assert_none_needless(self, entries, members, timings):
+        needless = self.judged(entries, members, timings)
+        self.assertEqual([], needless, "online-only entries neither over 60 s nor needed for the total: "
+                         f"{needless}: speed it up or remove it from the list")
+
+    def test_a_fast_file_added_to_a_copy_of_the_list_is_named_as_neither_over_60_seconds_nor_needed_for_the_total(self):
+        members = suite_runner.suite_members(justfile_text(), REPO_ROOT)
+        entries = local_suite.online_only_entries(justfile_text(), REPO_ROOT)
+        timings = suite_runner.load_timings()
+        self.assertEqual([], self.judged(entries, members, timings))
+        planted_members = members + [self.PLANTED]
+        planted_timings = {**timings, self.PLANTED: 5.0}
+        planted_entries = entries + [self.PLANTED]
+        self.assertEqual([(self.PLANTED, 5.0)], self.judged(planted_entries, planted_members, planted_timings))
+        with self.assertRaises(AssertionError) as raised:
+            self.assert_none_needless(planted_entries, planted_members, planted_timings)
+        self.assertIn(self.PLANTED, str(raised.exception))
+        self.assertEqual([("tests/test_nothing.py", 0.0)],
+                         self.judged(entries + ["tests/test_nothing.py"], members, timings))
+
+    def test_no_online_only_entry_is_needless_on_the_committed_list_and_timings(self):
+        members = suite_runner.suite_members(justfile_text(), REPO_ROOT)
+        entries = local_suite.online_only_entries(justfile_text(), REPO_ROOT)
+        self.assert_none_needless(entries, members, suite_runner.load_timings())
+
+
 class PlatformSkipTest(unittest.TestCase):
     DARWIN_CLASS = (
         "import platform\nimport unittest\n\n\n"
