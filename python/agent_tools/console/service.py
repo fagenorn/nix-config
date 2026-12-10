@@ -47,7 +47,9 @@ without `fast`, whose C pickler fails with a `KeyError` at the live sprints' fro
 arguments of its `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the
 service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
 digests; it derives, encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
-clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write.
+clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write; both happen only while a pass is
+claimed, that is while a reader is connected or a call asked for one. A state read waits for the pass it asked for at most
+`state_wait` (`STATE_WAIT_SECONDS`, 3 s) and then answers from the published view.
 
 Caller check once per command (#2473): a 200 answer to a manager route (`MANAGER_ROUTES`) or to `GET /api/sprint-status`
 carries `Keep-Alive: timeout=5` and leaves the connection open for `MANAGER_IDLE_SECONDS`, so the next call of the same
@@ -156,8 +158,10 @@ off, then a tailnet name this console cannot read (`guest.NAME_UNREAD_TEXT`: the
 this host's Tailscale, ADR-console-078), a `Host` that is not exactly one `localhost` or an `X-Forwarded-Host` that is not exactly one and the read name (no port form; ADR-console-077), then not exactly one `Tailscale-User-Login` header of a listed colleague.
 One request is judged by one `guest.Snapshot` (the switch, the list and the read name, with the scoped views
 and picture ids derived under them): the handler reads `ConsoleService.guest_snapshot` once, in `parse_request`,
-and the recorded reading, the decision, the state read and the picture check all use that snapshot; the
-service replaces the snapshot as one assignment.
+and the recorded reading, the decision and the picture check all use that snapshot; the
+service replaces the snapshot as one assignment. The state read waits for the pass it asked for (`need_view`) and then reads the
+views of the service's current snapshot, so it shows the writes stored before it; it does so only while that snapshot has the
+admitting one's epoch, else a revocation came between and the read is refused as `NOT_SHARED_TEXT`.
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
 sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
@@ -1293,7 +1297,7 @@ refused` and 403 `secret refused`; any other `sprints.Refused` is `console: clos
 `{"at":"<the row's at>"}`. Every refusal is `text/plain`, one line, closes the connection, appends
 nothing and publishes nothing. The secret appears in no stderr line or answer.
 
-Once the connection's peer is admitted (one lookup per connection, ADR-console-076), a state request reads only `view_bytes`, which is memory: no log access, no
+Once the connection's peer is admitted (one lookup per connection, ADR-console-076), a state request reads only `view_bytes`, which is memory (after `need_view`'s wait for the pass it asked for, at most `state_wait`): no log access, no
 registry read, no derivation, no file, no filesystem metadata call, no
 subprocess. The view is rebuilt only by `refresh()`, which reads the fleet
 registry, appends the difference to the event log and publishes the new view;
@@ -2453,6 +2457,9 @@ REBUILD_THREAD = "console-rebuild"
 # of 1.2 to 1.72 s a change shows within 1.72 + 1.5 + 1.72 = 4.9 s, inside the 5 s bound, and under continuous change the console
 # is idle about 47 percent of each cycle (1.5 of 3.22 s).
 REBUILD_INTERVAL_SECONDS = 1.5
+# A state read waits at most this long for the pass it asked for, then answers from the published view (ADR-console-126): the
+# callers of `/api/state` time out at 5 s, and the rest of a running pass, the interval and one more pass can pass 4.9 s.
+STATE_WAIT_SECONDS = 3.0
 TRUST_START_THREAD = "console-trust-start"
 
 
@@ -4307,8 +4314,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, "text/html; charset=utf-8", SPEND_PAGE,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
-            self.server.console.need_view()  # drawn from every stored change (ADR-console-126)
-            self._send(200, "application/json", self.server.console.view_bytes)
+            console = self.server.console
+            console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            self._send(200, "application/json", console.view_bytes)
         elif route == STREAM_PATH:
             console = self.server.console
             self._stream(lambda seen: console.wait_for_change(seen, KEEPALIVE_SECONDS),
@@ -4463,8 +4471,9 @@ class GuestHandler(ConsoleHandler):
             self._send(200, "text/html; charset=utf-8", console.guest_page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
-            console.need_view()  # drawn from every stored change (ADR-console-126)
-            view = console.guest_snapshot.views.get(login)
+            console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            fresh = console.guest_snapshot  # the epoch of the admitting snapshot still holds, else the login is refused
+            view = fresh.views.get(login) if fresh.epoch == snapshot.epoch else None
             if view is None:
                 return self._refuse(403, guest.NOT_SHARED_TEXT)
             self._send(200, "application/json", view)
@@ -5051,6 +5060,7 @@ class ConsoleService(ActionPermit):
                  rebuild_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  rebuild_interval: float = REBUILD_INTERVAL_SECONDS,
                  rebuild_wait: Callable[[float], object] | None = None,
+                 state_wait: float = STATE_WAIT_SECONDS,
                  project_asker: Callable[[project_question.Ask, threading.Event | None],
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
@@ -5351,6 +5361,7 @@ class ConsoleService(ActionPermit):
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
+        self.state_wait = state_wait  # how long a state read waits for the pass it asked for (ADR-console-126)
         self._rebuild_thread: threading.Thread | None = None
         self._rebuild_start = threading.Lock()  # a rebuild thread is started and listed, or refused after the stop, under it
         self._last_pass_end: float | None = None  # `_monotonic` when the last pass ended, drawn, skipped or failed; in memory (ADR-console-126)
@@ -5798,18 +5809,20 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             self._readers = max(0, self._readers - 1)
 
-    def need_view(self) -> None:
+    def need_view(self, wait: float | None = None) -> bool:
         """Return once the published view covers every write stored before this call (ADR-console-126).
 
         A stale view asks for a pass, which runs though no reader is connected; the wait holds no lock and ends on
         the `_drawn` mark of that pass (or a close), so the page a caller reads is drawn from every stored change.
+        With `wait` seconds it gives up then and returns False, and the pass goes on: a state read is answered from
+        the published view rather than outlast its caller's timeout.
         """
         with self._ingest:
             if self._stale is not None:
                 self._asked = True
             target = self._marked
         with self._published:
-            self._published.wait_for(lambda: self._drawn >= target or self._closing)
+            return self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
 
     def _build_first_view(self) -> None:
         """Build the first view on this thread, so no request is answered an empty one (ADR-console-125).

@@ -1626,6 +1626,23 @@ class AccessWriteTest(GuestCase):
                 self.assertEqual(svc.guest_snapshot.revoked, before + (name == "sharing off"))
                 svc.close()  # the next row listens on the same socket
 
+    def test_a_state_read_is_refused_when_a_revocation_lands_between_its_admission_and_its_answer(self):
+        """The read is admitted by one snapshot and answered from the one after its wait; sharing off between them refuses (#2553)."""
+        svc = self.start(state_wait=0.05)
+        svc.set_sharing(True)
+        svc.set_colleague(COLLEAGUE, ("owner/p01",))
+        self.assertEqual(self.guest_state(svc)[0], 200)
+        real_need_view = svc.need_view
+
+        def revoke_then_wait(*args):
+            svc._rebuild_dispatch = lambda job: None  # the pass has not run: the narrowed snapshot keeps the colleague's view
+            svc.set_sharing(False)
+            return real_need_view(*args)
+
+        with mock.patch.object(svc, "need_view", revoke_then_wait):
+            status, _, body = self.guest_state(svc)
+        self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
+
     def test_a_stream_waits_for_the_view_a_narrowed_snapshot_has_not_drawn_yet(self):
         """A write that keeps the colleague admitted narrows the snapshot to no view until the pass draws it; the stream waits (#2537)."""
         access = guest.Access(True, {COLLEAGUE: frozenset({"owner/p01"})})

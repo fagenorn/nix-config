@@ -180,6 +180,45 @@ class IdleRebuildTest(Case):
         self.assertEqual(passes(), settled)
         self.assertLess(svc._drawn, svc._marked)
 
+    def test_a_state_read_answers_within_its_bound_from_the_published_view_when_the_pass_it_asked_for_is_held(self):
+        support.write_registry(self.registry, support.entries(2))
+        held = []
+        svc = self.start(standing_reader=False, rebuild_dispatch=held.append, state_wait=0.2, session_poll_seconds=3600)
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+        svc.send_brief(sid, secret, PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        held.clear()
+        svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note the pass has not drawn"})
+        started = time.monotonic()
+        status, _, body = support.get_page(svc.address, "/api/state")  # the pass is handed out and never runs
+        self.assertEqual(status, 200)
+        self.assertLess(time.monotonic() - started, 4)  # the callers of this route time out at 5 s
+        self.assertEqual(len(held), 1)
+        self.assertNotIn("a note the pass has not drawn", body.decode())
+        self.assertLess(svc._drawn, svc._marked)
+        held[0]()  # the pass the read asked for runs on, and the next read has it
+        status, _, body = support.get_page(svc.address, "/api/state")
+        self.assertIn("a note the pass has not drawn", body.decode())
+
+    def test_with_no_reader_a_registration_cancel_asks_for_the_page_and_a_failed_pass_does_not_hold_a_state_read(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(standing_reader=False, rebuild_dispatch=None, session_poll_seconds=3600)
+        passes = lambda: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
+        before = passes()
+        svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
+        self.assertEqual((passes(), svc._drawn < svc._marked), (before, True))
+        with self.assertRaises(service.sprints.Refused):  # nothing is registering, and the answer is read from a drawn page
+            svc.cancel_registration("owner/p00")
+        self.assertEqual(svc._drawn, svc._marked)
+        support.wait_until(lambda: passes() == before + 1)
+        svc.ingest_hook(support.hook_body("session start", session_id="again"), received_ms=HOOK_MS)
+        with mock.patch.object(service, "derive_view", side_effect=RuntimeError("derive broke")), \
+                mock.patch("threading.excepthook"):
+            status, _, _ = support.get_page(svc.address, "/api/state")  # the failed pass releases the read
+            self.assertEqual(status, 200)
+            svc._rebuild_thread.join(5)
+        self.assertEqual(svc._drawn, svc._marked)
 
 def rebuilt_writes(svc):
     return svc._rebuild_tally.get("write", [0, 0.0])[0]
