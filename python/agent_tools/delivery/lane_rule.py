@@ -53,8 +53,7 @@ def _read(body: str) -> dict[str, bool]:  # each distinct normalized path, with 
         tokens = [(m.group(2).strip(), True) for m in SPAN.finditer(line)] + [(t, False) for t in bare]
         for token, span in tokens:
             path = re.sub(r"^(\./)+", "", token)
-            counts = ("/" in path or _extended(path)) if span else (
-                "/" in path and _extended(path))
+            counts = ("/" in path or _extended(path)) if span else ("/" in path and _extended(path))
             if path and counts and _shaped(path):
                 found.setdefault(path.removesuffix("/"), not path.endswith("/") and _extended(path))
     return found

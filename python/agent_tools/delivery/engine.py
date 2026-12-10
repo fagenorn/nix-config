@@ -49,7 +49,9 @@ sorted-key JSON when it ends (`engine_shell` is the contract). Once its run exis
 180 days and deletes the run directories of issues closed more than 14 days ago, never changing its own exit; a run that
 ends in `done`, a stop or a fault, and each child run likewise, appends one line to
 `~/.agents/state/engine/history.jsonl`, its steps carrying role, turns, start-up, procedure and the bounds of their
-role. A `group` step runs its members beside each other; a `call` step runs a child procedure once per item as child
+role, and the line itself which trial switches were on (`trials`; `engine_trials`: the host names at most one in
+`ENGINE_TRIAL_SWITCH`, none set reads every switch off, an unknown name is a usage error before any run is created), the
+same record being the run's first ledger event, `run_started`. A `group` step runs its members beside each other; a `call` step runs a child procedure once per item as child
 runs of their own (a `run.json` with a `parent`), never more than `parallel` at once, and admits no further child once
 one faults; `engine status` reads the root run, never a child:
 
@@ -168,8 +170,7 @@ def build_parser() -> argparse.ArgumentParser:
     status_parser = commands.add_parser("status", help="print the state a run's recorded events fold to")
     status_parser.add_argument("issue", type=_issue_number)
     status_parser.add_argument("--project")
-    stop_parser = commands.add_parser(
-        "stop", help="ask the run of an issue that is running on this host to stop")
+    stop_parser = commands.add_parser("stop", help="ask the run of an issue that is running on this host to stop")
     stop_parser.add_argument("issue", type=_issue_number)
     stop_parser.add_argument("--project")
     deliver_parser = commands.add_parser(
@@ -255,8 +256,7 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
         batch = batch.absolute()
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
-        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
-                                         batch=batch)
+        code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text, batch=batch)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -314,8 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:
-        code, document = engine_check.verdict(args.procedures, engine_shell.check_project_commands(),
-                                              caps=True)
+        code, document = engine_check.verdict(args.procedures, engine_shell.check_project_commands(), caps=True)
     except (procedure_terms.DeclarationError, engine_shell.Refused, engine_check.CheckError) as error:
         return _usage(str(error))
     sys.stdout.write(compact(document))

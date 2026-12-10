@@ -209,8 +209,7 @@ def _owes(step: Mapping, owed: Mapping[tuple[str, str], int]) -> bool:
         count > 0 and name == step["id"] for (name, _), count in owed.items())
 
 
-def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping],
-          graded: list[Graded]) -> _Walk:
+def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping], graded: list[Graded]) -> _Walk:
     steps = {item["id"]: item for item in procedure["steps"]}
     visits: dict[str, int] = {}
     total: dict[str, int] = {}
