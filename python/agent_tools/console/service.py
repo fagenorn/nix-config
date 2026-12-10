@@ -4940,7 +4940,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
     "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_registering", "_registration",
     "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
-    "_signin_generation", "_signin_live", "_signins", "_spend_view", "_sprints", "_states", "_suite_time",
+    "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
 # The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
 # gave: the signature pins a deep copy of each, since the object itself would always compare equal to itself.

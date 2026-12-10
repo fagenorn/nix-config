@@ -157,6 +157,21 @@ class IdleRebuildTest(Case):
         self.assertEqual(len(svc.signature_misses), 1)
         svc.signature_misses.clear()  # this test is the miss the cleanup would fail on
 
+    def test_a_change_of_only_the_spend_state_is_a_pass_that_shows_it(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(session_poll_seconds=3600)  # verifying: a pass the signature skips is compared with the full key
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        self.assertEqual(support.published_view(svc)["spend_state"], "reading")
+        version = svc.version
+        svc._spend_state = "unreadable"  # no other input changes (#2606)
+        svc.poll_deliveries()
+        self.assertEqual(support.published_view(svc)["spend_state"], "unreadable")
+        self.assertGreater(svc.version, version)
+        self.assertEqual(svc.signature_misses, [])
+
     def test_every_attribute_the_plan_reads_is_a_declared_view_input(self):
         support.write_registry(self.registry, support.entries(2))
         self.store.parent.mkdir(parents=True, exist_ok=True)
