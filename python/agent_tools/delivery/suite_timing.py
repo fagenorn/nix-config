@@ -508,8 +508,11 @@ def _join(args: argparse.Namespace) -> int:
             suite_runner.write_report(args.out, joined)
             if args.allowed_skips is not None:
                 try:
-                    breaches = allowed_skips.judge(joined["skips"], allowed_skips.load(args.allowed_skips),
-                                                   args.skip_place)
+                    allowed = allowed_skips.load(args.allowed_skips)
+                    host = allowed_skips.host_name()
+                    for line in allowed_skips.notes(joined["skips"], allowed, args.skip_place, host):
+                        _say(line)
+                    breaches = allowed_skips.judge(joined["skips"], allowed, args.skip_place, host)
                 except allowed_skips.AllowedSkipsError as error:
                     breaches = [str(error)]
                 for breach in breaches:
