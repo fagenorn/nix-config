@@ -3041,6 +3041,35 @@ class SpendServiceTest(Case):
         svc = self.begin()
         self.assertIsNone(self.spend_of(svc))
 
+    def test_the_view_says_reading_then_read_and_unreadable_when_the_roots_cannot_be_listed(self):
+        svc = self.begin()
+        shown = json.loads(svc.view_bytes)
+        self.assertEqual(shown["spend_state"], "reading")
+        self.assertIsNone(shown["spend"])
+        svc.poll_spend()
+        shown = json.loads(svc.view_bytes)
+        self.assertEqual(shown["spend_state"], "read")
+        self.assertEqual(len(shown["spend"]["days"]), 30)
+
+        def denied(directory):
+            raise PermissionError(13, "denied")
+
+        fresh = self.begin()
+        fresh._spend = spend.SpendReader(scandir=denied)
+        with self.assertRaises(OSError):
+            fresh.poll_spend()
+        shown = json.loads(fresh.view_bytes)
+        self.assertEqual(shown["spend_state"], "unreadable")
+        self.assertIsNone(shown["spend"])
+
+        warm = self.begin()
+        warm.poll_spend()
+        warm._spend = spend.SpendReader(scandir=denied)
+        warm.poll_spend()
+        shown = json.loads(warm.view_bytes)
+        self.assertEqual(shown["spend_state"], "read")
+        self.assertIsNotNone(shown["spend"])
+
     def test_poll_spend_publishes_todays_spend(self):
         svc = self.begin()
         before = svc.version

@@ -2053,7 +2053,10 @@ Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `pol
 first read starts at once and not a minute later, #2606); construction never
 reads a transcript, so the view's `spend` is null until that poll; a question job that finds no view runs
 one spend read itself (#1357), the spend loop, that read and a direct `poll_spend()` hold one lock so they
-never read at once, and a job that finds a view once it holds the lock reads nothing. `close()` joins that thread for at
+never read at once, and a job that finds a view once it holds the lock reads nothing. The view's `spend_state` (#2606), held in memory only, is `reading` from construction until a read publishes
+(and again on every process start), `read` once `poll_spend` has published a view, and `unreadable` when a cold read finds every
+transcript root unlistable (the state is set and published under the ingest lock before `poll_spend` raises); a warm service
+that loses its roots keeps `read` and its view. `close()` joins that thread for at
 most `SPEND_CLOSE_SECONDS` (2.0): the read is given `self._stop.is_set` and stops between files, a stopped read publishes
 nothing, `_poll_spend` checks the stop under the ingest lock before it sets the view or publishes, and a thread still alive
 after the bound is left behind with `console: spend_read_unstopped <seconds>` on stderr (#2606). `poll_spend()` reads the session,
@@ -5264,6 +5267,7 @@ class ConsoleService(ActionPermit):
         self._use = manager.ProfileUse({}, {})
         self._spend = spend.SpendReader(repo_of=repo_of)
         self._spend_view: dict | None = None
+        self._spend_state = "reading"  # in memory only: `reading` again on every process start (#2606)
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
@@ -5722,7 +5726,7 @@ class ConsoleService(ActionPermit):
             owner_notices=self._owner_notices,
             project_questions=self._project_questions,
             digest=digest.digest(self._moments, self._looked, self._now()),
-            spend=self._spend_view,
+            spend=self._spend_view, spend_state=self._spend_state,
             capacity=cap, activation=self._shown_activation(),
             activation_run=self._activation_run,
             signin_runs=self._signin_view(), accounts_added=self._accounts_added,
@@ -12538,7 +12542,11 @@ class ConsoleService(ActionPermit):
             return  # a stopped read publishes nothing
         if self._spend.roots_unreadable and self._spend_view is None:
             # A cold start whose only transcript roots cannot be listed knows no spend: publishing the empty totals
-            # would show 30 zero days, so the view stays absent and the records' spend stays null.
+            # would show 30 zero days, so the view stays absent and the records' spend stays null; the state says why.
+            with self._ingest:
+                if not self._stop.is_set():
+                    self._spend_state = "unreadable"
+                    self._publish(cause="poll_spend")
             raise OSError("the transcript directories cannot be listed")
         snapshot = self._spend.snapshot()
         with self._ingest:
@@ -12548,6 +12556,7 @@ class ConsoleService(ActionPermit):
                 snapshot, today=today.isoformat(),
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
+            self._spend_state = "read"
             self._publish(cause="poll_spend")
 
     def _spend_step(self, *, only_without_view: bool = False) -> None:
