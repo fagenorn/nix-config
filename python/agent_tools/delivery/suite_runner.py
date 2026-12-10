@@ -219,7 +219,14 @@ output (a serial `--jobs 1` run copies the member's stderr through and reads it 
 counts for its reason, read with `ast.literal_eval`; an empty reason, and any shortfall of those lines against the
 `skipped=N` of unittest's summary (a reason whose line a test's own output split), counts as `<no reason printed>`.
 The report's `skips` key holds `[{reason, count, members}]`, the most skipped reason first, a tie by reason, and
-`suite_timing.join_reports` sums it over the shards. No run fails for a skip.
+`suite_timing.join_reports` sums it over the shards.
+
+Allowed skips (issue 2586, ADR-delivery-045). Every invocation reads the committed `allowed_skips.json` (`allowed_skips`
+holds the list's format and the judge) for the place in `SUITE_RUNNER_SKIP_PLACE`, `online` or `local` (local when it is
+unset or empty; any other value is a usage error), and after the report prints one `suite-runner: skip refused: <breach>`
+line for each reason not allowed at that place, count above its allowance, empty reason and skip whose reason was not
+printed, and exits 1 for them. CI's shard steps set the place to `online`. A `--proof-base` run reports its skips and
+never fails for them. `run_suite` takes the list as its `allowed_skips` parameter (none judges nothing), for tests.
 
 Timing report (issue 1385, ADR-delivery-015). When `SUITE_RUNNER_REPORT` names a path,
 relative to the working directory, every completed run also writes the report there as JSON
@@ -281,6 +288,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
+from agent_tools.delivery import allowed_skips as skip_list
 from agent_tools.delivery import engine_stop, host_admission, suite_member_env
 from agent_tools.hosts import build_slot
 from agent_tools.delivery.local_suite import load_online_only
@@ -336,7 +344,7 @@ CASE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 LISTED_CLASS = re.compile(r"^(\S+) ([1-9][0-9]*)$")
 FAILED_LINE = re.compile("^" + re.escape(FAILED_CLASSES) + r"(\S+)$", re.MULTILINE)
 SKIPPED_LINE = re.compile("^" + re.escape(SKIPPED) + r"(.+)$", re.MULTILINE)
-NO_REASON = "<no reason printed>"
+NO_REASON = skip_list.NO_REASON
 SKIP_PRINTED = re.compile(r"(?:\.\.\. |^)skipped ('.*'|\".*\")\s*$", re.MULTILINE)
 SKIP_TOTAL = re.compile(r"^(?:OK|FAILED) \(.*\bskipped=(\d+)", re.MULTILINE)
 SKIP_LINE_KEPT = re.compile(rb"skipped|^(?:OK|FAILED) \(")
@@ -1437,7 +1445,9 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               texts: Mapping[str, str] | None = None,
               alone: Collection[str] | None = None,
               member_env: Mapping[str, Mapping[str, str]] = {},
-              skipped: Mapping[str, str] | None = None) -> int:
+              skipped: Mapping[str, str] | None = None,
+              allowed_skips: Sequence[skip_list.Allowance] | None = None,
+              skip_place: str = skip_list.DEFAULT_PLACE) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     `member_env` maps a member (as in `members`) to variables only that member gets, over the common environment.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
@@ -1461,6 +1471,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     after the report (issue 2139). A parallel run holds the units of every member named in `alone` (the
     committed `load_alone()` when it is not given) back until every other unit has ended, then runs them
     one at a time; an entry that is not among `members` is ignored, and a serial run is unchanged.
+    With `allowed_skips` (a list; `main` passes the committed one), the run's skips are judged for `skip_place` after the
+    report: each breach prints a `suite-runner: skip refused: <breach>` line and the run returns 1 (issue 2586).
     """
     output = _Output(out)
     report_value = os.environ.get(REPORT_ENV, "")
@@ -1528,7 +1540,10 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
                 results, jobs=jobs, wall_seconds=wall, shard=shard))
         if results_path is not None:
             write_report(results_path, results_form(results, untouched, texts, skipped))
-        return 0 if all(result.passed for result in results) else 1
+        breaches = [] if allowed_skips is None else skip_list.judge(
+            skip_table(results), allowed_skips, skip_place)
+        output.write(b"".join(_line(f"{PREFIX} skip refused: {breach}") for breach in breaches))
+        return 0 if all(result.passed for result in results) and not breaches else 1
 
 
 def _jobs(text: str) -> int:
@@ -1662,6 +1677,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         shard = shard_from(os.environ)
     except UsageError as error:
         parser.error(str(error))
+    try:
+        # Issue 2586: every invocation reads the committed list for its place; a `--proof-base` run reports its skips
+        # and never fails for them.
+        skip_place = skip_list.place_from(os.environ)
+        allowances = None if args.proof_base is not None else skip_list.load()
+    except skip_list.AllowedSkipsError as error:
+        parser.error(str(error))
     timings = load_timings()
     try:
         named = named_timings(os.environ, Path.cwd())
@@ -1711,7 +1733,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
                          timings=timings, shard=shard, results_path=results_path,
-                         untouched=untouched, texts=texts, alone=alone, member_env=member_env, skipped=skipped)
+                         untouched=untouched, texts=texts, alone=alone, member_env=member_env, skipped=skipped,
+                         allowed_skips=allowances, skip_place=skip_place)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 

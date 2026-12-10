@@ -32,7 +32,7 @@ from unittest import mock
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import engine_stop, suite_member_env, suite_runner
+from agent_tools.delivery import allowed_skips, engine_stop, suite_member_env, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
 from agent_tools.hosts import build_slot
 from tests.process_liveness import process_alive
@@ -1046,7 +1046,8 @@ class SkipCountTest(RunnerCase):
             with self.subTest(jobs=jobs):
                 result = self.run_suite("--jobs", jobs, *members,
                                         env={"SUITE_RUNNER_REPORT": f"out/{jobs}.json"})
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                # the committed allowance list names none of the fixture's reasons, so the gate fails the run
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 lines = result.stdout.splitlines()
                 self.assertEqual(
                     [line for line in lines if line.startswith("suite-runner: skipped ")],
@@ -1067,6 +1068,74 @@ class SkipCountTest(RunnerCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("suite-runner: skipped", result.stdout)
         self.assertEqual(json.loads((self.work / "out/r.json").read_text(encoding="utf-8"))["skips"], [])
+
+
+class AllowedSkipsTest(RunnerCase):
+    """The runner fails a run whose skips are not all on the allowance list for its place (issue 2586)."""
+
+    ALLOWED = [allowed_skips.Allowance("A", "both", 2), allowed_skips.Allowance("B *", "local", 1)]
+
+    def judged(self, sources: list[str], allowed, place: str = "local", jobs: int = 1) -> tuple[int, str]:
+        members = [self.member(f"test_{index}.py", source) for index, source in enumerate(sources)]
+        out = io.BytesIO()
+        member_stderr = io.TextIOWrapper(io.BytesIO())  # a serial run copies each member's stderr to ours
+        with contextlib.chdir(self.work), contextlib.redirect_stderr(member_stderr):
+            code = suite_runner.run_suite(members, jobs=jobs, out=out, allowed_skips=allowed, skip_place=place)
+        return code, out.getvalue().decode()
+
+    def test_a_run_fails_for_an_unlisted_reason_a_count_over_its_allowance_and_a_reasonless_skip(self):
+        skipping = SkipCountTest.skipping
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs, case="every skip fits"):
+                code, out = self.judged([skipping("A", "B 1"), skipping("A")], self.ALLOWED, jobs=jobs)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("suite-runner: skip refused", out)
+            for case, sources, place, named in (
+                    ("an unlisted reason", [skipping("A"), skipping("Z")], "local", "Z"),
+                    ("a count over its allowance", [skipping("A", "A"), skipping("A")], "local", "A"),
+                    ("a reason allowed only at the other place", [skipping("B 1")], "online", "B 1"),
+                    ("an empty reason", [skipping("A", "")], "local", suite_runner.NO_REASON)):
+                with self.subTest(jobs=jobs, case=case):
+                    code, out = self.judged(sources, self.ALLOWED, place, jobs)
+                    self.assertEqual(code, 1, out)
+                    refused = [line for line in out.splitlines() if line.startswith("suite-runner: skip refused")]
+                    self.assertEqual(len(refused), 1, out)
+                    self.assertIn(named, refused[0])
+        code, out = self.judged([skipping("Z")], None)
+        self.assertEqual(code, 0, out)  # no list given: nothing is judged
+
+    def test_main_judges_with_the_committed_list_for_the_place_in_the_environment_and_a_proof_base_run_judges_nothing(self):
+        member = self.member("test_a.py", "import unittest\n")
+        place = {"SUITE_RUNNER_SKIP_PLACE": "online"}
+        with contextlib.chdir(self.work), mock.patch.object(suite_runner, "run_suite", return_value=0) as run, \
+                mock.patch.object(suite_runner, "proof_targets", return_value=([member], frozenset(), {})):
+            with mock.patch.dict(os.environ, place):
+                suite_runner.main(["--jobs", "1", member])
+                self.assertEqual(run.call_args.kwargs["allowed_skips"], allowed_skips.load())
+                self.assertEqual(run.call_args.kwargs["skip_place"], "online")
+                suite_runner.main(["--jobs", "1", "--proof-base", "HEAD", member])
+                self.assertIsNone(run.call_args.kwargs["allowed_skips"])
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_SKIP_PLACE": ""}):
+                suite_runner.main(["--jobs", "1", member])
+                self.assertEqual(run.call_args.kwargs["skip_place"], "local")
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_SKIP_PLACE": "cloud"}), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+                suite_runner.main(["--jobs", "1", member])
+            self.assertEqual(refused.exception.code, 2)
+
+    def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):
+        committed = allowed_skips.load()
+        self.assertTrue(committed)
+        self.assertNotIn(suite_runner.NO_REASON, [entry.reason for entry in committed])
+        for text in ("{}", "[1]", '[{"reason": "", "where": "both", "count": 1}]',
+                     '[{"reason": "x", "where": "elsewhere", "count": 1}]',
+                     '[{"reason": "x", "where": "both", "count": 0}]',
+                     '[{"reason": "x", "where": "both", "count": true}]',
+                     '[{"reason": "x", "where": "both", "count": 1, "extra": 1}]',
+                     '[{"reason": "<no reason printed>", "where": "both", "count": 1}]',
+                     '[{"reason": "x", "where": "both", "count": 1}, {"reason": "x", "where": "both", "count": 2}]'):
+            with self.subTest(text=text), self.assertRaises(allowed_skips.AllowedSkipsError):
+                allowed_skips.parse(text)
 
 
 class ReportFileTest(RunnerCase):

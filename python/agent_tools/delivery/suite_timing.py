@@ -3,7 +3,7 @@
 Usage: `python -m agent_tools.delivery.suite_timing compare --head <path> --base <path>
 --base-label <label> [--threshold <seconds>]`, or `python -m agent_tools.delivery.suite_timing
 join --workflow <path> --shard-job <job> --shards-dir <dir> [--artifact-prefix <prefix>]
---out <path> --needs-result <result>`, or `python -m agent_tools.delivery.suite_timing observed --repo <slug>
+--out <path> --needs-result <result> [--allowed-skips <path> [--skip-place online|local]]`, or `python -m agent_tools.delivery.suite_timing observed --repo <slug>
 --branch <branch> --merge <sha> --runs <n> --before-seconds <b> --target-seconds <t>`
 
 CI runs this module from source (it has no command-table row, after
@@ -89,6 +89,11 @@ prefixed `suite-timing: `.
    `the shard jobs concluded <result> though every shard uploaded a passing report from a
    passing job` then `unconfirmed shards: 1, ..., N`, exit 1. Else `every shard passed`,
    exit 0. 2 is a usage error.
+7. With `--allowed-skips <path>` (the committed `allowed_skips.json`; `--skip-place`, `online` when not given, is the
+   place judged), the joined report's `skips` table, the sum over the shards, is judged after the shard lines: each
+   breach prints `skip refused: <breach>`, and the join fails with exit 1 and no `every shard passed` line. Each shard's
+   own run judges its own skips, so a reason that skips in several shards can exceed its allowance only in this sum
+   (issue 2586, ADR-delivery-045).
 
 Observed. The verify check `home/common/verify-pending/checks/agent-workflow-tests-wall`
 reads the required check's wall time on `--branch` after a merge. `--repo` is
@@ -129,7 +134,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from agent_tools import canonical
-from agent_tools.delivery import suite_runner
+from agent_tools.delivery import allowed_skips, suite_runner
 from agent_tools.system import forge_api
 
 DEFAULT_THRESHOLD = 60.0
@@ -501,6 +506,15 @@ def _join(args: argparse.Namespace) -> int:
             joined_ok = False
         else:
             suite_runner.write_report(args.out, joined)
+            if args.allowed_skips is not None:
+                try:
+                    breaches = allowed_skips.judge(joined["skips"], allowed_skips.load(args.allowed_skips),
+                                                   args.skip_place)
+                except allowed_skips.AllowedSkipsError as error:
+                    breaches = [str(error)]
+                for breach in breaches:
+                    _say(f"skip refused: {breach}")
+                joined_ok = not breaches
     if failed:
         _say(f"failed shards: {', '.join(str(shard) for shard in failed)}")
         return 1
@@ -662,6 +676,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     join_parser.add_argument("--artifact-prefix", default=SHARD_ARTIFACT_PREFIX)
     join_parser.add_argument("--out", type=Path, required=True)
     join_parser.add_argument("--needs-result", required=True)
+    join_parser.add_argument("--allowed-skips", type=Path, default=None)
+    join_parser.add_argument("--skip-place", choices=allowed_skips.PLACES, default="online")
     observed_parser = commands.add_parser("observed")
     for flag in ("--repo", "--branch", "--merge", "--runs", "--before-seconds", "--target-seconds"):
         observed_parser.add_argument(flag, required=True)
