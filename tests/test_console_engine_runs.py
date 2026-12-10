@@ -154,6 +154,9 @@ class ReadingTest(unittest.TestCase):
                                                 "you": "needs you", "manager": "its manager is working on it",
                                                 "done": "done"})
 
+    def test_the_console_names_the_request_stop_as_the_engine_does(self):
+        self.assertEqual(engine_runs.STOPPED_BY_REQUEST, engine_stop.STOPPED_BY_REQUEST)
+
     def test_the_pinned_stops_read_their_statement(self):
         expected = {("awaiting-look", "owner-look"): "needs you",
                     ("stopped-by-request", "retry"): "held by the lead",

@@ -92,7 +92,7 @@ from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import spend as spend_module, sprints
 from agent_tools.console.deliveries import stage_words
 from agent_tools.console.event_log import Event
-from agent_tools.delivery import engine_ledger, engine_stop, procedure_terms
+from agent_tools.delivery import engine_ledger, procedure_terms
 from agent_tools.delivery.engine_ledger import LedgerError, RunState
 
 ENGINE_RUN_ENDED = "engine_run.ended"
@@ -107,6 +107,8 @@ WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
 # Who acts on a run, in the words its line reads (ADR-console-126): the reader is never asked to continue or retry.
 WHO = ("lead", "turn", "you", "manager", "done")
+# The engine's stop at the lead's request (the delivery area's STOPPED_BY_REQUEST); the layout rule bars the console from importing it.
+STOPPED_BY_REQUEST = "stopped-by-request"
 WHO_TEXT = {"lead": "held by the lead", "turn": "waiting for its turn", "you": "needs you",
             "manager": "its manager is working on it", "done": "done"}
 # The `retry` stops that only wait for a shared thing to free; a stop not listed reads as its manager's.
@@ -166,7 +168,7 @@ def who(state: RunState) -> str:
             return "done"
         if stop["need"] == "owner-look":  # type: ignore[index]
             return "you"
-        if stop["name"] == engine_stop.STOPPED_BY_REQUEST:  # type: ignore[index]
+        if stop["name"] == STOPPED_BY_REQUEST:  # type: ignore[index]
             return "lead"
         return "turn" if stop["name"] in TURN_STOPS else "manager"  # type: ignore[index]
     return "turn" if kind == "waiting" else "manager"
