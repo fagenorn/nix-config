@@ -71,6 +71,11 @@ one faults; `engine status` reads the root run, never a child:
 - exit 2 with one stdout line and nothing on stderr: the procedure set the verdict refuses prints
   `engine check`'s refused line instead, a new run's before any run directory is created.
 
+`engine deliver` removes each variable of `verified_tree.SELECTION_ENVIRONMENT` that is set and non-empty from the environment its steps and
+children get, and writes one stderr line per variable removed (`engine: removed <name> from the delivery's environment: its
+verification is never narrowed`): a delivery's verification runs the whole tree, and `verified_tree` stores no pass while
+one of them is set (issue 2564).
+
 A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
 PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures` when given, never `--answer`; with none
 it stands. The reloaded engine records the continue as `run_reloaded` in the run's ledger, so `engine status` shows the

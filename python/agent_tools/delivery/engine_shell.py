@@ -217,6 +217,7 @@ from agent_tools.delivery.engine_ledger import (
 from agent_tools.delivery.engine_runs import Refused, load as _load
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.hosts import build_slot
+from agent_tools.verification import verified_tree
 
 EXIT_DONE = 0
 EXIT_FAULT = 1
@@ -420,6 +421,11 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             answer: str | None = None, reader: Callable[[int], engine_housekeeping.IssueReading] | None = None,
             batch: Path | None = None) -> tuple[int, dict]:
     procedures_dir = Path(procedures_dir)
+    for name in verified_tree.SELECTION_ENVIRONMENT:
+        if os.environ.get(name):  # the test `verified_tree` applies: an empty one narrows nothing
+            del os.environ[name]
+            sys.stderr.write(f"engine: removed {name} from the delivery's environment: "
+                             "its verification is never narrowed\n")
     installed = installed_fingerprint()  # before anything is read: a file replaced later is a change the walk sees
     snapshot, table = _resolve()
     project = snapshot["project"]["id"]

@@ -146,6 +146,22 @@ class StubbedRunTest(Landing):
         self.assertEqual(run.line(done)["end"], "done")
         self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])
 
+    def test_a_stubbed_delivery_started_with_the_selection_variables_removes_them_and_names_each(self):
+        # `verified_tree` stores no verified pass while one of `SELECTION_ENVIRONMENT` is set, so a delivery started
+        # from a shell that has one stopped at `land` and said nothing (issue 2564)
+        run = self.stubbed()
+        selection = ("SUITE_RUNNER_SHARD", "SUITE_RUNNER_PART", "SUITE_RUNNER_MEMBER_ENV", "PYTEST_ADDOPTS")
+        run.env.update({name: "1/2" for name in selection})
+
+        done = run.deliver()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])
+        self.assertEqual([line for line in done.stderr.splitlines() if "removed" in line],
+                         [f"engine: removed {name} from the delivery's environment: its verification is never narrowed"
+                          for name in selection])
+
 
 class ProcessRefusalTest(Scenario):
     def test_a_procedure_that_fails_the_check_is_refused_before_its_first_step_with_the_validator_unimportable(self):

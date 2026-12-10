@@ -191,7 +191,9 @@ reading of the claims that overlap, and exit 0.
 1, the id `sprint notice` printed); anything else is exit 2 with no request sent. On success it prints
 `sprint: notice <id> withdrawn` and exit 0; a refusal (a notice already ended, another sprint's
 notice, a wrong secret) is `sprint: refused <status>: <text>` and exit 1, and a 200 answer without an
-integer `notice` is `sprint: refused 200: unreadable answer: <error>` and exit 1.
+integer `notice` is `sprint: refused 200: unreadable answer: <error>` and exit 1. A refusal is sent
+once and never again, and the refusal `sprint: refused 409: this notice has ended` is final: the notice
+is already gone, so do not run `sprint withdraw-notice` for it again.
 
 `sprint live-fault` reads the secret the same way and the live fault from `--fault-file` (`-` reads
 stdin), a JSON object (`issue`, `observed`, `when`, `proven`), and sends `POST /api/live-fault` with
