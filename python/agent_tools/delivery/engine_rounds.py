@@ -356,7 +356,12 @@ def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str |
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     last = engine_ledger.last_decisive(ledger)
     stopped = last is not None and last["event"] == "stop_reached"
-    copy = json.loads((run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json").read_text("utf-8"))
+    try:
+        copy = json.loads((run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json").read_text("utf-8"))
+    except (ValueError, OSError, KeyError, engine_ledger.LedgerError):
+        return  # a copy that cannot be read declares no grant: the caller's own checks end the run (superseded or refused)
+    if not isinstance(copy, dict):
+        return
     declared = copy.get("grant")
     if grant is not None and not stopped:
         raise engine_runs.Refused(f"--grant needs a run stopped at a stop, and {run_dir.name} is not")
