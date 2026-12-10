@@ -6,6 +6,8 @@ grants already spent, only where no answer is taken today, and a plain continue 
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import shutil
 import tempfile
@@ -97,8 +99,14 @@ class LandGrantRefusalTest(unittest.TestCase):
                 engine_rounds.refuse_grant(open_runs, replaced, "x", "lead")
 
     def test_a_grant_without_an_answer_or_outside_lead_and_owner_is_a_usage_error(self):
-        self.assertEqual(engine.main(["deliver", "7", "--grant", "lead"]), 2)
-        with self.assertRaises(engine.UsageError):
+        for granter in ("lead", "owner"):
+            parsed = engine.build_parser().parse_args(["deliver", "7", "--answer", "a.txt", "--grant", granter])
+            self.assertEqual(parsed.grant, granter)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(engine.main(["deliver", "7", "--grant", "lead"]), 2)
+        self.assertIn("--grant needs --answer", err.getvalue())
+        with self.assertRaisesRegex(engine.UsageError, "invalid choice: 'stranger'"):
             engine.build_parser().parse_args(["deliver", "7", "--answer", "a.txt", "--grant", "stranger"])
 
 
