@@ -19,13 +19,13 @@ seconds, so a descendant holding a pipe never holds the caller (the agent slot o
 against the engine's recording of the stop and removal of the file (`engine_shell.request_stop`).
 
 A leftover process group is the one a killed engine left running (`engine_shell._end_leftover`). It is the recorded
-process only when `same_process` finds the pid alive with the start time `ps -o lstart=` reports (read with `TZ=UTC` and
-`LC_ALL=C`, so in UTC) within `START_SLACK_SECONDS` of the recorded `started`; a start time that cannot be read is no
+process only when `same_process` finds the pid alive with the start time the system `ps -o lstart=` reports (read with
+`TZ=UTC` and `LC_ALL=C`, so in UTC) within `START_SLACK_SECONDS` of the recorded `started`; a start time that cannot be read is no
 match, and a process that does not match is never signalled. `end_leftover` ends the group through `end_tree`.
 
 `end_tree(root)` ends a whole process tree and returns the sorted pids it signalled. It freezes `root` with SIGSTOP
-(a root already gone is skipped), then reads the process table with `ps -A -o pid=,ppid=,pgid=,stat=` (the walk,
-bounded by `WALK_SECONDS`; zombies are left out). The tree is every descendant of `root`, whatever session it runs
+(a root already gone is skipped), then reads the process table with the system `ps` (`process_programs.PS`, never the
+`ps` first on PATH) as `ps -A -o pid=,ppid=,pgid=,stat=` (the walk, bounded by `WALK_SECONDS`; zombies are left out). The tree is every descendant of `root`, whatever session it runs
 in, every member of `root`'s group and their descendants, so a root that has already exited still has its group
 ended. Each gets SIGTERM and then SIGCONT, so a frozen process runs its handler. The grace is counted in polls, not
 seconds: `GRACE_POLLS` polls `POLL_SECONDS` apart, each walking the table again from every pid already known and
@@ -42,8 +42,8 @@ module is imported (a token already there, as in an engine nested in a step, is 
 engine, and `suite_runner` each member, without its token, so engines or members running side by side never share one), so every step the engine launches with the
 environment it inherited hands it down to whatever it forks: a process some other program started in that interval (an
 app opened from the Dock, a LaunchAgent, a daemonizing tool) has no link to the step and is never taken. The
-environment is read from `/proc/<pid>/environ`, else `ps -E -ww` (the `_owned` reading, bounded by `WALK_SECONDS`), only
-for the processes that began since the walk and have init for their parent; one whose environment cannot be read is not
+environment is read from `/proc/<pid>/environ`, else the system `ps -E -ww` (the `_owned` reading, bounded by
+`WALK_SECONDS`), only for the processes that began since the walk and have init for their parent; one whose environment cannot be read is not
 taken, and a launch given an environment of its own without the token is not covered; a reaper other than pid 1 is not
 recognised. The grace ends early once no known pid is alive. Every
 survivor of a last walk then gets SIGKILL. `END_SECONDS` is the worst case of one call (every walk at its bound, every
@@ -92,6 +92,7 @@ from datetime import datetime, timezone
 from typing import Callable, Iterable, Iterator, Mapping
 
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
+from agent_tools.system.process_programs import PS
 
 REQUEST_NAME = "stop-request"
 STOPPED_BY_REQUEST = "stopped-by-request"
@@ -194,7 +195,7 @@ def end_group(process: subprocess.Popen) -> tuple[int, ...]:
 def process_started_at(pid: int) -> datetime | None:
     """The UTC start time of process `pid` as `ps` reports it, or None when it cannot be read."""
     try:
-        done = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+        done = subprocess.run([PS, "-o", "lstart=", "-p", str(pid)],
                               env={**os.environ, "TZ": "UTC", "LC_ALL": "C"},
                               stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               timeout=10, check=False)
@@ -239,7 +240,7 @@ def began_by(pid: int, started: str) -> bool:
 def _walk() -> dict[int, tuple[int, int]] | None:
     """The live processes as {pid: (ppid, pgid)}, or None when `ps` timed out or failed."""
     try:
-        done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,stat="], stdin=subprocess.DEVNULL,
+        done = subprocess.run([PS, "-A", "-o", "pid=,ppid=,pgid=,stat="], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=WALK_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
@@ -285,7 +286,7 @@ def _owned(pids: Iterable[int]) -> set[int]:
             text = Path(f"/proc/{pid}/environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
         except OSError:
             try:
-                done = subprocess.run(["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)], stdin=subprocess.DEVNULL,
+                done = subprocess.run([PS, "-E", "-ww", "-o", "command=", "-p", str(pid)], stdin=subprocess.DEVNULL,
                                       capture_output=True, text=True, timeout=WALK_SECONDS, check=False)
             except (OSError, subprocess.SubprocessError):
                 continue

@@ -19,6 +19,7 @@ from agent_tools.console import manager, manager_check
 from agent_tools.console.manager import StopFailed
 from agent_tools.console.manager_check import GOALS
 from agent_tools.console.sessions import Observation
+from agent_tools.system.process_programs import LSOF, PS
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,9 +138,9 @@ class Host:
         if argv[0] == "launchctl":
             script = self.scripts[argv[2].rsplit("/", 1)[0]]
             code, text = script.pop(0) if len(script) > 1 else script[0]
-        elif argv[0] == "/usr/sbin/lsof":
+        elif argv[0] == LSOF:
             code, text = 0, self.lsof.pop(0) if len(self.lsof) > 1 else (self.lsof or [""])[0]
-        elif argv[0] == "ps":
+        elif argv[0] == PS:
             parent = self.ps.get(int(argv[4]))
             code, text = (0, f"{parent}\n") if parent is not None else (1, "")
         else:
