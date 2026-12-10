@@ -414,6 +414,11 @@ class StubbedRun:
                        "-f", "color=FBCA04"], {"name": "in-progress"})
         respond("gh", ["pr", "list", "--repo", slug, "--state", "all", "--search", str(issue),
                        "--json", PULL_FIELDS], pulls)
+        branch = issue_branch.render(self.fixture.branch_pattern, issue, issue_branch.title_slug(title))
+        respond("gh", ["pr", "list", "--repo", slug, "--head", branch, "--state", "open",
+                       "--json", "number,baseRefName"],
+                [{"number": p["number"], "baseRefName": p.get("baseRefName", "main")}
+                 for p in pulls if p["state"] == "OPEN" and p["headRefName"] == branch])
         respond("gh", ["api", f"repos/{slug}/issues/{issue}/dependencies/blocking"],
                 [{"number": n} for n in blocks])
         respond("gh", ["api", "-X", "POST", f"repos/{slug}/labels", "-f", "name=needs-verification",
