@@ -19,11 +19,13 @@ space above it, no stopping control lies beside Tell or within 24 px under it, t
 hides Tell and the third opens it with Tell shown. The links and the stopping controls are read again at 390 px (`PHONE_WIDTH`,
 `narrow`) whatever width the shot is, so a layout fault confined to a phone fails the run.
 
-`desk-lanes` (#1795) is three running sprints on `owner/web`, each with one task whose engine run has a ledger under the fixture's
+`desk-lanes` (#1795) is four running sprints on `owner/web`, each with one task whose engine run has a ledger under the fixture's
 engine runs root (`fixture.engine_runs`, rebuilt with the fixture on every run): a run stopped for the owner's decision with an
-open check beside it, a run that waited in line to merge and then met a refused merge, and a run waiting on a usage limit. The lanes
-sit on the view's last 24 hours, so the biggest wait is the owner's seven. Its shot opens the first row, so the opened row's
-enlarged lane is drawn beside two closed lanes. A base console draws the same three rows without lanes: its before picture.
+open check beside it, a run that waited in line to merge and then met a refused merge, a run waiting on a usage limit, and (#2458) a
+sprint a colleague started (`DESK_COLLEAGUE`) whose run stopped five hours ago and whose manager stalled three hours ago, so the open
+stall card waits on them: its lane draws their three hours as waiting on the colleague. The lanes sit on the view's last 24 hours, so
+the biggest wait is still the owner's seven. Its shot opens the first row, so the opened row's enlarged lane is drawn beside three
+closed lanes. A base console draws the same rows without lanes (and without the colleague's wait): its before picture.
 
 `spend-page` (#1796) seeds two running sprints on `owner/web` the same way (`SPEND_RUNS`, times in minutes), each with a run that waited on
 checks, so the Spend page's Time section reads "Most waiting ...: checking ... across 2 sprints" and a base console draws the page without it.
@@ -310,7 +312,10 @@ LANE_RUNS = {
     51: [(8, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
          (6, {"event": "step_entered", "stage": "verifying", "step": "verify", "visit": 1}),
          (2, {"event": "wait_started", "wait": "usage-limit", "until": ("ahead", 1)})],
+    61: [(8, {"event": "step_entered", "stage": "building", "step": "build", "visit": 1}),
+         (5, {"event": "stop_reached", "need": "retry", "step": "build", "stop": "claim-lost"})],
 }
+DESK_COLLEAGUE = "colleague@example.invalid"  # who started the `desk-lanes` fourth sprint
 
 
 _STOP = {"event": "stop_reached", "need": "retry", "step": "build", "stop": "claim-lost"}
@@ -385,7 +390,12 @@ def write_lane_runs(root: Path, project: str, now_s: float, runs: dict = LANE_RU
 
 
 def seed_desk_lanes(seed: _Seed, web: str) -> None:
-    """The three sprints, each reporting the one issue whose ledger `write_lane_runs` writes; the first has an open check of the owner's."""
+    """The four sprints, each reporting the one issue whose ledger `write_lane_runs` writes; the first has an open check of the owner's.
+    The colleague's (with a manager that stalled three hours ago, an open card on them, under the owner's seven hours) is seeded first
+    so the owner's sprint still leads the Work column and its row is the one the shot opens."""
+    sid, _ = seed.sprint(web, "Tidy the release notes", started=8 * HOUR, report=5 * HOUR, issues=[{"issue": 61, "stage": "building"}],
+                         by=DESK_COLLEAGUE)
+    seed.put(3 * HOUR, "manager.stalled", web, {"sprint_id": sid, "reason": "the manager did not answer"})
     seed.sprint(web, "Fix the settings page", started=11 * HOUR, report=6 * HOUR, issues=[{"issue": 21, "stage": "building"}])
     seed.check(web, 21, 7 * HOUR)
     seed.sprint(web, "Keep the importer fast", started=10 * HOUR, report=1.5 * HOUR,

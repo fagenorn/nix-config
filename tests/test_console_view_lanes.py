@@ -7,12 +7,12 @@ from agent_tools.console import sprint_time
 from agent_tools.console.activity import Fold
 from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_SENT, GOAL_STATED, INBOX_CHANGED, INBOX_GONE, INBOX_SEEN, SPRINT_CLOSED, SPRINT_REPORTED, Event)
-from agent_tools.console.sprints import sprint_states
+from agent_tools.console.sprints import Question, sprint_states
 from agent_tools.console.view import InboxRecord, derive_view, inbox_past, inbox_records
 from agent_tools.delivery.engine_ledger import RunState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_view import MIN, PARTS, R, item, iso, reported, started, state
+from .test_console_view import MIN, PARTS, R, check_item, item, iso, reported, started, state, with_manager
 from .test_console_view_turns import refused, running
 
 TIER = "fast"
@@ -130,7 +130,7 @@ class ViewLanesTest(unittest.TestCase):
         self.assertEqual([(e["bucket"], e["words"]) for e in view["time"]["legend"]], [
             ("working-build", "building"), ("working-review", "in review"), ("working-checks", "checking"),
             ("merge-line", "in line to merge"), ("owner", "waiting on you"), ("lead", "waiting on the lead"),
-            ("idle", "idle or stuck"), ("pause", "paused")])
+            ("idle", "idle or stuck"), ("pause", "paused"), ("colleague", "waiting on a colleague")])
         self.assertEqual([e["bucket"] for e in view["time"]["legend"]], list(sprint_time.BUCKETS))
 
         for label, events in (("no ledgers", {}), ("none kept", None)):
@@ -320,6 +320,113 @@ class ViewLanesTest(unittest.TestCase):
         self.assertEqual([(p["bucket"], p["from"], p["to"]) for p in stretches], [
             ("working-build", shown(12), shown(11)), ("idle", shown(11), shown(10)), ("pause", shown(10), shown(6)),
             ("lead", shown(6), shown(0))])
+
+    def test_a_sprint_waiting_on_its_colleague_draws_that_persons_time_open_or_ended_and_the_owners_after_handover(self):
+        login = "c1@example.com"
+
+        def person_check(issue: int, ready: float, answered: float) -> InboxRecord:
+            """A manual check ready `ready` hours ago and answered `answered` hours ago."""
+            base = check_item("p00", f"k{issue}", issue, [], answered=True).item
+            return InboxRecord({**base, "version": f"v{issue}"}, shown(ready), shown(answered), shown(answered), shown(ready))
+
+        def sprint_of(sid: str, seq: int, issue: int, by: str | None):
+            """A sprint owning building `issue`: its brief decided 11.5 h ago, a stall card 2 h old and a question answered 5 h ago."""
+            asked = Question(41, 0, shown(6), False, "Which store?", "the slice", ("sqlite", "files"), "files",
+                             answer="sqlite", chosen="sqlite", differs=True, answered_at=shown(5))
+            sprint = running(sid, seq, issue, started_by=by, stalled="manager down", stalled_at=shown(2), questions=(asked,))
+            return dataclasses.replace(sprint, brief=dataclasses.replace(sprint.brief, sent_at=shown(12),
+                                                                         decided_at=shown(11.5)))
+
+        # The run enters landing 22 h ago and stops 7 h ago; the check was ready 90 h ago, so it came to the owner 18 h ago, and
+        # the owner answered it 17 h ago.
+        sprints = {IDS["a"]: sprint_of(IDS["a"], 2, 20, login), IDS["b"]: sprint_of(IDS["b"], 1, 21, None)}
+        runs = [run_of(20, "landing"), run_of(21, "landing")]
+        events = {run.run: (entered(22, "landing"), ev("stop_reached", 7, step="land", stop="claim-lost", need="retry"))
+                  for run in runs}
+        records = {("p00", f"k{n}"): person_check(n, 90, 17) for n in (20, 21)}
+        view = derive_view([state("p00", 1)], records, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
+        got = sprints_of(view)
+
+        who = f"waiting on {login}"
+        self.assertEqual([(b, f, t, w) for b, f, t, w, _ in lane_of(got[IDS["a"]])], [
+            ("colleague", shown(24), shown(18), who), ("owner", shown(18), shown(17), "waiting on you"),
+            ("working-checks", shown(17), shown(12), "checking"), ("colleague", shown(12), shown(11.5), who),
+            ("working-checks", shown(11.5), shown(7), "checking"), ("idle", shown(7), shown(6), "idle or stuck"),
+            ("colleague", shown(6), shown(5), who), ("idle", shown(5), shown(2), "idle or stuck"),
+            ("colleague", shown(2), shown(0), who)], "the handed-over check's later time is the owner's, the rest the colleague's")
+        self.assertEqual([(b, f, t) for b, f, t, _, _ in lane_of(got[IDS["b"]])], [
+            ("owner", shown(22), shown(17)), ("working-checks", shown(17), shown(7)), ("idle", shown(7), shown(0))],
+            "the owner's own sprint has no colleague time")
+        self.assertIn(("colleague", "waiting on a colleague"), [(e["bucket"], e["words"]) for e in view["time"]["legend"]])
+
+        week, today = view["host_time"]["week"], view["host_time"]["today"]
+        rows = {span: {r["sprint_id"]: r for r in found["rows"]} for span, found in (("week", week), ("today", today))}
+        hours = lambda h: h * 60  # noqa: E731
+        # Week: colleague 72 h of the check, 30 min of the brief, 1 h of the question and 2 h of the stall; the run's 15 h
+        # (22 h to 7 h) leave 9.5 h checking under them and 1 h owner, and its 7 h after the stop leave 4 h idle.
+        # Today (UTC midnight, 16 h 01 before now) holds 30 min of brief, the question and the stall, and 511 min checking.
+        self.assertEqual(rows["week"][IDS["a"]]["buckets"], {
+            **{b: 0 for b in sprint_time.BUCKETS}, "colleague": hours(72) + 30 + hours(3), "owner": hours(1),
+            "working-checks": hours(9.5), "idle": hours(4)})
+        self.assertEqual(rows["week"][IDS["b"]]["buckets"]["colleague"], 0)
+        self.assertEqual(rows["today"][IDS["a"]]["buckets"], {
+            **{b: 0 for b in sprint_time.BUCKETS}, "colleague": 30 + hours(3), "working-checks": 511, "idle": hours(4)})
+        self.assertEqual(rows["today"][IDS["b"]]["buckets"]["colleague"], 0)
+        self.assertEqual((rows["today"][IDS["a"]]["colleague"], rows["today"][IDS["b"]]["colleague"]), (login, None))
+
+    def test_the_sentence_above_the_rows_names_the_colleague_when_their_wait_is_largest(self):
+        first, second = "c1@example.com", "c2@example.com"
+        # Two colleagues' sprints stall (an open card) when their runs stop, 10 h and 3 h ago; the owner's sprint stops 7 h ago
+        # and sits idle. The colleagues' 13 h together beat its 7 h, but only the first colleague's 10 h does apart.
+        sprints = {IDS["a"]: titled(running(IDS["a"], 3, 20, started_by=first, stalled="manager down", stalled_at=shown(10)), "Slow one"),
+                   IDS["b"]: running(IDS["b"], 2, 21, started_by=second, stalled="manager down", stalled_at=shown(3)),
+                   IDS["c"]: running(IDS["c"], 1, 22)}
+        runs = [run_of(issue, "landing") for issue in (20, 21, 22)]
+        stops = {20: (12, 10), 21: (4, 3), 22: (9, 7)}
+        events = {run.run: (entered(stops[run.issue][0], "landing"),
+                            ev("stop_reached", stops[run.issue][1], step="land", stop="claim-lost", need="retry"))
+                  for run in runs}
+        view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
+        self.assertEqual(view["time"]["text"], f"10 hours went on waiting for {first}, mostly p00's Slow one")
+        self.assertEqual(view["host_time"]["today"]["text"], f"Most waiting today: waiting on {first}, 10 h in p00's Slow one")
+        self.assertEqual(view["host_time"]["week"]["text"],
+                         f"Most waiting in the last 7 days: waiting on {first}, 10 h in p00's Slow one")
+
+        quiet = {k: v for k, v in sprints.items() if k != IDS["a"]}
+        view = derive_view([state("p00", 1)], {}, sprints=quiet, now_ms=NOW, engine_runs=runs[1:], engine_events=events)
+        self.assertEqual(view["time"]["text"].split(",")[0], "7 hours went on sitting idle",
+                         "the other colleague's 3 h do not count with anyone else's")
+        self.assertTrue(view["host_time"]["today"]["text"].startswith("Most waiting today: idle or stuck, 7 h"))
+
+    def test_a_colleagues_withdrawn_question_keeps_its_time_as_theirs_up_to_the_withdrawal(self):
+        login = "c1@example.com"
+        # The question was asked 6 h ago and withdrawn 5 h ago with no answer; the run stopped 7 h ago and sits idle.
+        withdrawn = Question(41, 0, shown(6), False, "Which store?", "the slice", ("sqlite", "files"), "files",
+                             withdrawn_at=shown(5))
+        sprints = {IDS["a"]: running(IDS["a"], 1, 20, started_by=login, questions=(withdrawn,))}
+        runs = [run_of(20, "landing")]
+        events = {runs[0].run: (entered(22, "landing"), ev("stop_reached", 7, step="land", stop="claim-lost", need="retry"))}
+        view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
+        self.assertEqual([(b, f, t) for b, f, t, _, _ in lane_of(sprints_of(view)[IDS["a"]])], [
+            ("working-checks", shown(22), shown(7)), ("idle", shown(7), shown(6)), ("colleague", shown(6), shown(5)),
+            ("idle", shown(5), shown(0))])
+        (row,) = view["host_time"]["week"]["rows"]
+        self.assertEqual(row["buckets"]["colleague"], 60)
+
+    def test_a_colleagues_held_sprint_is_nobodys_turn_so_its_quiet_span_is_not_their_time(self):
+        login = "c1@example.com"
+        # The colleague's sprint has reported nothing for 30 h and holds work, so it reads a held card and `turn` moving; the
+        # owner's sprint gives the view its one run.
+        sprints = {IDS["a"]: with_manager(running(IDS["a"], 2, 20, started_by=login)), IDS["c"]: running(IDS["c"], 1, 22)}
+        runs = [run_of(22, "landing")]
+        events = {runs[0].run: (entered(12, "landing"), ev("stop_reached", 7, step="land", stop="claim-lost", need="retry"))}
+        view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
+        held = sprints_of(view)[IDS["a"]]
+        self.assertEqual([c["reason"] for c in view["inbox"]["open"]], ["held_sprint"])
+        self.assertEqual(held["turn"], "moving")
+        self.assertIsNone(held["lane"], "a held sprint's quiet span is no one's wait")
+        self.assertEqual({r["sprint_id"]: r["buckets"]["colleague"] for r in view["host_time"]["week"]["rows"]}, {IDS["c"]: 0})
+        self.assertTrue(view["time"]["text"].startswith("7 hours went on sitting idle"), view["time"]["text"])
 
 
 if __name__ == "__main__":

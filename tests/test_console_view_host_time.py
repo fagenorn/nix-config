@@ -167,8 +167,8 @@ class ViewHostTimeTest(unittest.TestCase):
         legend = {e["bucket"]: e["words"] for e in view_of()["host_time"]["legend"]}
         for bucket in WAITS:
             with self.subTest(bucket):
-                row = {"sprint_id": IDS["a"], "project_id": "p00", "title": "t", "buckets": minutes(**{bucket.replace("-", "_"): 90}),
-                       "unknown": 0.0}
+                row = {"sprint_id": IDS["a"], "project_id": "p00", "title": "t", "colleague": None,
+                       "buckets": minutes(**{bucket.replace("-", "_"): 90}), "unknown": 0.0}
                 self.assertEqual(_host_span([row], "today")["text"], f"Most waiting today: {legend[bucket]}, 1 h 30 in p00's t")
 
     def test_a_run_no_sprint_claims_is_its_own_row_and_a_run_two_sprints_claim_counts_once(self):

@@ -1458,23 +1458,25 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual([size["width"] for size in page.viewports], [390])
         self.assertEqual(shot.row_open, ())
 
-    def test_the_desk_lanes_state_seeds_three_sprints_ledgers_and_opens_one_row(self) -> None:
+    def test_the_desk_lanes_state_seeds_four_sprints_ledgers_and_opens_one_row(self) -> None:
         self.assertIn("desk-lanes", shots.STATES)
         with tempfile.TemporaryDirectory() as tmp:
             now_s = time.time()
             fixture = shots.build_fixture(Path(tmp), "desk-lanes", now_s)
-            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 3)
+            self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 4)
             svc = shots.start_service(fixture, now_s)
             try:
                 view = json.loads(svc.view_bytes)
             finally:
                 svc.close()
         sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
-        self.assertEqual(sorted(sprints), ["Fix the settings page", "Keep the importer fast", "Try a new cache"])
-        # Each lane ends where its row's turn stands: the owner's stop, a refused merge, a usage-limit pause.
+        self.assertEqual(sorted(sprints), ["Fix the settings page", "Keep the importer fast", "Tidy the release notes",
+                                           "Try a new cache"])
+        # Each lane ends where its row's turn stands: the owner's stop, a refused merge, a usage-limit pause, and the stalled
+        # colleague sprint's wait on the colleague.
         ends = {title: s["lane"]["stretches"][-1]["bucket"] for title, s in sprints.items()}
         self.assertEqual(ends, {"Fix the settings page": "owner", "Keep the importer fast": "lead",
-                                "Try a new cache": "pause"})
+                                "Tidy the release notes": "colleague", "Try a new cache": "pause"})
         self.assertIn("merge-line", [p["bucket"] for p in sprints["Keep the importer fast"]["lane"]["stretches"]])
         self.assertRegex(view["time"]["text"], r"^7 hours went on waiting for you, mostly .*Fix the settings page$")
         with tempfile.TemporaryDirectory() as tmp:
@@ -3145,8 +3147,12 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         continue
                     if state == shots.FAULTS_STATE and sprint["title"] == "Fix the settings page":
                         continue  # its manager is the unlisted session the wake tries, which the state shows gone (#2528)
-                    self.assertEqual(sprint["manager_state"], "started", sprint["title"])
-                    self.assertIsNone(sprint["manager_text"], sprint["title"])
+                    if state == "desk-lanes" and sprint["title"] == "Tidy the release notes":
+                        # the colleague's sprint is seeded with a stalled manager, for its card to wait on them (#2458)
+                        self.assertEqual(sprint["manager_state"], "stalled", sprint["title"])
+                    else:
+                        self.assertEqual(sprint["manager_state"], "started", sprint["title"])
+                        self.assertIsNone(sprint["manager_text"], sprint["title"])
                     self.assertIsNone(re.search(r"#\d", sprint["now_text"]), sprint["title"])
                     self.assertNotEqual(sprint["now_text"], sprint["title"])
                     if sprint["turn"] != "lead":  # a refused merge's sentence is its status, by design
