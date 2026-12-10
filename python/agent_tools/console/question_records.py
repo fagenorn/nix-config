@@ -6,13 +6,14 @@ hands it the console's own records of that one project as one JSON document. Thi
 document from rows and states the caller already holds; it reads no clock, file or environment, so
 the same arguments give the same document.
 
-Shape. `project_records(project_id, *, root, events, spend, live_runs, sprint_states, inbox,
+Shape. `project_records(project_id, *, root, events, spend, spend_state, live_runs, sprint_states, inbox,
 written_at)` returns the dict below, every key always present, and `encode` writes it as
 `json.dumps(records, indent=1, sort_keys=True, ensure_ascii=False)` plus a newline. A `<figure>` is
 `figure(tokens)`: `{"tokens", "dollars", "approximate"}`, and every "tokens, dollars, approximate"
 below is a figure merged into its entry.
 
     {"project_id", "written_at",
+     "spend_state": "reading" | "read" | "unreadable", "spend_state_note": SPEND_STATE_NOTE,
      "spend": null | {"note": SPEND_NOTE, "first_day", "last_day",
          "days":    [{"day", tokens...}],          # every day of the view, oldest first
          "runs":    [{"run_id", "issues": [int], tokens..., "phases": {<phase>: <figure>},
@@ -79,7 +80,10 @@ for that run id under any session, `[]` when none is retained. A run id that is 
 (`project_question.credential_shaped`, #1272) is shown as `RUN_WITHHELD` in `runs` and in an issue's
 `runs` and `shared_runs`, and in a delivery's `run_id` and `session_id`, its figures kept, because the id is the
 name of a directory in the transcript tree. `spend` is None when the view is None,
-and the rest is still written. The `transcripts` part holds only what the
+and the rest is still written. The caller passes the view as it stands and never waits for a read
+(ADR-console-128, #2606), so `spend_state` (the service's word, as in the console view) is written
+beside `spend` and `SPEND_STATE_NOTE` tells the session that `reading` means spend is not read yet and
+`unreadable` that the transcripts could not be read, never that nothing was spent. The `transcripts` part holds only what the
 `RunDigest`s it is given hold, which `transcript_digest` read for `project_id` alone.
 
 Deliveries. The rows are walked in `seq` order and parsed by `deliveries.delivery_states`; a row that
@@ -130,6 +134,10 @@ SPEND_NOTE = (
     "Tokens sum input, cache writes, cache reads and output; dollars are estimates at API list "
     "prices. A run's spend counts once, under that run; an issue's tokens count only the runs that "
     "delivered that issue alone, and shared_runs lists the runs that delivered it with other issues.")
+SPEND_STATE_NOTE = (
+    "spend is null when the console has no figures. spend_state says why: reading means spend is not read yet "
+    "(the first read has not finished), unreadable means the transcripts could not be read, and read means the "
+    "figures are the console's own. A null spend is never zero spend and never means nothing was spent.")
 TRANSCRIPTS_NOTE = (
     "Counts, seconds and token figures read from this project's delivery transcripts; no "
     "transcript text is included. The window starts at the later of 30 days ago and the day the "
@@ -479,7 +487,7 @@ def _is_held(item: Mapping) -> bool:
 
 
 def project_records(
-    project_id: str, *, root: str, events: Iterable[Event], spend: Mapping | None,
+    project_id: str, *, root: str, events: Iterable[Event], spend: Mapping | None, spend_state: str,
     live_runs: Collection[tuple[str, str]], sprint_states: Mapping[str, sprints.SprintState],
     inbox: Mapping[tuple[str, str], "InboxRecord"], written_at: str,
     transcripts: Sequence[RunDigest] | None = None,
@@ -498,6 +506,7 @@ def project_records(
         "spend": None if spend is None else _spend(
             project_id, spend, {run: list(issues) for run, issues in run_issues(rows, project_id).items()},
             sprint_states, _excluded_through(rows, project_id, root)),
+        "spend_state": spend_state, "spend_state_note": SPEND_STATE_NOTE,
         "sprints": [_sprint_entry(state) for state in own_sprints],
         "deliveries": _deliveries(seen_rows, live_runs),
         "activations": _activations(
