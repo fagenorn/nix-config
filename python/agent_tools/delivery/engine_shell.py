@@ -192,7 +192,6 @@ import hashlib
 import os
 import secrets
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -1557,22 +1556,8 @@ def _launch_until_answered(
                 no_reply = True
                 break
             retried, attempt = True, attempt + 1
-            signalled: list[bool] = []
-
-            def pausing() -> bool:  # built for the pause only: `stop` stays free of `ending()`, which takes `_registry`
-                if stop():
-                    return True
-                if engine_session.ending():
-                    signalled.append(True)
-                    return True
-                return False
-
-            try:
+            with engine_session.watching(stop) as pausing:  # `stop` itself stays free of `ending()`, which takes `_registry`
                 engine_stop.pause(API_RETRY_SECONDS, pausing)
-            except engine_stop.Stopped:
-                if signalled:  # the engine is ending on a SIGTERM: the end of a signal, not a stop request
-                    raise SystemExit(128 + signal.SIGTERM) from None
-                raise
             continue
         if reading.api_failure != engine_session.USAGE_LIMIT:
             if engine_session.is_miss(reading) and engine_session.reading_problem(schema, reading, *rule) is not None:

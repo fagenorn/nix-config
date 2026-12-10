@@ -645,6 +645,31 @@ def ending() -> bool:
         return _is_closed()
 
 
+@contextlib.contextmanager
+def watching(stop: Callable[[], bool] | None):
+    """Yields the predicate `stop() or ending()` for a wait off the main thread.
+
+    A `Stopped` that leaves the block because `ending()` was true, not `stop`, becomes `SystemExit(128 + SIGTERM)`: the
+    engine is ending on a SIGTERM this thread cannot take, which is no stop request. The predicate takes `_registry`
+    through `ending()`, so a caller never holds it."""
+    signalled: list[bool] = []
+
+    def stopping() -> bool:
+        if stop is not None and stop():
+            return True
+        if ending():
+            signalled.append(True)
+            return True
+        return False
+
+    try:
+        yield stopping
+    except engine_stop.Stopped:
+        if signalled:
+            raise SystemExit(128 + signal.SIGTERM) from None
+        raise
+
+
 def _reap() -> None:
     """Close the registries and end every session and running command, with one `end_trees` call on this thread."""
     global _closed
@@ -820,27 +845,13 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
             stdout, stderr = _collect(process)
         else:
             remaining = None if timeout is None else started + timeout - time.monotonic()
-            signalled: list[bool] = []
-
-            def stopping() -> bool:  # never called under `_registry`: `ending()` takes it
-                if stop is not None and stop():
-                    return True
-                if ending():
-                    signalled.append(True)
-                    return True
-                return False
-
             try:
                 if remaining is not None and remaining <= 0:
                     raise subprocess.TimeoutExpired(list(argv), 0)
-                try:
+                with watching(stop) as stopping:
                     stdout, stderr = engine_stop.communicate(
                         process, prompt.encode("utf-8"), stop=stopping, timeout=remaining,
                         drain=DRAIN_SECONDS)
-                except engine_stop.Stopped:
-                    if signalled:  # the engine is ending on a SIGTERM this thread cannot take: the main thread's end
-                        raise SystemExit(128 + signal.SIGTERM) from None
-                    raise
                 ended.extend(engine_stop.end_tree(process.pid))  # a leader that ended by itself leaves its tree
             except subprocess.TimeoutExpired:
                 timed_out = True
