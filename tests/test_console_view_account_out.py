@@ -6,7 +6,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from agent_tools.console import guest
 from agent_tools.console.capacity import MoveNote
 from agent_tools.console import view
-from agent_tools.console.manager import session_name
+from agent_tools.console.manager import UNKNOWN_PROFILE, session_name
 from agent_tools.console.view import _headline, derive_view
 from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, WAITING, Manager, Message
 from .test_console_view import (A, NAME, R, T0, T0_MS, MIN, U, SessionMovement, entry, iso, line, moving, out, reported, session,
@@ -113,6 +113,20 @@ class AccountOutOwnerTest(unittest.TestCase):
         self.assertNotEqual(entry(waiting)["ball"], "owner")
         self.assertEqual(entry(waiting)["now_text"], KNOWN)
         self.assertEqual([i for i in waiting["inbox"]["open"] if i["reason"] == "progress"], [])
+
+    def test_a_guest_reads_a_listed_manager_on_another_account_than_its_record_as_the_owner_does(self):
+        """The record says `work` (room) and the listed session runs under `home` (out): the guest's row waits as the owner's (issue 2539)."""
+        capacity = out("home")
+        capacity["profiles"].append({"profile": "work", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0})
+        listed = dataclasses.replace(session("s-1", "idle", name=NAME), profile="home")
+        inputs = {"states": [state("p00", 1)], "sprints": {A: self.marked}, "capacity": capacity,
+                  "sessions": [listed], "now_ms": T0_MS + 5 * MIN}
+        owner = entry(derive_view(**inputs))
+        guest_row = entry(derive_view(**guest.scoped(inputs, frozenset({"p00"}))))
+        self.assertEqual(owner["now_text"], KNOWN)
+        self.assertEqual((guest_row["now_text"], guest_row["now_until"], guest_row["ball"]),
+                         (owner["now_text"], owner["now_until"], owner["ball"]))
 
 
 class AccountOutMessageTest(unittest.TestCase):
@@ -321,3 +335,111 @@ class AccountOutCardTest(unittest.TestCase):
                 if label != "account has room":
                     self.assertEqual(entry(view)["manager_text"], KNOWN)
         self.assertEqual(self.shown(self.sprint, offer=False)["statement"]["inbox_items"], 0)
+
+
+class AccountOutLiveSessionTest(unittest.TestCase):
+    """The account a sprint is read against is the listed manager session's, the record's only when none is listed (issue 2539)."""
+    sprint = with_manager(started(A))  # the record says `work`
+    NOW = T0_MS + 5 * MIN
+
+    def shown(self, capacity, listed_profile="home", **extra):
+        listed = dataclasses.replace(session("s-1", "idle", name=NAME), profile=listed_profile)
+        return line(self.sprint, self.NOW, capacity=capacity, sessions=[listed], room=[A], **extra)
+
+    def test_a_listed_manager_on_another_account_than_its_record_is_read_against_that_account(self):
+        room = out()
+        room["profiles"].append({"profile": "home", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                 "next_reset": None, "out_until": None, "read_at": T0})
+        shown = self.shown(room)
+        row = entry(shown)
+        self.assertEqual([i for i in shown["inbox"]["open"] if i["reason"] == "account_out"], [])
+        for words in ("manager_text", "now_text", "state_text"):
+            self.assertNotIn("allowance", row[words] or "", words)
+        self.assertNotIn(row["turn_text"], ("paused until", "moving to another account"))
+        self.assertNotIn("another account", shown["turns"]["text"])
+        home_out = out("home")
+        home_out["profiles"].append({"profile": "work", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0})
+        home_out["profiles"][0]["owner"] = "colleague"
+        shown = self.shown(home_out)
+        (card,) = [i for i in shown["inbox"]["open"] if i["reason"] == "account_out"]
+        self.assertEqual(card["profile"], "home")
+        self.assertIn("home", " ".join(p["text"] for p in card["card_parts"]))
+        self.assertNotIn("work", " ".join(p["text"] for p in card["card_parts"]))
+        self.assertEqual(entry(shown)["manager_text"], KNOWN)
+
+    def test_a_working_listed_manager_gets_no_move_and_is_not_drawn_as_moving(self):
+        working = dataclasses.replace(session("s-1", "working", name=NAME), profile="work")
+        capacity = out()
+        capacity["profiles"].append({"profile": "home", "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0})
+        for label, moves in (("a note offers the move", {A: MoveNote("a note", True)}), ("no note", {})):
+            with self.subTest(label):
+                shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[working], room=[A], moves=moves)
+                self.assertEqual([c["action"] for c in shown["inbox"]["open"] if c["reason"] == "account_out"], [])
+                row = entry(shown)
+                self.assertNotIn(row["now_text"], (MOVING, view.MOVING_TO_ROOM_TEXT))
+                self.assertNotEqual((row["turn"], row["turn_text"]), ("moving", "moving to another account"))
+                self.assertNotIn("moving to another account", shown["turns"]["text"])
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[working], room=[A])
+        self.assertEqual((entry(shown)["now_text"], entry(shown)["manager_text"]), (KNOWN, KNOWN))
+        owned = {**capacity, "profiles": [{**capacity["profiles"][0], "owner": "colleague"}, *capacity["profiles"][1:]]}
+        shown = line(self.sprint, self.NOW, capacity=owned, sessions=[working], room=[A],
+                     moves={A: MoveNote("a note", True)})
+        self.assertEqual([c["action"] for c in shown["inbox"]["open"] if c["reason"] == "account_out"], ["signout"])
+
+    def live(self, sid, state, profile, state_ms=None):
+        return dataclasses.replace(session(sid, state, name=NAME), profile=profile, state_ms=state_ms)
+
+    def room_on(self, out_profile, *with_room):
+        capacity = out(out_profile)
+        capacity["profiles"].extend({"profile": p, "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0} for p in with_room)
+        capacity["profiles"][0]["owner"] = "colleague"
+        return capacity
+
+    def cards(self, shown):
+        return [(c["action"], c["profile"]) for c in shown["inbox"]["open"] if c["reason"] == "account_out"]
+
+    def test_the_account_follows_the_working_session_of_several_sessions_of_one_manager_name_across_accounts(self):
+        """The real case: ids 8e6d85f2 (stopped, `work`), de0e1345 (working, `home`), f961bf27 (failed, `home`); `home` is out."""
+        listed = [self.live("8e6d85f2", "idle", "work", 100), self.live("de0e1345", "working", "home", 200),
+                  self.live("f961bf27", "limit", "home", 50)]
+        shown = line(self.sprint, self.NOW, capacity=self.room_on("home", "work"), sessions=listed, room=[A])
+        self.assertEqual(self.cards(shown), [("signout", "home")])
+        self.assertEqual(entry(shown)["now_text"], KNOWN)
+
+    def test_without_a_working_session_the_account_is_the_newest_sessions_not_the_lowest_ids(self):
+        capacity = self.room_on("home", "work")
+        for label, older, newer, expected in (
+                ("the newer session is on the account that is out", ("work", 100), ("home", 200), [("signout", "home")]),
+                ("the newer session is on the account with room", ("home", 100), ("work", 200), [])):
+            with self.subTest(label):
+                listed = [self.live("a-1", "idle", older[0], older[1]), self.live("a-2", "idle", newer[0], newer[1])]
+                shown = line(self.sprint, self.NOW, capacity=capacity, sessions=listed, room=[A])
+                self.assertEqual(self.cards(shown), expected)
+                self.assertEqual(entry(shown)["now_text"] == KNOWN, bool(expected))
+
+    def test_sessions_of_one_rank_on_different_accounts_leave_the_account_unknown_and_nothing_is_drawn(self):
+        for label, listed in (
+                ("two work", [self.live("a-1", "working", "work", 100), self.live("a-2", "working", "home", 100)]),
+                ("two as new", [self.live("a-1", "idle", "work", 100), self.live("a-2", "idle", "home", 100)])):
+            with self.subTest(label):
+                shown = line(self.sprint, self.NOW, capacity=self.room_on("home", "work"), sessions=listed, room=[A],
+                             moves={A: MoveNote("a note", True)})
+                self.assertEqual(self.cards(shown), [])
+                self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
+
+    def test_a_listed_session_with_no_known_profile_draws_no_wait_from_the_record_alone(self):
+        """The record says `work`, which is out; the one listed session's account is unknown (the profile the service gives
+        a session no row and no listing places): the account is unknown, not the record's. A session with no profile at all
+        says nothing about its account and the record's is read."""
+        capacity = self.room_on("work", "home")
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[self.live("a-1", "idle", UNKNOWN_PROFILE)], room=[A],
+                     moves={A: MoveNote("a note", True)})
+        self.assertEqual(self.cards(shown), [])
+        self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[], room=[A])  # none listed: the record's
+        self.assertEqual(self.cards(shown), [("signout", "work")])
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[self.live("a-1", "idle", None)], room=[A])
+        self.assertEqual(self.cards(shown), [("signout", "work")], "a session with no profile at all says nothing: the record's")

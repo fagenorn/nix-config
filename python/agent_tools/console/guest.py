@@ -262,7 +262,7 @@ from types import MappingProxyType
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console.capacity import EMPTY
-from agent_tools.console.manager import quota_wait
+from agent_tools.console.manager import live_profile, quota_wait
 from agent_tools.console.event_log import (
     LOGIN_MAX, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET, Event, normal_login)
 from agent_tools.console.sprints import (
@@ -655,16 +655,17 @@ def whoami(hosts: Sequence[str], forwarded_hosts: Sequence[str], logins: Sequenc
             "probe_login_arrived": len(probes) == 1 and probes[0] in logins}
 
 
-def _reset_capacity(capacity: Mapping | None, sprints: Mapping[str, SprintState], projects: frozenset[str]) -> Mapping | None:
+def _reset_capacity(capacity: Mapping | None, sprints: Mapping[str, SprintState], projects: frozenset[str],
+                    sessions: Sequence = ()) -> Mapping | None:
     """The capacity a guest's derivation reads (issue 2400): the empty one (None when no profile is out), but for an `out` entry, with its reset, of the profile
-    of each started manager of a kept sprint whose profile the owner's `capacity` reads out, so the guest's row, ball and
+    of each started manager of a kept sprint (the account it runs under, `live_profile` over the kept `sessions`, the record's when none is listed, issue 2539) whose profile the owner's `capacity` reads out, so the guest's row, ball and
     cards read such a sprint as waiting on its account's reset as the owner's do. Nothing else of it, and `scrub` replaces
     the member in what the guest gets."""
     if capacity is None:
         return None
-    waits = {sprint.manager.profile: quota_wait(capacity, sprint.manager.profile)
-             for sprint in sprints.values()
-             if sprint.project_id in projects and sprint.manager is not None and sprint.manager.state == STARTED}
+    live = {sprint.sprint_id: live_profile(sprint, sessions) for sprint in sprints.values()
+            if sprint.project_id in projects and sprint.manager is not None and sprint.manager.state == STARTED}
+    waits = {profile: quota_wait(capacity, profile) for profile in live.values()}
     out = [{"profile": profile, "state": "out", "out_until": wait.until}
            for profile, wait in sorted(waits.items()) if wait is not None]
     return {**EMPTY, "profiles": out} if out else None
@@ -695,7 +696,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
 
     result["states"] = states
     result["sessions"] = sessions
-    result["capacity"] = _reset_capacity(inputs.get("capacity"), inputs.get("sprints") or {}, projects)
+    result["capacity"] = _reset_capacity(inputs.get("capacity"), inputs.get("sprints") or {}, projects, sessions)
     keep("records", lambda key, _: key[0] in projects)
     keep("health", lambda key, _: key in projects)
     keep("movement", lambda key, _: key in projects)

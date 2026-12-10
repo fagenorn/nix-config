@@ -246,7 +246,7 @@ from agent_tools.console import permission as permissions
 from agent_tools.console import permit
 from agent_tools.system import github_remote
 from agent_tools.console.event_log import Event
-from agent_tools.console.sessions import DEFAULT_PROFILE, GONE, HOOK, PROFILE, SEEN, account_name
+from agent_tools.console.sessions import DEFAULT_PROFILE, ENDED, GONE, HOOK, PROFILE, SEEN, WORKING, account_name
 
 if TYPE_CHECKING:
     from agent_tools.console.sprints import SprintState
@@ -883,6 +883,63 @@ def is_manager_session(sprint: "SprintState", session_id: str) -> bool:
     if sprint.manager_short_id is not None:
         return isinstance(session_id, str) and short_id(session_id) == sprint.manager_short_id
     return sprint.manager_session is not None and session_id == sprint.manager_session
+
+
+def _recency(session) -> int:
+    """When the session's state was last asserted: `state_ms`, else its `last_at` (0 when that is no time)."""
+    if session.state_ms is not None:
+        return session.state_ms
+    try:
+        return int(datetime.fromisoformat(session.last_at).timestamp() * 1000)
+    except (TypeError, ValueError):
+        return 0
+
+
+def live_sessions(sprint: "SprintState", listed: Iterable) -> list:
+    """The unended sessions of `listed` carrying the sprint's manager name that say which account it runs under (issue 2539):
+    each working one, else the newest by `state_ms` (`last_at` without one), every session of that time when several tie."""
+    name = session_name(sprint.project_id, sprint.sprint_id)
+    mine = [s for s in listed if s.name == name and s.state != ENDED]
+    working = [s for s in mine if s.state == WORKING]
+    if working or not mine:
+        return working
+    newest = max(_recency(s) for s in mine)
+    return [s for s in mine if _recency(s) == newest]
+
+
+UNKNOWN_PROFILE = "(unknown)"
+"""The profile the service gives a listed session whose account it cannot tell (`ConsoleService._accounted`): no account
+name (`claude-account` takes `a-z`, `0-9`, `-`, `_`), so it never names a capacity entry. A session whose `profile` is
+None says nothing about its account (a derivation given sessions with no profile reads the record's)."""
+
+
+def live_profile(sprint: "SprintState", listed: Iterable) -> str | None:
+    """The account the sprint's manager runs under (issue 2539), None with no manager or when it is not known.
+
+    With no unended session of its name in `listed`, or none that says which account it runs under (`profile` None), it
+    is the profile of the `manager.started` row. Otherwise it is the profile of the sessions `live_sessions` names, and
+    None (unknown: no move, no Move offer, no wait read from the record) when one of them has the `UNKNOWN_PROFILE` (the
+    service gives a session that, when no listing shows it either) or they disagree."""
+    if sprint.manager is None:
+        return None
+    profiles = {s.profile for s in live_sessions(sprint, listed)}
+    if profiles <= {None}:
+        return sprint.manager.profile
+    return profiles.pop() if len(profiles) == 1 and UNKNOWN_PROFILE not in profiles else None
+
+
+def live_session(sprint: "SprintState", listed: Iterable) -> str | None:
+    """The id of the session the manager runs as (issue 2539), the one a move resumes: the newest of `live_sessions`
+    when its account is known, else None."""
+    pool = live_sessions(sprint, listed)
+    if not pool or live_profile(sprint, listed) is None:
+        return None
+    return max(pool, key=lambda s: (_recency(s), s.session_id)).session_id
+
+
+def listed_working(listed: Iterable) -> bool:
+    """Whether a session of `listed` (the sprint's listed manager sessions) is working (issue 2539)."""
+    return any(s.state == WORKING for s in listed)
 
 
 def earlier_session(sprint: "SprintState", session_ids: Iterable[str]) -> str | None:
