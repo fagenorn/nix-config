@@ -178,6 +178,38 @@ class SprintTimeTest(unittest.TestCase):
         self.assertEqual([(s.bucket, s.start.hour, s.end.hour) for s in st.sprint_lane([], beyond, WINDOW)],
                          [("working-build", 6, 8)], "the activity fills minutes no task places, clipped to the window")
 
+    def test_a_colleague_wait_takes_its_minutes_from_idle_and_activity_up_to_its_end_or_its_handover(self):
+        stopped = ([entered(hm(0), "building"), ev("stop_reached", hm(0), step="verify", stop="verify", need="owner-decision")],
+                   [], [], True)
+        hour = timedelta(hours=1)
+        first_half = [(START, START + 4 * hour)]
+
+        def lane(waits, now, active=(), window=WINDOW):
+            intervals = st.colleague_intervals(waits, now)
+            task = st.place_task(stopped[0], [], [], True, window)
+            return [(s.bucket, (s.start - START) / hour, (s.end - START) / hour)
+                    for s in st.sprint_lane([task], active, window, colleague=intervals)]
+
+        self.assertEqual(lane([(START + hour, None)], START + 3 * hour, first_half), [
+            ("working-build", 0, 1), ("colleague", 1, 3), ("working-build", 3, 4), ("idle", 4, 8)],
+            "an open wait runs to now and beats the activity under it")
+        self.assertEqual(lane([(START + 5 * hour, START + 6 * hour)], START + 8 * hour, first_half), [
+            ("working-build", 0, 4), ("idle", 4, 5), ("colleague", 5, 6), ("idle", 6, 8)],
+            "an answered wait ends at its answer")
+        week = (START, START + timedelta(days=4))
+        self.assertEqual(lane([(START + hour, None)], START + timedelta(days=4), window=week), [
+            ("idle", 0, 1), ("colleague", 1, 73), ("idle", 73, 96)], "an open wait is handed over after three days")
+        self.assertEqual(st.colleague_intervals([(START + hour, START + 2 * hour), (START + 3 * hour, START + timedelta(days=9))],
+                                                START + timedelta(days=5)),
+                         [(START + hour, START + 2 * hour), (START + 3 * hour, START + 3 * hour + timedelta(days=3))],
+                         "each wait is cut at the earliest of its end, the handover and now")
+        self.assertEqual(st.colleague_intervals([(START + 3 * hour, None)], START + hour), [], "a wait not yet addressed is none")
+        handed = st.sprint_lane([st.place_task(stopped[0], [], [], True, week)], (), week,
+                                colleague=st.colleague_intervals([(START + hour, None)], START + timedelta(days=4)))
+        self.assertEqual(st.lane_minutes(handed), minutes(colleague=72 * 60, idle=24 * 60), "no idle counts under the wait")
+        self.assertEqual(st.lane_unknown([st.place_task(stopped[0], [], [], True, week)], handed), 0)
+        self.assertEqual(lane([(START, None)], START + 8 * hour, window=WINDOW), [("colleague", 0, 8)])
+
     def test_a_childs_run_done_does_not_end_the_task_while_the_root_run_goes_on(self):
         root = [entered(hm(0), "building")]
         child = [entered(hm(1), "landing"), ev("run_done", hm(3))]

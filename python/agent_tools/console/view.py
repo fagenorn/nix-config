@@ -2361,7 +2361,8 @@ LABEL_MINUTES = 60
 LANE_WORDS = {sprint_time.WORKING_BUILD: "building", sprint_time.WORKING_REVIEW: "in review",
               sprint_time.WORKING_CHECKS: "checking", sprint_time.MERGE_LINE: "in line to merge",
               sprint_time.OWNER: "waiting on you", sprint_time.LEAD: "waiting on the lead",
-              sprint_time.IDLE: "idle or stuck", sprint_time.PAUSE: "paused"}
+              sprint_time.IDLE: "idle or stuck", sprint_time.PAUSE: "paused",
+              sprint_time.COLLEAGUE: "waiting on a colleague"}
 # The buckets the biggest-wait sentence sums, in the order a tie is decided, with the words each is named by.
 WAIT_PHRASES = {sprint_time.OWNER: "waiting for you", sprint_time.LEAD: "waiting for the lead",
                 sprint_time.MERGE_LINE: "waiting in line to merge", sprint_time.IDLE: "sitting idle"}
