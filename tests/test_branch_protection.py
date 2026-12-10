@@ -1595,6 +1595,7 @@ def console_paths_script():
 def decide(script, root, event, base, head):
     """What the changes step writes to GITHUB_OUTPUT for an event over the commits base..head of root."""
     out = Path(root) / "github-output"
+    out.unlink(missing_ok=True)  # each call reads only what its own run wrote
     env = {**os.environ, "EVENT": event, "BASE_SHA": base, "HEAD_SHA": head, "GITHUB_OUTPUT": str(out)}
     run = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, text=True)
     return run.returncode, out.read_text(encoding="utf-8").split() if out.exists() else []
