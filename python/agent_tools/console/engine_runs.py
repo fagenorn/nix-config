@@ -55,7 +55,7 @@ needs a reading of the process table that a console poll does not take. The rule
   a run already hidden a day after it ended is never logged.
 
 - P12. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
-  the next answered continue) ends its line, in every reading, with `; your instruction was not read by any step`.
+  the next answered continue) ends its line, in every reading, with `; an answer given to it was not taken up`.
 
 - P13. A run's `tests_measured` and `tests_reason` (issue 2139; not in `as_json`, which is the engine's own status) are the `measured`
   and `reason` of the latest stored result of a `prove` step in the run's family (the root run and its child runs; the
@@ -149,7 +149,7 @@ def wait_text(state: RunState) -> str | None:
     return WAIT_TEXT[state.wait["wait"]] if reading(state) == "waiting" else None  # type: ignore[index]
 
 
-UNREAD_TEXT = "your instruction was not read by any step"
+UNREAD_TEXT = "an answer given to it was not taken up"
 
 
 def line_text(state: RunState, card: bool = True) -> str:

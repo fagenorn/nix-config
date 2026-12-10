@@ -189,7 +189,7 @@ class ReadingTest(unittest.TestCase):
                            stop={"name": "dirty", "need": "owner-decision", "answerable": False},
                            answer_unread="verify-fix")
         self.assertEqual(engine_runs.line_text(state),
-                         "its manager is working on it; your instruction was not read by any step")
+                         "its manager is working on it; an answer given to it was not taken up")
 
     def test_a_faulted_or_crashed_run_reads_stopped_waiting_on_a_retry(self):
         for fixture, probe, text in (("faulted.jsonl", DEAD, "its manager is working on it"),
@@ -738,6 +738,21 @@ class ViewLineTest(unittest.TestCase):
                     self.assertIn(statement, statements)
                     self.assertIn(rest, stage_words_allowed | {""})
                     self.assertNotIn("awaiting look", text)
+
+    def test_no_run_line_says_your_without_an_open_card(self):
+        wait = {"wait": "lock", "since": LAST_AT, "until": None}
+        runs = {f"stopped {need}": dict(stage="landing", stop={"name": "claim-lost", "need": need}, last_event=LAST_AT)
+                for need in procedure_terms.NEEDS}
+        runs["moving"] = dict(stage="building", engine_alive=True, last_event=LAST_AT)
+        runs["waiting"] = dict(stage="landing", engine_alive=True, last_event=LAST_AT, wait=wait)
+        for name, members in runs.items():
+            with self.subTest(run=name):
+                state = bare_state(answer_unread="verify-fix", **members)
+                derived = self.derive([view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)],
+                                      engine_runs=[state])
+                (drawn,) = derived["entries"][0]["engine_runs"]
+                self.assertNotRegex(drawn["text"], r"(?i)\byour\b")
+                self.assertIn("; an answer given to it was not taken up", drawn["text"])
 
 
 def stopped_state(need):
