@@ -46,7 +46,8 @@
   "engine": null,
   "fail-proof": {
     "subcommands": {
-      "prove": ["proved", "passing", "unmeasured", "error"]
+      "prove": ["proved", "passing", "unmeasured", "error"],
+      "grade": ["pass", "error"]
     }
   },
   "fallback-audit": null,

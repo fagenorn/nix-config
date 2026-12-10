@@ -188,6 +188,7 @@ SUBCOMMAND_LISTS: Mapping[tuple[str, str], frozenset[str]] = {
     ("verify-rounds", "fix-range"): frozenset({"changed_paths", "outside_diff"}),
     ("verify-rounds", "retested"): frozenset(),
     ("verify-rounds", "early"): frozenset({"results"}),
+    ("fail-proof", "grade"): frozenset({"findings", "acceptance"}),
     ("issue-setup", "outline-preflight"): frozenset({"slices"}),
     ("issue-setup", "outline-lanes"): frozenset({"lanes"}),
     ("issue-setup", "outline-lane"): frozenset({"slices"}),
