@@ -247,15 +247,15 @@ console-browser-tests report="":
   #!/usr/bin/env bash
   set -euo pipefail
   pkgs='(builtins.getFlake (toString ./.)).inputs.nixpkgs.legacyPackages.${builtins.currentSystem}'
-  py=$(nix build --no-link --print-out-paths --impure --expr "($pkgs).python3.withPackages (ps: [ ps.playwright ])")
-  browsers=$(nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
+  py=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).python3.withPackages (ps: [ ps.playwright ])")
+  browsers=$({{build_slot}} nix build --no-link --print-out-paths --impure --expr "($pkgs).playwright-driver.browsers")
   report="{{report}}"
   args=(--root "{{justfile_directory()}}")
   if [ -n "$report" ]; then
     mkdir -p "$(dirname "$report")"
     args+=(--report "$report")
   fi
-  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m agent_tools.delivery.browser_tier run "${args[@]}"
+  {{build_slot}} env PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m agent_tools.delivery.browser_tier run "${args[@]}"
 
 # Cut the stubbed delivery after each event and result file of its ledger and continue it (nightly, daily in CI).
 engine-cut-sweep:
