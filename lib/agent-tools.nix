@@ -133,6 +133,7 @@ let
     "sprint" = "console.sprint";
     "standards-lint" = "delivery.standards_lint";
     "suite-upkeep" = "delivery.suite_upkeep";
+    "trial-faults" = "delivery.trial_faults";
     "trial-report" = "delivery.trial_report";
     "verified-tree" = "verification.verified_tree";
     "verify-pending" = "verification.verify_pending";

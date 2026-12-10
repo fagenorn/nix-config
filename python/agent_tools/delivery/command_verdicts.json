@@ -46,7 +46,8 @@
   "engine": null,
   "fail-proof": {
     "subcommands": {
-      "prove": ["proved", "passing", "unmeasured", "error"]
+      "prove": ["proved", "passing", "unmeasured", "error"],
+      "grade": ["pass", "error"]
     }
   },
   "fallback-audit": null,
@@ -113,6 +114,13 @@
       ],
       "note": [
         "posted",
+        "error"
+      ],
+      "review-arm": [
+        "one",
+        "both",
+        "outside",
+        "off",
         "error"
       ],
       "open-findings": [
@@ -332,6 +340,7 @@
   "sprint": null,
   "standards-lint": null,
   "suite-upkeep": null,
+  "trial-faults": null,
   "trial-report": null,
   "verified-tree": {
     "subcommands": {

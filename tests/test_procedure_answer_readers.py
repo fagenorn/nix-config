@@ -28,7 +28,7 @@ FAULTS = frozenset({"error", "refused", "out-of-bounds", "exhausted", "no-reply"
 # precedes the answer's placement and session (issue 2362), so no edit may follow and an answer an ineligible issue never
 # applies is no unread route. No other step's outcome is exempt: the other eligibility reads exit before their readers.
 INELIGIBLE = frozenset({"closed", "parked", "duplicate", "open-pr"})
-ELIGIBILITY_READS = frozenset({("direct", "preflight")})
+ELIGIBILITY_READS = frozenset({("direct", "preflight"), ("direct-one", "preflight")})  # `direct-one` is `direct`'s copy (issue 2485)
 
 F = "fixture-unread"
 
@@ -481,7 +481,7 @@ class AnswerReadersTest(unittest.TestCase):
                                   (stop_name in STATE_STOPS + CLOSE_OUT_STOPS + RESTACK_STOPS or (name, stop_name) in RELAY_STOPS)
                                   and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 107)
+        self.assertEqual(declared, 110)  # `direct-one` (issue 2485) declares the three `direct` does
 
     def test_an_answer_at_a_composite_verify_stop_is_read_by_the_spent_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}

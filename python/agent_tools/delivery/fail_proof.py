@@ -21,6 +21,20 @@ the host is held (item 3). An `error` result always carries `reason`, `tests`,
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
                      --run-dir <path> [--documents <json>]
 
+    fail-proof grade --acceptance <json> --tests <json> [--measured <json bool>] [--reason <text>]
+
+`grade` (issue 2485) is not heavy and runs nothing: it grades the implementer's acceptance (the engine's `implement.acceptance`,
+model text, so it rides standard input like `--documents`) against the proof's test rows (`prove.tests`; `--measured` and
+`--reason` are `prove.measured` and `prove.reason`) and prints one review-shaped result,
+`{verdict: pass, findings: [], acceptance: [{id, met, evidence}], escalate: false}`, so the unchanged `direct-lite-tally`
+grader reads it as it reads a review. A `code` criterion is met only when its `result` names a row whose `fails_without_change`
+is true; a name matches as the row's full name, in its `file::Class::method` form too, or as a name with the file
+left off (`Class.method`, `Class::method`, `method`), as a whole word (no ASCII letter, digit or underscore beside it); a
+name with the file left off does not match where a `::` or a `.` stands right before it, as that is another file's or class's test of
+the same name. The evidence says that test fails without the change and passes with it. Every other code criterion,
+every one under an unmeasured proof included, is met false with the reason as its evidence. A criterion of another kind is not
+graded. Acceptance or rows that are not the engine's shape are the `error` verdict (exit 1, with `reason`).
+
 `--branch` names the local branch whose tip is the head: the engine's build steps pass it, since a head an agent
 step reported is model text, which never rides this command's line.
 
@@ -614,6 +628,50 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
     return result
 
 
+def _word(text: str, name: str) -> bool:
+    """Whether `name` occurs in `text` with no ASCII letter, digit or underscore right before or after it."""
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) is not None
+
+
+def _mentions(text: str, name: str) -> bool:
+    """Whether `text` names the proof row `name` (`file::Class.method`): by its full name, with `::` or `.` between its
+    parts, or by a tail of it with no file; a tail does not count behind a `::` or a `.`, where it belongs to another file or class."""
+    file, separator, rest = name.partition("::")
+    parts = re.split(r"::|\.", rest)
+    if _word(text, name) or (separator and _word(text, f"{file}::" + "::".join(parts))):
+        return True
+    tails = {glue.join(parts[start:]) for start in range(len(parts)) for glue in ("::", ".")} if separator else set()
+    return any(re.search(rf"(?<![A-Za-z0-9_.])(?<!::){re.escape(tail)}(?![A-Za-z0-9_])", text) for tail in tails)
+
+
+def grade(acceptance: object, tests: object, measured: object = True, reason: str = "") -> dict:
+    """The review-shaped grade of each code criterion of `acceptance` against the proof rows `tests` (see the docstring)."""
+    if not (isinstance(acceptance, list) and all(isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"].strip()
+                                                 and (c.get("kind") != "code" or isinstance(c.get("result"), str))
+                                                 for c in acceptance)):
+        raise ProofError("--acceptance is not a list of criteria, each with an id and, for a code one, a result text")
+    if not (isinstance(tests, list) and all(isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]
+                                            and isinstance(row.get("fails_without_change"), bool) for row in tests)):
+        raise ProofError("--tests is not a list of proof rows, each with a name and fails_without_change")
+    rows = tests if measured is not False else []
+    graded = []
+    for criterion in acceptance:
+        if criterion.get("kind") != "code":
+            continue
+        named = [row for row in rows if _mentions(criterion["result"], row["name"])]
+        failing = next((row for row in named if row["fails_without_change"]), None)
+        if failing is not None:
+            met, evidence = True, f"{failing['name']} fails without the change and passes with it"
+        elif named:
+            met, evidence = False, f"the test {named[0]['name']} its result names passes without the change"
+        elif not rows:
+            met, evidence = False, f"the proof measured no test ({reason or 'it has no test rows'}), so none is shown to fail without the change"
+        else:
+            met, evidence = False, "its result names no test of the proof that fails without the change"
+        graded.append({"id": criterion["id"], "met": met, "evidence": evidence})
+    return {"verdict": "pass", "findings": [], "acceptance": graded, "escalate": False}
+
+
 def json_list(text: str) -> object:
     try:
         return json.loads(text)
@@ -634,12 +692,25 @@ def build_parser() -> argparse.ArgumentParser:
     which.add_argument("--branch")
     sub.add_argument("--documents", type=json_list)
     sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
+    grading = commands.add_parser("grade", help="grade the code criteria against the proof's test rows")
+    grading.add_argument("--acceptance", type=json_list, required=True)
+    grading.add_argument("--tests", type=json_list, required=True)
+    grading.add_argument("--measured", type=json_list, default=True)
+    grading.add_argument("--reason", default="")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(stdin_args.expand(argv, parser))
+    if args.command == "grade":
+        try:
+            resolve_project.emit_json(grade(args.acceptance, args.tests, args.measured, args.reason))
+        except ProofError as error:
+            resolve_project.emit_json({"verdict": "error", "reason": str(error), "findings": [], "acceptance": [],
+                                       "escalate": False})
+            return 1
+        return 0
     try:
         result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir, args.branch,
                        args.documents)

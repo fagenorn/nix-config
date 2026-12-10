@@ -106,13 +106,13 @@ class CreateTest(unittest.TestCase):
 
         for named in ("one-builder", "no-such-switch"):
             with self.subTest(named), mock.patch.dict(os.environ, {engine_trials.ENV: named}):
-                self.assertEqual(engine_shell._trials_of(run), ALL_OFF)
+                self.assertEqual(engine_shell._trials_of(run), {"trials": ALL_OFF})
 
     def test_a_child_of_a_run_with_the_record_records_its_switches(self):
         run = create(self.root, trials={**ALL_OFF, "one-builder": True})
 
         with mock.patch.dict(os.environ, {engine_trials.ENV: ""}):
-            self.assertEqual(engine_shell._trials_of(run), {**ALL_OFF, "one-builder": True})
+            self.assertEqual(engine_shell._trials_of(run), {"trials": {**ALL_OFF, "one-builder": True}})
 
     def test_the_issue_read_baseline_is_still_found_behind_the_trial_record(self):
         run = create(self.root, trials=ALL_OFF)

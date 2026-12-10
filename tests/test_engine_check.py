@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "direct-one", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -1604,10 +1604,10 @@ class ShippedProcedureTest(unittest.TestCase):
                          {"read": "lane", "error": "no-lane", "refused": "no-lane"})
         self.assertEqual(step(deliver, "issue")["in"], ["run.repo_root", "run.repo", "run.issue"])
         self.assertEqual(step(deliver, "lane")["on"],
-                         {"direct": "direct-lane", "standard": "plan-preflight"})
+                         {"direct": "review-arm", "standard": "plan-preflight"})
         for name in setup["stops"]:
             self.assertEqual(step(deliver, "start")["on"][name], name)
-        for called, procedure in (("direct-lane", "direct"), ("verification", "verify")):
+        for called, procedure in (("direct-lane", "direct"), ("direct-one-lane", "direct-one"), ("verification", "verify")):
             mapped = step(deliver, called)["on"]
             self.assertEqual(step(deliver, called)["procedure"], procedure)
             for name in [n for n, s in load(PROCEDURES, procedure)["stops"].items() if "round" not in s]:

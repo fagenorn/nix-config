@@ -85,7 +85,7 @@ from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 LEDGER_INPUTS = ("answered", "answers", "documents", "root_dir", "rounds", "stopped")
 ANSWER_STEP = "prove-answer"
 PROVE_STEP = "prove"
-BUILD_PROCEDURES = ("direct", "outline-build")
+BUILD_PROCEDURES = ("direct", "direct-one", "outline-build")
 
 
 def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:

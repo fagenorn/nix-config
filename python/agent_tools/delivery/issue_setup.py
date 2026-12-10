@@ -223,6 +223,13 @@ read by `look_marker`, and the repository's `.github/lane-paths.json`. That file
 each set is a non-empty list of path entries (a directory ends in `/`; no leading `/`, no `.`
 or `..` segment). A missing or malformed file declares no lane paths, so every issue is standard.
 
+`review-arm --root-dir <run.root_dir> --repo-root <path>` (issue 2485) prints `{verdict, arm, reason}`, `arm` the root run's
+recorded arm (`trial` or `control`) or null, `reason` the condition that decided it. It reads the root run's `run_started`
+record (`engine_trials`) and the resolved contract. `off`: the one-review switch is off in the record, or the run has no arm
+record (a run made before it). `outside`: the switch is on but `review.code` is not `available` or `workflow.tests` is not
+declared (`fail_proof`), checked the same way in both arms before the arm is used. `one`: eligible and the arm is `trial`.
+`both`: eligible and the arm is `control`. A run record it cannot read is `error` (exit 1) with `reason`, `arm` null.
+
 `branch-head --worktree-path <p> --branch <b>` prints `{verdict: "read", began_from}`, the full sha of the local
 branch (`rereview_brief.branch_head`), read before a fix starts. A worktree that is not a repository, or a branch it
 does not hold, is `error` `git_failed`.
@@ -250,7 +257,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -687,6 +694,27 @@ def lane(args: argparse.Namespace) -> dict:
     chosen = lane_rule.choose(body, marked=look_marker.read_look(body).marked,
                               lane_paths=lane_paths(args.repo_root))
     return {"verdict": chosen.lane, "reason": chosen.reason}
+
+
+def review_arm(args: argparse.Namespace) -> dict:
+    """The one-review route's verdict for a run (see the module docstring): `one`, `both`, `outside`, `off` or `error`."""
+    try:
+        events = engine_ledger.replay(Path(args.root_dir) / "events.jsonl")
+        started = events[0] if events and events[0]["event"] == "run_started" else {}
+    except (engine_ledger.LedgerError, OSError, KeyError) as error:
+        return {"verdict": "error", "arm": None, "reason": f"the root run's record is unreadable: {error}"}
+    arm = started.get("arm")
+    if not started.get("trials", {}).get("one-review"):
+        return {"verdict": "off", "arm": None, "reason": "the one-review switch is off in the run's record"}
+    if arm not in engine_trials.ARMS:
+        return {"verdict": "off", "arm": None, "reason": "the run has no arm record"}
+    snapshot = _resolve(args.repo_root)
+    if snapshot["capabilities"]["review.code"]["state"] != "available":
+        return {"verdict": "outside", "arm": arm, "reason": "review.code is not available, so no independent review is kept"}
+    if fail_proof(snapshot) != "engine":
+        return {"verdict": "outside", "arm": arm, "reason": "workflow.tests is not declared, so the engine records no proof"}
+    return {"verdict": "one" if arm == "trial" else "both", "arm": arm,
+            "reason": f"one-review is on, review.code is available and workflow.tests is declared, and the arm is {arm}"}
 
 
 def rereview_brief_check(args: argparse.Namespace) -> dict:
@@ -1501,6 +1529,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--repo-root", required=True)
     sub.add_argument("--repo", required=True)
     sub.add_argument("--issue", required=True, type=number)
+    sub = commands.add_parser("review-arm")
+    sub.add_argument("--root-dir", required=True)
+    sub.add_argument("--repo-root", required=True)
     sub = commands.add_parser("rereview-brief")
     for option in ("--worktree-path", "--branch", "--began-from", "--start-head", "--commit", "--notes"):
         sub.add_argument(option, required=True)
@@ -1519,14 +1550,17 @@ COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-syn
             "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-lanes": outline_lane_worktrees, "outline-lane": outline_lane, "outline-slice": outline_slice,
             "outline-merge": outline_merge, "outline-built": outline_built, "rereview-brief": rereview_brief_check,
-            "branch-head": branch_head}
+            "branch-head": branch_head, "review-arm": review_arm}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(stdin_args.expand(argv, parser))
     try:
-        emit(COMMANDS[args.command](args))
+        answer = COMMANDS[args.command](args)
+        emit(answer)
+        if answer["verdict"] == "error":
+            return 1
     except Failure as failure:
         emit({"verdict": "error", "error": failure.code, "transient": failure.transient,
               "detail": failure.detail})

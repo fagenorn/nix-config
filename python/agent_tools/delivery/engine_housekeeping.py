@@ -5,7 +5,7 @@ Layout, under `~/.agents/state/engine/` (mode 0700):
     history.jsonl         one compact sorted-key JSON line per run end, appended and fsynced
     .history.jsonl.lock   the exclusive flock every append and prune of the history holds
 
-A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`, and `trials` when the run recorded
+A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`, and `arm` and `arm_key` when the run recorded an arm (`engine_trials`, #2485: the one-review trial's arm and `<project>#<issue>`), and `trials` when the run recorded
 which trial switches were on (`engine_trials`; every run created since the record has it, a line of an older run has none and the
 trial report reads it as every switch off): `trials` maps each switch to whether it was on. `end` is `done`, `fault` (the
 run's walk raised a fault; `need` null) or the name of the stop the run reached, `need` the stop's need (null for done),
@@ -113,6 +113,8 @@ def history_line(state: engine_ledger.RunState, ended: datetime, *, fault: bool 
             "steps": [{**step, "bounds": _bounds_of(step["role"])} for step in state.steps]}
     if state.trials is not None:
         line["trials"] = dict(state.trials)
+    if state.arm is not None:
+        line["arm"], line["arm_key"] = state.arm, state.arm_key
     return line
 
 
@@ -170,7 +172,7 @@ def _recorded(run: str, path: Path) -> bool:
         data = Path(path).read_bytes()
     except FileNotFoundError:
         return False
-    return any(isinstance(loaded, dict) and set(HISTORY_MEMBERS) <= set(loaded) <= set(HISTORY_MEMBERS) | {"trials"}
+    return any(isinstance(loaded, dict) and set(HISTORY_MEMBERS) <= set(loaded) <= set(HISTORY_MEMBERS) | {"trials", "arm", "arm_key"}
                and loaded["run"] == run for loaded in map(_load, data.split(b"\n")))
 
 

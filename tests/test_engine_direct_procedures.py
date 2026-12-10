@@ -118,8 +118,9 @@ class DirectProcedureTest(unittest.TestCase):
                 continue
             with self.subTest(path.name):
                 steps = json.loads(path.read_text(encoding="utf-8")).get("steps", [])
+                # direct-one.json is the one-review copy of direct.json and must keep its worktrees.
                 self.assertEqual({s["id"]: s["worktree"] for s in steps if "worktree" in s},
-                                 outline.get(path.name, {}))
+                                 outline.get(path.name, direct if path.name == "direct-one.json" else {}))
 
     def test_the_direct_implementer_prompts_show_commands_in_the_worktree(self):
         steps = {s["id"]: s for s in load(PROCEDURES, "direct")["steps"]}

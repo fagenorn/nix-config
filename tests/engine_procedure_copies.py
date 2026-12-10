@@ -45,7 +45,7 @@ def marked_on_the_direct_lane(tmp: Path) -> Path:
     """A copy of the shipped procedures, run kept across a continue, that sends a marked issue down the direct lane.
 
     The plan steps (`open-findings` among them) and stops are dropped: nothing reaches them once the standard lane goes
-    to `direct-lane`, and the check refuses an unreachable step. The look scenarios test the look, not the plan."""
+    to the direct lane, and the check refuses an unreachable step. The look scenarios test the look, not the plan."""
     copy = tmp / "marked-procedures"
     shutil.copytree(PROCEDURES, copy)
     path = copy / "deliver.json"
@@ -58,7 +58,7 @@ def marked_on_the_direct_lane(tmp: Path) -> Path:
         if step["id"] == "start":
             step["holds"] = "run"
         if step["id"] == "lane":
-            step["on"]["standard"] = "direct-lane"
+            step["on"]["standard"] = "review-arm"  # the one-review route dominates the direct lane, as in the shipped file
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     return copy
 

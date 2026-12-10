@@ -18,7 +18,7 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE, holding
 from tests.engine_outline_scenario import STANDARD, OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import CLOSE_OUT_INPUTS, Replayed, reported
+from tests.engine_route_walk import ARM_OFF, CLOSE_OUT_INPUTS, Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
 from tests.engine_stubbed_world import DEFAULT_BODY, IMPLEMENTED
@@ -144,14 +144,15 @@ class StackSyncStepsTest(Replayed):
     def boundaries(self):
         """(procedure, inputs, events up to the sync, sync step, restack call, step after, stop)."""
         standard, direct = read_issue(STANDARD), read_issue(DEFAULT_BODY)
-        built = reported("stack-sync-route", "free", FREE) + reported("direct-lane", "done", self.ended("done"))
+        built = (reported("stack-sync-route", "free", FREE) + reported("review-arm", "off", ARM_OFF)
+                 + reported("direct-lane", "done", self.ended("done")))
         outlined = to_the_design_review(OUTLINE) + reviewed(DESIGN_PASS) + reported("outline-note", "posted")
         return (
             ("default", INPUTS, standard, "stack-sync-plan", "resync-plan", "plan-preflight", "restack-plan"),
-            ("default", INPUTS, direct, "stack-sync-route", "resync-route", "direct-lane", "restack-route"),
+            ("default", INPUTS, direct, "stack-sync-route", "resync-route", "review-arm", "restack-route"),
             ("default", INPUTS, direct + built, "stack-sync-verify", "resync-verify", "verification", "restack-verify"),
             ("deliver", CLOSE_OUT_INPUTS, self.events_to_direct_lane(synced=False), "stack-sync-build", "resync-build",
-             "direct-lane", "restack-build"),
+             "review-arm", "restack-build"),
             ("deliver", CLOSE_OUT_INPUTS, self.events_to_direct_lane() + reported("direct-lane", "done", self.ended("done")),
              "stack-sync-verify", "resync-verify", "verification", "restack"),
             ("outline", INPUTS, outlined, "stack-sync-build", "resync-build", "build", "restack-build"),

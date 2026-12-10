@@ -3,8 +3,18 @@
 `report(history, arms, faults, diffs, project)` reads the history file (`engine_housekeeping`) and answers one entry per
 arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
 that did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the runs that ended on a UTC
-date from FROM to TO inclusive, whatever their switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
+date from FROM to TO inclusive, whatever their switches), each date `YYYY-MM-DD`. A `SWITCH` of `on:` or `off:` is one of
 `engine_trials.SWITCHES`.
+
+The arms `NAME=trial:SWITCH` and `NAME=control:SWITCH` (#2485) compare the concurrent arms of a controlled trial, a `SWITCH`
+of `engine_trials.CONTROLLED`, over its eligible light-route issues. An issue is of the recorded arm `trial` or `control` when
+every one of its lines recorded SWITCH on and that `arm` (an issue with a line that recorded no arm is of neither). It is in the
+arm when it also has at least one `review-arm` step, every one of its `review-arm` steps has the outcome `one` (trial) or `both`
+(control), and one of its lines holds a `lite-independent` step, which makes it a light-route issue. An issue of the recorded
+arm with any other `review-arm` outcome (`outside`, `off`, `error` or mixed visits), a full-route issue (no `lite-independent`
+step) or no `review-arm` step falls in neither arm: it is the same check in both arms, so ineligible issues are dropped from
+both alike, and the arm's entry gives `left_out`, their count (other arms have no `left_out`). The 1 to 8 December date arm
+stays the separate, confounded comparison. The per-arm numbers below are over the issues the arm holds.
 
 Which lines count. The faults and the diffs name an issue by its number alone, so the report is of one project: `project`
 keeps the lines of that project, and a history of several projects with none named is refused (`ReportError`). A run that
@@ -31,7 +41,10 @@ Per arm (`as_json`):
 number, a narrowed list, a removed entry, a comment and code that is no table entry never count. It reads only what a diff
 shows, so it is a count of candidates for the lead's look, not a verdict.
 
-Nothing here reads the forge or a repository: the faults and the diffs are the caller's files."""
+`merges(lines)` is the merge instant of each issue the lines hold (the latest line ended `done`), which `trial-faults` reads.
+
+Nothing here reads the forge or a repository: the faults and the diffs are the caller's files. `--faults` is produced by
+`trial-faults` (#2485), which reads the forge for the reverts and follow-ups of each merged issue."""
 
 from __future__ import annotations
 
@@ -57,7 +70,7 @@ FAULT_KINDS = ("revert", "follow-up")
 # engine's size ceilings and the agnostic lint's exemptions.
 RULE_TABLES = ("tests/test_agent_tools_layout.py", "python/agent_tools/delivery/size_caps.py",
                "python/agent_tools/delivery/agnostic_lint.py")
-_ARM = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)=(?:(?P<mode>on|off):(?P<switch>[a-z][a-z0-9-]*)"
+_ARM = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)=(?:(?P<mode>on|off|trial|control):(?P<switch>[a-z][a-z0-9-]*)"
                   r"|(?P<first>\d{4}-\d{2}-\d{2})\.\.(?P<last>\d{4}-\d{2}-\d{2}))$")
 _PATH = re.compile(r"^\+\+\+ (?:b/)?(?P<path>\S+)")
 _KEY = re.compile(r"""^(?P<key>[A-Z][A-Z0-9_]*|"[^"]*"|'[^']*')\s*[:=]\s*(?P<value>\S.*)$""")
@@ -77,6 +90,7 @@ class Arm:
     on: bool = True
     first: date | None = None
     last: date | None = None
+    role: str | None = None  # `trial` or `control`: the recorded arm of a controlled switch, judged per issue (`_controlled`)
 
     def holds(self, line: Mapping) -> bool:
         if self.switch is not None:
@@ -90,7 +104,12 @@ class Arm:
 def parse_arm(spec: str) -> Arm:
     found = _ARM.fullmatch(spec)
     if found is None:
-        raise ReportError(f"--arm {spec!r} is not NAME=on:SWITCH, NAME=off:SWITCH or NAME=FROM..TO (dates YYYY-MM-DD)")
+        raise ReportError(f"--arm {spec!r} is not NAME=on:SWITCH, NAME=off:SWITCH, NAME=trial:SWITCH, NAME=control:SWITCH "
+                          f"or NAME=FROM..TO (dates YYYY-MM-DD)")
+    if found["mode"] in engine_trials.ARMS:
+        if found["switch"] not in engine_trials.CONTROLLED:
+            raise ReportError(f"--arm {spec!r} names no controlled trial switch: {', '.join(engine_trials.CONTROLLED)}")
+        return Arm(found["name"], switch=found["switch"], role=found["mode"])
     if found["mode"] is not None:
         if found["switch"] not in engine_trials.SWITCHES:
             raise ReportError(f"--arm {spec!r} names no trial switch: {', '.join(engine_trials.SWITCHES)}")
@@ -205,9 +224,19 @@ def _count(value: object) -> float:
     return value if type(value) in (int, float) and math.isfinite(value) else 0
 
 
+def merges(lines: Iterable[dict]) -> dict[int, datetime]:
+    """The merge instant of each issue the lines hold: the instant of its latest line (a child run ends before its root) when
+    that line ended `done`; an issue whose latest line did not has none and is not in the answer."""
+    latest: dict[int, tuple[datetime, str]] = {}
+    for line in lines:
+        ended = parse_rfc3339_utc(line["ended"])
+        if line["issue"] not in latest or ended >= latest[line["issue"]][0]:
+            latest[line["issue"]] = (ended, line["end"])
+    return {issue: ended for issue, (ended, end) in latest.items() if end == "done"}
+
+
 def _issue_totals(lines: list[dict]) -> dict[int, dict]:
     totals: dict[int, dict] = {}
-    latest: dict[int, tuple[datetime, str]] = {}
     for line in lines:
         each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None})
         for step in line["steps"]:
@@ -221,11 +250,9 @@ def _issue_totals(lines: list[dict]) -> dict[int, dict]:
             name = str(step.get("step"))
             if name.endswith("-fix") or name.endswith("-fix-review"):
                 each["fix"] += spend
-        ended = parse_rfc3339_utc(line["ended"])
-        if line["issue"] not in latest or ended >= latest[line["issue"]][0]:
-            latest[line["issue"]] = (ended, line["end"])
-    for issue, (ended, end) in latest.items():
-        totals[issue]["merged"] = ended if end == "done" else None
+    merged = merges(lines)
+    for issue, each in totals.items():
+        each["merged"] = merged.get(issue)
     return totals
 
 
@@ -244,9 +271,36 @@ def _loosened(path: Path) -> bool:
         raise ReportError(f"the diff {path} is not readable: {error.strerror or error}") from None
 
 
+def _controlled(arm: Arm, lines: list[dict]) -> tuple[list[dict], int]:
+    """The lines of the issues a trial or control arm holds, and the count of issues of its recorded arm it leaves out."""
+    issues: dict[int, list[dict]] = defaultdict(list)
+    for line in lines:
+        issues[line["issue"]].append(line)
+    verdict = "one" if arm.role == "trial" else "both"
+    held: list[dict] = []
+    left_out = 0
+    for group in issues.values():
+        if not all(isinstance(line.get("trials"), dict) and line["trials"].get(arm.switch) is True
+                   and line.get("arm") == arm.role for line in group):
+            continue
+        steps = [step for line in group for step in line["steps"] if isinstance(step, dict)]
+        outcomes = [step.get("outcome") for step in steps if step.get("step") == "review-arm"]
+        if outcomes and all(outcome == verdict for outcome in outcomes) and any(
+                step.get("step") == "lite-independent" for step in steps):
+            held.extend(group)
+        else:
+            left_out += 1
+    return held, left_out
+
+
 def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] | None,
                 diffs: Path | None) -> dict:
-    totals = _issue_totals([line for line in lines if arm.holds(line)])
+    left_out = None
+    if arm.role is not None:
+        held, left_out = _controlled(arm, lines)
+    else:
+        held = [line for line in lines if arm.holds(line)]
+    totals = _issue_totals(held)
     after_merge = None
     if faults is not None:
         after_merge = sum(1 for issue, at in faults
@@ -255,13 +309,16 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
     loosened = None
     if diffs is not None:
         loosened = sum(1 for issue in totals if _loosened(diffs / f"{issue}.diff"))
-    return {"arm": arm.name, "issues": len(totals),
+    found = {"arm": arm.name, "issues": len(totals),
             "spend_usd": _statistics([each["spend"] for each in totals.values()]),
             "turns": _statistics([each["turns"] for each in totals.values()]),
             "cut_sessions": sum(each["cut"] for each in totals.values()),
             "fix_round_spend_usd": (round(sum(each["fix"] for each in totals.values()) / len(totals), 2)
                                     if totals else None),
             "after_merge_faults": after_merge, "loosened_checks": loosened}
+    if left_out is not None:
+        found["left_out"] = left_out
+    return found
 
 
 def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Path | None = None,
@@ -287,7 +344,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--faults", type=Path, help="JSON lines {issue, kind, at}: reverts and follow-up fixes")
     parser.add_argument("--diffs", type=Path, help="a directory of <issue>.diff files, one per merged change")
     parser.add_argument("--project", help="the project's slug: only its runs (a history of several needs one)")
-    parser.add_argument("--arm", action="append", required=True, metavar="NAME=on:SWITCH|off:SWITCH|FROM..TO")
+    parser.add_argument("--arm", action="append", required=True, metavar="NAME=on:SWITCH|off:SWITCH|trial:SWITCH|control:SWITCH|FROM..TO")
     args = parser.parse_args(argv)
     try:
         arms = [parse_arm(spec) for spec in args.arm]

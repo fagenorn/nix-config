@@ -23,7 +23,7 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import DESIGN_PASS, OUTLINE
 from tests.engine_outline_scenario import STANDARD, OutlineScenario, procedure_document, procedure_of
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import Replayed, reported
+from tests.engine_route_walk import ARM_OFF, Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
 from tests.engine_stubbed_world import DEFAULT_BODY
@@ -40,6 +40,7 @@ JUDGED = ("default.start", "default.issue", "default.lane", "default.plan-prefli
           "default.verification", "default.look-gate", "default.looking", "default.land-gate", "default.landing", "default.closing")
 STEPS = StepCoverage(PROCEDURES, ("default",), only=JUDGED)
 LANE_PATHS = {"secrets": ["secrets/"]}  # the fixture project's lane paths
+ARMED = reported("review-arm", "off", ARM_OFF)  # the one-review route of a run with the switch off (issue 2485)
 
 
 def setUpModule() -> None:
@@ -88,15 +89,15 @@ class DefaultEntryRouteTest(DefaultEntryWalk):
     def test_with_no_plan_a_small_issue_runs_the_small_route(self):
         asked = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"))
 
-        done = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), called("direct-lane", "done"),
+        done = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), ARMED, called("direct-lane", "done"),
                             synced("stack-sync-verify"), called("verification", "done"),
                             synced("land-gate"), called("landing", "done"), called("closing", "done"))
 
         self.assertEqual(self.edges(asked), [("criteria", "clear"), ("start", "done"), ("issue", "read"),
                                              ("lane", "direct"), ("stack-sync-route", "free"), ("route", "direct")])
-        self.assertEqual((asked.action.step, asked.action.procedure), ("direct-lane", "direct"))
+        self.assertEqual((asked.action.step, asked.action.command), ("review-arm", "issue-setup"))
         self.assertEqual(self.edges(done)[3:], [("lane", "direct"), ("stack-sync-route", "free"), ("route", "direct"),
-                                                ("direct-lane", "done"), ("stack-sync-verify", "free"),
+                                                ("review-arm", "off"), ("direct-lane", "done"), ("stack-sync-verify", "free"),
                                                 ("verification", "done"), ("look-gate", "unmarked"),
                                                 ("land-gate", "free"), ("landing", "done"), ("closing", "done")])
         self.assertEqual(done.action, Done())
@@ -125,8 +126,8 @@ class DefaultEntryRouteTest(DefaultEntryWalk):
         self.assertNotIn("direct-lane", [item["id"] for item in procedure_document("outline")["steps"]])
 
     def test_a_rerun_after_an_ineligible_stop_grades_the_lane_again_on_what_the_repository_says_now(self):
-        stopped = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), called("direct-lane", "ineligible"))
-        again = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), called("direct-lane", "ineligible"),
+        stopped = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), ARMED, called("direct-lane", "ineligible"))
+        again = self.default(read_issue(DEFAULT_BODY), synced("stack-sync-route"), ARMED, called("direct-lane", "ineligible"),
                              [{"type": "reentered", "step": stopped.action.reenter}],
                              reported("issue", "read", {"body": DEFAULT_BODY, "marked": False, "lane_paths": None}))
 
@@ -170,7 +171,7 @@ class DefaultShapeTest(unittest.TestCase):
         self.assertEqual(step["issue"]["on"], {"read": "lane", "error": "no-lane", "refused": "no-lane"})
         self.assertEqual(default["stops"]["no-lane"], {"need": "retry", "reenter": "issue"})
         self.assertEqual(step["lane"]["on"], {"direct": "stack-sync-route", "standard": "stack-sync-plan"})
-        self.assertEqual(step["route"]["on"], {"direct": "direct-lane", "standard": "build"})
+        self.assertEqual(step["route"]["on"], {"direct": "review-arm", "standard": "build"})
         # an ineligible stop reads the issue again, so a rerun grades the lane on what the issue and repository say now
         self.assertEqual(default["stops"]["ineligible"],
                          {"need": "owner-decision", "reenter": "issue", "answerable": False})

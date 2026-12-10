@@ -414,7 +414,7 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         document = json.loads(result.stdout)
         self.assertEqual(document["verdict"], "ok")
-        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"])
+        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "direct-one", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"])
         self.assertIsInstance(document["breaches"], list)
 
     def test_the_shipped_engine_package_is_within_its_caps(self):
