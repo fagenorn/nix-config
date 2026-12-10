@@ -33,7 +33,8 @@ from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
 from tests.test_engine_check import step as check_step
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import (
-    DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub, standards_suffix,
+    DRAFT_REPLY, RESULT_API_ERROR, RESULT_NORMAL, canned_result, copy_roles, install_answers, install_stub,
+    standards_suffix,
 )
 from tests.test_engine_slots import held_slots
 
@@ -1156,6 +1157,23 @@ def alive(pid: int) -> bool:
     return True
 
 
+HELD_RUNS = 20
+HELD_SLACK_SECONDS = 3
+# The engine, run with SIGTERM blocked in its main thread and unblocked in every other thread: the kernel then hands a
+# process-directed SIGTERM to a member or reader thread, so the main thread stays held in the group join.
+HELD_JOIN = """
+import runpy, signal, sys, threading
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+_run = threading.Thread.run
+def _unblocked(self):
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    return _run(self)
+threading.Thread.run = _unblocked
+sys.argv = ["engine", *sys.argv[1:]]
+runpy.run_module("agent_tools.delivery.engine", run_name="__main__", alter_sys=True)
+"""
+
+
 class SigtermTest(unittest.TestCase):
     def start(self, project: EngineProject, directory: Path) -> subprocess.Popen:
         argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
@@ -1172,14 +1190,67 @@ class SigtermTest(unittest.TestCase):
             pipe.close()
 
     def test_a_sigterm_during_a_group_ends_every_member_session_and_exits_143(self):
+        """With the main thread blocked from SIGTERM and held in the group join (`HELD_JOIN`), a member thread
+        takes the signal: only the members' own `ending()` watch and the sliced join end the sessions and the
+        engine within `END_SECONDS`. Every run takes that path, so one pass does not prove it: `HELD_RUNS` in a row.
+        The first run that misses the bound fails the test there (the stub's hold is longer than the bound), so a
+        missed signal costs one bound, not `HELD_RUNS` of them."""
+        for run in range(HELD_RUNS):
+            self.held_join_run(run)
+
+    def exits_within_bound(self, engine: subprocess.Popen, what: str) -> float:
+        """Waits for the engine's exit for `END_SECONDS` plus `HELD_SLACK_SECONDS`; the engine is killed and the test
+        fails with the elapsed time when it misses that bound. Returns the seconds it took."""
+        begun = time.monotonic()
+        try:
+            engine.communicate(timeout=engine_stop.END_SECONDS + HELD_SLACK_SECONDS)
+        except subprocess.TimeoutExpired:
+            engine.kill()
+            self.fail(f"{what}: the engine had not exited {time.monotonic() - begun:.1f}s after the SIGTERM")
+        return time.monotonic() - begun
+
+    def start_held(self, project: EngineProject, directory: Path) -> subprocess.Popen:
+        argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
+        launcher = [*argv[:1], "-c", HELD_JOIN, *argv[3:]]  # argv is `python -m module words`
+        engine = subprocess.Popen(launcher, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+        self.addCleanup(self.reap, engine)
+        return engine
+
+    def test_a_sigterm_during_a_members_api_retry_pause_exits_143_at_once(self):
+        """Each member's first answer is an API error, so both sit in the retry pause (`API_RETRY_SECONDS`) when the
+        SIGTERM comes, taken by a thread other than the held main thread. The pause watches `ending()` and the engine
+        exits 143 within `END_SECONDS`, long before the pause would end; no resumed attempt is launched."""
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(project, "reviewer", "reviewer-lite")
+        failing = {"stdout": str(RESULT_API_ERROR), "exit": 1, "account": "p1"}
+        log = install_answers(project, [failing, failing, {"stdout": str(RESULT_NORMAL), "exit": 0, "account": "p1"}])
+        directory = with_session_files(project.procedures(REVIEWS()))
+        engine = self.start_held(project, directory)
+        run = wait_for_run(project, children=False)
+        limit = time.monotonic() + 30
+        while time.monotonic() < limit:  # both members' first answers are in: each is now in its pause
+            answered = [e for e in project.events(run) if e["event"] == "session_answered"]
+            if len(answered) >= 2:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("both members did not answer within 30s")
+        os.kill(engine.pid, signal.SIGTERM)
+        elapsed = self.exits_within_bound(engine, "retry pause")
+        self.assertEqual(engine.returncode, 143)
+        self.assertLess(elapsed, engine_shell.API_RETRY_SECONDS / 2)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)  # no resumed attempt was launched
+
+    def held_join_run(self, run: int) -> None:
         project = session_project(self, hold=60)
         directory = with_session_files(project.procedures(REVIEWS()))
         pids: list[int] = []
-        engine = self.start(project, directory)
+        engine = self.start_held(project, directory)
         try:
             pids = started(project, wait_for_run(project, children=False), {"ra", "rb"}, 2)
             os.kill(engine.pid, signal.SIGTERM)
-            engine.communicate(timeout=30)
+            self.exits_within_bound(engine, f"run {run}")
             self.assertEqual(engine.returncode, 143)
             limit = time.monotonic() + 5
             while any(alive(pid) for pid in pids) and time.monotonic() < limit:
@@ -1209,6 +1280,27 @@ class SigtermTest(unittest.TestCase):
             if engine.poll() is None:
                 engine.kill()
         return project, engine, kid
+
+    def test_a_sigterm_a_worker_thread_takes_during_a_call_ends_its_command_and_exits_143(self):
+        """The main thread is held in the call's wait (`HELD_JOIN`) and a child's worker thread takes the SIGTERM: the
+        wait returns to the main thread every `POLL_SECONDS`, so its handler ends the running command and the engine
+        exits 143 within `END_SECONDS`, not when the command reaches its own bound."""
+        project = EngineProject(self)
+        directory = project.procedures(FAN("standin-items", 1), children={"fan-child": child([
+            {"id": "work", "stage": "building", "kind": "command", "holds": "run", "command": "standin-block",
+             "in": ["run.item"], "on": {"ok": "done", "failed": "child-stop", "refused": "child-stop"}}])})
+        engine = self.start_held(project, directory)
+        (pid,) = started(project, wait_for_run(project, children=True), {"work"}, 1)
+        try:
+            os.kill(engine.pid, signal.SIGTERM)  # the release file stays absent: only the engine's own end frees the command
+            self.exits_within_bound(engine, "call wait")
+            self.assertEqual(engine.returncode, 143)
+            self.assertFalse(alive(pid))
+        finally:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     def test_a_sigterm_during_a_call_admits_no_further_child(self):
         project, engine, _ = self.call_during_work([
