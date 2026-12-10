@@ -63,6 +63,13 @@ def file_of(member: str) -> str:
     return member.split(CASE_SEPARATOR, 1)[0]
 
 
+def file_exists_in(root: Path) -> Callable[[str], bool]:
+    """Whether a member's file still exists in the checkout at `root`."""
+    def exists(path: str) -> bool:
+        return (root / path).exists()
+    return exists
+
+
 def read_json(path: Path, what: str) -> object:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -177,8 +184,7 @@ def main_lines(directory: Path, exists: Callable[[str], bool], refresh_with: Ref
 
 
 def drift(args: argparse.Namespace, refresh_with: Refresh) -> int:
-    root = Path(args.root)
-    exists: Callable[[str], bool] = lambda path: (root / path).exists()
+    exists = file_exists_in(Path(args.root))
     timings = read_timings(Path(args.timings), "timings")
     branch = {}
     for path in args.report:
@@ -236,8 +242,7 @@ def record(args: argparse.Namespace) -> None:
 def main(argv: Sequence[str] | None = None, *, refresh: Refresh = refresh) -> int:
     """Run one command; `refresh` is the refresh `drift` re-runs over the record."""
     args = build_parser().parse_args(argv)
-    root = Path(args.root)
-    exists: Callable[[str], bool] = lambda path: (root / path).exists()
+    exists = file_exists_in(Path(args.root))
     try:
         if args.command == "refresh":
             reports = [read_report(Path(path)) for path in args.report]

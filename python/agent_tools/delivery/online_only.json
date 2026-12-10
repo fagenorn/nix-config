@@ -93,5 +93,6 @@
   "tests/test_build_slot.py",
   "tests/test_omlx_reactive_restart.py",
   "tests/test_engine_verify_retest_on_dotnet.py",
-  "home/common/agent-skills/tests/test_node_lint.py"
+  "home/common/agent-skills/tests/test_node_lint.py",
+  "tests/test_engine_trial_switch_on_dotnet.py"
 ]
