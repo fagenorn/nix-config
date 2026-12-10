@@ -48,13 +48,15 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         (self.directory / "good.py").write_text(GOOD, encoding="utf-8")
         (self.directory / "bad.py").write_text(BAD, encoding="utf-8")
 
-    def run_runner(self, *argv: str, member_env: str = "") -> subprocess.CompletedProcess[str]:
+    def run_runner(self, *argv: str, member_env: str = "", skip_place: str = "") -> subprocess.CompletedProcess[str]:
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(("GIT_", "SUITE_RUNNER_", "SUITE_PART_"))}
         environment["PYTHONPATH"] = PYTHON_PATH
         environment["SUITE_RUNNER_SCRATCH"] = str(self.scratch)
         if member_env:
             environment["SUITE_RUNNER_MEMBER_ENV"] = member_env
+        if skip_place:
+            environment["SUITE_RUNNER_SKIP_PLACE"] = skip_place
         return subprocess.run(
             [sys.executable, "-m", "agent_tools.delivery.suite_runner", *argv],
             cwd=self.directory, env=environment, capture_output=True, text=True, check=False)
@@ -147,8 +149,9 @@ class SuiteRunnerResultsTests(unittest.TestCase):
             self.assertEqual((rows[name]["ran"], rows[name]["passed"]), (False, False), name)
         self.assertNotIn("ran", rows["good.py"])
         # Outside a measured run the same case still passes, as unittest has it.
-        # (the fixture's reason is on no allowance list, so the run's exit is 1 for the skip, though no member failed)
-        plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
+        # (the fixture's reason is on no online allowance, so the run's exit is 1 for the skip, though no member failed;
+        # online, not local, because a local run on a host no allowance names is unmeasured and exits 0)
+        plain = self.run_runner("--jobs", "1", "skipped.py::Skipped", skip_place="online")
         self.assertIn("suite-runner: summary members=1 passed=1 failed=0", plain.stdout)
         self.assertEqual(plain.returncode, 1, plain.stdout + plain.stderr)
         self.assertIn("suite-runner: skip refused: no fixture", plain.stdout)
