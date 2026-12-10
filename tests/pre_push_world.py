@@ -66,7 +66,7 @@ class PrePushWorld:
             derive_bin = self.tmp / "fake-derive"
             derive_bin.write_text(
                 FAKE_DERIVE.format(python=sys.executable, rows=json.dumps(
-                    rows if derived_rows is None else derived_rows)),
+                    derived_rows if derived_rows is not None else rows or {})),
                 encoding="utf-8")
             derive_bin.chmod(0o755)
         self.derive_bin = Path(derive_bin)

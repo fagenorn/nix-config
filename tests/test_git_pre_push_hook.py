@@ -530,21 +530,99 @@ class KeyFilePushTest(Refusals, unittest.TestCase):
             self.assertIsNone(repo.remote_ref(slug, "refs/heads/issue-2-own"))
 
     def test_a_repository_with_no_production_row_is_admitted(self):
-        world = PrePushWorld(self)
+        row = {key: value for key, value in KEY_FILE_ROW.items() if key != "production"}
+        world = PrePushWorld(self, rows={OWN: row})
         repo = world.fixture(OWN)
         self.switch_topic(repo)
         repo.commit_file("deploy/app.yaml", "deploy")
         result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_an_integration_branch_with_no_remote_tracking_ref_refuses_as_a_failed_lookup(self):
+    def test_an_integration_branch_the_remote_does_not_have_refuses_as_a_failed_lookup(self):
         world = PrePushWorld(self, rows={OWN: key_file_row("deploy/*", integration="dev")})
         repo = world.fixture(OWN)
         self.switch_topic(repo)
         repo.commit_file("docs/notes.md", "notes")
         result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
-        self.refused(result, "the key file check cannot find the merge base with "
-                             "refs/remotes/origin/dev")
+        self.refused(result, "the key file check cannot find the tip of refs/heads/dev on the remote")
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_a_remote_tip_the_clone_has_not_fetched_refuses_with_a_fetch_repair(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        other = world.tmp / "other-clone"
+        bare = repo.root / "remotes" / f"{OWN}.git"
+        self.assertEqual(repo.git("clone", "-q", str(bare), str(other), cwd=world.tmp).returncode, 0)
+        repo.git("config", "user.email", "o@example.com", cwd=other)
+        repo.git("config", "user.name", "owner", cwd=other)
+        repo.git("config", "commit.gpgsign", "false", cwd=other)
+        (other / "owner.txt").write_text("owner\n", encoding="utf-8")
+        repo.git("add", "owner.txt", cwd=other)
+        repo.git("commit", "-q", "-m", "owner", cwd=other)
+        self.assertEqual(repo.git("push", "-q", "origin", "main", cwd=other,
+                                  extra_env={"CLAUDECODE": ""}).returncode, 0)
+        self.switch_topic(repo)
+        repo.commit_file("docs/notes.md", "notes")
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "the key file check cannot find the merge base with the remote tip ")
+        self.assertIn("repair: run git fetch", result.stderr)
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_moving_the_remote_tracking_ref_does_not_hide_a_key_file_commit(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        repo.commit_file("deploy/app.yaml", "deploy")
+        self.assertEqual(repo.git("update-ref", "refs/remotes/origin/main", "HEAD").returncode, 0)
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "`deploy/app.yaml` is a key file of " + OWN)
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_a_replace_ref_does_not_hide_a_key_file_commit(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        harmless = repo.commit_file("docs/notes.md", "notes")
+        changing = repo.commit_file("deploy/app.yaml", "deploy")
+        self.assertEqual(repo.git("replace", "-f", changing, harmless).returncode, 0)
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "`deploy/app.yaml` is a key file of " + OWN)
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_a_merge_commit_that_edits_a_key_file_is_refused(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        repo.commit_file("docs/notes.md", "notes")
+        repo.git("switch", "-q", "main")
+        repo.commit_file("docs/main.md", "owner docs")
+        repo.git("switch", "-q", "issue-1-topic")
+        self.assertEqual(repo.git("merge", "-q", "--no-commit", "--no-ff", "main").returncode, 0)
+        (repo.work / "deploy").mkdir()
+        (repo.work / "deploy" / "app.yaml").write_text("evil\n", encoding="utf-8")
+        repo.git("add", "deploy/app.yaml")
+        self.assertEqual(repo.git("commit", "-q", "-m", "evil merge").returncode, 0)
+        merge = repo.git("rev-parse", "HEAD").stdout.strip()
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "`deploy/app.yaml` is a key file of " + OWN)
+        self.assertIn(merge, result.stderr)
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_a_merge_that_undoes_a_key_file_change_of_the_integration_branch_is_refused(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        repo.commit_file("deploy/app.yaml", "v1")
+        self.assertEqual(repo.git("push", "origin", "main", extra_env={"CLAUDECODE": ""}).returncode, 0)
+        self.switch_topic(repo)
+        repo.commit_file("docs/notes.md", "notes")
+        repo.git("switch", "-q", "main")
+        repo.commit_file("deploy/app.yaml", "v2")
+        self.assertEqual(repo.git("push", "origin", "main", extra_env={"CLAUDECODE": ""}).returncode, 0)
+        repo.git("switch", "-q", "issue-1-topic")
+        merged = repo.git("merge", "-q", "-s", "ours", "--no-edit", "origin/main")
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "`deploy/app.yaml` is a key file of " + OWN)
         self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
 
     def test_an_owner_push_of_a_key_file_commit_is_not_judged(self):

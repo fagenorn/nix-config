@@ -511,12 +511,18 @@ claude-guard-policy`, instead of checking nothing. A repository with a derived r
 `production.key_files` differ from those of the row the row check re-derives from the contract (lists, a missing
 production as `[]`) is refused with both lists: the compiled rows lag the contract until the next activation
 (`claude-guard-policy`). For each ref line that is not a delete and whose form passed, when the repository's compiled
-`production.key_files` is non-empty, the hook takes `git merge-base refs/remotes/origin/<integration> <local sha>`
-(the integration branch the row declares, else the default branch) and lists each commit of `<base>..<local sha>`
-with the paths it changes (`--no-renames`, NUL-separated, a merge by its combined diff, so a clean merge of the
-integration branch names nothing). The first path, in commit order, that matches a glob (`fnmatchcase`, declared
-order) refuses the push with the key file sentence below and `Commit <sha> changes it.`; a lookup that fails, times
-out or finds no merge base refuses (`the key file check cannot ...`). The first refusal wins; empty stdin admits once
+`production.key_files` is non-empty, the hook asks the remote itself for its tip of the integration branch the row
+declares, else the default branch (`git ls-remote <push url> refs/heads/<integration>`; the local
+`refs/remotes/origin/<integration>` is a ref the agent can move, so it is never read), takes `git merge-base <tip>
+<local sha>` and lists each commit of `<base>..<local sha>` with the paths it changes (`--no-renames`, NUL-separated
+behind a random per-run marker no path can spell, a merge by its combined diff, so a clean merge of the integration
+branch names nothing). Every git query of the check runs with `--no-replace-objects`, so a `refs/replace` object
+cannot swap the history it reads. Then the paths where the pushed tree differs from `<base>` (`git diff`) are judged
+too, which catches a merge that keeps one parent's key file (`-s ours`) and so undoes the integration branch's change.
+The first path, in commit order and then in that net list, that matches a glob (`fnmatchcase`, declared
+order) refuses the push with the key file sentence below and `Commit <sha> changes it.` (or `The pushed <sha> differs
+from <base> there.`); a lookup that fails, times out, finds no remote tip or no merge base (a remote tip the clone has
+not fetched: `repair: run git fetch`) refuses (`the key file check cannot ...`). The first refusal wins; empty stdin admits once
 the repository checks pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64,
 or that lacks its newline is refused as `cannot read the refs git handed the pre-push hook`.
 
@@ -719,7 +725,7 @@ out or cannot start) for a candidate refuses; a compiled policy that does not lo
     and release transaction run.
 
 A key file written by a Bash command is judged at the push instead: the pre-push hook refuses a push whose commits
-(from the merge base with `origin/<integration>`) change a key file. Known limits: a hard link to a key file under
+or net tree (from the merge base with the remote's own integration tip) change a key file. Known limits: a hard link to a key file under
 another name and an MCP tool reached under another name are not seen.
 
 Guard policy
@@ -5706,68 +5712,113 @@ def key_files_lag_problem(context):
     )
 
 
-def key_file_range_commits(context, cwd, integration, local_sha):
-    """`(commits, problem)`: the commits of `<merge base>..<local_sha>` oldest first, each
-    as (sha, paths it changes), or None and why the lookup failed.
+def key_file_git(context, cwd, args, failure, *, text=True):
+    """`(completed, problem)`: one `git` query of the key file check, replace refs ignored.
 
-    The base is the merge base of `refs/remotes/origin/<integration>` and the pushed
-    sha. A merge counts by its combined diff (`--cc`), so a clean merge of the
-    integration branch names no path. Output is NUL-separated: each commit is a NUL, its
-    sha and NUL, then its paths (the first led by the newline git adds), each ended by
-    NUL; a path is never empty, so an empty field marks the next sha.
+    `--no-replace-objects` keeps a `refs/replace` object, which the agent can write, from
+    swapping the history the check reads. A timeout, a start failure or a non-zero exit is
+    the problem, worded as `failure` and the reason.
     """
-    tracking = f"refs/remotes/origin/{integration}"
-    failure = f"the key file check cannot find the merge base with {tracking}"
     try:
-        found = subprocess.run(
-            [context.git_bin, "-C", cwd, "merge-base", tracking, local_sha],
-            capture_output=True, text=True, timeout=context.timeout, check=False,
+        child = subprocess.run(
+            [context.git_bin, "--no-replace-objects", "-C", cwd, *args],
+            capture_output=True, text=text, timeout=context.timeout, check=False,
         )
     except subprocess.TimeoutExpired:
         return None, f"{failure}: git timed out"
     except OSError:
         return None, f"{failure}: git could not start"
+    if child.returncode != 0:
+        return None, f"{failure}: git {args[0]} exited {child.returncode}"
+    return child, None
+
+
+def key_file_remote_tip(context, cwd, url, integration):
+    """`(tip, problem)`: the sha the remote itself reports for `refs/heads/<integration>`.
+
+    The local `refs/remotes/origin/<integration>` is a ref the agent can move, so the
+    range is bounded by what `git ls-remote <push url>` says the remote holds.
+    """
+    ref = f"refs/heads/{integration}"
+    failure = f"the key file check cannot find the tip of {ref} on the remote"
+    child, problem = key_file_git(context, cwd, ["ls-remote", "--", url, ref], failure)
+    if problem is not None:
+        return None, problem
+    for line in child.stdout.splitlines():
+        tip, _tab, name = line.partition("\t")
+        if name == ref and PRE_PUSH_SHA.fullmatch(tip) is not None:
+            return tip, None
+    return None, failure
+
+
+def key_file_range_commits(context, cwd, url, integration, local_sha):
+    """`(base, commits, net_paths, problem)` of a push, or a problem and why the lookup failed.
+
+    The base is the merge base of the remote's own tip of the integration branch
+    (`key_file_remote_tip`) and the pushed sha. `commits` are those of
+    `<base>..<local_sha>` oldest first, each as (sha, paths it changes); a merge counts by
+    its combined diff (`--cc`), so a clean merge of the integration branch names no path.
+    `net_paths` are the paths where the pushed tree differs from the base's, which names
+    what a merge that keeps one parent's file (`-s ours`) undoes. The log is NUL-separated
+    and each commit leads with a random marker no path can spell, so a path never reads
+    as a sha; the first path of a plain commit carries a newline git adds, so that field
+    is judged both with and without it.
+    """
+    tip, problem = key_file_remote_tip(context, cwd, url, integration)
+    if problem is not None:
+        return None, None, None, problem
+    failure = (f"the key file check cannot find the merge base with the remote tip {tip}; "
+               "repair: run git fetch")
+    found, problem = key_file_git(context, cwd, ["merge-base", tip, local_sha], failure)
+    if problem is not None:
+        return None, None, None, problem
     base = found.stdout.strip()
-    if found.returncode != 0 or PRE_PUSH_SHA.fullmatch(base) is None:
-        return None, f"{failure}: git merge-base exited {found.returncode}"
+    if PRE_PUSH_SHA.fullmatch(base) is None:
+        return None, None, None, f"{failure}: git merge-base printed no sha"
     failure = f"the key file check cannot list the commits of {base}..{local_sha}"
-    try:
-        listed = subprocess.run(
-            [context.git_bin, "-C", cwd, "log", "-z", "--reverse", "--no-renames",
-             "--name-only", "--cc", "--format=%x00%H", f"{base}..{local_sha}", "--"],
-            capture_output=True, timeout=context.timeout, check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return None, f"{failure}: git timed out"
-    except OSError:
-        return None, f"{failure}: git could not start"
-    if listed.returncode != 0:
-        return None, f"{failure}: git log exited {listed.returncode}"
+    marker = os.urandom(16).hex().encode("ascii")
+    listed, problem = key_file_git(
+        context, cwd,
+        ["log", "-z", "--reverse", "--no-renames", "--name-only", "--cc",
+         f"--format={marker.decode('ascii')}%H", f"{base}..{local_sha}", "--"],
+        failure, text=False)
+    if problem is not None:
+        return None, None, None, problem
     commits = []
-    next_is_sha = False
+    fresh = False
     for field in listed.stdout.split(b"\0"):
-        if not field:
-            next_is_sha = True
-        elif next_is_sha:
-            commits.append((field.decode("ascii", "replace"), []))
-            next_is_sha = False
+        if field.startswith(marker):
+            commits.append((field[len(marker):].decode("ascii", "replace"), []))
+            fresh = True
+        elif not field:
+            continue
         elif not commits:
-            return None, f"{failure}: unreadable git log output"
+            return None, None, None, f"{failure}: unreadable git log output"
         else:
             paths = commits[-1][1]
-            if not paths and field.startswith(b"\n"):
-                field = field[1:]
+            if fresh and field.startswith(b"\n"):
+                paths.append(field[1:].decode("utf-8", "surrogateescape"))
             paths.append(field.decode("utf-8", "surrogateescape"))
-    return commits, None
+            fresh = False
+    failure = f"the key file check cannot compare {base} with {local_sha}"
+    net, problem = key_file_git(
+        context, cwd, ["diff", "-z", "--name-only", "--no-renames", base, local_sha, "--"],
+        failure, text=False)
+    if problem is not None:
+        return None, None, None, problem
+    net_paths = [field.decode("utf-8", "surrogateescape")
+                 for field in net.stdout.split(b"\0") if field]
+    return base, commits, net_paths, None
 
 
-def key_file_range_problem(context, cwd, local_sha):
+def key_file_range_problem(context, cwd, url, local_sha):
     """Why the commits a push adds change a key file of the repository, or None.
 
     The globs are the compiled row's `production.key_files`; with none the push is not
     judged. The first path, in commit order, that matches a glob (`fnmatchcase`, declared
-    order) refuses, naming the path, the glob, the commit and the release profile route.
-    A lookup that fails or times out refuses.
+    order) refuses, naming the path, the glob, the commit and the release profile route;
+    then a path the pushed tree holds differently from the base, whatever commit made it,
+    refuses the same way. A lookup that fails or times out refuses.
     """
     globs = row_key_files(context.derived_row)
     if not globs:
@@ -5775,18 +5826,19 @@ def key_file_range_problem(context, cwd, local_sha):
     integration = declared_integration(context) or context.base_branch
     if integration is None:
         return "the key file check cannot name the integration branch of " + context.repository
-    commits, problem = key_file_range_commits(context, cwd, integration, local_sha)
+    base, commits, net_paths, problem = key_file_range_commits(
+        context, cwd, url, integration, local_sha)
     if problem is not None:
         return problem
     release_profile = context.derived_row["production"]["release_profile"]
-    for sha, paths in commits:
-        for path in paths:
-            for glob in globs:
-                if fnmatch.fnmatchcase(path, glob):
-                    return (
-                        key_file_refusal_text(path, context.repository, glob, release_profile)
-                        + f" Commit {sha} changes it."
-                    )
+    found = [(path, f" Commit {sha} changes it.") for sha, paths in commits for path in paths]
+    found += [(path, f" The pushed {local_sha} differs from {base} there.")
+              for path in net_paths]
+    for path, tail in found:
+        for glob in globs:
+            if fnmatch.fnmatchcase(path, glob):
+                return key_file_refusal_text(
+                    path, context.repository, glob, release_profile) + tail
     return None
 
 
@@ -5817,7 +5869,7 @@ def judge_pre_push(args, base, url, lines, cwd):
             if problem is None:
                 problem, _offer = push_arm_problem(context, form_id, value, local_sha)
             if problem is None and form_id != "delete":
-                problem = key_file_range_problem(context, cwd, local_sha)
+                problem = key_file_range_problem(context, cwd, url, local_sha)
             if problem is not None:
                 return pre_push_refuse(problem)
     except DeadlineExhausted:
