@@ -278,14 +278,18 @@ def parse_report(document: object) -> dict:
 
 
 def repeats(held: Reading | None, report: dict) -> bool:
-    """True when `report` says what the folded `held` reading says, apart from its time (`seq` and `at`).
+    """True when `report` says what the folded `held` reading says on what the page derives from.
+
+    The page derives from the account, `http_status`, `status`, `reset`, `binding`, `claim` and `windows`; `seq` and `at`
+    (its time) and `session_id` are ignored. No view code reads `session_id`, and one account's sessions alternate
+    their readings with equal values (524 of the 528 changes in one live hour, #2553), so the row is still stored and
+    folded but must not mark the view.
 
     A refusal is never a repeat: it also appends a `capacity.stop` row.
     """
     return (held is not None and not _refusal(report)
-            and (held.account, held.session_id, held.http_status, held.status, held.reset, held.binding,
-                 held.claim, held.windows)
-            == (report["account"], report["session_id"], report["http_status"], report["status"],
+            and (held.account, held.http_status, held.status, held.reset, held.binding, held.claim, held.windows)
+            == (report["account"], report["http_status"], report["status"],
                 report["reset"], report["binding"], report["claim"], report["windows"]))
 
 

@@ -24,9 +24,9 @@ CAUSES = (*IDLE_STEPS, "hook", "clock")
 RESET = 4_000_000_000
 
 
-def reading(utilization):
+def reading(utilization, session_id="ses-1"):
     return json.dumps({"http_status": 200, "status": "allowed", "reset": RESET, "binding": "7d", "claim": "seven_day",
-                       "account": "acc-1", "session_id": "ses-1",
+                       "account": "acc-1", "session_id": session_id,
                        "windows": {"7d": {"status": "allowed", "utilization": utilization, "reset": RESET}}}).encode()
 
 
@@ -110,6 +110,12 @@ class IdleRebuildTest(Case):
         self.assertGreater(svc._capacity.readings["work"].seq, held.seq)
         self.assertEqual((svc.version, svc._marked, rebuilt_writes(svc)), (version, marked, writes))
         self.assertEqual(svc._drawn, svc._marked)
+        for session_id in ("ses-2", "ses-1"):  # one account's sessions alternate equal readings (#2553)
+            held = svc._capacity.readings["work"]
+            self.assertEqual(len(svc.ingest_reading(reading(0.42, session_id))), 1)
+            self.assertGreater(svc._capacity.readings["work"].seq, held.seq)  # still stored and folded
+            self.assertEqual(svc._capacity.readings["work"].session_id, session_id)
+            self.assertEqual((svc.version, svc._marked, rebuilt_writes(svc)), (version, marked, writes))
         svc.ingest_reading(reading(0.43))
         self.assertEqual((svc._marked, rebuilt_writes(svc)), (marked + 1, writes + 1))
         self.assertEqual(svc._drawn, svc._marked)
