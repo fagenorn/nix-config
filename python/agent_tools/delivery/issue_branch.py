@@ -33,6 +33,7 @@ import unicodedata
 from collections.abc import Collection, Mapping
 
 from agent_tools.delivery import worktree_forge
+from agent_tools.delivery.fetch_race import FETCH_RETRY_PAUSE, lost_race, network_failure
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import forge_api
 
@@ -41,10 +42,6 @@ SLUG_CHARS = 40
 EMPTY_SLUG = "untitled"
 SLUG_CLASS = "[a-z0-9][a-z0-9-]*"
 GIT_TIMEOUT = 120
-FETCH_RETRY_PAUSE = 2
-NETWORK_FAILURES = ("network is unreachable", "connection timed out", "connection reset",
-                    "could not resolve host", "early eof", "remote end hung up")
-RACE_FAILURES = ("incorrect old value", "but expected")  # another fetch of the same repository moved the tracking ref first
 PLACEHOLDERS = re.compile(r"(<num>|<slug>)")
 
 
@@ -114,17 +111,6 @@ def _git(root: str, *args: str) -> str:
     if done.returncode != 0:
         raise BranchRefusal("git_failed", done.stderr.strip(), 1)
     return done.stdout
-
-
-def network_failure(detail: object) -> bool:
-    """True when git's stderr names a failure of the network rather than of the repository."""
-    return isinstance(detail, str) and any(marker in detail.lower() for marker in NETWORK_FAILURES)
-
-
-def lost_race(detail: object) -> bool:
-    """True when git's stderr says another fetch of the same repository moved the tracking ref first, in either of
-    its two wordings (`incorrect old value provided`, `cannot lock ref '...': is at <oid> but expected <oid>`)."""
-    return isinstance(detail, str) and any(marker in detail for marker in RACE_FAILURES)
 
 
 def fetch_origin(root: str) -> None:

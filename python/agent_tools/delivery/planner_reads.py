@@ -16,18 +16,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.delivery import outline_record
-
-
-def projects_roots(environ: Mapping[str, str], home: Path) -> tuple[Path, ...]:
-    candidates = []
-    if environ.get("CLAUDE_CONFIG_DIR"):
-        candidates.append(Path(environ["CLAUDE_CONFIG_DIR"]) / "projects")
-    candidates.append(Path(home) / ".claude" / "projects")
-    roots: list[Path] = []
-    for candidate in candidates:
-        if all(candidate.resolve() != root.resolve() for root in roots):
-            roots.append(candidate)
-    return tuple(roots)
+from agent_tools.delivery.session_spend import projects_roots
 
 
 def read_files(transcript: Path) -> list[str]:

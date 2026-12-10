@@ -420,6 +420,11 @@ class ShippedTreeTest(unittest.TestCase):
     def test_the_shipped_engine_package_is_within_its_caps(self):
         self.assertEqual(size_caps.breaches(DELIVERY, DELIVERY / "procedures", GRADERS), ())
 
+    def test_the_shipped_engine_package_leaves_300_lines_of_room_under_its_cap(self):
+        total = sum(size_caps.physical_lines(path) for path in size_caps.engine_modules(DELIVERY))
+        self.assertEqual(size_caps.PACKAGE_LINES, 12000)
+        self.assertLessEqual(total, size_caps.PACKAGE_LINES - 300)
+
     def test_the_package_measure_leaves_out_the_check_process(self):
         names = {p.name for p in size_caps.engine_modules(DELIVERY)}
         self.assertEqual(names & {"procedure_check.py", "size_caps.py"}, set())
