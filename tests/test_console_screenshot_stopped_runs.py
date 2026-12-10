@@ -4,13 +4,13 @@ The stand-in tracker reads the first issue closed and the second open and does n
 for the open and the unknown issue only and no stop card.
 Run: just agent-workflow-tests
 """
-import json
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from . import console_screenshot_stand_ins as stand_ins, console_screenshots as shots
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "integration"  # a fixture console started over a seeded engine-runs root
@@ -23,7 +23,7 @@ class StoppedRunsShotTest(unittest.TestCase):
             now_s = time.time()
             svc = shots.start_service(shots.build_fixture(Path(tmp), "stopped-runs", now_s), now_s, [])
             try:
-                derived = json.loads(svc.view_bytes)
+                derived = support.published_view(svc)
             finally:
                 svc.close()
         (web,) = [e for e in derived["entries"] if e["project_id"] == shots.PROJECTS[0]]

@@ -2,7 +2,6 @@
 
 Run: just agent-workflow-tests
 """
-import json
 import re
 import tempfile
 import time
@@ -13,6 +12,7 @@ from agent_tools.console import action_card
 
 from . import console_screenshot_actions as actions
 from . import console_screenshots as shots
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "integration"  # every case builds the picture-run fixture and starts its console
@@ -25,7 +25,7 @@ class ActionShotTest(unittest.TestCase):
             fixture = shots.build_fixture(Path(tmp), actions.ACTION_STATE, now_s)
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         commands = sorted(i["action"]["command"] for i in view["inbox"]["open"] if "action" in i)

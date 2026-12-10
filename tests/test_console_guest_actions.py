@@ -1016,6 +1016,7 @@ class GuestDoorWriteTest(GuestWriteCase):
                 for ordering in ("send first", "door closes first"):
                     with self.subTest(ordering=ordering):
                         closed.clear()
+                        support.wait_drawn(svc)  # the snapshot is of the drawn view (#2594)
                         owner = svc.view_bytes
                         guests = {login: svc.guest_view_bytes(login) for login in (COLLEAGUE, SECOND)}
                         sent = threading.Event()
@@ -1039,6 +1040,7 @@ class GuestDoorWriteTest(GuestWriteCase):
                         svc.settle_guest_readings()
                         self.assertTrue(door_refused(got), got)
                         self.assertEqual(support.log_rows(self.store), rows)
+                        support.wait_drawn(svc)  # the compare is against the drawn view (#2594)
                         self.assertEqual(svc.view_bytes, owner)
                         for login, view in guests.items():
                             self.assertEqual(svc.guest_view_bytes(login), view)
