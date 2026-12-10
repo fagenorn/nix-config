@@ -3254,6 +3254,55 @@ class SpendServiceTest(Case):
         svc._spend_thread.join(5)
 
 
+    def test_a_held_first_spend_read_holds_no_view_and_hides_no_stored_write(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def held(reader, *args, **kwargs):
+            entered.set()
+            release.wait(30)
+
+        items = support.entries(3)
+        support.write_registry(self.registry, items[:1])
+        with mock.patch.object(spend.SpendReader, "read", autospec=True, side_effect=held):
+            svc = self.held_service()
+            svc.start()
+            self.assertTrue(entered.wait(5), "the first spend read did not start")
+            errors = io.StringIO()
+            listed = lambda shown: sorted(e["project_id"] for e in shown["entries"] if e["type"] == "project")  # noqa: E731
+            with contextlib.redirect_stderr(errors):
+                began = time.monotonic()
+                status, _, body = support.get_page(svc.address, "/api/state")
+                self.assertEqual(status, 200)
+                self.assertLess(time.monotonic() - began, service.STATE_WAIT_SECONDS)
+                shown = [json.loads(body)]
+                self.assertEqual(len(listed(shown[0])), 1)
+                support.write_registry(self.registry, items)
+                svc.refresh()
+                for _ in range(3):
+                    began = time.monotonic()
+                    status, _, body = support.get_page(svc.address, "/api/state")
+                    self.assertEqual(status, 200)
+                    self.assertLess(time.monotonic() - began, service.STATE_WAIT_SECONDS)
+                    shown.append(json.loads(body))
+                    self.assertEqual(len(listed(shown[-1])), 3)
+                connection = http.client.HTTPConnection(*svc.address, timeout=service.VIEW_WAIT_SECONDS)
+                self.addCleanup(connection.close)
+                began = time.monotonic()
+                connection.request("GET", "/api/stream")
+                response = connection.getresponse()
+                self.assertTrue(response.fp.readline().startswith(b"event: view"))
+                frame = json.loads(response.fp.readline().decode().removeprefix("data: "))
+                self.assertLess(time.monotonic() - began, service.VIEW_WAIT_SECONDS)
+                response.close()
+            self.assertFalse(release.is_set())  # every read above came while the first spend read was still held
+            shown.append(frame)
+            self.assertEqual([one["spend_state"] for one in shown], ["reading"] * 5)
+            self.assertEqual(len(listed(frame)), 3)
+            self.assertNotIn("view_wait_expired", errors.getvalue())
+            release.set()
+
+
 class ConsoleServiceTest(Case):
     """The service passes what the log's session rows recorded to the derived view (#2399)."""
 
