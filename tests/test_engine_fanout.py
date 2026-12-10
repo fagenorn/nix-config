@@ -13,6 +13,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1156,6 +1157,23 @@ def alive(pid: int) -> bool:
     return True
 
 
+HELD_RUNS = 20
+HELD_SLACK_SECONDS = 10
+# The engine, run with SIGTERM blocked in its main thread and unblocked in every other thread: the kernel then hands a
+# process-directed SIGTERM to a member or reader thread, so the main thread stays held in the group join.
+HELD_JOIN = """
+import runpy, signal, sys, threading
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+_run = threading.Thread.run
+def _unblocked(self):
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    return _run(self)
+threading.Thread.run = _unblocked
+sys.argv = ["engine", *sys.argv[1:]]
+runpy.run_module("agent_tools.delivery.engine", run_name="__main__", alter_sys=True)
+"""
+
+
 class SigtermTest(unittest.TestCase):
     def start(self, project: EngineProject, directory: Path) -> subprocess.Popen:
         argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
@@ -1172,14 +1190,26 @@ class SigtermTest(unittest.TestCase):
             pipe.close()
 
     def test_a_sigterm_during_a_group_ends_every_member_session_and_exits_143(self):
+        """With the main thread blocked from SIGTERM and held in the group join (`HELD_JOIN`), a member thread
+        takes the signal: only the members' own `ending()` watch and the sliced join end the sessions and the
+        engine within `END_SECONDS`. Every run takes that path, so one pass does not prove it: `HELD_RUNS` in a row."""
+        for run in range(HELD_RUNS):
+            with self.subTest(run=run):
+                self.held_join_run()
+
+    def held_join_run(self) -> None:
         project = session_project(self, hold=60)
         directory = with_session_files(project.procedures(REVIEWS()))
         pids: list[int] = []
-        engine = self.start(project, directory)
+        argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
+        launcher = [*argv[:1], "-c", HELD_JOIN, *argv[3:]]  # argv is `python -m module words`
+        engine = subprocess.Popen(launcher,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+        self.addCleanup(self.reap, engine)
         try:
             pids = started(project, wait_for_run(project, children=False), {"ra", "rb"}, 2)
             os.kill(engine.pid, signal.SIGTERM)
-            engine.communicate(timeout=30)
+            engine.communicate(timeout=engine_stop.END_SECONDS + HELD_SLACK_SECONDS)
             self.assertEqual(engine.returncode, 143)
             limit = time.monotonic() + 5
             while any(alive(pid) for pid in pids) and time.monotonic() < limit:

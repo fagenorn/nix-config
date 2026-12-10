@@ -102,7 +102,7 @@ worker that cannot start stops admission the same way. The parent records a `cal
 child walks (a child whose event cannot be recorded is removed unwalked), stores `{"items": [{"end", "item", "run"},
 ...]}` and the members its `returns` names (`engine_resume.returned`), and takes `engine_core.call_outcome` of the ends.
 A fault in any child faults the parent with no call outcome. `engine status` reads the root run, never a child. A
-group's and a call's wait runs under `engine_session.reaping`, so a SIGTERM ends every live session, admits no further
+group's and a call's wait runs under `engine_session.reaping`, and a group's join returns to the main thread every `engine_stop.POLL_SECONDS` while each member's session watches `engine_session.ending()`, so a SIGTERM taken by any thread ends every live session, admits no further
 child, starts no further step in any walk and exits 143 once the running steps end.
 
 Before each visit of a `mutates: true` command or agent step, and before each visit of a group with a `mutates: true`
@@ -198,7 +198,7 @@ import tempfile
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_for_futures
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1163,6 +1163,13 @@ def _member(run_dir: Path, table: CommandTable, step: dict,
         raise
 
 
+def _join(futures: list) -> None:
+    """Wait for every future in `engine_stop.POLL_SECONDS` slices, so the main thread runs bytecode each slice and a pending SIGTERM handler runs within one."""
+    pending = set(futures)
+    while pending:
+        _, pending = wait_for_futures(pending, timeout=engine_stop.POLL_SECONDS)
+
+
 def _group(run_dir: Path, table: CommandTable, steps: dict[str, dict],
            action: engine_core.RunGroup, scope: _Scope) -> None:
     """Run the members beside each other; the group's grade is recorded by `_record_grades`."""
@@ -1177,7 +1184,7 @@ def _group(run_dir: Path, table: CommandTable, steps: dict[str, dict],
                         futures.append(pool.submit(_member, run_dir, table, steps[member.step], member, scope))
                 except RuntimeError as error:
                     raise Fault(f"step {action.step} could not start a member: {error}") from error
-                pool.shutdown(wait=True)
+                _join(futures)
             except Exception:
                 pool.shutdown(wait=True)  # drain the started members, still under `reaping`
                 raise
