@@ -6,16 +6,21 @@ which `fail_proof.read_form` reads. The runner runs as a subprocess over small s
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
 from agent_tools.delivery import fail_proof
+
+from .process_liveness import SANDBOXED
 
 TIER = "fast"
 
@@ -144,6 +149,47 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         # Outside a measured run the same case still passes, as unittest has it.
         plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
         self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+
+    def test_a_case_skipped_because_the_shell_cannot_see_processes_is_unmeasured_with_that_reason(self):
+        (self.directory / "sandboxed.py").write_text(
+            "import unittest\n\n\nclass Sandboxed(unittest.TestCase):\n"
+            f"    def test_one(self):\n        self.skipTest({SANDBOXED!r})\n", encoding="utf-8")
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs):
+                self.run_runner("--jobs", jobs, "--results", "out/results.json",
+                                "sandboxed.py::Sandboxed", "good.py")
+                path = self.directory / "out" / "results.json"
+                rows = {row["name"]: row for row in json.loads(path.read_text(encoding="utf-8"))["tests"]}
+                row = rows["sandboxed.py::Sandboxed"]
+                self.assertEqual({key: row[key] for key in ("passed", "ran", "reason")},
+                                 {"passed": False, "ran": False, "reason": SANDBOXED})
+                self.assertNotIn("ran", rows["good.py"])
+                self.assertNotIn("reason", rows["good.py"])
+                read = fail_proof.read_form(path.read_bytes(), "the run", 1, ["sandboxed.py"])
+                self.assertEqual(fail_proof.no_test_ran(["sandboxed.py::Sandboxed"], read),
+                                 f"no test ran in sandboxed.py::Sandboxed: {SANDBOXED}")
+
+    def test_a_serial_measured_run_does_not_wait_for_a_leftover_process_that_holds_the_members_stderr(self):
+        pidfile = self.directory / "leftover.pid"
+        (self.directory / "leaves.py").write_text(
+            "import subprocess\nimport sys\nimport unittest\n\n\nclass Leaves(unittest.TestCase):\n"
+            "    def test_one(self):\n"
+            "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],\n"
+            "                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)\n"
+            f"        open({str(pidfile)!r}, 'w').write(str(child.pid))\n"
+            "        self.skipTest('left a process behind')\n", encoding="utf-8")
+
+        def end_leftover():
+            if pidfile.exists():
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        self.addCleanup(end_leftover)
+        started = time.monotonic()
+        self.run_runner("--jobs", "1", "--results", "out/results.json", "leaves.py::Leaves", "good.py")
+        self.assertLess(time.monotonic() - started, 20)  # the leftover sleeps 30 s
+        rows = {row["name"]: row for row in json.loads(
+            (self.directory / "out" / "results.json").read_text(encoding="utf-8"))["tests"]}
+        self.assertEqual(rows["leaves.py::Leaves"]["reason"], "left a process behind")
 
     def test_proof_base_runs_each_case_of_the_named_paths_as_a_member_of_its_own(self):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}

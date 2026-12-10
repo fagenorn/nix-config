@@ -7,7 +7,7 @@ is read: a repository-relative file or another command, whose stdout is the one 
     {"tests": [{"name": str, "passed": bool, "seconds": number}]}
 
 where a row may also carry `"ran": false`, written only when false, for a target in which no test ran, and then optionally `"reason"`, a
-non-empty string saying why it ran none (the adapter's `AGENT_TOOLS_DOTNET` could not be built: issue 2526), which the `reason` of an unmeasured result appends after the names (`no test ran in <names>: <reason>`),
+non-empty string saying why it ran none (the adapter's `AGENT_TOOLS_DOTNET` could not be built: issue 2526, or the skip reason a part's `suite-part: skipped` line gave: issue 2544), which the `reason` of an unmeasured result appends after the names (`no test ran in <names>: <reason>`),
 and `"untouched": true`, written only when true, for a test the change neither adds nor edits; a row without it is one
 the change adds or edits, so an adapter that cannot tell them apart keeps every stop;
 a row may also carry `"text"`, a non-empty string (anything else is an `error`): the adapter's digest of the test's own
