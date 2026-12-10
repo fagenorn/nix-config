@@ -4,7 +4,10 @@
 # push to main, and on a pull request only when the change touches the console page, a console test, the runner,
 # the recipe or this file. The job is report-only: it is no required context (a path-filtered job reports nothing
 # on a pull request outside its paths, so making it required needs an always-reporting gate first), and the
-# console's red browser tests keep it red until they are fixed. tests/test_branch_protection.py pins this file's shape.
+# console's red browser tests keep it red until they are fixed. On a push to main the job also keeps the files each run
+# retried in the Actions cache (console-browser-retries-<sha>: it restores the newest entry, keeps the last three runs
+# and saves a new key; an evicted cache restarts the count), and the follow-on job files one flaky-test issue for each
+# file retried on all three (issue 2586). Only that job holds `issues: write`. tests/test_branch_protection.py pins this file's shape.
 name: Console Browser Tests
 
 on:
@@ -35,6 +38,13 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v4
+      - name: Restore the newest retry history
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@v4
+        with:
+          path: console-browser-retries
+          key: console-browser-retries-${{ github.sha }}
+          restore-keys: console-browser-retries-
       - name: Run the console browser tests
         run: nix shell --inputs-from . nixpkgs#just --command just console-browser-tests console-browser/report.json
       - name: Upload the tier report
@@ -44,3 +54,38 @@ jobs:
           name: console-browser-report-attempt-${{ github.run_attempt }}
           path: console-browser/report.json
           if-no-files-found: error
+      - name: Add this run to the retry history
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        run: PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier history --report console-browser/report.json --history console-browser-retries/history.json
+      - name: Keep the retry history
+        if: ${{ !cancelled() && github.event_name == 'push' }}
+        uses: actions/cache/save@v4
+        with:
+          path: console-browser-retries
+          key: console-browser-retries-${{ github.sha }}
+  console-browser-flaky:
+    name: Console Browser Flaky
+    needs: console-browser-tests
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: console-browser-flaky
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Restore this run's retry history
+        uses: actions/cache/restore@v4
+        with:
+          path: console-browser-retries
+          key: console-browser-retries-${{ github.sha }}
+      - name: Store the workflow token for gh
+        env:
+          TOKEN: ${{ github.token }}
+        run: printf '%s\n' "$TOKEN" | gh auth login --with-token --insecure-storage
+      - name: File the flaky files
+        run: PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier flaky --repo "$GITHUB_REPOSITORY" --history console-browser-retries/history.json
