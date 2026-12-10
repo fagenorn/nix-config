@@ -1275,7 +1275,7 @@ function drawLane(lane, now, big = false) {
   for (const part of Array.isArray(lane.stretches) ? lane.stretches : []) {
     const from = Date.parse(part.from);
     const to = part.open === true ? now : Date.parse(part.to);
-    if (LANE_FAMILY[part.bucket] === undefined || !Number.isFinite(from) || !Number.isFinite(to) || Math.min(to, now) <= Math.max(from, start)) continue;
+    if (LANE_FAMILY[part.bucket] === undefined || !Number.isFinite(from) || !Number.isFinite(to) || to <= start) continue;  // one with no width yet (a clock behind the server's) keeps its node, which `placeStretch` hides until it grows
     const node = el("span", "lane-stretch " + LANE_FAMILY[part.bucket]);
     node.lanePart = part;
     node.laneBig = big;

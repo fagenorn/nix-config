@@ -153,6 +153,17 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual((before["title"], after["title"]),
                          ("waiting on you, 11:55 to 13:00", "waiting on you, 11:55 to 13:10"))
 
+    def test_an_open_stretch_that_starts_after_the_page_clock_grows_in_once_the_clock_reaches_it(self) -> None:
+        """#2590 M4: the browser clock behind the server's draws no width at first, yet the stretch must have its node to grow."""
+        running = [{**desk_rows.stretch("owner", "13:30", "13:45"), "to": None, "open": True}]
+        frame = {"frame": {**with_sprints([{**FIXTURE, "lane": {"stretches": running}}]), "time": desk_rows.TIME}}
+        step = 40 * 60 * 1000
+        _, later = render([desk_rows.LANE_START, frame, {"open": "sprint:" + ID}, {"snapshot": True},
+                           {"clock": desk_rows.CLOCK + step}, {"snapshot": True}])
+        (line,) = sprint_lines(later)
+        (node,) = [n for n in nodes(line) if has_class(n, "lane-stretch")]
+        self.assertEqual(node["title"], "waiting on you, 13:30 to 13:40")
+
     def test_a_second_tap_on_an_open_stretch_closes_its_note_after_the_clock_moved_its_words_on(self) -> None:
         running = [{**desk_rows.stretch("owner", "11:55", "13:00"), "to": None, "open": True}]
         frame = {"frame": {**with_sprints([{**FIXTURE, "lane": {"stretches": running}}]), "time": desk_rows.TIME}}
