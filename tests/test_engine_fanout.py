@@ -1193,10 +1193,22 @@ class SigtermTest(unittest.TestCase):
     def test_a_sigterm_during_a_group_ends_every_member_session_and_exits_143(self):
         """With the main thread blocked from SIGTERM and held in the group join (`HELD_JOIN`), a member thread
         takes the signal: only the members' own `ending()` watch and the sliced join end the sessions and the
-        engine within `END_SECONDS`. Every run takes that path, so one pass does not prove it: `HELD_RUNS` in a row."""
+        engine within `END_SECONDS`. Every run takes that path, so one pass does not prove it: `HELD_RUNS` in a row.
+        The first run that misses the bound fails the test there (the stub's hold is longer than the bound), so a
+        missed signal costs one bound, not `HELD_RUNS` of them."""
         for run in range(HELD_RUNS):
-            with self.subTest(run=run):
-                self.held_join_run()
+            self.held_join_run(run)
+
+    def exits_within_bound(self, engine: subprocess.Popen, what: str) -> float:
+        """Waits for the engine's exit for `END_SECONDS` plus `HELD_SLACK_SECONDS`; the engine is killed and the test
+        fails with the elapsed time when it misses that bound. Returns the seconds it took."""
+        begun = time.monotonic()
+        try:
+            engine.communicate(timeout=engine_stop.END_SECONDS + HELD_SLACK_SECONDS)
+        except subprocess.TimeoutExpired:
+            engine.kill()
+            self.fail(f"{what}: the engine had not exited {time.monotonic() - begun:.1f}s after the SIGTERM")
+        return time.monotonic() - begun
 
     def start_held(self, project: EngineProject, directory: Path) -> subprocess.Popen:
         argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
@@ -1225,14 +1237,13 @@ class SigtermTest(unittest.TestCase):
             time.sleep(0.05)
         else:
             self.fail("both members did not answer within 30s")
-        begun = time.monotonic()
         os.kill(engine.pid, signal.SIGTERM)
-        engine.communicate(timeout=engine_stop.END_SECONDS + HELD_SLACK_SECONDS)
+        elapsed = self.exits_within_bound(engine, "retry pause")
         self.assertEqual(engine.returncode, 143)
-        self.assertLess(time.monotonic() - begun, engine_shell.API_RETRY_SECONDS / 2)
+        self.assertLess(elapsed, engine_shell.API_RETRY_SECONDS / 2)
         self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)  # no resumed attempt was launched
 
-    def held_join_run(self) -> None:
+    def held_join_run(self, run: int) -> None:
         project = session_project(self, hold=60)
         directory = with_session_files(project.procedures(REVIEWS()))
         pids: list[int] = []
@@ -1240,7 +1251,7 @@ class SigtermTest(unittest.TestCase):
         try:
             pids = started(project, wait_for_run(project, children=False), {"ra", "rb"}, 2)
             os.kill(engine.pid, signal.SIGTERM)
-            engine.communicate(timeout=engine_stop.END_SECONDS + HELD_SLACK_SECONDS)
+            self.exits_within_bound(engine, f"run {run}")
             self.assertEqual(engine.returncode, 143)
             limit = time.monotonic() + 5
             while any(alive(pid) for pid in pids) and time.monotonic() < limit:
