@@ -2157,6 +2157,7 @@ import hmac
 import io
 import http.server
 import json
+import math
 import socket
 import socketserver
 import stat
@@ -2179,7 +2180,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -5034,6 +5035,18 @@ class _RebuildPlan:
     access: object
     name: str | None
     key: bytes | None
+    due_ms: int | None = None  # the earliest instant a clock comparison of the plan, and once derived of the views, flips (#2590)
+
+
+def _earliest(*instants: int | None) -> int | None:
+    """The smallest of the instants that are named, None when none is."""
+    named = [at for at in instants if at is not None]
+    return min(named) if named else None
+
+
+def _without_clock(inputs: dict) -> dict:
+    """A derive's arguments without `now_ms`, which the key leaves out: between two due instants it is the only part of them the clock moves."""
+    return {name: value for name, value in inputs.items() if name != "now_ms"}
 
 
 @dataclasses.dataclass
@@ -5831,9 +5844,11 @@ class ConsoleService(ActionPermit):
             running = profile in self._probing
             if not running and profile in self._probe_returned:
                 continue
+            due = None if running else probe.next_due(profile, self._probe_started, self._probe_since, now)
+            if due is not None:  # the view names it to the second: it holds until `now` passes that second (an overdue read tracks `now`)
+                clock_due.passes(now * 1000, math.ceil(due) * 1000)
             attempts[profile] = capacity.ReadAttempt(
-                running, profile in self._probe_failed, self._probe_failed.get(profile),
-                None if running else probe.next_due(profile, self._probe_started, self._probe_since, now))
+                running, profile in self._probe_failed, self._probe_failed.get(profile), due)
         return attempts
 
     def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
@@ -6030,12 +6045,16 @@ class ConsoleService(ActionPermit):
                         self._warn_once("rebuild_copy", f"console: rebuild_copy_unavailable {type(error).__name__}: {error}")
                         derived = self._derive(plan.owner, plan.guests, guests)  # neither works: derive under the lock
             if derived is None:
-                if snapshot is None:
+                if snapshot is None:  # the key leaves the clock out: the plan's own `now_ms` goes back into each derive's arguments
                     _, owner, members = pickle.loads(plan.key)
+                    now_ms = plan.owner["now_ms"]
+                    owner["now_ms"] = now_ms
+                    members = [(login, {**inputs, "now_ms": now_ms}, *rest) for login, inputs, *rest in members]
                 else:
                     owner, members = snapshot
                 derived = self._derive(owner, members, guests)
-            self._publish_derived(plan, derived, tailnet, epoch, guests, covered, pinned)
+            plan = dataclasses.replace(plan, due_ms=_earliest(plan.due_ms, derived[3]))  # the plan's and the views' earliest flip
+            self._publish_derived(plan, derived[:3], tailnet, epoch, guests, covered, pinned)
         except BaseException:
             if covered is not None:
                 self._abandon_pass(guests, covered)
@@ -6121,22 +6140,24 @@ class ConsoleService(ActionPermit):
                 self._numbers_saved = (dict(self._account_numbers), dict(self._retired_numbers))
                 self._unreadable.discard("numbers")
 
-    def _derive(self, owner: dict, members: list, guests: bool) -> tuple[bytes, dict, dict]:
-        """The owner's encoded view, and the guests' encoded views and picture ids when `guests`.
+    def _derive(self, owner: dict, members: list, guests: bool) -> tuple[bytes, dict, dict, int | None]:
+        """The owner's encoded view, and the guests' encoded views and picture ids when `guests`, then the earliest
+        instant a clock comparison of any of those derives next flips (None when none named one, #2590).
 
         A guest view is derived from the clock (a sprint's age text), so recomputing it for a
         guest-port reading would change a guest's bytes: the cached guest views are kept.
         """
-        view = encode_view(derive_view(**owner))
-        views: dict[str, bytes] = {}
-        seen_pictures: dict[str, frozenset[str]] = {}
-        if guests:
-            for login, kwargs, pool, running, own, started, steered in members:
-                derived = guest.mark_steer(
-                    guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
-                views[login] = encode_view(derived)
-                seen_pictures[login] = guest.picture_ids(derived)
-        return view, views, seen_pictures
+        with clock_due.collecting() as due:
+            view = encode_view(derive_view(**owner))
+            views: dict[str, bytes] = {}
+            seen_pictures: dict[str, frozenset[str]] = {}
+            if guests:
+                for login, kwargs, pool, running, own, started, steered in members:
+                    derived = guest.mark_steer(
+                        guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
+                    views[login] = encode_view(derived)
+                    seen_pictures[login] = guest.picture_ids(derived)
+        return view, views, seen_pictures, due.at_ms
 
     def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
                          epoch: int, guests: bool, covered: int, signature: tuple | None = None) -> None:
@@ -6220,58 +6241,59 @@ class ConsoleService(ActionPermit):
         the published bytes depend on (None when it cannot be pickled, which never equals another key)."""
         self._holding.at = at
         try:
-            inputs = self._view_inputs()
-            numbers = None
-            if inputs["capacity"]["profiles"] or self._profiles_read:
-                numbers = self._next_numbers(inputs["capacity"])
-            account_numbers, _, retired = numbers or (
-                self._account_numbers, self._numbers_established, self._retired_numbers)
-            latest = self._registration
-            access = self._access
-            name = self._tailnet_name
-            owner = dict(inputs, engine_events=self._engine_events, engine_roots=self._engine_roots,
-                         engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name,
-                         sharing=guest.sharing_entry(
-                             access, name,
-                             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
-                             self._guest_reading, self.guest_socket,
-                             other_device_seen=self._other_device_seen))
-            found = self._adoptions.get(latest["plan_id"]) if latest is not None else None
-            evidence_key = None
-            if found is not None and found["step"] == "apply_failed" and found.get("evidence") is not None:
-                evidence_key = next((item["key"] for item in inputs["apply_items"]), None)
-            members = []
-            if guests and self._guest_server is not None and access.shared and name is not None:
-                tracker_starters = {}
-                for slot, record in self._inbox.items():
-                    sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
-                    if sprint is not None and sprint.started_by is not None:
-                        tracker_starters[slot] = sprint.started_by
-                owners = self._owners_now()
-                for login, projects in access.colleagues.items():
-                    mine = {profile for profile, owner_login in owners.items() if owner_login == login}
-                    started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
-                                        if sprint.started_by == login)
-                    members.append((
-                        login,
-                        dict(guest.scoped(inputs, projects, started), activity=self._worked),
-                        guest.pool_view(
-                            inputs["capacity"], account_numbers, mine,
-                            guest.own_tokens(account_numbers, self._bound_identities(), mine)),
-                        guest.sprint_labels(
-                            self._sprints, guest.profile_labels(account_numbers, mine),
-                            guest.retired_labels(retired, account_numbers, mine)),
-                        guest.own_signin(inputs["signin_runs"], owners, login),
-                        started,
-                        frozenset(slot for slot, starter in tracker_starters.items() if starter == login)))
-            shared = (guests, evidence_key, access, name, self._tailnet_addresses, self._guest_epoch,
-                      self._guest_server is not None)
-            try:
-                key = _input_key((shared, owner, members))
-            except Exception as error:
-                self._warn_once("rebuild_key", f"console: rebuild_key_unavailable {type(error).__name__}: {error}")
-                key = None
-            return _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, key)
+            with clock_due.collecting() as due:
+                inputs = self._view_inputs()
+                numbers = None
+                if inputs["capacity"]["profiles"] or self._profiles_read:
+                    numbers = self._next_numbers(inputs["capacity"])
+                account_numbers, _, retired = numbers or (
+                    self._account_numbers, self._numbers_established, self._retired_numbers)
+                latest = self._registration
+                access = self._access
+                name = self._tailnet_name
+                owner = dict(inputs, engine_events=self._engine_events, engine_roots=self._engine_roots,
+                             engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name,
+                             sharing=guest.sharing_entry(
+                                 access, name,
+                                 guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
+                                 self._guest_reading, self.guest_socket,
+                                 other_device_seen=self._other_device_seen))
+                found = self._adoptions.get(latest["plan_id"]) if latest is not None else None
+                evidence_key = None
+                if found is not None and found["step"] == "apply_failed" and found.get("evidence") is not None:
+                    evidence_key = next((item["key"] for item in inputs["apply_items"]), None)
+                members = []
+                if guests and self._guest_server is not None and access.shared and name is not None:
+                    tracker_starters = {}
+                    for slot, record in self._inbox.items():
+                        sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
+                        if sprint is not None and sprint.started_by is not None:
+                            tracker_starters[slot] = sprint.started_by
+                    owners = self._owners_now()
+                    for login, projects in access.colleagues.items():
+                        mine = {profile for profile, owner_login in owners.items() if owner_login == login}
+                        started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
+                                            if sprint.started_by == login)
+                        members.append((
+                            login,
+                            dict(guest.scoped(inputs, projects, started), activity=self._worked),
+                            guest.pool_view(
+                                inputs["capacity"], account_numbers, mine,
+                                guest.own_tokens(account_numbers, self._bound_identities(), mine)),
+                            guest.sprint_labels(
+                                self._sprints, guest.profile_labels(account_numbers, mine),
+                                guest.retired_labels(retired, account_numbers, mine)),
+                            guest.own_signin(inputs["signin_runs"], owners, login),
+                            started,
+                            frozenset(slot for slot, starter in tracker_starters.items() if starter == login)))
+                shared = (guests, evidence_key, access, name, self._tailnet_addresses, self._guest_epoch,
+                          self._guest_server is not None)
+                try:
+                    key = _input_key((shared, _without_clock(owner), [(login, _without_clock(inputs), *rest) for login, inputs, *rest in members]))
+                except Exception as error:
+                    self._warn_once("rebuild_key", f"console: rebuild_key_unavailable {type(error).__name__}: {error}")
+                    key = None
+                return _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, key, due.at_ms)
         finally:
             self._holding.at = None
 

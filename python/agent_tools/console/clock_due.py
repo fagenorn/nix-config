@@ -14,6 +14,7 @@ its own derive; a block nested in another passes its minimum up when it ends. Th
 comparison, only when it is ahead of `now_ms` (a comparison that has flipped never flips back, the clock only advances):
 
 - `flips_at(now_ms, at_ms)`: a comparison that flips at `at_ms` (`now_ms < until` flips at `until`).
+- `passes(now_ms, at_ms)`: a comparison `now > at` that flips at the first whole millisecond after `at_ms`.
 - `reaches(now_ms, since_ms, span_ms)`: `now_ms - since_ms >= span_ms`, which flips at `since_ms + span_ms`.
 - `counts(now_ms, since_ms, unit_ms)`: a text of `(now_ms - since_ms) // unit_ms` whole units, which changes at each unit.
 - `ago(now_ms, since_ms)`: `sprints.ago_text` of the elapsed time, which changes each minute, hour and day in its range.
@@ -71,6 +72,11 @@ def flips_at(now_ms: int, at_ms: int | float) -> None:
     """A comparison that flips at `at_ms`, noted while `at_ms` is ahead of `now_ms`."""
     if at_ms > now_ms:
         note(at_ms)
+
+
+def passes(now_ms: int | float, at_ms: int | float) -> None:
+    """A comparison `now > at` (a deadline held up to its last instant): flips at the first whole millisecond after `at_ms`."""
+    flips_at(now_ms, math.floor(at_ms) + 1)
 
 
 def reaches(now_ms: int, since_ms: int, span_ms: int) -> bool:

@@ -3,9 +3,11 @@
 The fixtures are those of `test_console_view`.
 """
 import dataclasses
+import itertools
 import unittest
+from datetime import datetime, timezone
 
-from agent_tools.console import clock_due
+from agent_tools.console import capacity, clock_due, event_log, prompt_card, release_card
 from agent_tools.console.deliveries import QUIET_AFTER_MS
 from agent_tools.console.held_checks import TO_OWNER_AFTER_MS
 from agent_tools.console.sprints import FINISHED_AFTER_MS, WAITING, Manager, Message
@@ -16,7 +18,10 @@ from .test_console_view import (
     A, MIN, R, T0, T0_MS, InboxRecord, check_item, closed, entry, idle_session, iso, line, moving, reported, sprint,
     started, with_manager)
 from .test_console_view_held_checks import ONE, cards
+from . import console_test_support as support
 from . import test_console_view_held_sprint as held_sprint
+from .test_console_prompt_card import PROJECT, SPRINT, sprint as prompt_sprint
+from .test_console_writes import Case
 
 TIER = "fast"
 
@@ -91,6 +96,45 @@ class ViewDueTest(unittest.TestCase):
                     if flipped(shown):
                         break
                 self.assertEqual(now, flip, "the reading flips at the threshold's instant, no sooner and no later")
+
+
+NOW = 1_800_000_000  # whole seconds, so each instant below is a whole millisecond of the held clock
+OFFSETS = (500, 700, 900)  # seconds after NOW at which the account's reset, the card's expiry and the prompt's hold end
+
+
+def iso_seconds(seconds):
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="microseconds")
+
+
+class PlanDueTest(Case):
+    def plan(self, svc, at):
+        with svc._ingest:
+            return svc._plan(False, at)
+
+    def test_a_plan_names_the_earliest_instant_its_clock_inputs_change(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [float(NOW)]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600)
+        for reset_in, card_in, prompt_in in itertools.permutations(OFFSETS):
+            with self.subTest(reset=reset_in, card=card_in, prompt=prompt_in):
+                reset = NOW + reset_in
+                window = {"status": "rejected", "utilization": 1.0, "reset": reset}
+                reading = capacity.Reading("work", None, "ses-1", 429, "rejected", reset, "7d", "seven_day",
+                                           {"7d": window}, 1, iso_seconds(NOW))
+                with svc._ingest:  # an account out until its reset, a card posted so it leaves retention, a prompt answered
+                    svc._listed_profiles = frozenset({"work"})
+                    svc._capacity = capacity.CapacityState({"work": reading}, {})
+                    svc._release_cards = {1: release_card.Card(
+                        1, "a" * 40, "v1.2.0", iso_seconds(NOW + card_in - event_log.RETENTION.total_seconds()), release_card.OPEN)}
+                    svc._sprints = {SPRINT: prompt_sprint()}  # a sprint that takes notices, so the answered prompt shows a card
+                    svc._prompts = {1: prompt_card.Prompt(
+                        1, PROJECT, SPRINT, "s-1", "git status", "why", iso_seconds(NOW + prompt_in - prompt_card.HOLD_SECONDS),
+                        prompt_card.ALLOWED)}
+                first = self.plan(svc, NOW)
+                self.assertEqual(first.due_ms, (NOW + min(reset_in, card_in, prompt_in)) * 1000
+                                 + (1 if card_in < min(reset_in, prompt_in) else 0))  # a card is live up to its last millisecond
+                self.assertEqual(self.plan(svc, (first.due_ms - 1) / 1000).key, first.key)
+                self.assertNotEqual(self.plan(svc, first.due_ms / 1000).key, first.key)
 
 
 if __name__ == "__main__":
