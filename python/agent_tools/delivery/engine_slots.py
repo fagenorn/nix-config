@@ -32,7 +32,8 @@ POLL_SECONDS = 0.2
 
 def declared_slots() -> int:
     """The agent slots the host declaration admits for the engine route."""
-    return host_admission.route_slots(host_admission.load_declaration(), host_admission.ENGINE_ROUTE)
+    return host_admission.route_slots(host_admission.load_declaration(),
+                                      host_admission.ENGINE_ROUTE)
 
 
 def slot_dir(root: Path) -> Path:
@@ -57,7 +58,8 @@ def _take(directory: Path, count: int) -> tuple[int, int] | None:
 
 
 @contextlib.contextmanager
-def hold(root: Path, count: int, *, on_wait: Callable[[], None], on_waited: Callable[[], None]) -> Iterator[int]:
+def hold(root: Path, count: int, *, on_wait: Callable[[], None],
+         on_waited: Callable[[], None]) -> Iterator[int]:
     """Hold one of the `count` slots of `root` for the block, waiting for a free one; yield its index."""
     directory = slot_dir(root)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
