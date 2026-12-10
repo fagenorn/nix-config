@@ -1,6 +1,8 @@
 """The console browser tier: each console browser test file in its own process, with a Chromium required (#2586).
 
     python -m agent_tools.delivery.browser_tier run [--root DIR] [--report FILE]
+    python -m agent_tools.delivery.browser_tier history --report FILE --history FILE
+    python -m agent_tools.delivery.browser_tier flaky --repo <owner>/<name> --history FILE
 
 `files(root)` is the `tests/test_console_*.py` files under `root` that call `chromium_or_skip`.
 `run` executes each in its own `python -m unittest -v <file>` process from `root`, with
@@ -13,6 +15,16 @@ failure is ever retried, and no file runs a third time. `--report` writes JSON:
     {"retries": 1, "files": [{"file", "passed", "seconds", "retried", "retry_reason"}]}
 
 `passed` is the file's final result. The exit status is 1 when a file still fails, else 0.
+
+`history` appends the files a report retried to the retry history, a JSON file
+`{"runs": [[file, ...], ...]}` with one list per main push, and keeps the last `HISTORY_RUNS` runs. A history
+file that does not exist is empty (an evicted cache restarts the count). CI keeps it in the Actions cache.
+
+`flaky` reads that history. A file retried in each of `HISTORY_RUNS` runs in a row that no open issue names
+gets one issue, filed through `cleanup_issue.GitHubTracker` as `job_time` files its own. An open issue names a
+file when its body holds the line `MARKER_FORMAT` for it, written by a trusted author. Stdout is one JSON line,
+`{"files": [{"file", "action": "filed" | "open", "issue"}]}`. A filer that would not be trusted, a `ForgeError`
+or an unreadable history exits 2 with `browser-tier: <reason>` on stderr. The token needs `issues: write`.
 """
 
 import argparse
@@ -22,11 +34,18 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
+from typing import Protocol
+
+from agent_tools.delivery import cleanup_issue
+from agent_tools.delivery.cleanup_issue import Issue, Refusal
+from agent_tools.system import forge_api
 
 HELPER = "chromium_or_skip"
 RETRY_REASONS = ("BrowserType.launch", "TimeoutError")
+HISTORY_RUNS = 3
+MARKER_FORMAT = "<!-- agent:browser-flaky v1 file={file} -->"
 
 
 def calls_helper(path: Path) -> bool:
@@ -76,14 +95,123 @@ def run(root: Path, report: Path | None = None) -> int:
     return 0 if all(row["passed"] for row in rows) else 1
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="browser-tier", description=__doc__.splitlines()[0])
-    commands = parser.add_subparsers(dest="command", required=True)
+def read_history(path: Path) -> list[list[str]]:
+    """The runs a history file keeps, each the files that run retried; none when the file is absent."""
+    if not path.exists():
+        return []
+    try:
+        runs = json.loads(path.read_text(encoding="utf-8"))["runs"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refusal(f"unreadable retry history: {path}") from None
+    if not (isinstance(runs, list) and all(
+            isinstance(run, list) and all(isinstance(file, str) for file in run) for run in runs)):
+        raise Refusal(f"unreadable retry history: {path}")
+    return runs
+
+
+def record_history(report: Path, history: Path) -> list[list[str]]:
+    """Append the files `report` retried to the history at `history` and keep its last `HISTORY_RUNS` runs."""
+    try:
+        rows = json.loads(report.read_text(encoding="utf-8"))["files"]
+        retried = [row["file"] for row in rows if row["retried"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refusal(f"unreadable tier report: {report}") from None
+    runs = (read_history(history) + [retried])[-HISTORY_RUNS:]
+    history.parent.mkdir(parents=True, exist_ok=True)
+    history.write_text(json.dumps({"runs": runs}, indent=2) + "\n", encoding="utf-8")
+    return runs
+
+
+class Tracker(Protocol):
+    def open_issues(self) -> list[Issue]: ...
+
+    def trusted_writer(self) -> bool: ...
+
+    def create(self, title: str, body: str) -> int: ...
+
+
+def repeated(runs: Sequence[Sequence[str]]) -> list[str]:
+    """The files every one of the last `HISTORY_RUNS` runs retried, in the order the newest run lists them."""
+    if len(runs) < HISTORY_RUNS:
+        return []
+    last = runs[-HISTORY_RUNS:]
+    return [file for file in dict.fromkeys(last[-1]) if all(file in run for run in last)]
+
+
+def open_flaky(issues: Iterable[Issue], file: str) -> int | None:
+    marker = MARKER_FORMAT.format(file=file)
+    return min((issue.number for issue in issues
+                if any(line.rstrip(" \r\t") == marker for line in issue.body.splitlines())), default=None)
+
+
+def draft(file: str) -> tuple[str, str]:
+    title = f"Flaky console browser test: {file} needed its retry on the last {HISTORY_RUNS} main runs"
+    body = (
+        f"{MARKER_FORMAT.format(file=file)}\n"
+        f"The console browser tier retried {file} after a playwright launch or timeout error on each of "
+        f"the last {HISTORY_RUNS} push runs of Console Browser Tests on main.\n"
+        "\n## What to change\n\n"
+        f"Find why {file} times out or fails to launch and fix it, so it passes on its first run. "
+        "A retry hides the fault; this issue is the signal.\n"
+        "\n## Acceptance criteria\n\n"
+        f"- [ ] [evidence] {file} passes without its retry — measured: the tier report of a push run of "
+        "Console Browser Tests on main lists it with retried false\n")
+    return title, body
+
+
+def file_flaky(tracker: Tracker, runs: Sequence[Sequence[str]]) -> list[dict]:
+    """File one issue for each file retried in the last runs that no open flaky issue names."""
+    found = repeated(runs)
+    if not found:
+        return []
+    issues = tracker.open_issues()
+    out = []
+    for file in found:
+        number = open_flaky(issues, file)
+        if number is not None:
+            out.append({"file": file, "action": "open", "issue": number})
+            continue
+        if not tracker.trusted_writer():
+            raise Refusal("the filer is not a trusted author: its issue would be invisible to the next run")
+        out.append({"file": file, "action": "filed", "issue": tracker.create(*draft(file))})
+    return out
+
+
+def parser() -> argparse.ArgumentParser:
+    top = argparse.ArgumentParser(prog="browser-tier", description=__doc__.splitlines()[0])
+    commands = top.add_subparsers(dest="command", required=True)
     runner = commands.add_parser("run", help="run the console browser test files")
     runner.add_argument("--root", type=Path, default=Path.cwd())
     runner.add_argument("--report", type=Path)
-    args = parser.parse_args(argv)
-    return run(args.root, args.report)
+    kept = commands.add_parser("history", help="append this run's retried files to the retry history")
+    kept.add_argument("--report", type=Path, required=True)
+    kept.add_argument("--history", type=Path, required=True)
+    filer = commands.add_parser("flaky", help="file an issue for each file retried on every kept run")
+    filer.add_argument("--repo", required=True)
+    filer.add_argument("--history", type=Path, required=True)
+    return top
+
+
+def dispatch(args: argparse.Namespace) -> int:
+    if args.command == "run":
+        return run(args.root, args.report)
+    if args.command == "history":
+        record_history(args.report, args.history)
+        return 0
+    if not cleanup_issue.SLUG.fullmatch(args.repo):
+        raise Refusal(f"--repo is not <owner>/<name>: {args.repo}")
+    runs = read_history(args.history)
+    print(json.dumps({"files": file_flaky(cleanup_issue.GitHubTracker(args.repo), runs)}))
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parser().parse_args(argv)
+    try:
+        return dispatch(args)
+    except (Refusal, forge_api.ForgeError) as error:
+        print(f"browser-tier: {error}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

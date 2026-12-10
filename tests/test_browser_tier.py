@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import browser_tier
+from agent_tools.delivery.cleanup_issue import Issue
 
 TIER = "fast"  # it runs a few tiny fixture files in child processes
 
@@ -101,6 +102,69 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(report["retries"], 0)
         self.assertEqual([(r["passed"], r["retried"], r["retry_reason"]) for r in report["files"]],
                          [(False, False, None)])
+
+
+A_FILE = "tests/test_console_a.py"
+B_FILE = "tests/test_console_b.py"
+
+
+class StubTracker:
+    """The forge's open issues and the issues filed through it, with no network."""
+
+    def __init__(self, issues=()):
+        self.issues = list(issues)
+        self.created = []
+
+    def open_issues(self):
+        return self.issues
+
+    def trusted_writer(self):
+        return True
+
+    def create(self, title, body):
+        self.created.append((title, body))
+        return 100 + len(self.created)
+
+
+class FlakyTest(unittest.TestCase):
+    def filed(self, runs, issues=()):
+        tracker = StubTracker(issues)
+        out = browser_tier.file_flaky(tracker, runs)
+        return tracker.created, out
+
+    def test_a_file_retried_on_three_runs_in_a_row_is_filed_once_as_flaky(self):
+        created, out = self.filed([[A_FILE, B_FILE], [A_FILE], [A_FILE, B_FILE]])
+        self.assertEqual(len(created), 1)
+        title, body = created[0]
+        self.assertIn(A_FILE, title)
+        self.assertIn(f"<!-- agent:browser-flaky v1 file={A_FILE} -->", body.splitlines())
+        self.assertNotIn(B_FILE, title + body)
+        self.assertEqual(out, [{"file": A_FILE, "action": "filed", "issue": 101}])
+
+        # one of the three runs did not retry the file, or only two runs are kept: nothing is filed
+        self.assertEqual(self.filed([[A_FILE], [], [A_FILE]])[0], [])
+        self.assertEqual(self.filed([[A_FILE], [A_FILE]])[0], [])
+
+        # an open flaky issue already names the file: nothing is filed, and another file's issue does not count
+        marked = f"intro\n<!-- agent:browser-flaky v1 file={A_FILE} -->\n"
+        created, out = self.filed([[A_FILE]] * 3, [Issue(7, marked)])
+        self.assertEqual((created, out), ([], [{"file": A_FILE, "action": "open", "issue": 7}]))
+        other = f"<!-- agent:browser-flaky v1 file={B_FILE} -->"
+        self.assertEqual(len(self.filed([[A_FILE]] * 3, [Issue(8, other)])[0]), 1)
+
+    def test_the_history_appends_this_runs_retried_files_and_keeps_the_last_three_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report, history = Path(tmp) / "report.json", Path(tmp) / "kept" / "history.json"
+            for retried in ([A_FILE], [], [B_FILE], [A_FILE, B_FILE]):
+                report.write_text(json.dumps({"retries": len(retried), "files": [
+                    {"file": A_FILE, "passed": True, "seconds": 1, "retried": A_FILE in retried,
+                     "retry_reason": None},
+                    {"file": B_FILE, "passed": True, "seconds": 1, "retried": B_FILE in retried,
+                     "retry_reason": None}]}))
+                self.assertEqual(browser_tier.main(["history", "--report", str(report),
+                                                    "--history", str(history)]), 0)
+            self.assertEqual(json.loads(history.read_text()), {"runs": [[], [B_FILE], [A_FILE, B_FILE]]})
+            self.assertEqual(browser_tier.read_history(Path(tmp) / "none.json"), [])
 
 
 if __name__ == "__main__":
