@@ -871,7 +871,7 @@ class RunState:
     sessions: tuple[str, ...] = field(default=(), hash=False)
     answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
     starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
-    trials: Mapping[str, bool] | None = None  # the trial switches `run_started` recorded; not in `as_json`
+    trials: Mapping[str, bool] | None = None  # the trial switches its `run_started` recorded, None before it; not in `as_json`
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
     tests_measured: bool | None = None  # the console's reading of the run's latest `prove` result (issue 2139); not in `as_json`
     tests_reason: str | None = None  # why it measured nothing, when `tests_measured` is false; not in `as_json`

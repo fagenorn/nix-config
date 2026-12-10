@@ -113,7 +113,7 @@ import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
-from agent_tools.delivery import fetch_race, host_admission, never_rise, stacked_branch, stdin_args
+from agent_tools.delivery import host_admission, issue_branch, never_rise, stacked_branch, stdin_args
 from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 from agent_tools.verification import suite_record
@@ -215,8 +215,8 @@ def fetch_integration(root: Path, integration_branch: str) -> None:
     fetch that fails again is a `ProofError`."""
     args = ("fetch", "--quiet", "origin", f"+refs/heads/{integration_branch}:refs/remotes/origin/{integration_branch}")
     done = git(root, *args, check=False)
-    if done.returncode != 0 and (fetch_race.network_failure(done.stderr) or fetch_race.lost_race(done.stderr)):
-        time.sleep(fetch_race.FETCH_RETRY_PAUSE)
+    if done.returncode != 0 and (issue_branch.network_failure(done.stderr) or issue_branch.lost_race(done.stderr)):
+        time.sleep(issue_branch.FETCH_RETRY_PAUSE)
         done = git(root, *args, check=False)
     if done.returncode != 0:
         raise ProofError(f"git fetch: {done.stderr.strip() or done.returncode}")
