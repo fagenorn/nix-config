@@ -167,7 +167,7 @@ def _lsof(pids: list[int], path: Path) -> bool | None:
 
 def _macos_holding(files: list[Path]) -> list[Path] | None:
     """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids); None when
-    the tables cannot be read: no ancestor listed, a ps read that timed out, or lsof does not show this process its own open file (a sandboxed
+    the tables cannot be read: no ancestor listed, a ps read that timed out, an lsof of an ancestor and a file that gave no answer, or lsof does not show this process its own open file (a sandboxed
     shell's lsof answers nothing, which is no answer that nobody holds)."""
     pids = _macos_ancestors()
     if not pids:  # None (a ps read timed out or failed) or empty
@@ -181,7 +181,14 @@ def _macos_holding(files: list[Path]) -> list[Path] | None:
             return None
     finally:
         os.close(control)
-    return [path for path in files if _lsof(pids, path)]
+    held: list[Path] = []
+    for path in files:
+        answer = _lsof(pids, path)
+        if answer is None:  # no answer (timed out or raised) is no answer that nobody holds
+            return None
+        if answer:
+            held.append(path)
+    return held
 
 
 def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:

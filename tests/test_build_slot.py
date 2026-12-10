@@ -659,6 +659,17 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
         with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[]):
             self.assertIsNone(slot_ancestry._macos_holding([self.path]))
 
+    def test_an_lsof_read_that_times_out_on_a_slot_file_leaves_the_tables_unreadable(self) -> None:
+        def run(argv: list[str], **_: object) -> types.SimpleNamespace:
+            if argv[argv.index("-p") + 1] != str(os.getpid()):
+                raise subprocess.TimeoutExpired(argv, slot_ancestry.TABLE_SECONDS)
+            return types.SimpleNamespace(stdout=f"p{os.getpid()}\n", returncode=0)
+        fake_subprocess = types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError,
+                                                TimeoutExpired=subprocess.TimeoutExpired)
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]), \
+                mock.patch.object(slot_ancestry, "subprocess", fake_subprocess):
+            self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+
     def test_the_linux_reader_is_unreadable_when_no_ancestors_descriptors_can_be_listed(self) -> None:
         with mock.patch.object(slot_ancestry, "_linux_ancestors", return_value=[self.ANCESTOR]):
             with mock.patch.object(os, "listdir", side_effect=OSError("sandboxed")):
