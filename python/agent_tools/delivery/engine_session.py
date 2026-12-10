@@ -67,7 +67,9 @@ ended of it the same way: `launch` waits (bounded) for that end before it return
 took with one `engine_stop.end_trees` call on the thread that closes the registry, so the sessions share the poller of
 `engine_stop` (one thread, at most `MAX_ROOTS` roots; a session past the cap gets an immediate SIGKILL of its group and of
 itself) and no thread is started for a session. A `stop` that is true before the launcher starts, or turns true
-while it runs or by the time it ended, raises `Stopped` (after the tree is ended, once it started). A launcher that
+while it runs or by the time it ended, raises `Stopped` (after the tree is ended, once it started). Each session's wait that has a `stop` also
+watches `ending()` (every slice, never under the registry lock), so a session whose thread took the SIGTERM, or whose main
+thread has not yet run the handler, ends its own group and raises `SystemExit(128 + SIGTERM)` rather than `Stopped`. A launcher that
 cannot start gives exit 127 and the `OSError` text as its stderr. Its stderr is captured so the launcher's own error is never a second line on the engine's stderr; `diagnostic`
 gives the last line of it for the engine's one fault line. A given `env` is the launcher's whole environment, without one it
 inherits the engine's; `session_environment` is applied to either.
@@ -643,6 +645,35 @@ def ending() -> bool:
         return _is_closed()
 
 
+@contextlib.contextmanager
+def watching(stop: Callable[[], bool] | None):
+    """Yields the predicate `stop() or ending()` for a wait off the main thread.
+
+    A `Stopped` that leaves the block because `ending()` was true, not `stop`, becomes `SystemExit(128 + SIGTERM)`: the
+    engine is ending on a SIGTERM this thread cannot take, which is no stop request. The predicate takes `_registry`
+    through `ending()`, so a caller never holds it. Without a `stop` it yields None: a wait that asked for no stop ends
+    with the tree `_reap` ends, as it always did."""
+    if stop is None:
+        yield None
+        return
+    signalled: list[bool] = []
+
+    def stopping() -> bool:
+        if stop is not None and stop():
+            return True
+        if ending():
+            signalled.append(True)
+            return True
+        return False
+
+    try:
+        yield stopping
+    except engine_stop.Stopped:
+        if signalled:
+            raise SystemExit(128 + signal.SIGTERM) from None
+        raise
+
+
 def _reap() -> None:
     """Close the registries and end every session and running command, with one `end_trees` call on this thread."""
     global _closed
@@ -668,7 +699,8 @@ def reaping():
 
     A stop that is not an `Exception` leaving the block in the main thread closes the registry and
     kills every session's process group before it propagates, and ends every running command
-    (`engine_commands.claim_all`) in the same call; the replaced handler is restored."""
+    (`engine_commands.claim_all`) in the same call; the replaced handler is restored. Each session also watches
+    `ending()` and ends its own group, so the main thread's wait need not be the one that ends them."""
     global _wakeup_read
     try:
         previous = signal.signal(signal.SIGTERM, _terminate)
@@ -772,7 +804,9 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
 
     With a `timeout` the session is ended at `started + timeout` (see the module docstring) and the result has
     `timed_out` set. A `stop` that is true before the launcher starts, or turns true while it runs or by the time it
-    ended, raises `Stopped` (after the group is killed, once it started)."""
+    ended, raises `Stopped` (after the group is killed, once it started).
+    With a `stop` the wait also watches `ending()`, so a session off the main thread ends its own group when the engine is ending and
+    raises `SystemExit(128 + SIGTERM)` (not `Stopped`), whether or not the main thread has run its handler yet."""
     started = time.monotonic()
     deferred: list[int] = []
     try:  # before the spawn: the session's own group exists from the spawn on
@@ -818,9 +852,10 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
             try:
                 if remaining is not None and remaining <= 0:
                     raise subprocess.TimeoutExpired(list(argv), 0)
-                stdout, stderr = engine_stop.communicate(
-                    process, prompt.encode("utf-8"), stop=stop, timeout=remaining,
-                    drain=DRAIN_SECONDS)
+                with watching(stop) as stopping:
+                    stdout, stderr = engine_stop.communicate(
+                        process, prompt.encode("utf-8"), stop=stopping, timeout=remaining,
+                        drain=DRAIN_SECONDS)
                 ended.extend(engine_stop.end_tree(process.pid))  # a leader that ended by itself leaves its tree
             except subprocess.TimeoutExpired:
                 timed_out = True
