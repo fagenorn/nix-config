@@ -308,6 +308,57 @@ def walk_edges(
     )
 
 
+def exhaustive_edges(
+    procedure: Mapping,
+    inputs: Mapping[str, object],
+    outcomes: Mapping[str, tuple[str, ...]],
+    schemas: Mapping[str, Mapping],
+    members: Mapping[str, tuple[Mapping[str, object], ...]] | None = None,
+    limit: int | None = None,
+) -> Coverage:
+    """The breadth-first search of `walk_edges` before it merged prefixes (issue 2549): every prefix is replayed and
+    extended, so it is the reference the merge must credit the same walks as. It expands a command or agent step through
+    `alternatives` and `result_with`, and raises naming the step on a group or call action, which it does not expand.
+    With a `limit`, it raises naming the replay count once its replays pass it, instead of running on."""
+    members = members or {}
+    wanted = edges(procedure)
+    found: dict[tuple[str, str], Walk] = {}
+    after_bound: dict[tuple[str, str], Walk] = {}
+    queue: deque[tuple[dict, ...]] = deque([()])
+    replays = 0
+    while queue and len(found) < len(wanted):
+        events = queue.popleft()
+        replays += 1
+        if limit is not None and replays > limit:
+            raise AssertionError(f"the exhaustive walk passed its limit of {limit} replays ({replays} made)")
+        replayed = engine_core.replay(procedure, inputs, list(events))
+        action = replayed.action
+        if isinstance(action, (RunCommand, StartSession)):
+            for outcome in outcomes[action.step]:
+                for extra in alternatives(procedure, action.step, outcome, members):
+                    result = result_with(procedure, action.step, outcome, schemas, extra)
+                    queue.append(events + _reported(action.step, outcome, result))
+            continue
+        if isinstance(action, (RunGroup, RunCall)):
+            raise AssertionError(f"the exhaustive walk does not expand the {type(action).__name__} step {action.step!r}")
+        end = "done" if isinstance(action, Done) else action.name
+        fired = any(event.get("outcome") == procedure_check.OUT_OF_BOUNDS for event in events)
+        for taken in replayed.transitions:
+            key = (taken.step, taken.outcome)
+            if key not in wanted or key in found:
+                continue
+            walk = Walk(taken, events, replayed.transitions, end)
+            if fired and taken.outcome != procedure_check.OUT_OF_BOUNDS:
+                after_bound.setdefault(key, walk)
+            else:
+                found[key] = walk
+    credited = {**after_bound, **found}
+    return Coverage(
+        tuple(credited[key] for key in wanted if key in credited),
+        tuple(key for key in wanted if key not in credited),
+    )
+
+
 def describe(walk: Walk) -> str:
     edge = walk.edge
     reported = " ".join(f"{event['step']}={event['outcome']}" for event in walk.events if event["type"] == "outcome")
