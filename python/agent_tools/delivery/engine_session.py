@@ -698,12 +698,12 @@ def reaping():
             os.close(write_end)
 
 
-def session_environment(environ: Mapping[str, str]) -> dict[str, str]:
+def session_environment(environ: Mapping[str, str], slot: build_slot.Slot | None = None) -> dict[str, str]:
     """The environment of a session: the caller's, without its config dir, the client's bare-mode switch
-    any repository variable or a build slot (`AGENT_BUILD_SLOT`: an agent holds none), with the host-settings switch (every session)."""
+    any repository variable or a build slot, with the host-settings switch; marked handed unless given a `slot`, whose name it has (ADR-delivery-042)."""
     env = {key: value for key, value in environ.items()
            if key not in ("CLAUDE_CONFIG_DIR", BARE_SWITCH, build_slot.ENV) and key not in REPOSITORY_ENV}
-    env.update({HOST_SETTINGS_SWITCH: "required", build_slot.HANDED_ENV: "1"})  # a build an agent starts waits in line, not in the engine's slot (ADR-delivery-042)
+    env.update({HOST_SETTINGS_SWITCH: "required", **({build_slot.HANDED_ENV: "1"} if slot is None else {build_slot.ENV: f"{slot.path}:{slot.descriptor}"})})
     return env
 
 
@@ -767,8 +767,8 @@ def _end_overrun(process: subprocess.Popen) -> tuple[bytes, bytes, tuple[int, ..
 def launch(argv: Sequence[str], cwd: str, prompt: str, *,
            on_start: Callable[[int], None], timeout: float | None = None,
            env: Mapping[str, str] | None = None,
-           stop: Callable[[], bool] | None = None) -> Launched:
-    """Run one session to its end; `on_start(pid)` is called once, before the prompt is written.
+           stop: Callable[[], bool] | None = None, slot: build_slot.Slot | None = None) -> Launched:
+    """Run one session to its end, passing on a `slot` it holds; `on_start(pid)` is called once, before the prompt is written.
 
     With a `timeout` the session is ended at `started + timeout` (see the module docstring) and the result has
     `timed_out` set. A `stop` that is true before the launcher starts, or turns true while it runs or by the time it
@@ -793,8 +793,8 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
             try:
                 process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                           start_new_session=True,
-                                           env=session_environment(os.environ if env is None else env))
+                                           start_new_session=True, pass_fds=() if slot is None else (slot.descriptor,),
+                                           env=session_environment(os.environ if env is None else env, slot))
             except OSError as error:
                 if deferred:  # no group to end, but the engine was told to stop
                     raise SystemExit(128 + deferred[0])

@@ -109,6 +109,9 @@ class RouteRefusalTest(unittest.TestCase):
              {"schema_version": 1,
               "routes": {"claude-code": CLAUDE_CODE, "codex": {"support": "unsupported"}}},
              "route_undeclared"),
+            *((f"wrapped repositories {label}", {**ONE_SLOT, "build_slot_wrapped_repositories": listed}, "declaration_invalid")
+              for label, listed in (("not a list", "fagenorn/nix-config"), ("a duplicate", ["a/b", "a/b"]),
+                                    ("not a slug", ["nix-config"]), ("not a string", [3]), ("in capitals", ["Fagenorn/Nix-Config"]))),
         )
         for label, value, code in cases:
             with self.subTest(label):
@@ -362,14 +365,16 @@ class BatchSlotsTest(unittest.TestCase):
 
 
 class HostBuildSlotsTest(unittest.TestCase):
-    def project_with_slots(self, builds: int = 1, directory: Path | None = None) -> tuple[EngineProject, Path]:
-        """A project whose host declares `builds` build slots, in a slot directory of its own (or `directory`)."""
+    def project_with_slots(self, builds: int = 1, directory: Path | None = None,
+                           wrapped: tuple[str, ...] = ("example/engine",)) -> tuple[EngineProject, Path]:
+        """A project whose host declares `builds` build slots, in a slot directory of its own (or `directory`), and lists
+        `wrapped` as the repositories whose recipes take their own slot (the fixture's own, so no session holds one)."""
         project = EngineProject(self)
         project.env.pop("CLAUDE_ACCOUNT", None)
         slots = directory or project.tmp / "build-slots"
         project.env["BUILD_SLOT_DIR"] = str(slots)
         project.env["VERIFY_SLOT_DIR"] = str(project.tmp / "verify-slots")
-        project.declare({**ONE_SLOT, "build_slots": builds})
+        project.declare({**ONE_SLOT, "build_slots": builds, "build_slot_wrapped_repositories": list(wrapped)})
         return project, slots
 
     def hold_slot(self, project: EngineProject, slots: Path, ready: Path) -> subprocess.Popen:
@@ -389,6 +394,38 @@ class HostBuildSlotsTest(unittest.TestCase):
         self.addCleanup(process.kill)
         self.addCleanup(project.release.write_text, "go", encoding="utf-8")
         return process
+
+    def test_an_agent_session_of_a_repository_whose_recipes_take_no_slot_holds_one_and_a_listed_repositorys_session_holds_none(self) -> None:
+        for name, wrapped, held in (("unlisted", ("example/other",), True), ("listed", ("example/engine",), False)):
+            with self.subTest(name):
+                project, slots = self.project_with_slots(wrapped=wrapped)
+                copy_roles(project, "implementer")
+                log = install_launcher(project, "block")
+                seen = project.tmp / "session.env"
+                launcher = project.bin / "claude-account"  # records the session's slot variables, then is the stand-in
+                launcher.write_text(
+                    f'#!/bin/sh\necho "slot=${{AGENT_BUILD_SLOT-unset}} handed=${{AGENT_BUILD_SLOT_HANDED-unset}}" > {seen}\n'
+                    f'exec {sys.executable} {LAUNCHER} {log} block "$@"\n', encoding="utf-8")
+                process = self.deliver_process(project, one_step(project))
+                wait_for(self, Path(f"{log}.pid").exists, "the agent session never started")
+                ready = project.tmp / "ready"
+                holder = self.hold_slot(project, slots, ready)
+                wait_for(self, lambda: ready.exists() or len(list(slots.glob("ticket-*.lock"))) == 1,
+                         "the holder neither took the slot nor joined the line")
+                time.sleep(1.0)
+                self.assertEqual(ready.exists(), not held, "the holder's admission during the session is wrong")
+                self.assertIsNone(process.poll())
+                Path(f"{log}.release").write_text("go", encoding="utf-8")
+                stdout, stderr = process.communicate(timeout=60)
+                self.assertEqual(process.returncode, 0, stderr)
+                wait_for(self, ready.exists, "the holder never took the slot after the session ended")
+                self.assertIsNone(holder.poll())
+                slot, handed = seen.read_text(encoding="utf-8").split()
+                if held:
+                    self.assertRegex(slot, r"^slot=.*/slot-0\.lock:\d+$")
+                    self.assertEqual(handed, "handed=unset")
+                else:
+                    self.assertEqual((slot, handed), ("slot=unset", "handed=1"))
 
     def test_a_run_holds_a_build_slot_only_during_its_heavy_steps_and_another_run_takes_it_while_its_agent_step_runs(self) -> None:
         project, slots = self.project_with_slots()

@@ -70,7 +70,7 @@ SHORT_LANE_MEMBERS = frozenset({"slots", "bound_seconds", "commands"})
 SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds"})
 
 _OPTIONAL_DECLARATION_MEMBERS = frozenset(
-    {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane",
+    {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane", "build_slot_wrapped_repositories",
      "verify_memory", "suite_jobs", "build_slots"})
 VERIFY_MEMORY_MEMBERS = frozenset({"floor_record", "default_run_gib", "repository_run_gib"})
 _SUPPORTED_MEMBERS = frozenset({"support", "agent_slots"})
@@ -180,7 +180,7 @@ def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
     Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
-    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `verify_repository_slots`, an object whose keys
+    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `build_slot_wrapped_repositories`, a list of unique lowercase `owner/repo` strings, `verify_repository_slots`, an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
@@ -196,6 +196,9 @@ def validate_declaration(value: object) -> dict:
     for name in ("verify_slots", "verify_budget_seconds", "suite_jobs", "build_slots"):
         if name in value and (type(value[name]) is not int or value[name] < 1):
             raise _invalid(name)
+    if not (isinstance(wrapped := value.get("build_slot_wrapped_repositories", []), list) and len(set(map(str, wrapped))) == len(wrapped)
+            and all(isinstance(name, str) and REPOSITORY_NAME_PATTERN.fullmatch(name) for name in wrapped)):
+        raise _invalid("build_slot_wrapped_repositories")
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):

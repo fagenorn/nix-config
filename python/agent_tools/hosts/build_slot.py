@@ -126,6 +126,16 @@ def count(declaration: dict) -> int | None:
     return declaration.get("build_slots")
 
 
+def session_holds(repo_slug: str | None) -> bool:
+    """True when an agent session of the project whose tracker is `repo_slug` holds a build slot for its whole session
+    (ADR-delivery-042): the host declares `build_slots`, and the repository is not in `build_slot_wrapped_repositories` (the
+    projects whose recipes take their own slot through `build-slot run`), or the run names none."""
+    declaration = host_admission.load_optional_declaration()
+    if declaration is None or count(declaration) is None:
+        return False
+    return repo_slug is None or repo_slug.lower() not in declaration.get("build_slot_wrapped_repositories", ())
+
+
 def inherited(environ: Mapping[str, str]) -> bool:
     """True when `environ` names a descriptor of this process that holds a slot of the configured directory.
 
@@ -533,12 +543,15 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
 
 @contextlib.contextmanager
 def heavy(is_heavy: bool, *, key: str, stop: Callable[[], bool], ending: Callable[[], bool], stopped: Callable[[], BaseException],
-          on_wait: Callable[[], None], on_waited: Callable[[], None]) -> Iterator[Slot | None]:
-    """`take` the host's slot for the block of a heavy step (ADR-delivery-042): None when `is_heavy` is false or the host
-    declares no bound. A `stop` or the caller's `ending` ends the wait: an ending is the `SystemExit(143)` of a SIGTERM,
-    a stop is `stopped()` raised. The wait is reported through `on_wait` and `on_waited`, and queued under `key`."""
+          record: Callable[..., None]) -> Iterator[Slot | None]:
+    """`take` the host's slot for the block of a heavy step or a session (ADR-delivery-042): None when `is_heavy` is false or
+    the host declares no bound. A `stop` or the caller's `ending` ends the wait: an ending is the `SystemExit(143)` of a
+    SIGTERM, a stop is `stopped()` raised. The wait is reported as `record("wait_started", ...)` and `record("wait_ended", ...)`
+    of the `host-build` wait, and queued under `key`."""
     try:
-        with take(declared() if is_heavy else None, on_wait=on_wait, on_waited=on_waited, key=key, exit_on_sigterm=True,
+        with take(declared() if is_heavy else None, key=key, exit_on_sigterm=True,
+                  on_wait=lambda: record("wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
+                  on_waited=lambda: record("wait_ended", wait=procedure_terms.BUILD_WAIT),
                   stop=lambda: stop() or ending()) as slot:
             yield slot
     except WaitStopped:

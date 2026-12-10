@@ -202,7 +202,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, ContextManager, Mapping
 
 from agent_tools.delivery import (
     brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
@@ -570,7 +570,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
         return _parked(table, guard, run_dir, supplied["repo"], issue,
                        _walk_recorded(run_dir, table,
                                       _Scope(run_dir, holder, slots, installed, run_dir if batch is None else Path(batch),
-                                              tuple(snapshot["bindings"]["paths"]["standards"])),
+                                              tuple(snapshot["bindings"]["paths"]["standards"]), supplied["repo"]),
                                       clock, renew_first=continued and parked))
     except _WALK_ERRORS as error:
         raise Fault(str(error)) from error
@@ -731,6 +731,7 @@ class _Scope:
     installed: Mapping[str, str | None]
     slot_root: Path  # whose `slots/` the sessions hold: the root run's directory, or a batch's directory
     standards: tuple[str, ...] = ()  # the contract's `paths.standards`, as the run resolved it
+    repo: str | None = None  # the tracker's `repo_slug`
 
     def stop(self) -> bool:
         return engine_stop.requested(self.root, self.holder)
@@ -1093,9 +1094,7 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
     before = read_head(table.root) if step["holds"] == "head" else None
     ran = None
     root = run_dir if root is None else root
-    with build_slot.heavy(step.get("heavy") is True, key=root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped,
-                          on_wait=lambda: _record(root, "wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
-                          on_waited=lambda: _record(root, "wait_ended", wait=procedure_terms.BUILD_WAIT)) as slot:
+    with build_slot.heavy(step.get("heavy") is True, key=root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(root, event, **fields)) as slot:
         if action.recheck:
             check = step["check"]
             ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))
@@ -1386,7 +1385,8 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                     account=os.environ.get("CLAUDE_ACCOUNT") or "console")
         launched, reading, stopped, no_reply = _launch_until_answered(
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"]), scope.stop,
-            defer=member, resumed=resumed, answered=answered, worktree=w is not None)
+            defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
+                build_slot.session_holds(scope.repo), key=scope.root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
     if stopped is not None:
         return stopped
     wall = launched.wall_seconds if launched.timed_out or reading.wall_seconds is None else reading.wall_seconds
@@ -1429,7 +1429,7 @@ def _launch_until_answered(
         run_dir: Path, session_dir: Callable[[], str], visit_of: tuple[str, int, str], prompt: str,
         launch_of: tuple[engine_session.Role, Mapping, Path, Mapping | None, str], stop: Callable[[], bool],
         defer: bool = False, resumed: engine_resume.Resumed | None = None, answered: bool = False,
-        worktree: bool = False,  # the step names one: each process_started records the session's directory as cwd
+        worktree: bool = False, *, hold: Callable[[Callable[[], bool]], ContextManager],  # worktree: each process_started records the cwd; hold: the build slot around each launch, or none
 ) -> tuple[engine_session.Launched, engine_session.Reading, tuple[int, dict] | None, bool]:
     """Launch the session, again with `--resume` after a usage limit, a first API error (once, after
     `API_RETRY_SECONDS`), a first miss (`REASK_PROMPT`) or a first denial (`denial_prompt`), once each; return the
@@ -1496,13 +1496,13 @@ def _launch_until_answered(
                 env = {**os.environ, engine_session.ANSWER_ENV: str(answer_path)}
                 if released:
                     env.pop("CLAUDE_ACCOUNT", None)
-                with engine_process_events.recording(run_dir, name, visit, _now):
+                with engine_process_events.recording(run_dir, name, visit, _now), hold(stop) as slot:
                     launched = engine_session.launch(
                         engine_session.launch_argv(role, schema, session, system,
                                               resume=attempt > 1 and (resumed is None or resumed.resume
                                                                       or attempt > resumed.attempt)),
                         root, text, on_start=on_start, env=env,
-                        timeout=engine_session.bounds(role.name).wall_seconds, stop=stop)
+                        timeout=engine_session.bounds(role.name).wall_seconds, stop=stop, slot=slot)
                 engine_process_events.session_ended(run_dir, name, visit, launched, root, worktree, _now)
                 answer = engine_session.read_answer(answer_path)
             reading = engine_session.read_result(launched.stdout)
