@@ -284,6 +284,25 @@ class BuildSlotRunTest(unittest.TestCase):
             self.assertEqual(wrapped.wait(30), 143)
             self.assertGreaterEqual(only_record(143)["waited_seconds"], 1)
 
+    def test_a_held_run_that_is_interrupted_appends_its_hold_and_exits_130(self) -> None:
+        ready = self.tmp / "ready"
+        wrapped = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c",
+             "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(60)", str(ready)],
+            env=self.env(self.home("agent", build_slots=1)), cwd=self.tmp, stderr=subprocess.PIPE, text=True)
+        self.procs.append(wrapped)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "the command never started")
+        wrapped.send_signal(signal.SIGINT)
+        self.assertEqual(wrapped.wait(30), 130, wrapped.stderr.read())
+        records, skipped = verify_history.read(self.history)
+        self.assertEqual((len(records), skipped), (1, 0))
+        record = records[0]
+        self.assertEqual((record["lane"], record["exit"]), ("build-slot", 130))
+        self.assertGreater(record["held_seconds"], 0)
+
     def test_a_run_whose_history_cannot_be_written_runs_and_exits_with_the_commands_code(self) -> None:
         command = [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
                    sys.executable, "-c", "print('ran'); raise SystemExit(7)"]

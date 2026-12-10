@@ -25,7 +25,7 @@ History. A run that took a slot of its own appends one line to `history.jsonl` o
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
 from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words and the
 tree peak `verify_tree.TreePeak` read of the command's process tree (a null `place`, `head` and `tree`). A wait that
-ended with no slot (exit 75, or a signal's 128 plus its number) writes its wait, a null hold and a null peak. A run that
+ended with no slot (exit 75, or a signal's 128 plus its number) writes its wait, a null hold and a null peak. A Ctrl-C during the hold kills the command and records exit 130 with the hold. A run that
 inherited a slot, or ran with no bound or inside an ancestor's slot, writes nothing. A history that cannot be
 written (directory, link or file refused) prints `HISTORY_LOST_LINE` once on stderr, and the exit code stays the
 command's. The queue ticket and arrival files exist only during the wait.
@@ -67,14 +67,18 @@ def _leave_on_signal(signum: int, frame: object) -> None:
 def _start(argv: list[str], measured: bool) -> tuple[int, tuple[int | None, str | None]]:
     """Run `argv` in the held slot and return its exit code and, when `measured`, its tree peak and the time it was read.
 
-    The command is killed and waited for when an exception, a Ctrl-C included, reaches this wait; the sampler stops as
-    soon as the command has exited."""
+    The command is killed and waited for when an exception reaches this wait; a Ctrl-C is answered as the exit 130 so
+    the hold is still recorded. The sampler stops as soon as the command has exited."""
     child = subprocess.Popen(argv, pass_fds=build_slot.fds(), env=build_slot.dotnet_off(os.environ))
     sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path()) if measured else None
     if sampler is not None:
         sampler.start()
     try:
         code = child.wait()
+    except KeyboardInterrupt:
+        child.kill()
+        child.wait()
+        code = 128 + signal.SIGINT
     except BaseException:
         child.kill()
         child.wait()
