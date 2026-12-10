@@ -122,27 +122,38 @@ def _linux_holding(files: list[Path]) -> list[Path] | None:
 
 
 def _run(argv: list[str]) -> str | None:
+    done = _completed(argv)
+    return None if done is None else done.stdout
+
+
+def _completed(argv: list[str]):
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TABLE_SECONDS,
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TABLE_SECONDS,
                               check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout
+
+
+def _ps_parent(pid: int) -> int | None:
+    """The parent pid of `pid` from one ps read; None when ps timed out, raised, exited non-zero (whatever it printed) or
+    printed no pid. Only ps checks the exit status: lsof exits 1 when nothing is open, which is a readable answer."""
+    done = _completed([PS, "-o", "ppid=", "-p", str(pid)])
+    if done is None or done.returncode != 0 or not done.stdout.strip().isdigit():
+        return None
+    return int(done.stdout.strip())
 
 
 def _macos_ancestors() -> list[int] | None:
-    """The ancestor pids; None when a ps read along the way times out or fails, because a list cut there could be missing
+    """The ancestor pids; None when a ps read along the way times out, fails, exits non-zero or prints no pid, because a list cut there could be missing
     the holder above the cut, which is no answer that nobody holds."""
     pids: list[int] = []
     pid = os.getppid()
     while pid > 1 and len(pids) < MAX_DEPTH:
         pids.append(pid)
-        text = _run([PS, "-o", "ppid=", "-p", str(pid)])
-        if text is None:
+        parent = _ps_parent(pid)
+        if parent is None:
             return None
-        if not text.strip().isdigit():
-            break
-        pid = int(text.strip())
+        pid = parent
     return pids
 
 

@@ -714,6 +714,26 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
                 self.assertIsNone(slot)
         waited.assert_not_called()
 
+    def test_a_ps_read_that_prints_a_partial_table_and_exits_non_zero_leaves_the_tables_unreadable(self) -> None:
+        def run(argv: list[str], **_: object) -> types.SimpleNamespace:
+            if argv[0] == slot_ancestry.PS:
+                run.ps_reads += 1
+                if run.ps_reads == 1:
+                    return types.SimpleNamespace(stdout=f"{self.ANCESTOR}\n", returncode=0)
+                return types.SimpleNamespace(stdout="1\n", returncode=1)
+            asked = argv[argv.index("-p") + 1]
+            return types.SimpleNamespace(stdout=f"p{os.getpid()}\n" if asked == str(os.getpid()) else "", returncode=1)
+        run.ps_reads = 0
+        fake_subprocess = types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError,
+                                                TimeoutExpired=subprocess.TimeoutExpired)
+        environment = {slot_ancestry.ENV: f"{self.path}:999", build_slot.DIR_ENV: str(self.slots)}
+        with open(self.path, "rb") as holder, mock.patch.object(slot_ancestry, "sys", types.SimpleNamespace(platform="darwin")), \
+                mock.patch.object(slot_ancestry, "subprocess", fake_subprocess), mock.patch.dict(os.environ, environment):
+            os.environ.pop(slot_ancestry.HANDED_ENV, None)
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+            self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
+
 
 class AncestorHolderTest(unittest.TestCase):
     """A holder that hands nothing down (the engine installed before 2493) is an ancestor's slot (#2511, ADR-delivery-042)."""
