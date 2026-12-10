@@ -51,7 +51,7 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 
 
 def fixture_paths(fixture):
-    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting", "reading")
+    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting", "reading", "spend_unread")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
                            else list(fixture.projects))
              if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
@@ -1139,7 +1139,7 @@ class ScreenshotsTest(unittest.TestCase):
 
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 80)
+        self.assertEqual(len(shots.STATES), 82)
         self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
         self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
@@ -1178,6 +1178,33 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE))
         self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
+
+    def test_the_spend_reading_state_seeds_a_console_whose_first_read_has_not_landed(self) -> None:
+        # One seeded fixture, listed twice: the desk and the /spend page both draw the reading state (#2606).
+        self.assertEqual((shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE), ("spend-reading", "spend-reading-page"))
+        self.assertIn(shots.SPEND_READING_STATE, shots.STATES)
+        self.assertIn(shots.SPEND_READING_PAGE_STATE, shots.STATES)
+        self.assertEqual(shots.STATES.index(shots.SPEND_READING_PAGE_STATE), shots.STATES.index(shots.SPEND_READING_STATE) + 1)
+        for state in (shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                now_s = time.time()
+                fixture = shots.build_fixture(Path(tmp).resolve(), state, now_s)
+                svc = shots.start_service(fixture, now_s)
+                try:
+                    view = support.published_view(svc)
+                finally:
+                    svc.close()
+            self.assertIsNone(view["spend"])
+            self.assertEqual(view["spend_state"], "reading")
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), "spend-page", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = support.published_view(svc)
+            finally:
+                svc.close()
+        self.assertEqual(view["spend_state"], "read")
 
     def test_the_accounts_reads_state_holds_a_running_a_failed_and_an_unread_account(self) -> None:
         self.assertIn("accounts-reads", shots.STATES)
@@ -3453,7 +3480,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     self.assertEqual(running, [])
                     self.assertTrue(all(p.get("quiet") for p in entries_of(view)))
                 days = (view["spend"] or {"days": []})["days"]
-                self.assertIsNotNone(view["spend"])
+                if state in (shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE):
+                    self.assertIsNone(view["spend"])  # the first read has not landed, by design (#2606)
+                else:
+                    self.assertIsNotNone(view["spend"])
                 if state == "desk-spend":
                     self.assertEqual(len(running), 1)
                     self.assertGreaterEqual(len(ended), 1)
@@ -3477,6 +3507,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     spent = next(s for s in running if s["title"] == "Add resumable uploads")
                     self.assertIn(spent["sprint_id"],
                                   set().union(*(d["sprint"] for d in days[-7:])))
+                elif state in (shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE):
+                    self.assertEqual(days, [])
                 elif state in shots.DEEPER_STATES:
                     self.assertGreater(days[-1]["total"]["dollars"], 0)
                 else:
