@@ -6,7 +6,7 @@ detail}`, `error` the closed code, `transient` true for a failure worth retrying
 error is exit 2 with `error` `usage`.
 
 `preflight --repo-root <path> --issue <n> [--holder <h>]` prints `{verdict, branch, worktree_path,
-integration_branch, base, issue_text, plan, pr, detail}`. `base` is the revision the issue's own work is measured from
+integration_branch, base, issue_text, plan, pr, published, detail}`. `base` is the revision the issue's own work is measured from
 (`git diff <base>...HEAD` is that work): `origin/<integration>`, or, for a run whose `stack.json` the holder names, the
 blocker's current tip, else the recorded blocker head when it is dropped (`stacked_branch.own_base`),
 so no review reads the blocker's change as the issue's. The branch is `issue-branch`'s (it fetches
@@ -16,7 +16,11 @@ merged pull request whose closing references list the issue; one that only menti
 not count), `open-pr` (an open pull request found by searching the issue number whose head
 is not the branch); else `clear`. `pr` is the number for `duplicate` and `open-pr`. `merged_refs` is
 `[{number, closes}]`, one per merged pull request the search found, in order, `closes` true only when
-its closing references list the issue.
+its closing references list the issue. `published` is the number of the open pull request headed at the issue
+branch into the integration branch, or null when there is none (one into another base does not count): it is read
+with `gh pr list --repo <slug> --head <branch> --state open --json number,baseRefName`, as `landing pull` reads
+it, and does not change the verdict. A forge failure of that read is the forge error of the other reads. Preflight
+holds `read`, so every walk runs it again and the number is never carried stale into a later one.
 
 `plan-preflight --repo-root <path> --issue <n> --branch <b> --worktree-path <p> [--holder <h>]` takes a holder only to find
 the run's `stack.json`: it runs
@@ -271,6 +275,7 @@ PLAN_MARKER = "<!-- engine-plan:"
 # Between the digest and the closing of the first line, the run that approved the plan: its holder.
 PLAN_RUN = " run:"
 PR_FIELDS = "number,state,headRefName,closingIssuesReferences"
+HEAD_FIELDS = "number,baseRefName"
 # The variables that select another repository than the one `-C` names (a copy of the engine's list).
 REPOSITORY_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
                   "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE",
@@ -388,8 +393,14 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
         if not isinstance(pulls, list):
             raise forge_api.ForgeError("payload_invalid", "pull request list is not an array")
         comments = _comments(slug, args.issue)
+        headed = forge_api.gh_json(["pr", "list", "--repo", slug, "--head", branch, "--state", "open",
+                                    "--json", HEAD_FIELDS])
+        if not isinstance(headed, list) or not all(isinstance(entry, dict) for entry in headed):
+            raise forge_api.ForgeError("payload_invalid", "pull request list is not an array of objects")
     except forge_api.ForgeError as error:
         raise _forge_failure(error) from None
+    integration = snapshot["bindings"]["vcs"]["integration_branch"]
+    published = next((entry.get("number") for entry in headed if entry.get("baseRefName") == integration), None)
     verdict, pr = judge(issue, pulls, branch, args.issue)
     plan = approved_plan(derived["worktree_path"], args.issue, args.holder, comments) if args.holder else ""
     detail = {"clear": "the issue may be delivered", "closed": "the issue is not open",
@@ -397,9 +408,9 @@ def _judged(args: argparse.Namespace, snapshot: Mapping, derived: Mapping) -> di
               "duplicate": f"pull request {pr} merged and closes the issue",
               "open-pr": f"pull request {pr} is open for the issue on another branch"}[verdict]
     return {"verdict": verdict, "branch": branch, "worktree_path": derived["worktree_path"],
-            "integration_branch": snapshot["bindings"]["vcs"]["integration_branch"],
-            "issue_text": issue_text(issue, comments), "plan": plan, "pr": pr, "detail": detail,
-            "merged_refs": merged_refs(pulls, args.issue), "fail_proof": fail_proof(snapshot)}
+            "integration_branch": integration,
+            "issue_text": issue_text(issue, comments), "plan": plan, "pr": pr, "published": published,
+            "detail": detail, "merged_refs": merged_refs(pulls, args.issue), "fail_proof": fail_proof(snapshot)}
 
 
 def run_stack(holder: str | None) -> stacked_branch.Stack | None:

@@ -38,7 +38,11 @@ requires one and no other step carries one); `agent`: `role`,
 `outcome_from`, optional `worktree` (an object of exactly `path` and `branch`, each one of the step's
 `in` paths, only on a step whose `role` is in `WHOLE_SHELL_ROLES`) and optional `nonblank` (a non-empty object of
 outcome -> non-empty list of distinct reply member names: such an outcome with a blank, empty or whitespace only, member
-is no usable reply, asked once more on the same session, then `no-reply`; `engine_session.reading_problem`); `decide`: `grader`; `group`: `members`, a non-empty list of
+is no usable reply, asked once more on the same session, then `no-reply`; `engine_session.reading_problem`) and optional
+`refuse` (a non-empty object of outcome -> non-empty list of distinct paths, each one of the step's `in` paths: such an
+outcome is no usable reply while any listed value of the step's resolved arguments is set, not null and not "": it is
+handled as a blank `nonblank` member, asked once more on the same session, then `no-reply`, the problem
+`reply.<outcome_from> '<outcome>' is refused: <path> is set` kept in the launch record); `decide`: `grader`; `group`: `members`, a non-empty list of
 objects with exactly `step` and `pass` (distinct strings); `call`: `procedure`,
 optional `each` (one of the step's `in` paths), `parallel` (an integer >= 1,
 only with `each`), `sequential` (`true`, only with `each` and never with `parallel`: the call runs its items one at a time, in
@@ -62,8 +66,8 @@ no step), `missing_claim_lost` (a `keep_alive` and no stop `claim-lost`), `unkno
 `command` step, its `check` or `keep_alive` against `command_verdicts.json`: an id that is no key, or a `subcommand` on a `verdicts`-form
 declaration, is the first; a `null` declaration, or a `subcommands`-form declaration that lacks the named subcommand, is the
 second), `unknown_role` (not in `ROLES`), `missing_prompt`, `missing_reply` (no such file in the procedure directory, a file
-that resolves outside it, or for `missing_prompt` a prompt that is not UTF-8 text), `invalid_reply` (a step's `nonblank` names an outcome outside the
-enum of its reply, or a member that is not a required string property of it; or the reply schema is not
+that resolves outside it, or for `missing_prompt` a prompt that is not UTF-8 text), `invalid_reply` (a step's `nonblank` or `refuse` names an outcome outside the
+enum of its reply, a `refuse` path outside the step's `in`, or a `nonblank` member that is not a required string property of it; or the reply schema is not
 a strict-JSON object with a `properties` object, a `required` list of strings that contains `outcome_from`, and an `enum` of
 distinct non-empty strings under `properties[outcome_from]` that names neither `exhausted` nor `no-reply`, both reserved), `unsupported_reply` (a reply schema that passes
 `invalid_reply` but uses a construct outside the subset `engine_reply` defines, named in the detail), `unknown_grader`
@@ -201,7 +205,7 @@ COMMON_REQUIRED = ("id", "stage", "kind", "holds")
 COMMON_OPTIONAL = ("in", "on", "max_visits", "mutates", "heavy")
 KIND_MEMBERS = {
     "command": (("command",), ("subcommand", "check", "wait")),
-    "agent": (("role", "prompt", "reply", "outcome_from"), ("worktree", "nonblank")),
+    "agent": (("role", "prompt", "reply", "outcome_from"), ("worktree", "nonblank", "refuse")),
     "decide": (("grader",), ()),
     "group": (("members",), ()),
     "call": (("procedure",), ("each", "parallel", "sequential", "returns")),
@@ -437,6 +441,8 @@ def _kind_members(item: dict, kind: str, label: str | None, found: _Findings) ->
             _worktree(item, label, found)
         if "nonblank" in item:
             _nonblank_shape(item["nonblank"], label, found)
+        if "refuse" in item:
+            _refuse_shape(item["refuse"], label, found)
     elif kind == "decide":
         if "grader" in item and not _is_text(item["grader"]):
             invalid("grader must be a non-empty string.")
@@ -529,6 +535,25 @@ def _nonblank_shape(rule: object, label: str | None, found: _Findings) -> None:
                                                     for o, m in rule.items())):
         found.add("invalid_field", "nonblank must be a non-empty object of outcome -> non-empty list of distinct "
                   "reply member names.", label)
+
+
+def _refuse_shape(rule: object, label: str | None, found: _Findings) -> None:
+    """`refuse` is an object of outcome -> non-empty list of distinct `in` paths."""
+    if not (isinstance(rule, dict) and rule and all(_is_text(o) and _distinct_strings(m) and m and all(map(_is_text, m))
+                                                    for o, m in rule.items())):
+        found.add("invalid_field", "refuse must be a non-empty object of outcome -> non-empty list of distinct "
+                  "paths.", label)
+
+
+def _refuse_reply(rule: object, reply: "_Reply", item: dict, label: str, found: _Findings) -> None:
+    """Each outcome of the rule is in the reply's outcome enum and each path one of the step's own `in`."""
+    ins = item.get("in") if isinstance(item.get("in"), list) else []
+    for outcome, paths in rule.items() if isinstance(rule, dict) else ():
+        if outcome not in reply.outcomes:
+            found.add("invalid_reply", f"refuse names the outcome {outcome!r}, outside the enum of {item['reply']}.", label)
+        for path in paths if isinstance(paths, list) else ():
+            if path not in ins:
+                found.add("invalid_reply", f"refuse names {path!r}, which is not one of the step's in.", label)
 
 
 def _nonblank_reply(rule: object, reply: "_Reply", name: str, label: str, found: _Findings) -> None:
@@ -720,6 +745,8 @@ def _agent_references(item: dict, directory: Path, replies: dict[str, _Reply | t
         return StepResolved(prompt=prompt)
     if "nonblank" in item:
         _nonblank_reply(item["nonblank"], reply, item["reply"], label, found)
+    if "refuse" in item:
+        _refuse_reply(item["refuse"], reply, item, label, found)
     return StepResolved(reply.outcomes, reply.properties, reply.required,
                         reply.lists, prompt=prompt)
 
