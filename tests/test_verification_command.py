@@ -882,31 +882,6 @@ CI_STEP_CLASSES = {
         ("not-lint", "runs the conformance engine against the checkout"),
     ("conformance.yaml", "conformance", BASE_PLATFORM_READ):
         ("not-lint", "reads the head contract with the base platform"),
-    ("console-browser.yaml", "console-browser-tests", CHECKOUT): SETUP,
-    ("console-browser.yaml", "console-browser-tests", INSTALL): SETUP,
-    ("console-browser.yaml", "console-browser-tests", "actions/cache/restore@v4"):
-        ("not-lint", "restores the newest console browser retry history on a push to main"),
-    ("console-browser.yaml", "console-browser-tests",
-     "nix shell --inputs-from . nixpkgs#just --command just console-browser-tests console-browser/report.json"):
-        ("not-lint", "runs every console browser test file with a Chromium required"),
-    ("console-browser.yaml", "console-browser-tests", "actions/upload-artifact@v4"):
-        ("not-lint", "uploads the console browser tier report"),
-    ("console-browser.yaml", "console-browser-tests",
-     "PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier history "
-     "--report console-browser/report.json --history console-browser-retries/history.json"):
-        ("not-lint", "adds this run's retried files to the retry history"),
-    ("console-browser.yaml", "console-browser-tests", "actions/cache/save@v4"):
-        ("not-lint", "keeps the console browser retry history in the Actions cache"),
-    ("console-browser.yaml", "console-browser-flaky", CHECKOUT): SETUP,
-    ("console-browser.yaml", "console-browser-flaky", "actions/cache/restore@v4"):
-        ("not-lint", "restores this run's console browser retry history"),
-    ("console-browser.yaml", "console-browser-flaky",
-     "printf '%s\\n' \"$TOKEN\" | gh auth login --with-token --insecure-storage"):
-        ("not-lint", "stores the workflow token as gh's credential"),
-    ("console-browser.yaml", "console-browser-flaky",
-     "PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier flaky "
-     "--repo \"$GITHUB_REPOSITORY\" --history console-browser-retries/history.json"):
-        ("not-lint", "files one flaky-test issue for each file retried on three runs"),
 }
 
 
