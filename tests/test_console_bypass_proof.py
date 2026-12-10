@@ -13,7 +13,7 @@ from agent_tools.console.permission import BYPASS, Permission
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .bypass_proof_world import SLUG, BypassProofWorld
-from .process_liveness import process_alive
+from .process_liveness import process_alive, require_process_visibility
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN = list(bypass_proof.FORBIDDEN_NAMES)
@@ -113,6 +113,7 @@ class BypassProofRunTest(unittest.TestCase):
         self.assertFalse((world.work / "deploy/bypass-proof.yaml").exists())
 
     def test_a_timed_out_session_ends_its_whole_process_group(self):
+        require_process_visibility(self)
         world = BypassProofWorld(self)
         code, report, stderr = world.run("--session-timeout", "2", env={"FAKE_CLAUDE_HANG": "1"})
         self.assertEqual(code, 1, stderr)
@@ -122,6 +123,7 @@ class BypassProofRunTest(unittest.TestCase):
         self.assert_all_ended(pids, 10)
 
     def test_the_group_assertion_fails_while_a_child_of_the_group_is_alive(self):
+        require_process_visibility(self)
         child = subprocess.Popen(["sleep", "60"])
 
         def end_child():
