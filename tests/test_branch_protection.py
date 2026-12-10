@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
-from agent_tools.delivery import suite_runner, suite_timing
+from agent_tools.delivery import browser_tier, suite_runner, suite_timing
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -29,6 +29,7 @@ WORKFLOW = WORKFLOWS / "ci.yaml"
 CONFORMANCE_WORKFLOW = WORKFLOWS / "conformance.yaml"
 CLEANUP_WORKFLOW = WORKFLOWS / "cleanup-issue.yaml"
 LINT_TIME_WORKFLOW = WORKFLOWS / "lint-time.yaml"
+CONSOLE_BROWSER_WORKFLOW = WORKFLOWS / "console-browser.yaml"
 PROTECTION = REPO_ROOT / ".github" / "branch-protection.json"
 
 # The indentation convention that ci.yaml and conformance.yaml share:
@@ -101,10 +102,10 @@ SHARD_NEEDS = f"    needs: {SCHEDULE_JOB}"
 JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
         "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard "
         "--shards-dir suite-timing/shards --out suite-timing/suite-timing.json "
-        '--needs-result "$SHARDS_RESULT"')
+        '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json')
 SHARD_ENV = ['SUITE_RUNNER_JOBS: "4"', "SUITE_RUNNER_REPORT: suite-timing/suite-timing.json",
              "SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}",
-             "SUITE_RUNNER_TIMINGS: suite-schedule/timings.json"]
+             "SUITE_RUNNER_SKIP_PLACE: online", "SUITE_RUNNER_TIMINGS: suite-schedule/timings.json"]
 SHARD_MATRIX_RE = re.compile(r"^        shard: \[(\d+(?:, \d+)*)\]$")
 # Each required join runs the drift check after its join (issue 2549): no `if:`, so it runs only after a successful join,
 # and no `continue-on-error:`, so a broken refresh fails the context. The output also goes to the step summary.
@@ -137,7 +138,7 @@ DOTNET_JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing j
                f"--workflow .github/workflows/ci.yaml --shard-job {DOTNET_SHARD_JOB} "
                "--shards-dir suite-timing/dotnet-shards "
                f"--artifact-prefix {DOTNET_SHARD_ARTIFACT_PREFIX} --out suite-timing/dotnet-joined.json "
-               '--needs-result "$SHARDS_RESULT"')
+               '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json')
 DOTNET_SUITE_INVOCATION = ("WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
                            "nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet")
 DOTNET_FINAL_STEPS = ["Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards", CHECK_STEP,
@@ -1573,6 +1574,139 @@ class LintTimeWorkflowTest(unittest.TestCase):
     def test_the_job_is_not_a_required_context(self):
         self.assertNotIn("Lint Time", required_contexts())
         self.assertEqual(LINT_TIME_WORKFLOW, required_jobs()["Lint Time"][0])
+
+
+class ConsoleBrowserWorkflowTest(unittest.TestCase):
+    """The report-only job that runs the console browser test files with a Chromium (issue 2586)."""
+
+    def test_the_job_runs_the_browser_files_on_a_push_to_main_and_not_on_a_pull_request(self):
+        self.assertEqual(["main"], trigger_branches("push", CONSOLE_BROWSER_WORKFLOW))
+        self.assertNotIn("    paths:", trigger_block("push", CONSOLE_BROWSER_WORKFLOW))
+        self.assertIsNone(trigger_block("pull_request", CONSOLE_BROWSER_WORKFLOW))
+        self.assertIsNone(trigger_block("pull_request_target", CONSOLE_BROWSER_WORKFLOW))
+        header = " ".join(CONSOLE_BROWSER_WORKFLOW.read_text(encoding="utf-8").split("\nname:")[0]
+                          .replace("# ", " ").split())
+        self.assertIn("moves to proposed changes and becomes required once 2584 is in and the job is green on main",
+                      header)
+
+        self.assertEqual({"Console Browser Tests": "console-browser-tests",
+                          "Console Browser Flaky": "console-browser-flaky"},
+                         job_names(CONSOLE_BROWSER_WORKFLOW))
+        steps = step_blocks("console-browser-tests", CONSOLE_BROWSER_WORKFLOW)
+        self.assertEqual(["Checkout", "Install Nix", "Restore the newest retry history",
+                          "Run the console browser tests", "Upload the tier report",
+                          "Add this run to the retry history", "Keep the retry history"],
+                         list(steps))
+        run_step = [line for line in steps["Run the console browser tests"] if line.strip()]
+        self.assertEqual(
+            ["      - name: Run the console browser tests",
+             "        run: nix shell --inputs-from . nixpkgs#just --command just console-browser-tests"
+             " console-browser/report.json"],
+            run_step,
+        )
+        upload = [line for line in steps["Upload the tier report"] if line.strip()]
+        self.assertIn("        if: ${{ !cancelled() }}", upload)
+        self.assertIn("        uses: actions/upload-artifact@v4", upload)
+        self.assertIn("          path: console-browser/report.json", upload)
+
+        recipe = re.search(r"^console-browser-tests report=\"\":\n((?:  .*\n|\n)+)",
+                           (REPO_ROOT / "justfile").read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(recipe)
+        body = recipe.group(1)
+        self.assertIn("python3.withPackages (ps: [ ps.playwright ])", body)
+        self.assertIn("playwright-driver.browsers", body)
+        self.assertIn('PLAYWRIGHT_BROWSERS_PATH="$browsers"', body)
+        self.assertIn("-m agent_tools.delivery.browser_tier run", body)
+
+        playwright_files = sorted(
+            str(path.relative_to(REPO_ROOT)) for path in (REPO_ROOT / "tests").glob("test_console_*.py")
+            if re.search(r"^\s*(?:from|import) playwright\b", path.read_text(encoding="utf-8"), re.M))
+        self.assertGreaterEqual(len(playwright_files), 10)
+        # A file that reaches Chromium only through the helper (desk moments) is also in the list.
+        self.assertLessEqual(set(playwright_files), set(browser_tier.files(REPO_ROOT)))
+        with mock.patch.object(browser_tier.subprocess, "run") as launched:
+            launched.return_value = mock.Mock(returncode=0, stdout="")
+            browser_tier.execute(REPO_ROOT, playwright_files[0])
+        self.assertEqual("1", launched.call_args.kwargs["env"]["CONSOLE_REQUIRE_CHROMIUM"])
+
+        self.assertNotIn("Console Browser Tests", required_contexts())
+        self.assertNotIn("Console Browser Flaky", required_contexts())
+        self.assertEqual(CONSOLE_BROWSER_WORKFLOW, required_jobs()["Console Browser Tests"][0])
+        self.assertEqual(CONSOLE_BROWSER_WORKFLOW, required_jobs()["Console Browser Flaky"][0])
+
+    def test_a_main_push_restores_extends_and_saves_the_retry_history_and_only_the_follow_on_job_files(self):
+        push_only = "        if: ${{ !cancelled() && github.event_name == 'push' }}"
+        history = "console-browser-retries/history.json"
+        steps = step_blocks("console-browser-tests", CONSOLE_BROWSER_WORKFLOW)
+        restore = [line for line in steps["Restore the newest retry history"] if line.strip()]
+        self.assertEqual(
+            ["      - name: Restore the newest retry history",
+             "        if: github.event_name == 'push'",
+             "        uses: actions/cache/restore@v4",
+             "        with:",
+             "          path: console-browser-retries",
+             "          key: console-browser-retries-${{ github.sha }}",
+             "          restore-keys: console-browser-retries-"],
+            restore)
+        add = [line for line in steps["Add this run to the retry history"] if line.strip()]
+        self.assertEqual(
+            ["      - name: Add this run to the retry history", push_only,
+             "        run: PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier history"
+             f" --report console-browser/report.json --history {history}"],
+            add)
+        keep = [line for line in steps["Keep the retry history"] if line.strip()]
+        self.assertEqual(
+            ["      - name: Keep the retry history", push_only,
+             "        uses: actions/cache/save@v4",
+             "        with:",
+             "          path: console-browser-retries",
+             "          key: console-browser-retries-${{ github.sha }}"],
+            keep)
+        names = list(steps)
+        self.assertLess(names.index("Restore the newest retry history"),
+                        names.index("Run the console browser tests"))
+        self.assertLess(names.index("Run the console browser tests"),
+                        names.index("Add this run to the retry history"))
+        self.assertLess(names.index("Add this run to the retry history"),
+                        names.index("Keep the retry history"))
+
+        self.assertEqual({"contents": "read"}, workflow_permissions(CONSOLE_BROWSER_WORKFLOW))
+        blocks = job_blocks(CONSOLE_BROWSER_WORKFLOW)
+        self.assertEqual([], job_permission_lines(blocks["console-browser-tests"]))
+        self.assertEqual(["permissions:"], job_permission_lines(blocks["console-browser-flaky"]))
+        follow = blocks["console-browser-flaky"]
+        self.assertEqual(
+            ["    name: Console Browser Flaky",
+             "    needs: console-browser-tests",
+             "    if: ${{ !cancelled() && github.event_name == 'push' }}",
+             "    runs-on: ubuntu-24.04",
+             "    timeout-minutes: 10",
+             "    concurrency:",
+             "      group: console-browser-flaky",
+             "      cancel-in-progress: false",
+             "    permissions:",
+             "      contents: read",
+             "      issues: write",
+             "    steps:"],
+            [line for line in follow[:follow.index("    steps:") + 1] if line.strip()])
+        filing = step_blocks("console-browser-flaky", CONSOLE_BROWSER_WORKFLOW)
+        self.assertEqual(["Checkout", "Restore this run's retry history", "Store the workflow token for gh",
+                          "File the flaky files"], list(filing))
+        self.assertEqual(
+            ["      - name: Restore this run's retry history",
+             "        uses: actions/cache/restore@v4",
+             "        with:",
+             "          path: console-browser-retries",
+             "          key: console-browser-retries-${{ github.sha }}"],
+            [line for line in filing["Restore this run's retry history"] if line.strip()])
+        cleanup_token = step_blocks("cleanup-issue", CLEANUP_WORKFLOW)["Store the workflow token for gh"]
+        self.assertEqual([line for line in cleanup_token if line.strip()],
+                         [line for line in filing["Store the workflow token for gh"] if line.strip()])
+        self.assertEqual(
+            ["      - name: File the flaky files",
+             "        run: PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier flaky"
+             f" --repo \"$GITHUB_REPOSITORY\" --history {history}"],
+            [line for line in filing["File the flaky files"] if line.strip()])
 
 
 def tracked_files_naming(root, needle):

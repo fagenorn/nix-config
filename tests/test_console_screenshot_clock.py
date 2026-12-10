@@ -25,6 +25,7 @@ from agent_tools.console.event_log import EventLog
 from . import console_screenshots as shots
 from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .console_browser import LAUNCH_ARGS, chromium_or_skip
 
 TIER = "integration"  # it serves fixture consoles and drives Chromium
 
@@ -32,7 +33,6 @@ JANUARY = datetime(2026, 1, 9, 9, 30, tzinfo=timezone.utc).timestamp()
 FUTURE = datetime(2030, 1, 4, 9, 30, tzinfo=timezone.utc).timestamp()
 DEFAULT = datetime(2026, 11, 20, 9, 30, tzinfo=timezone.utc).timestamp()
 TUESDAY = datetime(2026, 1, 6, 15, 45, tzinfo=timezone.utc).timestamp()
-LAUNCH_ARGS = ["--no-sandbox", "--disable-dev-shm-usage"]
 PAGE_TIMES = """() => ({
   now: Date.now(),
   zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -52,20 +52,6 @@ def own_tempdir(test: unittest.TestCase) -> Path:
     patch.start()
     test.addCleanup(patch.stop)
     return path
-
-
-def chromium_or_skip(test: unittest.TestCase) -> None:
-    """Skip the test unless Playwright is installed and can launch a Chromium; with CONSOLE_REQUIRE_CHROMIUM set, fail."""
-    absent = test.fail if os.environ.get("CONSOLE_REQUIRE_CHROMIUM") else test.skipTest
-    try:
-        from playwright.sync_api import Error, sync_playwright
-    except ImportError:
-        absent("playwright is not installed")
-    with sync_playwright() as pw:
-        try:
-            pw.chromium.launch(args=LAUNCH_ARGS).close()
-        except Error as err:
-            absent(f"no Chromium to launch: {err}")
 
 
 def browser_zone() -> str:

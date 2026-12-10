@@ -14,7 +14,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE, served
 from .test_console_page import NOW_MS, frame, question
 from .test_console_page_action import ACTION_LINE
-from .test_console_screenshot_clock import LAUNCH_ARGS, chromium_or_skip
+from .console_browser import LAUNCH_ARGS, chromium_or_skip
 
 TIER = "integration"  # it serves the real page and drives Chromium
 
