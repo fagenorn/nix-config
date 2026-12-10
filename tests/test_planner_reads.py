@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, planner_reads
+from agent_tools.delivery import engine_ledger, planner_reads, session_spend
 
 from .outline_runs import RunTree
 
@@ -69,12 +69,12 @@ class PlannerReadsTest(unittest.TestCase):
 
     def test_projects_roots_puts_the_config_dir_first_without_repeats(self):
         home = self.tmp / "home"
-        self.assertEqual(planner_reads.projects_roots({"CLAUDE_CONFIG_DIR": str(home / ".claude")}, home),
+        self.assertEqual(session_spend.projects_roots({"CLAUDE_CONFIG_DIR": str(home / ".claude")}, home),
                          (home / ".claude" / "projects",))
         other = self.tmp / "other"
-        self.assertEqual(planner_reads.projects_roots({"CLAUDE_CONFIG_DIR": str(other)}, home),
+        self.assertEqual(session_spend.projects_roots({"CLAUDE_CONFIG_DIR": str(other)}, home),
                          (other / "projects", home / ".claude" / "projects"))
-        self.assertEqual(planner_reads.projects_roots({}, home), (home / ".claude" / "projects",))
+        self.assertEqual(session_spend.projects_roots({}, home), (home / ".claude" / "projects",))
 
 
 if __name__ == "__main__":

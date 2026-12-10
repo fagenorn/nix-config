@@ -251,7 +251,7 @@ from pathlib import Path
 
 from agent_tools.claims import issue_body
 from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
-                                  outline_record, planner_reads, rereview_brief, router, stacked_branch, stdin_args)
+                                  outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
 from agent_tools.system import forge_api
@@ -907,7 +907,7 @@ def _outline_record(args: argparse.Namespace, *, post: bool) -> dict:
         if posted is None:
             return {"verdict": "absent"}
     facts = outline_record.snapshot(run)
-    reads = planner_reads.planner_reads(run, planner_reads.projects_roots(os.environ, Path.home()))
+    reads = planner_reads.planner_reads(run, session_spend.projects_roots(os.environ, Path.home()))
     return {**posted, "digest": digest, "text": text, "outline": reply, "reads": reads, **facts}
 
 

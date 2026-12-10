@@ -351,8 +351,8 @@ def check_project_commands() -> tuple[str, ...]:
 
 
 def _trials_of(run_dir: Path) -> dict[str, bool]:
-    """The trial switches a run recorded on its first event, which a child run records too; every switch off when the run
-    was made before the record, the way its history line reads (`engine_trials`, `trial_report`), whatever the host has
+    """The trial switches a run recorded on its first event, which a child run records too; every switch off when the
+    run was made before the record, as its history line reads (`engine_trials`, `trial_report`), whatever the host has
     set now."""
     events = engine_ledger.replay(run_dir / "events.jsonl")
     if events and events[0]["event"] == "run_started":

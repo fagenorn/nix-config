@@ -81,7 +81,7 @@ class ReviveCase(Case):
     def seen(self, svc, sid):
         self.append(svc, [("session.seen", "owner/p01", {
             "session_id": "s-1", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "idle",
-            "name": self.name(sid)})])
+            "name": self.name(sid), "profile": "work"})])  # as the registry poll writes it: the account is known (issue 2539)
 
     def gone(self, svc):
         self.append(svc, [("session.gone", None, {"session_id": "s-1"})])

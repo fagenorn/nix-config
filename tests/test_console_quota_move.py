@@ -39,7 +39,7 @@ class RoomForMoveTest(unittest.TestCase):
                 view = {"profiles": [entry("work", "out"), entry("home", **overrides)]}
                 sprint = types.SimpleNamespace(manager=types.SimpleNamespace(profile="work"),
                                                started_by=starter)
-                self.assertIs(capacity.room_for_move(view, readings, {}, waiting, sprint, choice),
+                self.assertIs(capacity.room_for_move(view, readings, {}, waiting, sprint, "work", choice),
                               expected)
 
 

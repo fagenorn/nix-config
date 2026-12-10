@@ -16,7 +16,7 @@ from agent_tools.delivery import engine_stop
 from agent_tools.system import forge_api
 from agent_tools.verification import verify_checks
 from tests.engine_stubbed_world import GREEN, STUB, StubbedRun
-from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
+from tests.guard_policy_world import REAL_GIT, SELECTION_ENV, install_platform_manifest_in_environ
 
 TIER = "integration"  # every case builds a repository and runs a fake forge or the stub as a process
 
@@ -588,6 +588,18 @@ class StubTest(unittest.TestCase):
     def test_deliver_passes_the_plan_option(self):
         run = StubbedRun(self)
         self.assertEqual(run._engine_argv(None, plan="outline")[-2:], ["--plan", "outline"])
+
+    def test_a_world_started_inside_a_split_part_hands_its_children_no_selection_variable(self):
+        # `verified_tree` stores no verified pass while one of these is set, so a delivery that inherited them stopped
+        # at `land`: the stubbed delivery's own case is tests/test_engine_stubbed_run_on_dotnet.py (issue 2567)
+        part = {name: "1/2" for name in SELECTION_ENV}
+        with mock.patch.dict(os.environ, part):
+            run = StubbedRun(self)
+
+        self.assertEqual(set(SELECTION_ENV) & set(run.env), set())
+        self.assertEqual(set(SELECTION_ENV) & set(run.world.env), set())
+        self.assertIn("SUITE_RUNNER_PART_DIR", SELECTION_ENV)
+        self.assertIn("SUITE_RUNNER_PART_MEMBER", SELECTION_ENV)
 
 
 if __name__ == "__main__":
