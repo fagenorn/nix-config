@@ -575,6 +575,41 @@ class CommittedSplitTest(unittest.TestCase):
                                  tuple(name for name, _ in listing if name in others))
 
 
+class CommittedByClassTest(unittest.TestCase):
+    def test_the_engine_check_file_is_sharded_as_its_classes_and_every_test_runs_exactly_once(self):
+        environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
+            [PYTHON_PATH, *([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])])}
+        file = "tests/test_engine_check.py"
+        members = suite_runner.suite_members((REPO_ROOT / "justfile").read_text("utf-8"), REPO_ROOT)
+        by_class = suite_runner.load_by_class()
+        listing = suite_runner.test_classes(file, environment, REPO_ROOT)
+        self.assertIn(file, members)
+        self.assertIn(file, by_class)
+        self.assertGreaterEqual(len(listing), 2)
+
+        planned, weights = suite_runner.split_by_class(
+            members, by_class, suite_runner.load_timings(),
+            lambda member: suite_runner.test_classes(member, environment, REPO_ROOT), REPO_ROOT)
+        shards = suite_runner.assign_shards(planned, weights, 8)
+
+        with self.subTest("no shard holds the file whole"):
+            self.assertEqual([shard for shard, held in enumerate(shards) if file in held], [])
+        cases = [member for shard in shards for member in shard if member.startswith(file + "::")]
+        with self.subTest("its cases fall in more than one shard"):
+            self.assertGreater(len({shard for shard, held in enumerate(shards)
+                                    for member in held if member in cases}), 1)
+        with self.subTest("the classes the cases name equal the loader's listing, each once"):
+            self.assertEqual(collections.Counter(case.partition("::")[2] for case in cases),
+                             collections.Counter(name for name, _ in listing))
+        with self.subTest("every other member is in exactly one shard"):
+            self.assertEqual(sorted(member for shard in shards for member in shard), sorted(planned))
+            self.assertEqual(sorted(member for member in planned if "::" not in member),
+                             sorted(member for member in members if member != file))
+        with self.subTest("no by-class entry is an engine step-coverage module"):
+            for entry in by_class:
+                self.assertNotIn("engine_step_coverage", (REPO_ROOT / entry).read_text("utf-8"), entry)
+
+
 class CommittedEngineTimingsTest(unittest.TestCase):
     def engine_members(self) -> list[str]:
         """The engine test members the `agent-workflow-tests` recipe lists, read raw from the justfile."""
