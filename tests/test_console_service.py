@@ -3017,12 +3017,13 @@ class SpendServiceTest(Case):
     def projects(self):
         return self.sessions.parent / "projects"
 
-    def write_transcript(self, projects=None):
-        path = (projects or self.projects) / "-srv-p00" / f"{self.SID}.jsonl"
+    def write_transcript(self, projects=None, sid=None, message="msg_1"):
+        sid = sid or self.SID
+        path = (projects or self.projects) / "-srv-p00" / f"{sid}.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        line = {"type": "assistant", "sessionId": self.SID, "cwd": "/srv/p00",
+        line = {"type": "assistant", "sessionId": sid, "cwd": "/srv/p00",
                 "timestamp": f"{self.today}T10:00:00.000Z",
-                "message": {"id": "msg_1", "model": "claude-sonnet-4-6",
+                "message": {"id": message, "model": "claude-sonnet-4-6",
                             "usage": {"input_tokens": 42}}}
         path.write_text(json.dumps(line) + "\n")
         os.utime(path, (self.NOW, self.NOW))
@@ -3073,7 +3074,7 @@ class SpendServiceTest(Case):
         real = service.ConsoleService._poll_spend
         with mock.patch.object(service.ConsoleService, "_poll_spend",
                                lambda svc: (release.wait(30), real(svc))[1]):
-            svc = self.begin()
+            svc = self.begin(await_spend=False)
             try:
                 self.assertTrue(svc._stale is None and svc._drawn >= svc._marked)  # nothing is undrawn; only the first spend read is pending
                 answers = []
@@ -3087,13 +3088,47 @@ class SpendServiceTest(Case):
                 release.set()
         self.assertEqual(answers, [False])
 
+    def test_a_started_fixture_service_has_drawn_its_first_spend_read(self):
+        """`support.service` returns after the start's spend publish, so a version taken right after it is stable (#2594)."""
+        real = service.ConsoleService._poll_spend
+        with mock.patch.object(service.ConsoleService, "_poll_spend", lambda svc: (time.sleep(0.3), real(svc))[1]):
+            svc = self.begin()
+        version = svc.version
+        self.assertFalse(svc._spend_first_pending)
+        self.assertEqual(self.spend_of(svc)["days"][-1]["total"]["input"], 42)
+        self.write_transcript(sid=self.SID[:-2] + "bb", message="msg_2")  # a read that changes the spend is one more view
+        svc.poll_spend()
+        self.assertEqual(svc.version, version + 1)
+
+    def test_a_stale_view_with_the_bound_spent_on_the_first_spend_read_does_not_wait_for_ingest(self):
+        """A spent bound answers False at once even when a write left the view stale and a writer holds `_ingest` (#2594)."""
+        release = threading.Event()
+        real = service.ConsoleService._poll_spend
+        with mock.patch.object(service.ConsoleService, "_poll_spend",
+                               lambda svc: (release.wait(30), real(svc))[1]):
+            svc = self.begin(await_spend=False)
+            try:
+                answers = []
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with svc._ingest:  # a writer holds it for the whole call, and its write is not drawn
+                        svc._stale = ["write", False, False]
+                        waiter = threading.Thread(target=lambda: answers.append(svc.need_view(0.2)), daemon=True)
+                        waiter.start()
+                        waiter.join(5)
+                        alive = waiter.is_alive()
+                        svc._stale = None
+                self.assertFalse(alive, "the waiter blocked on `_ingest` with its bound spent")
+            finally:
+                release.set()
+        self.assertEqual(answers, [False])
+
     def test_a_cancel_is_not_refused_for_a_first_spend_read_that_outlasts_the_bound(self):
         """The card a cancel reads has no spend: a slow first spend read leaves every stored write drawn, so it is no refusal (#2594)."""
         release = threading.Event()
         real = service.ConsoleService._poll_spend
         with mock.patch.object(service.ConsoleService, "_poll_spend",
                                lambda svc: (release.wait(30), real(svc))[1]):
-            svc = self.begin(view_wait=0.2)
+            svc = self.begin(view_wait=0.2, await_spend=False)
             try:
                 with contextlib.redirect_stderr(io.StringIO()):
                     self.assertFalse(svc.need_view())  # a state read or stream still waits on the first spend read
@@ -3106,10 +3141,11 @@ class SpendServiceTest(Case):
     def test_poll_spend_publishes_todays_spend(self):
         svc = self.begin()
         before = svc.version
+        self.write_transcript(sid=self.SID[:-2] + "bb", message="msg_2")  # the start's own read has drawn the first one
         svc.poll_spend()
         days = self.spend_of(svc)["days"]
         self.assertEqual(len(days), 30)
-        self.assertEqual(days[-1]["total"]["input"], 42)
+        self.assertEqual(days[-1]["total"]["input"], 84)
         self.assertGreater(svc.version, before)
 
     def test_profiles_sharing_one_tree_count_once(self):

@@ -1077,7 +1077,7 @@ class GuestFirstViewTest(GuestCase):
         real = service.ConsoleService._poll_spend
         with mock.patch.object(service.ConsoleService, "_poll_spend",
                                lambda svc: (release.wait(30), real(svc))[1]):
-            svc = self.start(state_wait=0.3, view_wait=0.3)
+            svc = self.start(state_wait=0.3, view_wait=0.3, await_spend=False)
             self.addCleanup(release.set)  # runs before the service closes, which joins the held spend thread
             errors = io.StringIO()
             with contextlib.redirect_stderr(errors):

@@ -5848,17 +5848,18 @@ class ConsoleService(ActionPermit):
             with self._published:
                 # the first spend read comes first: the view drawn after it carries spend (ADR-console-128)
                 read = self._published.wait_for(lambda: not self._spend_first_pending or self._closing, wait)
+        if not read:
+            print(f"console: view_wait_expired {wait:g}", file=sys.stderr)  # the bound is spent on the first spend read: no `_ingest` is waited for
+            return False  # a writer that holds `_ingest` must not stall the caller past its bound; the next call asks for the pass
         if self._stale is None and self._drawn >= self._marked:
-            if not read:
-                print(f"console: view_wait_expired {wait:g}", file=sys.stderr)  # the bound is spent: no `_ingest` is waited for
-            return read  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
+            return True  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
         with self._ingest:
             if self._stale is not None:
                 self._page_asked = True
             target = self._marked
         with self._published:
             drawn = self._published.wait_for(
-                lambda: self._drawn >= target or self._closing, max(0.0, end - time.monotonic())) and read
+                lambda: self._drawn >= target or self._closing, max(0.0, end - time.monotonic()))
         if not drawn:
             print(f"console: view_wait_expired {wait:g}", file=sys.stderr)
         return drawn

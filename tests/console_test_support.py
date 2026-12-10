@@ -377,6 +377,7 @@ SYNC_REBUILD = {"rebuild_dispatch": lambda job: job(), "rebuild_interval": 0}  #
 def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, profile_dirs=(),
             **kwargs):
     own_seam = "rebuild_dispatch" in kwargs
+    await_spend = kwargs.pop("await_spend", True)  # False: the test holds the start's spend read itself
     standing_reader = kwargs.pop("standing_reader", own_seam)  # a seam-owning test is about the passes of a connected reader (ADR-console-126)
     kwargs.setdefault("branch_pattern_of", lambda repo: "issue-<num>-<slug>")
     kwargs.setdefault("dispatch", lambda job: job())
@@ -397,7 +398,23 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
         test.addCleanup(lambda: test.assertEqual(svc.unsettled_writes, [], "a write was not drawn within the bound"))
     svc.start()
     test.addCleanup(svc.close)
+    if await_spend:
+        wait_first_spend(svc)  # the start's spend read publishes once: a baseline `svc.version` read after it is stable (#2594)
+        if not own_seam:
+            wait_drawn(svc)
     return svc
+
+
+def wait_first_spend(svc, bound=30):
+    """Return once the first spend read of a started service has ended and published (ADR-console-128).
+
+    The read starts with `start()` and its publish bumps `svc.version` on the spend thread, so a test that records the
+    version right after the start and asserts an exact change races it. No sleep and no polling: the wait ends on the
+    mark the spend thread clears under `_published`.
+    """
+    with svc._published:
+        if not svc._published.wait_for(lambda: not svc._spend_first_pending or svc._closing, bound):
+            raise AssertionError(f"wait_first_spend: the first spend read did not end within {bound} s")
 
 
 def settle_writes(svc, bound=30):
