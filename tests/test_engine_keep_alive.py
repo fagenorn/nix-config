@@ -258,7 +258,8 @@ class GroupKeepAliveTest(unittest.TestCase):
                                                ("step_entered", "checks", 1)])
         self.assertEqual(sorted(guarded(events)[2:]), [("step_entered", "a", 1),
                                                        ("step_entered", "b", 1)])
-        self.assertEqual([e["event"] for e in events].index("keep_alive_ran"), 0)
+        # run_started (#2525) is every run's first event; the renewal comes next.
+        self.assertEqual([e["event"] for e in events if e["event"] != "run_started"].index("keep_alive_ran"), 0)
         self.assertEqual(len(project.renewal_calls()), 1)
         self.assertEqual(len(stamps(project)), 2)
 

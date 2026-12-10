@@ -418,6 +418,7 @@ class LedgerContractTest(unittest.TestCase):
             "claim_handover": {"claim": 7, "holder": "host/run-1"},
             "review_round": {"stop": "x", "findings": []},
             "issue_read": {"state": "open", "digest": "0123456789abcdef"},
+            "run_started": {"trials": {"one-builder": False}},
             "answer_unread": {"stop": "x"},
             "run_done": {},
         }

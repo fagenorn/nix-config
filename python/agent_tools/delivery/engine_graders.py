@@ -282,8 +282,7 @@ def _ungraded(criteria: object, graded: object) -> list[object]:
     return missing
 
 
-def _tally(results: Mapping[str, object], review: str, independent: str, *,
-           absent: str, escalates: bool) -> str:
+def _tally(results: Mapping[str, object], review: str, independent: str, *, absent: str, escalates: bool) -> str:
     results = _kept(results)
     verdict, findings = results.get(f"{review}.verdict"), results.get(f"{review}.findings")
     if _absent(verdict, findings):

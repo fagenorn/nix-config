@@ -287,8 +287,10 @@ class ApproveCase(PublishWaits, Case):
     def until(self, *steps, after=0, bound=120):
         def probe():
             with self.svc._ingest:
-                found, busy, shown = self.steps(), self.svc._approving, self.view()["registration"]
-            return shown if len(found) > after and found[-1] in steps and not busy else PENDING
+                found, busy = self.steps(), self.svc._approving
+            if not (len(found) > after and found[-1] in steps and not busy):
+                return PENDING
+            return self.view()["registration"]  # read once the writes that made the steps are drawn
         found = awaited(self.svc, probe, bound, 0.05)
         if found is PENDING:
             self.fail("the approval never reached the expected step")

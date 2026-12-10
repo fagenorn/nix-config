@@ -332,8 +332,9 @@ class AnswerServiceTest(unittest.TestCase):
         svc = service.ConsoleService(
             self.store, self.registry, port=0, tracker=tracker, tick=self.recorder,
             slug_of=lambda root: SLUG, activity=lambda root: time.time(), session_dirs=lambda: [],
-            repo_of=lambda cwd: cwd, **kwargs)
+            repo_of=lambda cwd: cwd, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def keys(self, svc, section):
@@ -556,8 +557,9 @@ class CheckAnswerServiceTest(unittest.TestCase):
             self.store, self.registry, port=0, tracker=tracker, owner_path=self.recorder,
             slug_of=lambda root: SLUG, activity=lambda root: time.time(), session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd,
-            branch_pattern_of=lambda repo: "issue-<num>-<slug>", **kwargs)
+            branch_pattern_of=lambda repo: "issue-<num>-<slug>", **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def open(self, tracker):
@@ -953,8 +955,9 @@ class ReviewAnswerRouteTest(unittest.TestCase):
             self.store, registry, port=0, tracker=Scripted([self.item]), tracker_seconds=3600,
             slug_of=lambda root: SLUG, activity=lambda root: time.time(), session_dirs=lambda: [],
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd,
-            branch_pattern_of=lambda repo: "issue-<num>-<slug>")
+            branch_pattern_of=lambda repo: "issue-<num>-<slug>", **support.SYNC_REBUILD)
         self.addCleanup(self.svc.close)
+        support.settle_writes(self.svc)
         self.svc.poll_tracker()
         self.svc.start()
         self.headers = {"Origin": f"http://127.0.0.1:{self.svc.address[1]}",
