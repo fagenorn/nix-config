@@ -95,6 +95,13 @@ def marked(body: str) -> bool:
     return any(marker.search(body) for marker in MARKERS)
 
 
+def bare_line(line: str) -> bool:
+    """True when `line` runs a build or test that does not run under the wrap: it has none, or the wrap comes after the
+    first build or test marker (`nix build .#x && {{ build_slot }} true` builds with no slot)."""
+    starts = [match.start() for marker in MARKERS for match in [marker.search(line)] if match]
+    return bool(starts) and (WRAP not in line or line.index(WRAP) > min(starts))
+
+
 def check(dump: str, exempt: dict[str, str], contract: set[str],
           short: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
     """(the marked recipes found wrapped, sorted, a private `_name` as `name`; the problems found)."""
@@ -110,7 +117,7 @@ def check(dump: str, exempt: dict[str, str], contract: set[str],
             continue
         if name in exempt:
             continue
-        bare = [line for line in body.splitlines() if marked(line) and WRAP not in line]
+        bare = [line for line in body.splitlines() if bare_line(line)]
         if not bare:
             wrapped.append(name)
         elif name.startswith("_"):
@@ -180,6 +187,11 @@ class JustfileBuildSlotTest(unittest.TestCase):
             dump = self.planted("mixed:\n  {{build_slot}} nix shell .#agent-platform --command true\n  nix build .#heavy\n")
             self.assertEqual(check(dump, {}, set()),
                              ([], [f"mixed: runs a build or test outside {WRAP} and is not exempt: nix build .#heavy"]))
+        with self.subTest(case="a build that runs before the wrap on the same line"):
+            dump = self.planted("late:\n  nix build .#heavy && {{build_slot}} true\n")
+            self.assertEqual(check(dump, {}, set()),
+                             ([], [f"late: runs a build or test outside {WRAP} and is not exempt: "
+                                   f"nix build .#heavy && {WRAP} true"]))
         with self.subTest(case="a private body recipe wrapped on one line only, called wrapped"):
             dump = self.planted("_body:\n  {{build_slot}} nix build .#x\n  nix build .#y\n\n"
                                 "caller:\n  {{build_slot}} just _body\n")
