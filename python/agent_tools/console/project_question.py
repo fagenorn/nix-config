@@ -67,11 +67,12 @@ readable), quote each figure exactly and cite it as `<path> (transcripts)`. A li
 settings are byte-identical to before. A deeper ask without records is refused: `new_ask(..., deep=True)`
 raises `ValueError(DEEP_NEEDS_RECORDS)` and `run_question` of such an `Ask` is a failed outcome with that
 reason before any file is written or session started, because only records give the hook its confinement.
-A deeper session's settings differ from a light one's only by the
-hook's fifth argument, the ask's checkout root: the permission rules are the same, and the hook confines
-Read, Grep, Glob and the admitted commands to the root and the records file (`OUTSIDE_ROOT`,
-`project_question_hook`); a symlink the checkout itself holds is part of its declared content, a stated
-limit (ADR-console-101 D1).
+Every session with records is confined by path (#2625, ADR-console-130): the hook's fifth argument is the JSON
+list of the ask's `roots` (`new_ask(..., roots=)`, the asker's listed checkouts and the engine run directories
+of their projects, the ask's own `root` first) and the hook confines Read, Grep, Glob and the admitted commands
+to them and the records file (`OUTSIDE_ROOT`, `project_question_hook`), refusing the denied paths first
+(`PATH_DENIED`); `settings_document` with a confinement adds `secret_rules` to `DENIED_RULES`. A symlink the
+checkout itself holds is part of its declared content, a stated limit (ADR-console-101 D1).
 `checked_question` strips and refuses an empty question or one over `MAX_QUESTION_CHARS`;
 `parse_request` reads the page's strict JSON body of exactly `project_id` and `question`
 (`parse_keyed_request` also reads an optional `request_key`, ADR-console-089).
@@ -207,7 +208,7 @@ from agent_tools.console.event_log import (
     PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED,
     PROJECT_QUESTION_KEYED, Event)
 from agent_tools.console.project_question_hook import (
-    GH_READ_GROUPS, GH_READ_VERBS, GIT_READS, PLAIN_WORD, REPO_SLUG)
+    GH_READ_GROUPS, GH_READ_VERBS, GIT_READS, PLAIN_WORD, REPO_SLUG, TOKEN_FILES)
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import siblings
 
@@ -546,6 +547,7 @@ class Ask:
     unset: tuple[str, ...] = ()
     records: str | None = None
     deep: bool = False
+    roots: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -621,12 +623,13 @@ def new_session_id() -> str:
 def new_ask(question_id: str, project_id: str, root: str, question: str, profile: str,
             routes: Sequence[Route], settings_dir: Path, *, session_id: str,
             thread: Sequence[Turn] = (), repo: str | None = None,
-            unset: Sequence[str] = (), records: str | None = None, deep: bool = False) -> Ask:
+            unset: Sequence[str] = (), records: str | None = None, deep: bool = False,
+            roots: Sequence[str] = ()) -> Ask:
     if deep and records is None:
         raise ValueError(DEEP_NEEDS_RECORDS)
     return Ask(question_id, project_id, root, question, profile, tuple(routes),
                Path(settings_dir) / (question_id + SETTINGS_SUFFIX), session_id, tuple(thread), repo,
-               tuple(unset), records, deep)
+               tuple(unset), records, deep, tuple(roots))
 
 
 def model_of(ask: Ask) -> str:
@@ -765,14 +768,41 @@ def hook_command(routes: Sequence[Route], repo: str | None = None,
                        *(confinement or ())])
 
 
+def secret_rules(private: str, environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
+    """The Read deny rules of the paths a question session never reads (ADR-console-130).
+
+    They say what the hook's `PATH_DENIED` says: a `.env` file, `~/.ssh`, `~/.config/sops`, the sops secret
+    store, the console's tokens in `private` and each entry of an account profile folder but its `projects`
+    store, which holds the session's own saved tool output.
+    """
+    environ = os.environ if environ is None else environ
+    home = environ.get("HOME") or os.path.expanduser("~")
+    accounts = environ.get("CLAUDE_ACCOUNTS_DIR") or os.path.join(home, ".claude-accounts")
+    rules = ["Read(**/.env)", "Read(**/.env.*)", "Read(~/.ssh/**)", "Read(~/.config/sops/**)",
+             "Read(~/.config/sops-nix/**)", "Read(//run/secrets/**)", "Read(//run/secrets.d/**)",
+             "Read(**/secrets/secrets.yaml)",
+             *(f"Read(/{os.path.join(private, name)})" for name in TOKEN_FILES)]
+    profiles = os.path.join(accounts, "profiles")
+    try:
+        entries = sorted(os.path.join(profile.path, entry.name)
+                         for profile in os.scandir(profiles) if profile.is_dir()
+                         for entry in os.scandir(profile.path) if entry.name != "projects")
+    except OSError:
+        entries = []
+    for entry in entries:
+        rules += [f"Read(/{entry})", f"Read(/{entry}/**)"]
+    return tuple(rules)
+
+
 def settings_document(routes: Sequence[Route], repo: str | None = None,
-                      confinement: tuple[str, ...] | None = None) -> dict:
+                      confinement: tuple[str, ...] | None = None,
+                      environ: Mapping[str, str] | None = None) -> dict:
     return {
         "permissions": {
             "defaultMode": PERMISSION_MODE,
             "allow": [*READ_RULES, *(f"Bash({' '.join(route.argv)})" for route in routes),
                       *GIT_READ_RULES, *(GH_READ_RULES if repo else ())],
-            "deny": list(DENIED_RULES),
+            "deny": [*DENIED_RULES, *(secret_rules(confinement[0], environ) if confinement else ())],
         },
         "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
             "type": "command", "command": hook_command(routes, repo, confinement),
@@ -809,7 +839,8 @@ def session_environment(ask: Ask, environ: Mapping[str, str]) -> dict[str, str]:
 
 
 def _write_settings(ask: Ask) -> None:
-    confinement = ((str(private_dir(ask)), str(records_path(ask)), *((ask.root,) if ask.deep else ()))
+    roots = json.dumps(list(dict.fromkeys((ask.root, *ask.roots))), separators=(",", ":"))
+    confinement = ((str(private_dir(ask)), str(records_path(ask)), roots)
                    if ask.records is not None else None)
     directory = ask.settings.parent
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

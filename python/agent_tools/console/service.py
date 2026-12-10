@@ -6837,7 +6837,8 @@ class ConsoleService(ActionPermit):
                                         question_id, project_id, root, text, profile, reach.routes,
                                         Path(self._store).with_name(project_question.SETTINGS_DIR),
                                         session_id=session_id, thread=thread, repo=reach.repo,
-                                        unset=reach.unset, records=records, deep=deep)
+                                        unset=reach.unset, records=records, deep=deep,
+                                        roots=self._question_roots())
                                     try:
                                         outcome = self._project_asker(ask, self._stop)
                                     except Exception as error:
@@ -6859,6 +6860,16 @@ class ConsoleService(ActionPermit):
             self._record_project_answer(question_id, project_id, outcome)
             if deep:
                 self._spend_step()  # the deeper session's own spend shows now, not at the next poll
+
+    def _question_roots(self) -> tuple[str, ...]:
+        """The paths a question session may read: every registered project's checkout and the engine run
+        directories whose run names one of those projects (ADR-console-130), the owner's every project."""
+        with self._ingest:
+            roots = [state.root for state in self._states.values()]
+            if self._engine is not None:
+                roots += [str(self._engine.root / run.run) for run in self._engine_states
+                          if run.project in self._states]
+        return tuple(dict.fromkeys(roots))
 
     def _holds_checkout(self, project_id: str, root: str) -> bool:
         """Whether, now and under the ingest lock, `project_id` is registered with `root` as its checkout."""

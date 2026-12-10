@@ -358,6 +358,74 @@ class HookConfinementTest(unittest.TestCase):
                 self.assertEqual(
                     hook.decide(self.doc(name, tool_input), DECLARED, None, self.c), expected)
 
+    def test_each_secret_path_and_an_unlisted_project_is_refused_through_the_hook_and_the_rules(self):
+        t, root, P = self.t, self.root, self.P
+        home, accounts, other = t / "home", t / "accounts", t / "srv" / "other"
+        profile, session = accounts / "profiles" / "p1", "sess-1"
+        results = profile / "projects" / "-srv-p01" / session / "tool-results"
+        secrets = {
+            "a .env file": root / ".env",
+            "a .env.local file": root / ".env.local",
+            "~/.config/sops": home / ".config" / "sops" / "age" / "keys.txt",
+            "~/.ssh": home / ".ssh" / "id_ed25519",
+            "a profile folder": profile / ".credentials.json",
+            "the page token": P / "page-token",
+            "the guest token": P / "guest-token",
+            "the secret store": home / ".config" / "sops-nix" / "secrets" / "hf_token",
+            "an unlisted checkout": other / "README.md",
+        }
+        admitted = {"a listed file": root / "flake.nix", "the records file": self.R,
+                    "the session's tool-results": results / "out.txt"}
+        for path in (*secrets.values(), *admitted.values()):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n")
+        environ = {"HOME": str(home), "CLAUDE_ACCOUNTS_DIR": str(accounts), "PATH": "/bin"}
+        ask = project_question.new_ask(
+            "a", "owner/p01", str(root), "q", "work", (), self.S, session_id=SESSION_ID,
+            records="{}", roots=(str(root),))
+        with mock.patch.dict(os.environ, environ, clear=True):
+            project_question._write_settings(ask)
+        document = json.loads(ask.settings.read_text())
+        words = shlex.split(document["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        rest = words[len(siblings.sibling_argv(project_question.HOOK_MODULE)):]
+
+        def decision(name, tool_input):
+            wire = {"tool_name": name, "tool_input": tool_input, "cwd": str(root), "session_id": session}
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, environ, clear=True), \
+                    mock.patch.object(sys, "stdin", io.StringIO(json.dumps(wire))), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(hook.main(list(rest)), 0)
+            return json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"]
+
+        for label, path in secrets.items():
+            for name, tool_input in (
+                    ("Read", {"file_path": str(path)}),
+                    ("Grep", {"pattern": "x", "path": str(path.parent)}),
+                    ("Glob", {"pattern": "*", "path": str(path.parent)})):
+                with self.subTest(label=label, name=name):
+                    self.assertEqual(decision(name, tool_input), "deny")
+        with self.subTest("a walk from the checkout meets its .env"):
+            for name, tool_input in (("Grep", {"pattern": "x"}), ("Glob", {"pattern": "**/*.nix"})):
+                self.assertEqual(decision(name, tool_input), "deny")
+        for label, name, tool_input in (
+                ("a listed file", "Read", {"file_path": str(admitted["a listed file"])}),
+                ("the records file", "Read", {"file_path": str(self.R)}),
+                ("the session's tool-results", "Read", {"file_path": str(results / "out.txt")}),
+                ("a listed folder", "Grep", {"pattern": "x", "path": str(root / "sub")}),
+                ("a listed glob", "Glob", {"pattern": "*.nix", "path": str(root / "sub")})):
+            with self.subTest(admitted=label):
+                self.assertEqual(decision(name, tool_input), "allow")
+        rules = document["permissions"]["deny"]
+        self.assertTrue(set(project_question.DENIED_RULES) <= set(rules))
+        for expected in (
+                "Read(**/.env)", "Read(**/.env.*)", "Read(~/.ssh/**)", "Read(~/.config/sops/**)",
+                "Read(~/.config/sops-nix/**)", f"Read(/{P / 'page-token'})", f"Read(/{P / 'guest-token'})",
+                f"Read(/{profile / '.credentials.json'})"):
+            with self.subTest(rule=expected):
+                self.assertIn(expected, rules)
+        self.assertEqual([rule for rule in rules if "projects" in rule], [])
+
     def test_writes_stay_write_denied_under_the_confinement(self):
         for name in ("Write", "Edit", "NotebookEdit"):
             for path in (self.R, self.Q):
@@ -1114,11 +1182,14 @@ class RecordsLaunchTest(LaunchCase):
         self.settings = {}
         self.start(self.fake())
         without = json.loads(self.settings["text"])
-        self.assertEqual(with_records["permissions"], without["permissions"])
+        self.assertEqual(with_records["permissions"], {
+            **without["permissions"],
+            "deny": [*without["permissions"]["deny"], *project_question.secret_rules(str(self.state))]})
         self.assertEqual(
             self.hook_words(with_records),
             self.hook_words(without) + [
-                str(self.state), str(project_question.records_path(self.ask))])
+                str(self.state), str(project_question.records_path(self.ask)),
+                json.dumps([self.ask.root], separators=(",", ":"))])
         self.assertFalse(project_question.records_path(self.ask).exists())
         self.assertFalse(self.ask.settings.exists())
 
@@ -1274,15 +1345,15 @@ class DeepLaunchTest(RecordsLaunchTest):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.settings, {})
 
-    def test_a_deeper_session_adds_only_its_root_to_the_hook(self):
+    def test_a_deeper_session_is_confined_exactly_like_a_light_one(self):
         self.start(self.fake(), ask=self.deep)
         deep = json.loads(self.settings["text"])
         self.settings = {}
         self.start(self.fake(), ask=dataclasses.replace(self.deep, deep=False))
         light = json.loads(self.settings["text"])
         self.assertEqual(deep["permissions"], light["permissions"])
-        self.assertEqual(
-            self.hook_words(deep), self.hook_words(light) + [os.path.realpath(self.ask.root)])
+        self.assertEqual(self.hook_words(deep), self.hook_words(light))
+        self.assertEqual(json.loads(self.hook_words(deep)[-1]), [self.ask.root])
 
     def test_the_deeper_prompt_names_the_transcripts_part(self):
         self.start(self.fake(), ask=self.deep)
@@ -1325,7 +1396,7 @@ class DeepHookTest(unittest.TestCase):
             path.write_text("{}\n")
         document = project_question.settings_document(
             self.ask.routes, None,
-            (str(project_question.private_dir(self.ask)), str(self.own), self.ask.root))
+            (str(project_question.private_dir(self.ask)), str(self.own), json.dumps([self.ask.root])))
         words = shlex.split(document["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
         self.rest = words[len(siblings.sibling_argv(project_question.HOOK_MODULE)):]
 
@@ -1341,7 +1412,7 @@ class DeepHookTest(unittest.TestCase):
         return wire["permissionDecision"], wire["permissionDecisionReason"]
 
     def outside(self):
-        return hook.OUTSIDE_ROOT.format(root=str(self.root), records=str(self.own))
+        return hook.OUTSIDE_ROOT.format(roots=str(self.root), records=str(self.own))
 
     def test_the_deeper_sessions_hook_reads_only_its_checkout_and_records(self):
         records_denied = hook.RECORDS_DENIED.format(records=str(self.own))
@@ -1379,7 +1450,11 @@ class DeepHookTest(unittest.TestCase):
         private, records = str(self.state), str(self.own)
         for root in ("rel", str(self.state / "x")):
             with self.subTest(root=root), self.assertRaises(ValueError):
-                hook.parse_confinement(private, records, {}, root=root)
+                hook.parse_confinement(private, records, {}, roots=[root])
+        for text in ('"/a"', '["rel"]', "[1]", "{}"):
+            with self.subTest(roots=text):
+                self.rest = [*self.rest[:4], text]
+                self.assertEqual(self.decision("Read", {"file_path": "/a"}), ("deny", hook.MALFORMED))
         for count in (3, 6):
             with self.subTest(arguments=count):
                 self.rest = [*self.rest[:2], *(["/a"] * (count - 2))]
@@ -3291,7 +3366,7 @@ class QuestionDeepServiceTest(QuestionRecordsServiceTest):
         project_question._write_settings(ask)
         document = json.loads(ask.settings.read_text())
         hook_command = document["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertEqual(shlex.split(hook_command)[-1], os.path.realpath(ask.root))
+        self.assertEqual(json.loads(shlex.split(hook_command)[-1]), ["/srv/p01", "/srv/p00"])
 
     def test_a_deeper_answers_session_spend_is_read_when_it_ends(self):
         sessions_dir = self.store.parent.parent / "sessions"
