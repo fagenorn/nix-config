@@ -23,11 +23,11 @@ from pathlib import Path
 from typing import Callable
 from unittest import mock
 
-from agent_tools.delivery import engine, engine_reply, engine_shell, procedure_check, procedure_terms
+from agent_tools.delivery import engine, engine_core, engine_reply, engine_shell, procedure_check, procedure_terms
 from agent_tools.delivery.engine_commands import LIFECYCLE_ARGV
 from agent_tools.delivery.procedure_terms import CommandDeclaration, load_commands
 from tests.engine_round_fixtures import ROUND_INPUTS, ROUND_REPLIES
-from tests.engine_walks import reply_schemas, step_outcomes, walk_edges
+from tests.engine_walks import exhaustive_edges, reply_schemas, step_outcomes, walk_edges
 from tests.engine_stubbed_world import VALIDATOR_UNIMPORTABLE_ENGINE
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -1452,6 +1452,40 @@ UNREACHABLE_EXHAUSTED = {
 def shipped_coverage(name: str):
     return walk_edges(load(PROCEDURES, name), SHIPPED_INPUTS,
                       step_outcomes(PROCEDURES, name), reply_schemas(PROCEDURES, name), SHIPPED_MEMBERS)
+
+
+# `verify` read through `SHIPPED_MEMBERS` makes the exhaustive walk replay 119,812 prefixes (about 9.5 s); this narrower
+# set, the first alternative of each step, both `round` answers and only `fix-review`'s empty findings, makes it replay
+# 17,332 (about 1 s) and still turns the comparison red when the merge key drops the read results or `round.clean`.
+WALK_MERGE_MEMBERS = {
+    step_id: (
+        alternatives if step_id == "round"
+        else ({"findings": []},) if step_id == "fix-review"
+        else alternatives[:1]
+    )
+    for step_id, alternatives in SHIPPED_MEMBERS.items()
+    if step_id in {item["id"] for item in load(PROCEDURES, "verify")["steps"]}
+}
+WALK_MERGE_REPLAY_LIMIT = 50000
+
+
+class WalkMergeTest(unittest.TestCase):
+    def test_the_fast_walk_and_the_exhaustive_walk_credit_the_same_walks_on_the_shipped_verify_procedure(self):
+        procedure = load(PROCEDURES, "verify")
+        outcomes, schemas = step_outcomes(PROCEDURES, "verify"), reply_schemas(PROCEDURES, "verify")
+        with mock.patch.object(engine_core, "replay", wraps=engine_core.replay) as spy:
+            fast = walk_edges(procedure, SHIPPED_INPUTS, outcomes, schemas, WALK_MERGE_MEMBERS)
+        fast_replays = spy.call_count
+        with mock.patch.object(engine_core, "replay", wraps=engine_core.replay) as spy:
+            reference = exhaustive_edges(
+                procedure, SHIPPED_INPUTS, outcomes, schemas, WALK_MERGE_MEMBERS, limit=WALK_MERGE_REPLAY_LIMIT)
+        self.assertEqual(
+            [(walk.edge, walk.events, walk.transitions, walk.end) for walk in fast.walks],
+            [(walk.edge, walk.events, walk.transitions, walk.end) for walk in reference.walks])
+        self.assertEqual(fast.unwalked, reference.unwalked)
+        credited = {(walk.edge.step, walk.edge.outcome) for walk in fast.walks}
+        self.assertLessEqual({("retested", "cut"), ("retested", "committed")}, credited)
+        self.assertLess(fast_replays, spy.call_count)
 
 
 FIRST_AGENTS = {"direct": "implement", "default": "outline", "outline": "outline", "deliver": "plan"}
