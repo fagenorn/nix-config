@@ -7,7 +7,10 @@ Layout, under `~/.agents/state/engine/` (mode 0700):
 
 A line has exactly `format`, `run`, `project`, `issue`, `end`, `need`, `ended` and `steps`, and `trials` when the run recorded
 which trial switches were on (`engine_trials`; every run created since the record has it, a line of an older run has none and the
-trial report reads it as every switch off): `trials` maps each switch to whether it was on. `end` is `done`, `fault` (the
+trial report reads it as every switch off): `trials` maps each switch to whether it was on. The trial report also reads an
+optional member `trial_arm`, `{"switch": <a switch of engine_trials.SWITCHES>, "arm": "trial" or "control"}`, which a run of
+a trial's concurrent control would record (nothing here writes it yet, issue 2485): an issue whose lines record it is placed
+by the record, whatever its `trials` say, and a line with another shape refuses the report. `end` is `done`, `fault` (the
 run's walk raised a fault; `need` null) or the name of the stop the run reached, `need` the stop's need (null for done),
 `ended` the instant the line was written, in UTC, and `steps` the per-step summaries `engine_ledger.fold` derives. A step has
 `step`, `visit`, `outcome`, `wall_seconds`, `waits`, `tokens`, `spend_usd`, `account`, `role`, `turns`, `startup_seconds`

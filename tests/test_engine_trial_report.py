@@ -12,10 +12,11 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import trial_report
+from agent_tools.delivery import engine_ledger, trial_report
 
 TIER = "fast"
 
@@ -110,14 +111,42 @@ def write_inputs(root: Path) -> tuple[Path, Path, Path]:
     return history, faults, diffs
 
 
+class Ledgers:
+    """Run ledgers written with `engine_ledger.create_run` under `root/runs`, for the cases that read owner stops."""
+
+    def __init__(self, root: Path):
+        self.procedures = root / "procedures"
+        self.procedures.mkdir()
+        for name in ("deliver", "build"):
+            (self.procedures / f"{name}.json").write_text(
+                json.dumps({"steps": [], "inputs": [], "stops": {}}), encoding="utf-8")
+        self.runs = root / "runs"
+        self.runs.mkdir()
+        self.made = 0
+
+    def run_dir(self, issue: int, procedure: str, parent: Path | None = None) -> Path:
+        self.made += 1
+        return engine_ledger.create_run(
+            project="example/engine", issue=issue, procedure=procedure, procedures_dir=self.procedures,
+            platform_revision="0" * 40, host="host-a", inputs={}, root=self.runs,
+            now=datetime(2026, 12, 1, 0, 0, self.made, tzinfo=timezone.utc), token="abcd",
+            parent=None if parent is None else parent.name)
+
+    def stop(self, run: Path, step: str, **more: str) -> None:
+        engine_ledger.append_event(run, {"event": "stop_reached", "at": "2026-12-09T10:00:00Z", "step": step,
+                                         "stop": "test-passes", "need": "owner-decision", **more})
+
+
 class ReportTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.history, self.faults, self.diffs = write_inputs(Path(directory.name))
+        self.ledgers = Ledgers(Path(directory.name))
+        self.runs = self.ledgers.runs  # no case reads the host's runs root
 
     def arms(self, *specs: str, evidence: bool = True) -> dict[str, dict]:
-        argv = ["--history", str(self.history)]
+        argv = ["--history", str(self.history), "--runs", str(self.runs)]
         if evidence:
             argv += ["--faults", str(self.faults), "--diffs", str(self.diffs)]
         for spec in specs:
@@ -185,11 +214,99 @@ class ReportTest(unittest.TestCase):
     def main(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = trial_report.main(argv)
+            code = trial_report.main(["--runs", str(self.runs), *argv])
         return code, out.getvalue(), err.getvalue()
 
     def write_history(self, *lines: dict) -> None:
         self.history.write_text("".join(json.dumps(each) + "\n" for each in lines), encoding="utf-8")
+
+    def test_an_issue_with_runs_in_both_arms_or_across_a_window_edge_is_counted_once_by_its_last_run(self):
+        # issue 301: a child with the switch on, then a root with it off; both reach an owner stop
+        root = self.ledgers.run_dir(301, "deliver")
+        child = self.ledgers.run_dir(301, "build", root)
+        self.ledgers.stop(child, "build-step")
+        self.ledgers.stop(root, "verify")
+        # issue 302: its two runs end either side of the window edge 8 / 9 December
+        early, late = self.ledgers.run_dir(302, "deliver"), self.ledgers.run_dir(302, "deliver")
+        self.write_history(
+            line(child.name, 301, "2026-12-02T10:00:00Z", [step("build", "implementer", 3.0, 5)], ON),
+            line(root.name, 301, "2026-12-03T10:00:00Z", [step("review", "reviewer", 2.0, 3)], OFF),
+            line(early.name, 302, "2026-12-08T22:00:00Z", [step("implement", "implementer", 1.0, 1)], OFF),
+            line(late.name, 302, "2026-12-09T09:00:00Z", [step("implement", "implementer", 2.0, 2)], OFF))
+
+        code, out, err = self.main("--history", str(self.history), "--arm", f"on=on:{SWITCH}",
+                                   "--arm", f"off=off:{SWITCH}", "--arm", "base=2026-12-01..2026-12-08",
+                                   "--arm", "trial=2026-12-09..2026-12-10")
+        document = json.loads(out)
+        found = {each["arm"]: each for each in document["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["on"]["placed"]), (0, 0))
+        self.assertEqual((found["off"]["issues"], found["off"]["placed"]), (2, 1))  # 301 whole, 302 whole
+        self.assertEqual(found["off"]["spend_usd"], {"median": 4.0, "mean": 4.0})  # 301: 3 + 2, 302: 1 + 2
+        self.assertEqual(found["off"]["owner_stops"], {"median": 1.0, "mean": 1.0, "total": 2})  # 301's two
+        self.assertEqual((found["base"]["issues"], found["base"]["placed"]), (1, 0))  # 301 only, its runs all inside
+        self.assertEqual((found["trial"]["issues"], found["trial"]["placed"]), (1, 1))  # 302 with both its runs
+        self.assertEqual(found["trial"]["spend_usd"], {"median": 3.0, "mean": 3.0})
+        self.assertIn("last run", document["placement_rule"])
+
+    def test_an_issue_whose_runs_record_their_arm_is_counted_in_that_arm_and_never_re_placed(self):
+        def recorded(run: str, issue: int, ended: str, trials: dict, arm: str | None, switch: str = SWITCH) -> dict:
+            found = line(run, issue, ended, [step("implement", "implementer", 2.0, 4)], trials)
+            if arm is not None:
+                found["trial_arm"] = {"switch": switch, "arm": arm}
+            return found
+
+        # issue 401: every run reads the switch on, but its runs record the control; 402: its last run reads off, its
+        # latest recording line records the trial (an earlier one recorded the control)
+        self.write_history(recorded("401-a", 401, "2026-12-02T10:00:00Z", ON, "control"),
+                           recorded("401-b", 401, "2026-12-03T10:00:00Z", ON, None),
+                           recorded("402-a", 402, "2026-12-02T10:00:00Z", ON, "control"),
+                           recorded("402-b", 402, "2026-12-03T10:00:00Z", OFF, "trial"),
+                           recorded("402-c", 402, "2026-12-04T10:00:00Z", OFF, None))
+        code, out, err = self.main("--history", str(self.history), "--arm", f"on=on:{SWITCH}", "--arm", f"off=off:{SWITCH}")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["on"]["placed"]), (1, 0))   # 402 whole: 3 runs, not re-placed
+        self.assertEqual(found["on"]["spend_usd"], {"median": 6.0, "mean": 6.0})
+        self.assertEqual((found["off"]["issues"], found["off"]["placed"]), (1, 0))  # 401 whole: both its runs
+        self.assertEqual(found["off"]["spend_usd"], {"median": 4.0, "mean": 4.0})
+
+        for malformed in ("trial", {"switch": SWITCH}, {"switch": "no-such-switch", "arm": "trial"},
+                          {"switch": SWITCH, "arm": "both"}, {"switch": SWITCH, "arm": "trial", "extra": 1}):
+            with self.subTest(trial_arm=malformed):
+                bad = recorded("403-a", 403, "2026-12-03T10:00:00Z", ON, None)
+                bad["trial_arm"] = malformed
+                self.write_history(recorded("401-a", 401, "2026-12-02T10:00:00Z", ON, "control"), bad)
+                code, out, err = self.main("--history", str(self.history), "--arm", f"on=on:{SWITCH}")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("403-a", err)
+                self.assertIn("trial_arm", err)
+
+    def test_a_malformed_trial_arm_refuses_the_report_only_when_the_line_is_one_the_report_reads(self):
+        bad = line("6-a", 6, "2026-12-03T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
+        bad["trial_arm"] = "trial"
+        continued = line("6-a", 6, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
+        other = {**bad, "run": "7-a", "issue": 7, "project": "example/other"}
+        mine = line("8-a", 8, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
+        self.write_history(bad, continued, other, mine)  # 6-a's malformed line is superseded; 7-a is another project's
+
+        code, out, err = self.main("--history", str(self.history), "--project", "example/engine", "--arm", f"on=on:{SWITCH}")
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["arms"][0]["issues"], 2)
+
+    def test_a_runs_directory_that_is_missing_or_unreadable_is_a_usage_error_not_zero_stops(self):
+        arm = ("--arm", f"on=on:{SWITCH}")
+        code, out, err = self.main("--history", str(self.history), "--runs", str(self.runs / "mistyped"), *arm)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("mistyped", err)
+
+        with mock.patch.object(Path, "iterdir", side_effect=PermissionError(13, "Permission denied")):
+            code, out, err = self.main("--history", str(self.history), *arm)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("Permission denied", err)
 
     def test_a_history_of_several_projects_is_refused_until_one_is_named(self):
         other = {**line("5-x", 5, "2026-12-09T10:00:00Z", [step("implement", "implementer", 9.0, 9)], ON),
@@ -250,6 +367,61 @@ class ReportTest(unittest.TestCase):
 
         self.assertEqual((code, out.getvalue()), (2, ""))
         self.assertIn("--arm", err.getvalue())
+
+
+class OwnerStopsTest(unittest.TestCase):
+    """The owner stops of an arm are read from the run ledgers (issue 2529's reader), not the history lines."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        ledgers = Ledgers(self.root)
+        self.runs, self.run_dir, self.stop = ledgers.runs, ledgers.run_dir, ledgers.stop
+
+    def test_an_arm_counts_a_child_stop_and_its_parents_echo_once(self):
+        parent = self.run_dir(1, "deliver")
+        child = self.run_dir(1, "build", parent)
+        self.stop(child, "build-step")
+        self.stop(parent, "building", echoes=child.name)       # the parent's echo of the child's stop
+        alone = self.run_dir(2, "deliver")
+        self.stop(alone, "verify")
+        quiet = self.run_dir(3, "deliver")
+        steps = [step("implement", "implementer", 1.0, 1)]
+        history = [line(child.name, 1, "2026-12-09T10:00:00Z", steps, ON),
+                   line(parent.name, 1, "2026-12-09T11:00:00Z", steps, ON),
+                   line(alone.name, 2, "2026-12-09T12:00:00Z", steps, ON),
+                   line(quiet.name, 3, "2026-12-09T13:00:00Z", steps, ON)]
+        path = self.root / "history.jsonl"
+        path.write_text("".join(json.dumps(each) + "\n" for each in history), encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = trial_report.main(["--history", str(path), "--runs", str(self.runs), "--arm", f"on=on:{SWITCH}"])
+        arm = json.loads(out.getvalue())["arms"][0]
+
+        self.assertEqual(code, 0)
+        self.assertEqual(arm["owner_stops"], {"median": 1, "mean": 0.67, "total": 2})  # 1, 1 and 0, not 3 events
+        self.assertEqual(arm["owner_stops_unread"], 0)
+
+    def test_a_swept_run_and_a_run_with_a_corrupt_ledger_are_counted_unread_not_as_zero_stops(self):
+        read = self.run_dir(1, "deliver")
+        self.stop(read, "verify")
+        corrupt = self.run_dir(2, "deliver")
+        (corrupt / "events.jsonl").write_text("not a ledger\n", encoding="utf-8")
+        steps = [step("implement", "implementer", 1.0, 1)]
+        history = [line(read.name, 1, "2026-12-09T10:00:00Z", steps, ON),
+                   line(corrupt.name, 2, "2026-12-09T11:00:00Z", steps, ON),
+                   line("3-swept", 3, "2026-12-09T12:00:00Z", steps, ON)]  # no run directory
+        path = self.root / "history.jsonl"
+        path.write_text("".join(json.dumps(each) + "\n" for each in history), encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = trial_report.main(["--history", str(path), "--runs", str(self.runs), "--arm", f"on=on:{SWITCH}"])
+        arm = json.loads(out.getvalue())["arms"][0]
+
+        self.assertEqual(code, 0)
+        self.assertEqual(arm["owner_stops_unread"], 2)
+        self.assertEqual(arm["owner_stops"]["total"], 1)
 
 
 class LoosenedTest(unittest.TestCase):
