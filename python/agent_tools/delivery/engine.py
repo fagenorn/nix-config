@@ -86,10 +86,9 @@ one of the declared engine slots in `<dir>/slots/` instead of the root run's dir
 the slots (ADR-delivery-031); the reload exec passes it on. A path that is not absolute is made absolute against the
 current directory.
 
-`engine batch <issue>... | --label <label> [--unattended] [--needs-file <file>]` runs the listed issues (or the open issues that carry the
-label, ascending) of the project as one batch (`engine_batch` is the contract). It refuses what `engine deliver`
+`engine batch <issue>... [--needs-file <file>]` runs the listed issues of the project as one batch (`engine_batch` is the contract). It refuses what `engine deliver`
 refuses before it writes anything (exit 2, one stderr line: the contract, the guard hook, the host declaration, an issue
-the forge fails to read, no issue or both ways to name them, an issue listed twice), then creates
+the forge fails to read, no issue, an issue listed twice), then creates
 `~/.agents/state/engine/batches/<batch id>/` and runs each eligible issue as a child `engine deliver <n> --batch <dir>`,
 at most min(the declared engine slots, the contract's `max_parallel`) at once. An issue closed, blocked by an open
 blocker outside the batch or by a blocker cycle, or with no readable lane gets its final row at once; an issue waits for
@@ -97,9 +96,8 @@ its blockers inside the batch and reads `blocked` when one does not end `done`, 
 verified branch (#2176), when its one unmerged in-batch blocker is still running and built: the child lands after that
 blocker, and a child parked at `blocker-unlanded` is run again once its blockers are done. It prints one compact JSON line,
 `{"batch", "rows": [{"detail", "end", "issue", "need", "pr", "run"}, ...]}`, a row for each issue in the order given:
-A row whose child ended at the `sync` stop (a landing conflict) is handled as `engine_batch` says: `--unattended` posts
-one `forge-claim owner-action post --reason conflict` (never a second), otherwise the row carries `owner_ask`. A row that
-ended at a repeated stop (`engine_rounds`) carries `owner_ask` too; `--unattended` posts one `--reason decision` card.
+A row whose child ended at the `sync` stop (a landing conflict) or at a repeated stop (`engine_rounds`) carries `owner_ask`
+(`engine_batch` is the contract).
 - exit 0: every row is `done`;
 - exit 3: some row is not `done`;
 - exit 4: another batch process holds the batch's lock.
@@ -174,6 +172,19 @@ class _Parser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
+RETIRED_BATCH_OPTIONS = {
+    "--label": "name the issues of the batch instead",
+    "--unattended": "an issue that ends at a stop carries its `owner_ask` in the table, and the manager asks the owner",
+}
+
+
+class _Retired(argparse.Action):
+    """An option `engine batch` once took: given in any form, it refuses with one sentence that names it."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        raise UsageError(f"{self.option_strings[0]} was retired: {RETIRED_BATCH_OPTIONS[self.option_strings[0]]}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="engine", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -201,8 +212,8 @@ def build_parser() -> argparse.ArgumentParser:
     batch_parser = commands.add_parser(
         "batch", help="run several issues as child deliver runs that share the host's agent slots")
     batch_parser.add_argument("issues", nargs="*", type=_issue_number)
-    batch_parser.add_argument("--label", help="the open issues that carry this label, instead of listed issues")
-    batch_parser.add_argument("--unattended", action="store_true")
+    batch_parser.add_argument("--label", action=_Retired, nargs="?", help=argparse.SUPPRESS)
+    batch_parser.add_argument("--unattended", action=_Retired, nargs="?", help=argparse.SUPPRESS)
     batch_parser.add_argument("--needs-file", type=Path, help="a JSON list of {issue, text}: what only a person can supply")
     return parser
 
@@ -288,13 +299,13 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
     return code
 
 
-def _batch(issues: list[int], label: str | None, unattended: bool, needs_file: Path | None = None) -> int:
-    if bool(issues) == (label is not None):
-        return _usage("give the issues of the batch or --label, not both and not neither")
+def _batch(issues: list[int], needs_file: Path | None = None) -> int:
+    if not issues:
+        return _usage("give the issues of the batch")
     if len(set(issues)) != len(issues):
         return _usage("an issue is listed twice")
     try:
-        code, table = engine_batch.run(issues or None, label, unattended, needs_file)
+        code, table = engine_batch.run(issues, needs_file)
     except engine_shell.Refused as error:
         return _usage(str(error))
     sys.stdout.write(compact(table))
@@ -327,7 +338,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "deliver":
         return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch, args.grant)
     if args.command == "batch":
-        return _batch(args.issues, args.label, args.unattended, args.needs_file)
+        return _batch(args.issues, args.needs_file)
     if not args.procedures.is_dir():
         return _usage(f"--procedures is not a directory: {args.procedures}")
     try:
