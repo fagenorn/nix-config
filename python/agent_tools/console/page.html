@@ -392,6 +392,11 @@ summary { min-height: 24px; }
 .side { margin-top: 12px; }
 .side h2 { display: flex; align-items: baseline; gap: 10px; }
 .side h2 span { font-weight: 400; font-size: .8125rem; color: var(--ov2); }
+.chat { position: sticky; top: 64px; z-index: 5; display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; padding: 12px; max-height: calc(100vh - 80px); overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
+.chat-title { margin: 0; font-weight: 600; }
+.chat-for { margin: 0; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; }
+.chat-project { width: 100%; }
+.chat-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .8125rem; color: var(--sub0); }
 .empty { margin-top: 12px; color: var(--sub0); font-size: .84375rem; }
 #list { margin-top: 12px; }
 .line { padding: 5px 0; font-size: .875rem; color: var(--ov2); }
@@ -637,6 +642,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <section id="digest" aria-label="Since you last looked"></section>
 </main>
 <aside class="side" aria-label="Projects">
+<section class="chat" id="chat" aria-label="Chat"></section>
 <section class="pool" id="pool" aria-label="Accounts" hidden></section>
 <section class="own-account" id="own-account" aria-label="Your account" hidden></section>
 <section id="projects"></section>
@@ -975,6 +981,13 @@ const askDrafts = new Map();
 const askOpen = new Set();
 const askPosts = new Map();
 const askSent = new Map();
+// The chat box (#2625): its one draft under CHAT_KEY, the project the owner picked (null: the words choose), its post, and its controls once drawn.
+const CHAT_KEY = "chat";
+const chatDrafts = new Map();
+let chatPick = null;
+let chatPost = null;
+let chatUi = null;
+let chatList = [];
 const askLatest = new Map();
 const followOpen = new Set();
 const followDrafts = new Map();
@@ -2879,6 +2892,17 @@ function askReconcile(projectId, entry) {
   }
   sent.list = sent.list.filter((submission) => !taken.has(submission));
 }
+// One project question posted with the door's headers: null when accepted, else the console's reason (or that it did not answer).
+async function postQuestion(projectId, text) {
+  try {
+    return await ownerAnswer(await fetch("/api/project-question", {
+      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ project_id: projectId, question: text }),
+    }));
+  } catch (error) {
+    console.error(error);
+    return "the console did not answer";
+  }
+}
 async function postAsk(projectId, entry) {
   const current = askPosts.get(projectId);
   if (current !== undefined && current.phase === "sending") return;
@@ -2890,15 +2914,7 @@ async function postAsk(projectId, entry) {
   if (sent === undefined || sent.list.length === 0) askSent.set(projectId, { base: new Set(askIds(entry)), list: [] });
   askPosts.set(projectId, state);
   redrawNotices();
-  let reason;
-  try {
-    reason = await ownerAnswer(await fetch("/api/project-question", {
-      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ project_id: projectId, question: text }),
-    }));
-  } catch (error) {
-    console.error(error);
-    reason = "the console did not answer";
-  }
+  const reason = await postQuestion(projectId, text);
   if (askPosts.get(projectId) !== state) return;
   if (reason === null) {
     const typed = askDrafts.get(projectId);
@@ -2950,6 +2966,110 @@ function askBox(projectId, entry) {
   box.appendChild(actionButton("ask-cancel btn-quiet", "Cancel", () => cancelAsk(projectId)));
   box.appendChild(reason);
   return box;
+}
+// The one project whose id, or name after the slash, the words hold as a whole word (case ignored); null with none or several.
+function chatProject(words, projects) {
+  const found = new Set();
+  for (const project of projects) {
+    const id = project.project_id;
+    for (const form of new Set([id, id.slice(id.indexOf("/") + 1)])) {
+      if (form === "") continue;
+      const escaped = form.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+      if (new RegExp("(?<![\\p{L}\\p{N}_])" + escaped + "(?![\\p{L}\\p{N}_])", "iu").test(words)) found.add(id);
+    }
+  }
+  return found.size === 1 ? [...found][0] : null;
+}
+function chatWords() {
+  const draft = chatDrafts.get(CHAT_KEY);
+  return draft === undefined ? "" : draft.value;
+}
+// The project a send goes to: the owner's pick while it is still listed, else the one the words name.
+function chatChosen() {
+  if (chatPick !== null && chatList.some((project) => project.project_id === chatPick)) return chatPick;
+  return chatProject(chatWords(), chatList);
+}
+// Brings the drawn controls to the draft, the pick and the post; the field is never replaced, so a streamed frame keeps its focus and selection.
+function syncChat() {
+  if (chatUi === null) return;
+  const words = chatWords();
+  const chosen = chatChosen();
+  const sending = chatPost !== null && chatPost.phase === "sending";
+  if (chatUi.field.value !== words) chatUi.field.value = words;
+  chatUi.picker.value = chosen === null ? "" : chosen;
+  chatUi.about.textContent = chosen !== null ? "Asking about " + chosen
+    : chatList.length === 0 ? "No project to ask about" : "Choose the project this is about";
+  chatUi.send.disabled = sending || chosen === null || words.trim() === "";
+  markBusy(chatUi.send, sending);
+  chatUi.reason.textContent = chatPost !== null && chatPost.phase === "failed" ? chatPost.reason : "";
+}
+async function postChat() {
+  if (chatPost !== null && chatPost.phase === "sending") return;
+  const text = chatWords();
+  const project = chatChosen();
+  if (project === null || text.trim() === "") return;
+  const state = { phase: "sending", reason: "", text };
+  chatPost = state;
+  syncChat();
+  const reason = await postQuestion(project, text);
+  if (chatPost !== state) return;
+  if (reason === null) {
+    if (chatWords() === text) chatDrafts.delete(CHAT_KEY);
+    chatPost = null;
+  } else {
+    if (reason === CREDENTIAL_REFUSAL) dropRefusedPaste(chatDrafts, CHAT_KEY, text);
+    state.phase = "failed";
+    state.reason = reason;
+  }
+  syncChat();
+}
+function buildChat(section) {
+  const picker = el("select", "chat-project field-line");
+  picker.setAttribute("aria-label", "Project to ask about");
+  const field = el("textarea", "chat-text field-area");
+  field.setAttribute("aria-label", "Question");
+  field.setAttribute("placeholder", "What do you want to know about a project?");
+  const send = actionButton("chat-send btn-quiet", "Send", () => postChat());
+  const reason = el("span", "chat-reason");
+  const about = el("p", "chat-for");
+  picker.addEventListener("input", () => {
+    chatPick = picker.value === "" ? null : picker.value;
+    syncChat();
+  });
+  field.addEventListener("input", () => {
+    chatDrafts.set(CHAT_KEY, { value: field.value, start: field.selectionStart, end: field.selectionEnd });
+    if (chatPost !== null && chatPost.phase === "failed") chatPost = null;
+    syncChat();
+  });
+  const acts = el("div", "chat-acts");
+  acts.appendChild(send);
+  acts.appendChild(reason);
+  section.replaceChildren(el("p", "chat-title", "Ask a question"), picker, about, field, acts);
+  return { picker, field, send, reason, about, listed: null };
+}
+// The chat box, drawn once from the projects the view carries (a guest's view carries only theirs) and kept in place by later frames.
+function renderChat(view) {
+  const section = document.getElementById("chat");
+  if (section === null) return;
+  chatList = [];
+  for (const entry of view.entries) {
+    for (const project of entry.type === "quiet_group" ? entry.projects : [entry]) {
+      if (typeof project.project_id === "string") chatList.push(project);
+    }
+  }
+  if (chatUi === null) chatUi = buildChat(section);
+  const ids = chatList.map((project) => project.project_id).join("\n");
+  if (chatUi.listed !== ids) {
+    chatUi.listed = ids;
+    const choose = el("option", "", "Choose a project");
+    choose.value = "";
+    chatUi.picker.replaceChildren(choose, ...chatList.map((project) => {
+      const option = el("option", "", project.project_id);
+      option.value = project.project_id;
+      return option;
+    }));
+  }
+  syncChat();
 }
 function answerBlocks(text) {
   const lines = String(text).split("\n").map((line) => line.replace(/\r$/, ""));
@@ -7453,6 +7573,7 @@ function render(view) {
     renderHostAlerts(view);
     renderDigest(view);
     renderProjects(view);
+    renderChat(view);
     renderUnmanaged(view);
     renderRegister(view);
     for (const fold of document.querySelectorAll("details")) {
@@ -7940,6 +8061,7 @@ function renderGuest(view) {
     drawInbox(view, { fresh });
     renderGuestInbox(view);
     renderProjects(view);
+    renderChat(view);
     renderPool(view);
     renderOwnAccount(view);
     for (const fold of document.querySelectorAll("details")) {

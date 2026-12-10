@@ -1552,49 +1552,75 @@ class PageAskTest(unittest.TestCase):
                 self.assertEqual(self.found(refused, "ask"), [])
                 self.assertEqual(full(self.found(cleared, "ask-reason")[0]), "")
 
+    BOXES = {
+        "row": {"text": "ask-text", "send": "ask-send", "reason": "ask-reason"},
+        "chat": {"text": "chat-text", "send": "chat-send", "reason": "chat-reason"},
+    }
+
+    def opened(self, box: str) -> list:
+        """The steps that bring the question box to its field: the row's Ask control, or the chat's project pick."""
+        if box == "row":
+            return [{"click": "ask-open"}]
+        return [{"input": {"cls": "chat-project", "value": "owner/p00"}}]
+
+    def shown(self, snap: dict, box: str, role: str) -> list:
+        """The nodes of one role in the box's own tree: the project row's, or the chat box's."""
+        if box == "row":
+            return self.found(snap, self.BOXES[box][role])
+        (chat,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+        return [n for n in nodes(chat) if has_class(n, self.BOXES[box][role])]
+
     def test_a_credential_refusal_reads_plainly_and_clears_the_paste(self) -> None:
         # A synthetic Hugging Face token, split so no scanner reads it as one.
         secret = "h" + "f_" + "abcd12" * 5
         paste = "my key is " + secret
-        steps = [self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
-                 {"type": {"class": "ask-text", "text": paste}},
-                 {"respond": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-                 {"click": "ask-send"}, {"snapshot": True},
-                 {"frame": view([asking(project(0, []))])}, {"snapshot": True}]
-        for snap in render(steps):
-            self.assertEqual(full(self.found(snap, "ask-reason")[0]), project_question.CREDENTIAL)
-            self.assertEqual(self.found(snap, "ask-text")[0]["value"], "")
-            self.assertEqual(self.found(snap, "ask"), [])
-            self.assertNotIn(secret, json.dumps(snap["projects"]))
-            self.assertEqual(
-                [p["url"] for p in snap["posts"] if p["url"] == "/api/project-question"],
-                ["/api/project-question"])
+        for box, cls in self.BOXES.items():
+            with self.subTest(box=box):
+                steps = [self.begin, {"frame": view([asking(project(0, []))])}, *self.opened(box),
+                         {"type": {"class": cls["text"], "text": paste}},
+                         {"respond": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                         {"click": cls["send"]}, {"snapshot": "page"},
+                         {"frame": view([asking(project(0, []))])}, {"snapshot": "page"}]
+                for snap in render(steps):
+                    self.assertEqual(full(self.shown(snap, box, "reason")[0]), project_question.CREDENTIAL)
+                    self.assertEqual(self.shown(snap, box, "text")[0]["value"], "")
+                    self.assertEqual(self.found(snap, "ask"), [])
+                    self.assertNotIn(secret, json.dumps(snap["page"]))
+                    self.assertEqual(
+                        [p["url"] for p in snap["posts"] if p["url"] == "/api/project-question"],
+                        ["/api/project-question"])
 
     def test_a_credential_refusal_drops_the_paste_from_a_draft_that_only_gained_punctuation(self) -> None:
         paste = "my key is " + "h" + "f_" + "abcd12" * 5
-        (snap,) = render([
-            self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
-            {"type": {"class": "ask-text", "text": paste}}, {"hold": True}, {"click": "ask-send"},
-            {"append": {"class": "ask-text", "text": " ?"}},
-            {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-            {"snapshot": True}])
-        self.assertEqual(self.found(snap, "ask-text")[0]["value"], "")
-        self.assertEqual(full(self.found(snap, "ask-reason")[0]), project_question.CREDENTIAL)
+        for box, cls in self.BOXES.items():
+            with self.subTest(box=box):
+                (snap,) = render([
+                    self.begin, {"frame": view([asking(project(0, []))])}, *self.opened(box),
+                    {"type": {"class": cls["text"], "text": paste}}, {"hold": True},
+                    {"click": cls["send"]}, {"append": {"class": cls["text"], "text": " ?"}},
+                    {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                    {"snapshot": "page"}])
+                self.assertEqual(self.shown(snap, box, "text")[0]["value"], "")
+                self.assertEqual(full(self.shown(snap, box, "reason")[0]), project_question.CREDENTIAL)
 
     def test_a_credential_refusal_keeps_what_the_owner_wrote_besides_the_paste_or_instead_of_it(self) -> None:
         paste = "my key is " + "h" + "f_" + "abcd12" * 5
-        added, replaced = render([
-            self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
-            {"type": {"class": "ask-text", "text": paste}}, {"hold": True}, {"click": "ask-send"},
-            {"append": {"class": "ask-text", "text": " and why is the build slow?"}},
-            {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-            {"snapshot": True},
-            {"type": {"class": "ask-text", "text": paste}}, {"hold": True}, {"click": "ask-send"},
-            {"type": {"class": "ask-text", "text": "what is live?"}},
-            {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-            {"snapshot": True}])
-        self.assertEqual(self.found(added, "ask-text")[0]["value"], "and why is the build slow?")
-        self.assertEqual(self.found(replaced, "ask-text")[0]["value"], "what is live?")
+        for box, cls in self.BOXES.items():
+            with self.subTest(box=box):
+                added, replaced = render([
+                    self.begin, {"frame": view([asking(project(0, []))])}, *self.opened(box),
+                    {"type": {"class": cls["text"], "text": paste}}, {"hold": True},
+                    {"click": cls["send"]},
+                    {"append": {"class": cls["text"], "text": " and why is the build slow?"}},
+                    {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                    {"snapshot": "page"},
+                    {"type": {"class": cls["text"], "text": paste}}, {"hold": True},
+                    {"click": cls["send"]},
+                    {"type": {"class": cls["text"], "text": "what is live?"}},
+                    {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                    {"snapshot": "page"}])
+                self.assertEqual(self.shown(added, box, "text")[0]["value"], "and why is the build slow?")
+                self.assertEqual(self.shown(replaced, box, "text")[0]["value"], "what is live?")
 
     def test_a_typed_question_its_selection_and_focus_survive_a_streamed_frame(self) -> None:
         (snap,) = render([
@@ -1727,6 +1753,70 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(heading(four), second)
         self.assertEqual([full(n) for n in self.read(four, "ask-state")], [working])
         self.assertEqual(len(four["posts"]), 2)
+
+
+class PageChatTest(unittest.TestCase):
+    """The chat box: words choose the project to ask about, and Send posts it (#2625, ADR-console-130)."""
+    begin = {"start": {"focused": False, "clock": NOW_MS}}
+    frame = {"frame": view([{**project(0, []), "project_id": "owner/jarbird"}, project(1, [])])}
+
+    @staticmethod
+    def chat(snap: dict) -> dict:
+        (found,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+        return found
+
+    def role(self, snap: dict, cls: str) -> dict:
+        (found,) = [n for n in nodes(self.chat(snap)) if has_class(n, cls)]
+        return found
+
+    def test_words_naming_one_project_choose_it_and_none_or_several_leave_send_disabled(self) -> None:
+        def typed(words: str) -> list:
+            return [{"type": {"class": "chat-text", "text": words}}, {"snapshot": "page"}]
+
+        one = "what happened with the JarBird free trial credits"
+        chosen, none, several, picked, switched = render([
+            self.begin, self.frame, *typed(one), *typed("what is the weather today"),
+            *typed("compare JarBird and p01"),
+            {"input": {"cls": "chat-project", "value": "owner/p01"}}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": one}}, {"snapshot": "page"}])
+        self.assertEqual(full(self.role(chosen, "chat-for")), "Asking about owner/jarbird")
+        self.assertIs(self.role(chosen, "chat-send")["disabled"], False)
+        for snap in (none, several):
+            self.assertEqual(full(self.role(snap, "chat-for")), "Choose the project this is about")
+            self.assertIs(self.role(snap, "chat-send")["disabled"], True)
+        self.assertEqual(full(self.role(picked, "chat-for")), "Asking about owner/p01")
+        self.assertIs(self.role(picked, "chat-send")["disabled"], False)
+        self.assertEqual(full(self.role(switched, "chat-for")), "Asking about owner/p01")
+
+    def test_send_posts_the_chosen_project_and_the_question_with_the_doors_headers(self) -> None:
+        one = "what happened with the JarBird free trial credits"
+        (words, pick, switch) = [
+            render([self.begin, self.frame, *steps, {"click": "chat-send"}, {"snapshot": "page"}])[0]
+            for steps in (
+                [{"type": {"class": "chat-text", "text": one}}],
+                [{"type": {"class": "chat-text", "text": "compare JarBird and p01"}},
+                 {"input": {"cls": "chat-project", "value": "owner/p01"}}],
+                [{"type": {"class": "chat-text", "text": one}},
+                 {"input": {"cls": "chat-project", "value": "owner/p01"}}])]
+        for snap, project_id, question in (
+                (words, "owner/jarbird", one), (pick, "owner/p01", "compare JarBird and p01"),
+                (switch, "owner/p01", one)):
+            (post,) = snap["posts"]
+            self.assertEqual(post["url"], "/api/project-question")
+            self.assertEqual(json.loads(post["body"]), {"project_id": project_id, "question": question})
+            self.assertIn("X-Console-Token", post["headers"])
+            self.assertEqual(self.role(snap, "chat-text")["value"], "")
+
+    def test_a_typed_question_and_the_pick_survive_a_streamed_frame(self) -> None:
+        (snap,) = render([
+            self.begin, self.frame,
+            {"type": {"class": "chat-text", "text": "compare JarBird and p01"}},
+            {"input": {"cls": "chat-project", "value": "owner/p01"}},
+            {"select": {"cls": "chat-text", "start": 2, "end": 6}}, self.frame, {"snapshot": "page"}])
+        self.assertEqual(snap["field"], {"cls": "chat-text field-area", "value": "compare JarBird and p01",
+                                         "start": 2, "end": 6})
+        self.assertEqual(full(self.role(snap, "chat-for")), "Asking about owner/p01")
+        self.assertIs(self.role(snap, "chat-send")["disabled"], False)
 
 
 class PageReadingTest(unittest.TestCase):
