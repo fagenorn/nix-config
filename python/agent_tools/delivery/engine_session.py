@@ -67,7 +67,7 @@ ended of it the same way: `launch` waits (bounded) for that end before it return
 took with one `engine_stop.end_trees` call on the thread that closes the registry, so the sessions share the poller of
 `engine_stop` (one thread, at most `MAX_ROOTS` roots; a session past the cap gets an immediate SIGKILL of its group and of
 itself) and no thread is started for a session. A `stop` that is true before the launcher starts, or turns true
-while it runs or by the time it ended, raises `Stopped` (after the tree is ended, once it started). Each session's wait also
+while it runs or by the time it ended, raises `Stopped` (after the tree is ended, once it started). Each session's wait that has a `stop` also
 watches `ending()` (every slice, never under the registry lock), so a session whose thread took the SIGTERM, or whose main
 thread has not yet run the handler, ends its own group and raises `SystemExit(128 + SIGTERM)` rather than `Stopped`. A launcher that
 cannot start gives exit 127 and the `OSError` text as its stderr. Its stderr is captured so the launcher's own error is never a second line on the engine's stderr; `diagnostic`
@@ -651,7 +651,11 @@ def watching(stop: Callable[[], bool] | None):
 
     A `Stopped` that leaves the block because `ending()` was true, not `stop`, becomes `SystemExit(128 + SIGTERM)`: the
     engine is ending on a SIGTERM this thread cannot take, which is no stop request. The predicate takes `_registry`
-    through `ending()`, so a caller never holds it."""
+    through `ending()`, so a caller never holds it. Without a `stop` it yields None: a wait that asked for no stop ends
+    with the tree `_reap` ends, as it always did."""
+    if stop is None:
+        yield None
+        return
     signalled: list[bool] = []
 
     def stopping() -> bool:
@@ -801,7 +805,7 @@ def launch(argv: Sequence[str], cwd: str, prompt: str, *,
     With a `timeout` the session is ended at `started + timeout` (see the module docstring) and the result has
     `timed_out` set. A `stop` that is true before the launcher starts, or turns true while it runs or by the time it
     ended, raises `Stopped` (after the group is killed, once it started).
-    The wait also watches `ending()`, so a session off the main thread ends its own group when the engine is ending and
+    With a `stop` the wait also watches `ending()`, so a session off the main thread ends its own group when the engine is ending and
     raises `SystemExit(128 + SIGTERM)` (not `Stopped`), whether or not the main thread has run its handler yet."""
     started = time.monotonic()
     deferred: list[int] = []
