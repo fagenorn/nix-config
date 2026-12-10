@@ -736,10 +736,22 @@ class AloneListPackagedTest(unittest.TestCase):
 
 
 class CommittedTimingsTest(unittest.TestCase):
-    def test_the_timings_name_every_member_slower_than_35_seconds_on_the_last_full_run(self):
-        timings = suite_runner.load_timings()
+    def assert_names_every_present_slow_member(self, timings):
         present = [m for m in SLOW_ON_LAST_FULL_RUN if (REPO_ROOT / m).exists()]
-        self.assertEqual([m for m in present if m not in timings], [])
+        self.assertEqual(
+            [m for m in present if m not in timings], [],
+            "suite_timings.json has no row for these members of the last full run: run the refresh"
+            " (`python3 -m agent_tools.delivery.suite_refresh refresh`, over that run's reports) at this head;"
+            " a merge of main can bring a measured member the refresh ran before.")
+
+    def test_the_timings_name_every_member_slower_than_35_seconds_on_the_last_full_run(self):
+        self.assert_names_every_present_slow_member(suite_runner.load_timings())
+
+    def test_a_member_the_timings_lack_is_named_with_the_instruction_to_run_the_refresh(self):
+        with self.assertRaises(AssertionError) as raised:
+            self.assert_names_every_present_slow_member({})
+        self.assertIn("tests/test_engine_check.py", str(raised.exception))
+        self.assertIn("run the refresh", str(raised.exception))
 
 
 class ShardAssignmentTest(unittest.TestCase):
