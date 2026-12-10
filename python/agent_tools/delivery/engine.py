@@ -138,7 +138,6 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms
 from agent_tools.hosts import build_slot
-from agent_tools.verification import verified_tree
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
@@ -261,11 +260,6 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
             return _usage(f"the answer file {answer} is blank")
     if batch is not None:
         batch = batch.absolute()
-    for name in verified_tree.SELECTION_ENVIRONMENT:
-        if os.environ.get(name):  # the test `verified_tree` applies: an empty one narrows nothing
-            del os.environ[name]
-            sys.stderr.write(f"engine: removed {name} from the delivery's environment: "
-                             "its verification is never narrowed\n")
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
         code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
