@@ -2161,7 +2161,8 @@ class RecipeTest(unittest.TestCase):
     def recipe_table_path(self) -> Path:
         return REPO_ROOT / DELIVERY / "step_covers.json"
 
-    def selected_by_the_recipe(self, changed: list[str]) -> list[str]:
+    def selected_by_the_recipe(self, changed: list[str], online_only: bool = False) -> list[str]:
+        """The members the recipe's rules pick for `changed`; `online_only` keeps the ones the local run leaves out."""
         pairs, covers = {}, {}
         for flag, table in (("--pair", pairs), ("--cover", covers)):
             for value in self.recipe_values(flag):
@@ -2175,6 +2176,8 @@ class RecipeTest(unittest.TestCase):
             lambda path: (REPO_ROOT / path).read_text(encoding="utf-8"),
             source_roots=self.recipe_values("--source-root"), pairs=pairs, covers=covers,
             cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
+        if online_only:
+            return chosen["selected"]
         return without_online_only(chosen["selected"], self.recipe_online_only(), members)
 
     def recipe_online_only(self) -> list[str]:
@@ -2226,7 +2229,7 @@ class RecipeTest(unittest.TestCase):
                 self.assertEqual(engine_tests - set(self.selected_by_the_recipe([changed])), set())
 
     def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
-        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"])
+        selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"], online_only=True)
         self.assertIn("tests/test_engine_" + "stubbed_run_on_dotnet.py", selected)
 
     def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
@@ -2243,7 +2246,7 @@ class RecipeTest(unittest.TestCase):
 
     def test_a_change_to_the_step_table_selects_the_tests_of_the_selector(self):
         self.assertIn("tests/test_touched_tests.py",
-                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"]))
+                      self.selected_by_the_recipe([f"{DELIVERY}/step_covers.json"], online_only=True))
 
     def test_the_step_rules_live_in_a_table_next_to_the_suite_patterns_not_in_the_recipe(self):
         covered = [v for v in self.recipe_values("--cover")
