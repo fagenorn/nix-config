@@ -1055,6 +1055,13 @@ questions that are not working and spent above 0 tokens, or `ASK_DEEP_NO_ESTIMAT
 (`DEEP_TIMEOUT_SECONDS // 60` minutes), and null otherwise.
 A question is never an inbox item; it changes no count, headline, sentence, `stale`, `quiet` or
 order (#1177, #1178, ADR-console-059).
+Every comparison of `now_ms` with a threshold names the instant it next flips to `clock_due` (#2590, ADR-console-129): the
+quiet reading (`sprint_quiet_for`, `QUIET_AFTER_MS`, its minutes text), `fresh_wait`, a run's moved text, `waits_on_reset`,
+`stated_hold`, `manager_status`'s overdue time, a message's pick-up time, the held sprint's hour, `_finished`, a goal's age text,
+the check cards' three days (`held_checks.addressed`) and UTC day, an engine run shown for a day after it ended, an activation
+outcome's day, and the lanes' and host time's windows, which slide with the clock (to the minute: a stretch cut at the window's
+start reads from that minute's start). `derive_view` run in a `clock_due.collecting()` block gives the earliest of them, and the view
+is byte-equal at every instant before it.
 `encode_view` writes sorted keys, compact separators, non-ASCII kept, NaN
 refused, no newline.
 """
@@ -1068,7 +1075,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 
 from agent_tools.console import (
-    card_entries, card_parts, contract_draft, engine_runs as engine_runs_module, held_checks, inbox,
+    card_entries, card_parts, clock_due, contract_draft, engine_runs as engine_runs_module, held_checks, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -1951,6 +1958,7 @@ def sprint_quiet_for(state: SprintState, now_ms: int | None, listed: Collection[
     elif not signals:
         return max(0, now_ms - _millis(state.stated_at))
     elapsed = max(0, now_ms - max(signals))
+    clock_due.flips_at(now_ms, max(signals) + QUIET_AFTER_MS)  # the sprint reads quiet from then (#2590)
     return elapsed if elapsed >= QUIET_AFTER_MS else None
 
 
@@ -1978,6 +1986,8 @@ def fresh_wait(waits: WaitSignals, now_ms: int) -> str | None:
     for ms, text in ((waits.ci_ms, NOW_CI_TEXT), (waits.commit_ms, NOW_COMMITTING_TEXT),
                      (waits.release_ms, NOW_RELEASE_TEXT), (waits.lock_ms, NOW_LOCK_TEXT)):
         if (ms is not None and now_ms - ms < QUIET_AFTER_MS) or text in waits.engine.texts:
+            if ms is not None and text not in waits.engine.texts:
+                clock_due.flips_at(now_ms, ms + QUIET_AFTER_MS)  # the signal goes stale and the wait ends (#2590)
             if text == NOW_LOCK_TEXT and waits.lock_position is not None:
                 return NOW_LOCK_POSITION_TEXT.format(n=waits.lock_position)
             return text
@@ -2009,6 +2019,10 @@ def run_reading(run: DeliveryState, now_ms: int | None,
         latest = max([base] + [ms for ms in (waits.ci_ms, waits.commit_ms, waits.release_ms,
                                              waits.lock_ms) if ms is not None])
     quiet, text = moved_text(0 if now_ms is None else now_ms - latest)
+    if now_ms is not None:  # the text counts whole minutes since the latest movement; the wait names itself once the base is old (#2590)
+        clock_due.counts(now_ms, latest, clock_due.MINUTE_MS)
+        if waits is not None:
+            clock_due.flips_at(now_ms, base + QUIET_AFTER_MS)
     wait = None
     if (waits is not None and now_ms is not None and now_ms - base >= QUIET_AFTER_MS
             and now_ms - latest < QUIET_AFTER_MS):
@@ -2054,6 +2068,7 @@ def sprint_state(state: SprintState, now_ms: int | None, waiting: int,
         return QUOTA, account_out_text(quota.until)
     quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
     if quiet_for is not None:
+        clock_due.counts(now_ms, now_ms - quiet_for, clock_due.MINUTE_MS)  # the text counts whole minutes (#2590)
         return QUIET, QUIET_TEXT.format(minutes=quiet_for // 60_000)
     if report is not None and report.phase == CLOSING:
         return CLOSING, CLOSING_TEXT
@@ -2084,7 +2099,9 @@ def waits_on_reset(state: SprintState, quota: Wait | None, now_ms: int | None = 
     if manager.until is None or now_ms is None:
         return True
     try:
-        return now_ms < _millis(manager.until)
+        reset = _millis(manager.until)
+        clock_due.flips_at(now_ms, reset)  # the wait ends at the reset (#2590)
+        return now_ms < reset
     except ValueError:  # a time no clock reads ("unknown"): no reset is known to have passed, so it still waits
         return True
 
@@ -2364,7 +2381,7 @@ def _closing_entry(closing: Closing, state: SprintState) -> dict:
 def _finished(state: SprintState, now_ms: int | None) -> bool:
     ended = ended_at(state)
     return (ended is not None and now_ms is not None
-            and now_ms - _millis(ended) >= FINISHED_AFTER_MS)
+            and clock_due.reaches(now_ms, _millis(ended), FINISHED_AFTER_MS))
 
 
 LANE_HOURS = 24
@@ -2389,13 +2406,17 @@ def _amount(minutes: float) -> str:
     return f"{n} hour{'' if n == 1 else 's'}"
 
 
-def _stretch_entry(stretch: sprint_time.Stretch, colleague: str | None = None) -> dict:
+def _stretch_entry(stretch: sprint_time.Stretch, colleague: str | None = None, window_start: datetime | None = None) -> dict:
+    """The lane's entry for a stretch. One cut at `window_start` (the window slides with the clock) reads `from` as that minute's start,
+    which the page's axis clamps and its "since" time, to the minute, shows alike: the entry changes once a minute, not each millisecond (#2590)."""
     words = f"waiting on {colleague}" if stretch.bucket == sprint_time.COLLEAGUE and colleague else LANE_WORDS[stretch.bucket]
+    start = stretch.start
+    shown = start.replace(second=0, microsecond=0) if window_start is not None and start <= window_start else start
     if stretch.open:  # runs to now: no end, no length and no deadline test, which the page makes from its clock (#2590)
-        return {"bucket": stretch.bucket, "from": stretch.start.isoformat(), "to": None, "open": True, "words": words, "label": None,
+        return {"bucket": stretch.bucket, "from": shown.isoformat(), "to": None, "open": True, "words": words, "label": None,
                 "until": stretch.until.isoformat() if stretch.until is not None else None}
-    minutes = int((stretch.end - stretch.start).total_seconds() // 60)
-    return {"bucket": stretch.bucket, "from": stretch.start.isoformat(), "to": stretch.end.isoformat(), "open": False, "words": words,
+    minutes = int((stretch.end - start).total_seconds() // 60)
+    return {"bucket": stretch.bucket, "from": shown.isoformat(), "to": stretch.end.isoformat(), "open": False, "words": words,
             "label": f"{words} {minutes // 60} h {minutes % 60:02d}" if minutes >= LABEL_MINUTES else None,
             "until": stretch.until.isoformat() if stretch.until is not None and stretch.until > stretch.end else None}
 
@@ -2526,10 +2547,11 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
         stretches = sprint_time.sprint_lane(tasks, _sprint_active(sprint, activity, window_end), window, sprint_time.colleague_intervals(
             colleague.get(sprint.sprint_id, ()), window_end))
         if stretches:
-            found[sprint.sprint_id] = {"stretches": [_stretch_entry(s, sprint.started_by) for s in stretches]}
+            found[sprint.sprint_id] = {"stretches": [_stretch_entry(s, sprint.started_by, window[0]) for s in stretches]}
             waited.append((sprint, sprint_time.lane_minutes(stretches)))
     if not found:
         return {}, None
+    clock_due.minute(now_ms)  # the window slides with the clock: the lanes' `from` and the sentence's rounded minutes, to the minute (#2590)
     # Each colleague is ranked apart, one entry per login (after the owner, before the lead), so the amount is that person's.
     ranked = []
     for bucket, phrase in WAIT_PHRASES.items():
@@ -2602,6 +2624,7 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
     outside-a-sprint row has no activity. ADR-console-110's 'a sprint sums its tasks' is stale on every row."""
     if now_ms is None or not events:
         return None
+    clock_due.minute(now_ms)  # both windows slide with the clock: their minutes and sentences, to the minute (#2590)
     colleague = colleague or {}
     records, sprints = list(records), list(sprints)
     end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
@@ -2658,6 +2681,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
+    if now_ms is not None:
+        clock_due.ago(now_ms, stated_ms)  # `age_text` counts minutes, then hours, then days (#2590)
     report = state.report
     closing = state.closing
     stages = (sorted((issue, stage, CLOSING_OUTCOME_TEXT[stage])
@@ -2711,11 +2736,12 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     closed = _closed_ms(state)
     if quiet is not None and closed is not None:
         quiet = min(quiet, max(0, now_ms - closed))
-    held = card_entries.held_since(
-        now_ms, quiet,
-        ball != BALL_NOBODY or permission_held or state.stop_at is not None or quota is not None or asked
-        or engine.stopped or not sprint_open_issues(state)
-        or (state.manager is not None and state.manager.state == WAITING))
+    blocked = (ball != BALL_NOBODY or permission_held or state.stop_at is not None or quota is not None or asked
+               or engine.stopped or not sprint_open_issues(state)
+               or (state.manager is not None and state.manager.state == WAITING))
+    if now_ms is not None and quiet is not None and not blocked:
+        clock_due.flips_at(now_ms, now_ms - quiet + card_entries.HELD_AFTER_MS)  # the sprint is held from then (#2590)
+    held = card_entries.held_since(now_ms, quiet, blocked)
     hold = stated_hold(state, now_ms)
     work = (None if report is None
             else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
@@ -3805,6 +3831,8 @@ def offers_activate(activation: Activation | None, run: LastRun | None, now_ms: 
     less than OUTCOME_MS before `now_ms`."""
     if activation is None:
         return False
+    if run is not None and now_ms is not None and run.finished_ms is not None:
+        clock_due.flips_at(now_ms, run.finished_ms + OUTCOME_MS)  # the failed run's Activate goes (#2590)
     return activation.pending or (
         run is not None and run.state == "failed" and run.commit == activation.commit
         and now_ms is not None and run.finished_ms is not None and now_ms - run.finished_ms < OUTCOME_MS)
@@ -3836,6 +3864,8 @@ def _activation_line(activation: Activation | None, run: LastRun | None, now_ms:
     if run is not None and run.state in ("activated", "failed"):
         same = (activation is not None and activation.commit == run.commit
                 and (run.state == "failed" or not pending) and offers_activate(activation, run, now_ms))
+        if now_ms is not None and run.finished_ms is not None:
+            clock_due.flips_at(now_ms, run.finished_ms + OUTCOME_MS)  # the outcome's line goes (#2590)
         recent = (not pending and now_ms is not None and run.finished_ms is not None
                   and now_ms - run.finished_ms < OUTCOME_MS)
         if same or recent:
