@@ -58,7 +58,7 @@ EXEMPT = {
 # waited for one (`just conformance` ran past its 90 s bound waiting on 9 Dec). The host declaration is the source of the list.
 SHORT = {"conformance": "the host declares it short (verify_short_lane of eleven-m5): a short command takes no build slot"}
 HOST_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
-WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "test", "test-files",
+WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "console-browser-tests", "test", "test-files",
            "test-proof", "test-touched"]
 HEADER = re.compile(r"^(@?[A-Za-z_][\w-]*)((?:\s[^:]*)?):(?!=)(.*)$")
 

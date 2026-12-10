@@ -24,6 +24,7 @@ from agent_tools.console import event_log, release_card
 from agent_tools.console.sprints import MAX_REPORT_ISSUES, Question, sprint_states
 from agent_tools.console.sprints import NUDGE_ACTION_TEXT
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .console_browser import chromium_or_skip
 from .test_console_messages import ANSWER as MESSAGE_ANSWER, AT, PARTS, approval, life, view_with
 from .test_console_view import (
     A, MIN, T0_MS, entry as view_entry, iso, line as view_line, message_at, message_row,
@@ -6241,10 +6242,8 @@ class PageSprintBlockTest(unittest.TestCase):
         self.assertEqual(now["title"], "waiting until Thu 12:00")
 
     def test_the_now_sentence_is_a_full_width_line_of_at_most_two_lines(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
 
         def sentence(state, titles=None):
             return view_entry(view_line(state, T0_MS + MIN, issue_titles={state.project_id: titles or {}}))["now_text"]
@@ -6284,10 +6283,7 @@ class PageSprintBlockTest(unittest.TestCase):
         })"""
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 for width in (480, 1440):
                     page = browser.new_page(viewport={"width": width, "height": 900})
@@ -6316,10 +6312,8 @@ class PageSprintBlockTest(unittest.TestCase):
                 browser.close()
 
     def test_an_opened_finished_report_sits_inside_its_lines_fold(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         frame = with_sprints([DONE_SPRINT])
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
@@ -6336,10 +6330,7 @@ class PageSprintBlockTest(unittest.TestCase):
         }"""
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 for width in (480, 1440):
                     page = browser.new_page(viewport={"width": width, "height": 900})
@@ -6362,10 +6353,8 @@ class PageSprintBlockTest(unittest.TestCase):
                 browser.close()
 
     def test_the_open_tell_box_label_hint_and_field_do_not_overlap_and_the_field_spans_the_block(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         frame = with_sprints([{**LIFE_SPRINT, "messages": [], "reach_text": None}])
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
@@ -6382,10 +6371,7 @@ class PageSprintBlockTest(unittest.TestCase):
         }"""
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 for width in (480, 1440):
                     page = browser.new_page(viewport={"width": width, "height": 900})
@@ -8204,10 +8190,8 @@ class StripPageTest(unittest.TestCase):
 
     def test_at_1440_the_rendered_strip_is_one_unclipped_line_above_the_goal_box(self) -> None:
         # Real geometry in headless Chromium; skipped where Playwright or its browser is not installed.
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         worst = real_capacity(NOW_S, [
             {"name": "work-main", "week": .35, "week_reset": NOW_S + 4 * 86400,
              "signin": ("signed_in", NOW_S + 2 * 86400)},
@@ -8238,10 +8222,7 @@ class StripPageTest(unittest.TestCase):
         }"""
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": 1440, "height": 900})
                 page.add_init_script(fakes)
@@ -10353,10 +10334,8 @@ class RegisterControlTest(unittest.TestCase):
         self.assertEqual(len(registered(snap, "register-open")), 1)
 
     def test_at_480_the_register_control_fits(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
@@ -10373,10 +10352,7 @@ class RegisterControlTest(unittest.TestCase):
                           "rewrites 14 links in /home/anis/Projects/a-long-directory-name/README.md"]}
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": 480, "height": 900})
                 page.add_init_script(fakes)
@@ -10446,10 +10422,8 @@ class RegisterControlTest(unittest.TestCase):
         self.assertEqual([(n["tag"], full(n)) for n in drawn], [("p", sentence)])
 
     def test_at_480_the_plan_question_cards_fit(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
@@ -10472,10 +10446,7 @@ class RegisterControlTest(unittest.TestCase):
                   "registration": ASKING}
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": 480, "height": 900})
                 page.add_init_script(fakes)
@@ -10643,10 +10614,8 @@ class DraftedContractPageTest(unittest.TestCase):
         self.assertEqual(len(registered(closed, "draft-change")), 1)
 
     def test_at_480_a_draft_and_a_text_card_fit(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
@@ -10667,10 +10636,7 @@ class DraftedContractPageTest(unittest.TestCase):
         asking = {**view([]), "inbox": {"open": [T0], "answered": []}, "registration": drafted}
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": 480, "height": 900})
                 page.add_init_script(fakes)
@@ -10730,10 +10696,8 @@ class DraftedContractPageTest(unittest.TestCase):
         self.assertEqual(registered(snap, "draft-more"), [])
 
     def test_at_480_and_1440_change_sits_beside_its_line(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
@@ -10758,10 +10722,7 @@ class DraftedContractPageTest(unittest.TestCase):
         asking = {**view([]), "inbox": {"open": [], "answered": []}, "registration": drafted}
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 for width in (480, 1440):
                     page = browser.new_page(viewport={"width": width, "height": 900})
@@ -11026,10 +10987,8 @@ class RegisterCardKeysPageTest(unittest.TestCase):
                 self.assertEqual(full(order[title]), "Register r")
 
     def test_at_480_a_typical_ask_takes_at_most_three_lines(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
@@ -11040,10 +10999,7 @@ class RegisterCardKeysPageTest(unittest.TestCase):
         }"""
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": 480, "height": 900})
                 page.add_init_script(fakes)
@@ -11363,10 +11319,8 @@ class PathWrapPageTest(unittest.TestCase):
         self.assertEqual(self.segs(options[1]), [])
 
     def test_at_480_no_path_or_id_breaks_inside_a_segment(self) -> None:
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
@@ -11413,10 +11367,7 @@ class PathWrapPageTest(unittest.TestCase):
         items = [self.ID_ITEM, self.SOLE_ITEM, self.ID_FAILED]
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": 480, "height": 900})
                 page.add_init_script(fakes)

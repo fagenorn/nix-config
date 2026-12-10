@@ -4,13 +4,11 @@ The declaration is read from `eleven-m5.json`, the runners' packages from the ev
 `eleven-m5` configuration (`tests/host_readings.py`: a pure evaluation, and on darwin the built packages),
 and the activation step is the fragment of `system.activationScripts.launchd.text` that installs the
 declarations, run with fakes of `install`, `mv`, `rm` and `chflags` against a scratch root, so it runs on any
-machine, records the owners it asks for, and leaves the modes it asks for on disk; on darwin one test runs the
-host's own `chflags` instead, since only it shows whether a flag change follows a symlink.
+machine, records the owners it asks for, and leaves the modes it asks for on disk; the darwin-only tests, which
+CI's linux would skip, are in `tests/test_runner_verify_slot_built.py`, a local-suite file.
 Run: just agent-workflow-tests
 """
 import json
-import os
-import platform
 import re
 import stat
 import subprocess
@@ -202,23 +200,6 @@ class RunnerVerifySlotTest(unittest.TestCase):
         self.assertFalse(agents.is_symlink())
         self.assertEqual((agents / "share/host-declaration.json").read_bytes(), DECLARATION.read_bytes())
 
-    @unittest.skipUnless(platform.system() == "Darwin", "only the host's chflags shows whether it follows a symlink")
-    def test_clearing_flags_never_reaches_through_what_the_runner_planted_at_agents(self):  # suppress-standard:B23 only darwin's chflags can follow a symlink; no other host can run it
-        victims = {}
-
-        def plant(root):
-            victim = root / "victim"
-            victim.mkdir()
-            os.chflags(victim, stat.UF_IMMUTABLE)
-            victims["dir"] = victim
-            state = root / STATE[1:]
-            state.mkdir(parents=True)
-            (state / ".agents").symlink_to(victim)
-
-        root, _ = self.run_activation(plant, real_chflags=True)
-        self.assertTrue(os.stat(victims["dir"]).st_flags & stat.UF_IMMUTABLE, "chflags followed the symlink")
-        self.assertTrue(os.stat(root / STATE[1:] / ".agents").st_flags & stat.UF_IMMUTABLE)
-
     def test_a_directory_the_runner_left_at_agents_is_replaced_whole(self):
         def plant(root):
             (root / STATE[1:] / ".agents/share").mkdir(parents=True)
@@ -237,24 +218,6 @@ class RunnerVerifySlotTest(unittest.TestCase):
         self.assertEqual([c for c in calls if "/var/lib/github-runner-host-declarations/" in c[-1]
                           and "eleven-m5-jarbird" not in c[-1] and c[-1] != f"{root}/var/lib/github-runner-host-declarations"], [])
         self.assertEqual(sorted(p.name for p in (root / "var/lib/github-runners").iterdir()), ["eleven-m5-jarbird"])
-
-
-@unittest.skipUnless(platform.system() == "Darwin", "the built packages need a darwin builder")
-class RunnerVerifySlotBuiltTest(unittest.TestCase):
-    """What the runners' packages contain once built, which their metadata does not show."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.got = host_readings.read("eleven-m5", "runner-verify-slot-built")
-
-    def test_only_the_jarbird_runner_has_a_verify_slot_executable_and_it_is_the_launcher(self):  # suppress-standard:B23 the built packages exist only on a darwin builder; CI's linux runs the evaluated tests
-        holders = {name: entries for name, entries in self.got["holders"].items() if entries}
-        self.assertEqual(list(holders), ["eleven-m5-jarbird"])
-        (entry,) = holders["eleven-m5-jarbird"]
-        link = Path(entry["path"])
-        self.assertTrue(link.is_symlink())
-        self.assertEqual(os.readlink(link), self.got["launcher"])
-        self.assertTrue(os.access(link, os.X_OK), "the command does not run")
 
 
 if __name__ == "__main__":

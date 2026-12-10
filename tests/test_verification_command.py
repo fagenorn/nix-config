@@ -822,7 +822,8 @@ CI_STEP_CLASSES = {
      "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
      "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard "
      "--shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- "
-     '--out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT"'):
+     '--out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT" '
+     "--allowed-skips python/agent_tools/delivery/allowed_skips.json"):
         ("not-lint", "joins the .NET shard reports and fails naming each failed shard"),
     ("ci.yaml", "agent-workflow-tests-shard", CHECKOUT): SETUP,
     ("ci.yaml", "agent-workflow-tests-shard", INSTALL): SETUP,
@@ -856,7 +857,7 @@ CI_STEP_CLASSES = {
      "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
      "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard "
      "--shards-dir suite-timing/shards --out suite-timing/suite-timing.json "
-     '--needs-result "$SHARDS_RESULT"'):
+     '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json'):
         ("not-lint", "joins the shard reports and fails naming each failed shard"),
     ("ci.yaml", "agent-workflow-tests", "actions/upload-artifact@v4"):
         ("not-lint", "uploads the joined suite timing report"),
