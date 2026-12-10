@@ -56,10 +56,11 @@ EVENT_MEMBERS = {
     "issue_read": ("state", "digest"),
     "answer_unread": ("stop",),
     "run_done": (),
+    "run_started": ("trials",),
 }
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
-                  "stop_reached": ("named", "look", "head", "repeated", "fault", "answerable"),
+                  "stop_reached": ("named", "look", "head", "repeated", "fault", "answerable", "echoes"),
                   "run_continued": ("step", "visit", "answer", "carry")}
 
 
@@ -136,6 +137,8 @@ MEMBER_CHECKS = {
     "cwd": lambda v: isinstance(v, str) and os.path.isabs(v), "repeated": lambda v: _int(v, 3) and v == 3,
     "carry": lambda v: (isinstance(v, dict) and set(v) == {"step", "child", "seen"} and _text(NAME_RE)(v["step"])
                         and _text(RUN_ID_RE)(v["child"]) and _int(v["seen"], 0)),
+    "trials": lambda v: isinstance(v, dict) and all(
+        isinstance(n, str) and NAME_RE.fullmatch(n) is not None and type(on) is bool for n, on in v.items()),
     "state": lambda v: v in ("open", "closed"), "digest": _text(re.compile(r"^[0-9a-f]{16}$"))}
 
 _SHA256 = _text(re.compile(r"[0-9a-f]{64}"))

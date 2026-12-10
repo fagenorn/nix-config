@@ -17,7 +17,6 @@ seconds, so a descendant holding a pipe never holds the caller (the agent slot o
 
 `publication` is the exclusive flock on the run directory that orders a request's publication
 against the engine's recording of the stop and removal of the file (`engine_shell.request_stop`).
-`sigterm_exits` makes a SIGTERM to the engine raise `SystemExit` while a process group runs.
 
 A leftover process group is the one a killed engine left running (`engine_shell._end_leftover`). It is the recorded
 process only when `same_process` finds the pid alive with the start time `ps -o lstart=` reports (read with `TZ=UTC` and
@@ -163,9 +162,9 @@ def clear(run_dir: Path) -> None:
 
 
 @contextlib.contextmanager
-def publication(run_dir: Path) -> Iterator[None]:
-    """Hold the run directory's exclusive flock: a request is published or removed one at a time."""
-    descriptor = os.open(run_dir, os.O_RDONLY)
+def exclusive(path: Path, flags: int = os.O_RDONLY) -> Iterator[None]:
+    """Hold an exclusive flock on `path`, opened with `flags` (created 0600 when they say so)."""
+    descriptor = os.open(path, flags, 0o600)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX)
         yield
@@ -173,22 +172,9 @@ def publication(run_dir: Path) -> Iterator[None]:
         os.close(descriptor)
 
 
-def _terminate(signum: int, frame: object) -> None:
-    raise SystemExit(128 + signum)
-
-
-@contextlib.contextmanager
-def sigterm_exits() -> Iterator[None]:
-    """A SIGTERM raises `SystemExit(143)` inside the block; the previous handler returns after."""
-    try:
-        previous = signal.signal(signal.SIGTERM, _terminate)
-    except ValueError:  # not the main thread: no handler can be installed
-        previous = None
-    try:
-        yield
-    finally:
-        if previous is not None:
-            signal.signal(signal.SIGTERM, previous)
+def publication(run_dir: Path) -> contextlib.AbstractContextManager[None]:
+    """The run directory's exclusive flock: a request is published or removed one at a time."""
+    return exclusive(run_dir)
 
 
 def end_group(process: subprocess.Popen) -> tuple[int, ...]:
@@ -223,16 +209,22 @@ def process_started_at(pid: int) -> datetime | None:
         return None
 
 
-def same_process(pid: int, started: str) -> bool:
-    """Whether `pid` is alive and began within `START_SLACK_SECONDS` of the recorded `started`."""
+def _lag(pid: int, started: str) -> float | None:
+    """Seconds by which `started` follows the start of `pid`; None when `pid` is not alive or `started` is no time."""
     if pid <= 0:
-        return False
+        return None
     try:
         recorded = parse_rfc3339_utc(started)
     except ValueError:
-        return False
+        return None
     actual = process_started_at(pid)
-    return actual is not None and abs((recorded - actual).total_seconds()) <= START_SLACK_SECONDS
+    return None if actual is None else (recorded - actual).total_seconds()
+
+
+def same_process(pid: int, started: str) -> bool:
+    """Whether `pid` is alive and began within `START_SLACK_SECONDS` of the recorded `started`."""
+    lag = _lag(pid, started)
+    return lag is not None and abs(lag) <= START_SLACK_SECONDS
 
 
 def began_by(pid: int, started: str) -> bool:
@@ -240,14 +232,8 @@ def began_by(pid: int, started: str) -> bool:
 
     A `started` taken long after the process start (an exec'd engine keeps its pid) still matches; one that precedes
     the process start beyond the slack (a reused pid) does not."""
-    if pid <= 0:
-        return False
-    try:
-        recorded = parse_rfc3339_utc(started)
-    except ValueError:
-        return False
-    actual = process_started_at(pid)
-    return actual is not None and (actual - recorded).total_seconds() <= START_SLACK_SECONDS
+    lag = _lag(pid, started)
+    return lag is not None and -lag <= START_SLACK_SECONDS
 
 
 def _walk() -> dict[int, tuple[int, int]] | None:

@@ -851,8 +851,8 @@ class MovedRuleTest(unittest.TestCase):
         self.assertTrue(Path(staged).name.startswith(".") and Path(staged).name.endswith(".tmp"), staged)
         self.assertEqual((event["event"], event["state"], event["digest"]), ("issue_read", "open", ZEROS))
         (run,) = project.runs()
-        self.assertEqual(project.events(run)[0]["event"], "issue_read")
-        self.assertEqual(project.events(run)[0]["digest"], ZEROS)
+        self.assertEqual([e["event"] for e in project.events(run)[:2]], ["run_started", "issue_read"])
+        self.assertEqual(project.events(run)[1]["digest"], ZEROS)
 
     def test_a_failed_issue_reading_append_publishes_no_run(self):
         project = EngineProject(self)
@@ -1048,6 +1048,46 @@ class StopLookTest(unittest.TestCase):
                 engine_ledger.validate_event({**stop, "look": refused})
         with self.assertRaises(engine_ledger.LedgerError):
             engine_ledger.validate_event({**EXAMPLES_TAKEN, "look": self.REASON})
+
+
+class StopEchoTest(unittest.TestCase):
+    """A parent's stop that echoes its child run's stop names that child run (issue 2529)."""
+
+    def stopped(self, project: EngineProject, procedures: Path) -> list[dict]:
+        (project.tmp / "fix-seq.json").write_text(json.dumps([FAILED]), encoding="utf-8")
+        done = project.deliver(procedures)
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        return [(run, project.events(run)) for run in project.runs()]
+
+    def test_a_parent_stop_names_the_child_run_it_echoes_and_a_stop_of_its_own_names_none(self):
+        shoot = {"id": "shoot", "stage": "setup", "kind": "command", "command": "standin-fix-seq", "holds": "run",
+                 "in": ["run.issue"], "on": {"ok": "done", "failed": "held", "refused": "held"}}
+        stops = {"held": {"need": "owner-decision", "reenter": "shoot"}}
+        call = {"id": "building", "stage": "setup", "kind": "call", "procedure": "kid", "holds": "run",
+                "on": {"done": "done", "held": "needs-owner"}}
+        project = EngineProject(self)
+        runs = self.stopped(project, project.procedures(
+            [call], children={"kid": {"steps": [shoot], "inputs": ["issue"], "stops": stops}}))
+        (root, root_events), = [(run, events) for run, events in runs if "parent" not in engine_ledger.read_run(run)]
+        (child, child_events), = [(run, events) for run, events in runs if "parent" in engine_ledger.read_run(run)]
+        (echo,) = of_kind(root_events, "stop_reached")
+        (own,) = of_kind(child_events, "stop_reached")
+        self.assertEqual((echo["stop"], echo["echoes"]), ("needs-owner", child.name))
+        self.assertNotIn("echoes", own)
+
+        alone = EngineProject(self)
+        (run, events), = self.stopped(alone, alone.procedures([shoot], stops=stops))
+        (reached,) = of_kind(events, "stop_reached")
+        self.assertEqual(reached["stop"], "held")
+        self.assertNotIn("echoes", reached)
+
+    def test_the_ledger_takes_echoes_as_a_run_id_and_refuses_any_other_value(self):
+        stop = {"event": "stop_reached", "at": "2026-01-01T00:00:00Z", "step": "a", "stop": "held", "need": "nothing"}
+        run = "2529-20261209T163935Z-h4ap"
+        self.assertEqual(engine_ledger.validate_event({**stop, "echoes": run})["echoes"], run)
+        for refused in (None, "", "not-a-run", 7):
+            with self.subTest(refused=refused), self.assertRaises(engine_ledger.LedgerError):
+                engine_ledger.validate_event({**stop, "echoes": refused})
 
 
 EXAMPLES_TAKEN = {"event": "transition_taken", "at": "2026-01-01T00:00:00Z", "step": "a", "visit": 1,

@@ -102,6 +102,7 @@ EXAMPLES = {
     "review_round": {"event": "review_round", "at": AT, "stop": "again",
                      "findings": [{"severity": "major", "summary": "a gap"}]},
     "issue_read": {"event": "issue_read", "at": AT, "state": "open", "digest": "0123456789abcdef"},
+    "run_started": {"event": "run_started", "at": AT, "trials": {"one-builder": False}},
     "answer_unread": {"event": "answer_unread", "at": AT, "stop": "again"},
     "run_done": {"event": "run_done", "at": AT},
 }

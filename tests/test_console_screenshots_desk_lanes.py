@@ -5,6 +5,8 @@ distinct tones of one working family, apart from every other family's colour (#2
 `lane-work`), with whether it is visible, and the colour stops of the pause hatch. `lane_tone_misses` judges it: each working tone
 (building, in review, checking) has a visible, opaque stretch and a visible, opaque swatch, sits in the green-to-teal hue band, and is at
 least `TONE_GAP` apart in CIELAB (ΔE76) from the other working tones and from the merge, lead, idle and owner fills and the pause stops.
+The colleague-wait tone (`lane-colleague`, #2458) likewise has a visible, opaque stretch and swatch, at least `TONE_GAP` from every working
+tone, the merge, lead, idle and owner fills and the pause stops, and is no orange itself.
 Orange is right on the owner-wait stretch and its swatch and nowhere else in a lane (the lead's ruling under #1795).
 
 A pause's words are drawn whole or not at all (#1795's rule, held under #2430): `LANE_LABEL_READING` is every lane's track, stretches and
@@ -31,6 +33,7 @@ SCREEN = 900
 
 WORKING_TONES = ("lane-build", "lane-review", "lane-checks")
 OTHER_TONES = ("lane-merge", "lane-lead", "lane-idle", "lane-owner")
+COLLEAGUE_TONE = "lane-colleague"
 TONE_GAP = 25.0  # CIELAB ΔE76, the least distance between two lane colours that must read as different
 HUE_BAND = (100.0, 200.0)  # CIELAB hue angle in degrees: the green-to-teal arc that is the one working family
 
@@ -75,11 +78,11 @@ def lane_tone_misses(reading: dict) -> list[str]:
     misses = []
     for kind, parts in (("stretch", reading["stretches"]), ("swatch", reading["swatches"])):
         for part in parts:
-            if part["visible"] and part["bucket"] in WORKING_TONES + OTHER_TONES:  # the pause hatch is a gradient, read by its stops
+            if part["visible"] and part["bucket"] in WORKING_TONES + OTHER_TONES + (COLLEAGUE_TONE,):  # the pause hatch is a gradient, read by its stops
                 drawn.setdefault(part["bucket"], set()).add(part["colour"])
                 if _parse(part["colour"])[1] != 1 or part["opacity"] != 1:
                     misses.append(f"{part['bucket']} {kind} {part['colour']} is not opaque (opacity {part['opacity']:g})")
-        for name in WORKING_TONES:
+        for name in WORKING_TONES + (COLLEAGUE_TONE,):
             if not any(part["visible"] and part["bucket"] == name for part in parts):
                 misses.append(f"{name} has no visible {kind}")
     misses += [f"{name} is not drawn" for name in OTHER_TONES if name not in drawn]
@@ -102,6 +105,12 @@ def lane_tone_misses(reading: dict) -> list[str]:
                 gap = math.dist(lab, _lab(other))
                 if gap < TONE_GAP:
                     misses.append(f"{name} {colour} and {label} {other} are ΔE {gap:.1f} apart, under {TONE_GAP:g}")
+    for colour in sorted(drawn.get(COLLEAGUE_TONE, ())):
+        lab = _lab(colour)
+        for label, other in [(name, c) for name in WORKING_TONES for c in sorted(drawn.get(name, ()))] + others:
+            gap = math.dist(lab, _lab(other))
+            if gap < TONE_GAP:
+                misses.append(f"{COLLEAGUE_TONE} {colour} and {label} {other} are ΔE {gap:.1f} apart, under {TONE_GAP:g}")
     return misses
 
 
@@ -111,7 +120,7 @@ PEACH_ELSEWHERE = ".lane-merge { background: rgb(245, 169, 127) !important; back
 
 GOOD = {"lane-build": "rgb(166, 218, 149)", "lane-review": "rgb(79, 191, 174)", "lane-checks": "rgb(61, 154, 85)",
         "lane-merge": "rgb(138, 173, 244)", "lane-lead": "rgb(198, 160, 246)", "lane-idle": "rgb(54, 58, 79)",
-        "lane-owner": "rgb(245, 169, 127)"}
+        "lane-owner": "rgb(245, 169, 127)", "lane-colleague": "rgb(236, 217, 106)"}
 
 
 def good_reading(**changes: dict) -> dict:
@@ -140,6 +149,21 @@ class LaneToneJudgeTest(unittest.TestCase):
         reading = good_reading()
         reading["swatches"] = [part for part in reading["swatches"] if part["bucket"] != "lane-review"]
         self.assertEqual(lane_tone_misses(reading), ["lane-review has no visible swatch"])
+
+    def test_a_colleague_tone_under_the_gap_of_any_other_lane_colour_or_without_a_visible_part_is_a_miss(self) -> None:
+        for other in ("lane-owner", "lane-merge", "lane-build", "lane-idle"):
+            misses = lane_tone_misses(good_reading(**{"lane-colleague": {"colour": GOOD[other]}}))
+            self.assertTrue(any("lane-colleague" in miss and other in miss and "apart" in miss for miss in misses), (other, misses))
+        pause = good_reading(**{"lane-colleague": {"colour": "rgb(91, 96, 120)"}})
+        self.assertTrue(any("pause stop 2" in miss for miss in lane_tone_misses(pause)), lane_tone_misses(pause))
+        reading = good_reading()
+        reading["stretches"] = [{**part, "visible": False} if part["bucket"] == "lane-colleague" else part for part in reading["stretches"]]
+        self.assertEqual(lane_tone_misses(reading), ["lane-colleague has no visible stretch"])
+        reading = good_reading()
+        reading["swatches"] = [part for part in reading["swatches"] if part["bucket"] != "lane-colleague"]
+        self.assertEqual(lane_tone_misses(reading), ["lane-colleague has no visible swatch"])
+        faint = {"lane-colleague": {"colour": "rgba(236, 217, 106, 0.01)"}}
+        self.assertTrue(any("not opaque" in miss for miss in lane_tone_misses(good_reading(**faint))))
 
     def test_fills_of_one_percent_alpha_or_opacity_are_a_miss_though_their_colours_stay_apart(self) -> None:
         faint = {name: {"colour": GOOD[name].replace("rgb(", "rgba(").replace(")", ", 0.01)")} for name in WORKING_TONES}

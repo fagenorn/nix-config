@@ -72,7 +72,7 @@ class EarlyPublishTest(Landing):
         publish = self.publish_of(run, direct)
         events = run.events(direct)
         group = entered(events, "lite-group")
-        order = [(event["event"], event["step"]) for event in events[:group]]
+        order = [(event["event"], event["step"]) for event in events[:group] if event["event"] != "run_started"]
         self.assertLess(order.index(("transition_taken", "implemented")), order.index(("call", "lite-publish")))
         self.assertLess(order.index(("call", "lite-publish")), order.index(("outcome_graded", "lite-publish")))
         self.assertEqual([(item["end"], item["run"]) for item in self.stored(direct, "lite-publish")["items"]],

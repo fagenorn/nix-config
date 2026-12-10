@@ -170,7 +170,7 @@ A continued run whose procedure copy declares a `format` the engine does not rea
 entered step (`deliver` when it entered none) and one history line, and the same call then creates a new run from `--procedures` and runs it; the line printed is the new
 run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does
 not parse as a JSON object is refused as before, with nothing written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new
-root run's first event is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
+root run's first event after its `run_started` trial record is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
 way, unless it entered its landing; the leftover rule ends every run of its family and its claim is released first (anything but `released` or `not_held` is a `Refused`,
 nothing written).
 
@@ -207,8 +207,8 @@ from typing import Callable, Mapping
 from agent_tools.delivery import (
     brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
-    engine_session, engine_slots, engine_stop, engine_strays, engine_migrate, host_admission, procedure_terms,
-    rule_reader, session_spend, stacked_branch,
+    engine_session, engine_slots, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
+    procedure_terms, rule_reader, session_spend, stacked_branch,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -348,6 +348,16 @@ def check_project_commands() -> tuple[str, ...]:
             return ()
         raise Refused(f"{error.code}: {error.repair_id}") from error
     return CommandTable.from_snapshot(snapshot).project_ids()
+
+
+def _trials_of(run_dir: Path) -> dict[str, bool]:
+    """The trial switches a run recorded on its first event, which a child run records too; every switch off when the run
+    was made before the record, the way its history line reads (`engine_trials`, `trial_report`), whatever the host has
+    set now."""
+    events = engine_ledger.replay(run_dir / "events.jsonl")
+    if events and events[0]["event"] == "run_started":
+        return dict(events[0]["trials"])
+    return engine_trials.read({})
 
 
 def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY, supplied: tuple = ()) -> dict:
@@ -528,10 +538,11 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                     platform_revision=platform_revision(os.environ),
                     host=host, inputs=inputs, now=now, token=token,
                     tracker=identity, before_publish=stage,
-                    starter=os.environ.get(STARTER_ENV) or None)
+                    starter=os.environ.get(STARTER_ENV) or None,
+                    trials=engine_trials.read(os.environ))
         finally:
             os.close(creation)
-    except (engine_ledger.LedgerError, OSError, KeyError) as error:
+    except (engine_ledger.LedgerError, OSError, KeyError, engine_trials.TrialError) as error:
         _release(held)
         raise Refused(str(error)) from error
     except BaseException:
@@ -836,10 +847,10 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                         and steps[step].get("procedure") in engine_rounds.BUILD_PROCEDURES
                         and engine_rounds.repeated_stop(ledger, action.name, action.need, named, step, answerable))
             return _stop(run_dir, step, action.name, action.need,
-                         f"The {name} procedure stopped at step {step} with "
-                         f"{action.name}, which needs {action.need}."
+                         f"The {name} procedure stopped at step {step} with {action.name}, which needs {action.need}."
                          + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
-                         engine_carry.stop_head(run_dir, procedure, action.name, read_head), repeated, answerable)
+                         engine_carry.stop_head(run_dir, procedure, action.name, read_head), repeated, answerable,
+                         next((c for _, c in engine_rounds.call_children(ledger, walk.transitions[-1]) if engine_resume.ended(engine_ledger.runs_root() / c) not in (None, engine_resume.DONE)), None))
         empty = isinstance(action, engine_core.RunCall) and action.items == ()  # launches no child: its items are known now
         if ((first or empty) and engine_rounds.unread_standing(run_dir) is not None and not engine_rounds.route_reads(
                 run_dir / "procedure", procedure, action.step, empty)):
@@ -940,7 +951,7 @@ def _dropped_sentence(run_dir: Path, stop_name: str) -> str:
 def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
                 requested: bool, named: list[dict] | None = None,
                 look: dict | None = None, head: str | None = None, repeated: bool = False,
-                answerable: bool = True) -> tuple[int, dict]:
+                answerable: bool = True, echoes: str | None = None) -> tuple[int, dict]:
     """Record the stop, the caller holding the publication lock; `requested` says a request ended it.
 
     A request pending for this run is honored in place of `name`, so a request accepted late is
@@ -957,7 +968,7 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
     again.update({} if answerable or requested else {"answerable": False})
     _record(run_dir, "stop_reached", step=step, stop=name, need=need,
             **({"named": named} if named and not requested else {}),
-            **({"head": head} if head and not requested else {}), **shown, **again)
+            **({"head": head} if head and not requested else {}), **({"echoes": echoes} if echoes and not requested else {}), **shown, **again)
     if requested:
         engine_stop.clear(run_dir)
     return EXIT_STOP, {"detail": detail, "end": name, "need": need, "run": run_dir.name, **shown, **again}
@@ -966,11 +977,11 @@ def _record_stop(run_dir: Path, step: str, name: str, need: str, detail: str,
 def _stop(run_dir: Path, step: str, name: str, need: str, detail: str,
           stop: Callable[[], bool], named: list[dict] | None = None,
           look: dict | None = None, head: str | None = None, repeated: bool = False,
-          answerable: bool = True) -> tuple[int, dict]:
+          answerable: bool = True, echoes: str | None = None) -> tuple[int, dict]:
     """The stop that ends the run; recording and the request's removal are one step under the
     publication lock, so no request is published between and a pending one wins."""
     with engine_stop.publication(run_dir):
-        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, head, repeated, answerable)
+        return _record_stop(run_dir, step, name, need, detail, stop(), named, look, head, repeated, answerable, echoes)
 
 
 def _stopped(run_dir: Path, step: str) -> tuple[int, dict]:
@@ -1227,6 +1238,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
                     procedures_dir=run_dir / "procedure",
                     platform_revision=run["platform_revision"], host=run["host"], inputs=inputs,
                     now=datetime.now(timezone.utc), parent=run_dir.name, tracker=run.get("tracker"),
+                    trials=_trials_of(run_dir),
                     before_publish=lambda staged: held.append(_take_run_lock(staged, _now())))
             finally:
                 os.close(creation)
