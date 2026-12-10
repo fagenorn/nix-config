@@ -623,8 +623,8 @@ class TableScopeTest(unittest.TestCase):
                 self.assertEqual(recipe_change("justfile", justfile, head, tree_files(REPO_ROOT)).whole, ())
 
     def test_a_change_to_a_recipe_agent_workflow_tests_reaches_keeps_every_member_naming_a_recipe_that_reaches_it(self):
-        # agent-tools-dotnet-path is reached by test-files, agent-workflow-tests and agent-workflow-tests-on-dotnet
-        # (through dotnet_env). Every suite member runs under agent-workflow-tests with the variable that recipe
+        # agent-tools-dotnet-path is reached by test-files (through its private body _test-files), agent-workflow-tests
+        # and agent-workflow-tests-on-dotnet (through dotnet_env). Every suite member runs under agent-workflow-tests with the variable that recipe
         # prints, and no member's text says whether it reads it (a helper, a child process or a runner flag
         # does), so the selection cannot be narrowed to the members that read AGENT_TOOLS_DOTNET without
         # picking too few: it stays at the members naming one of those recipes.
@@ -638,7 +638,7 @@ class TableScopeTest(unittest.TestCase):
             return (REPO_ROOT / path).read_text(encoding="utf-8", errors="replace")
 
         chosen = selection(["justfile"], members, read, tables=[change])["selected"]
-        reaching = ("agent-tools-dotnet-path", "test-files", "agent-workflow-tests",
+        reaching = ("agent-tools-dotnet-path", "_test-files", "test-files", "agent-workflow-tests",
                     "agent-workflow-tests-on-dotnet")
         expected = [m for m in members
                     if any(re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-])", read(m)) for r in reaching)]
