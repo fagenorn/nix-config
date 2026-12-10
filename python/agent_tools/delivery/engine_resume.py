@@ -228,6 +228,14 @@ def _settled(value: object) -> object:
     return value
 
 
+def _compared(result: object) -> object:
+    """`result` settled, without its `published` member: the number of the run's own draft pull request, which the run
+    changes by publishing. Every walk that re-enters a step consuming it (`implement`) starts at preflight and reads it
+    again, so a carried read never hands a stale one to such a step, and the change alone rewinds nothing (issue 2523)."""
+    settled = _settled(result)
+    return {k: v for k, v in settled.items() if k != "published"} if isinstance(settled, dict) else settled
+
+
 def unchanged(procedure: dict, inputs: dict, ledger: list[dict], stale: tuple[str, ...], *,
               run_dir: Path, events: Callable[[list[dict]], list[dict]],
               rerun: Callable[[engine_core.RunCommand], object]) -> bool:
@@ -249,7 +257,7 @@ def unchanged(procedure: dict, inputs: dict, ledger: list[dict], stale: tuple[st
         ran = rerun(pending)
         stored = _stored_result(run_dir, name, visit)
         if (ran.timed_out or recorded is None or ran.outcome != recorded or stored is None
-                or _settled(ran.result) != _settled(stored)):
+                or _compared(ran.result) != _compared(stored)):
             return False
     return True
 

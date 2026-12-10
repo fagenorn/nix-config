@@ -953,7 +953,8 @@ class UnchangedReadTest(unittest.TestCase):
     PROCEDURE = {"format": 1, "inputs": ["issue"], "stops": {},
                  "steps": [{"id": "r", "stage": "setup", "kind": "command", "command": "c", "holds": "read",
                             "in": ["run.issue"], "on": {"clear": "done", "failed": "done", "refused": "done"}}]}
-    STORED = {"verdict": "clear", "issue_text": "the issue as first read", "branch": "issue-1-a"}
+    STORED = {"verdict": "clear", "issue_text": "the issue as first read", "branch": "issue-1-a",
+              "published": None}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1006,6 +1007,12 @@ class UnchangedReadTest(unittest.TestCase):
         self.assertTrue(again(text.format(7)))
         self.assertFalse(again(text.format(7).replace("Body", "Edited body")))
         self.assertFalse(again(text.format(7).replace("branch=issue-1-a", "branch=issue-1-b")))
+
+    def test_a_read_whose_published_pull_request_is_the_only_change_is_unchanged(self):
+        """Fault caught: the run's own publication of its draft changes `published`, so every continue after it
+        (an answer at `direct-fix`) was rewound to preflight instead of re-entering the `again` step (issue 2523)."""
+        self.assertTrue(self.read_again({**self.STORED, "published": 7}))
+        self.assertFalse(self.read_again({**self.STORED, "published": 7, "branch": "issue-1-b"}))
 
     def test_a_read_that_changes_its_outcome_is_changed(self):
         self.assertFalse(self.read_again(dict(self.STORED), outcome="failed"))
