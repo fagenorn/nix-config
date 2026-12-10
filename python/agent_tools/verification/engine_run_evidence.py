@@ -58,7 +58,7 @@ EVENT_MEMBERS = {
     "run_done": (),
     "run_started": ("trials",),
 }
-EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
+EVENT_OPTIONAL = {"result_stored": ("outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
                   "stop_reached": ("named", "look", "head", "repeated", "fault", "answerable", "echoes"),
                   "run_continued": ("step", "visit", "answer", "carry", "grant")}

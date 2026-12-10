@@ -701,6 +701,9 @@ CASES = [
     Case("holds_outside_the_four_values",
          editing("toy", _set(lambda toy: step(toy, "scope"), "holds", "forever")),
          [("toy", "scope", "invalid_field")]),
+    Case("holds_head_is_retired",
+         editing("toy", _set(lambda toy: step(toy, "scope"), "holds", "head")),
+         [("toy", "scope", "invalid_field")]),
     Case("read_hold_on_an_agent_step",
          editing("toy", _set(lambda toy: step(toy, "draft"), "holds", "read")),
          [("toy", "draft", "invalid_field")]),
@@ -916,7 +919,7 @@ class ToyProcedureTest(unittest.TestCase):
                 self.assertEqual((code, out), (0, SHIPPED_OK))
 
     def test_each_holds_value_is_accepted(self):
-        for value in ("run", "head", "live"):
+        for value in ("run", "live"):
             with self.subTest(value=value):
                 directory = broken_copy(
                     editing("toy", _set(lambda toy: step(toy, "scope"), "holds", value)))

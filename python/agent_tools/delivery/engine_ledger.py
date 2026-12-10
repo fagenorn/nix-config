@@ -31,7 +31,7 @@ caller serialises the creation of an issue's runs. `sequence` counts every run o
 `<root>/.<run id>.tmp` and renamed into place, so a run directory is either complete or absent.
 
 Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists, per type, the other members it always carries and `EVENT_OPTIONAL` the ones it may carry
-besides. `result_stored` carries the visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries `dropped` when its step's grader
+besides. `result_stored` carries the visit's graded `outcome`. `transition_taken` carries `dropped` when its step's grader
 dropped findings: the `<step>:<place>` of each and the criteria it named. `transition_taken` and `stop_reached` carry `named` when the transition's grader named restated
 findings (a re-review finding that restates an earlier one, `engine_graders.restated`): each is `{finding, restates, file, summary}`, and a stop reached through a call carries
 those of its child runs' stops. `stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a non-empty list of
@@ -128,7 +128,7 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
-    "result_stored": frozenset(("head", "outcome", "startup_seconds")),
+    "result_stored": frozenset(("outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
     "stop_reached": frozenset(("named", "look", "head", "repeated", "fault", "answerable", "echoes")),
@@ -699,16 +699,16 @@ def _results_lock(run_dir: Path):
 
 def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: str,
                  wall_seconds: float, turns: int, tokens: Mapping[str, int],
-                 spend_usd: float, head: str | None = None,
+                 spend_usd: float,
                  outcome: str | None = None, startup_seconds: float | None = None,
                  adopt: bool = False) -> Path:
     """Stage the step visit's `result_stored` event, write its result file, then append the event.
 
-    `head`, `outcome` and `startup_seconds` are in the event only when given. With `adopt` a result file already
+    `outcome` and `startup_seconds` are in the event only when given. With `adopt` a result file already
     published for the visit (a killed engine's, never recorded) is kept as it is and only the event is appended."""
     run_dir = Path(run_dir)
     relative = f"results/{step}.{visit}.json"
-    optional = {key: value for key, value in (("head", head), ("outcome", outcome),
+    optional = {key: value for key, value in (("outcome", outcome),
                                               ("startup_seconds", startup_seconds))
                 if value is not None}
     event = validate_event({"event": "result_stored", "at": at, "step": step, "visit": visit,

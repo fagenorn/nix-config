@@ -371,9 +371,8 @@ class EventShapeTest(unittest.TestCase):
         validate = engine_ledger.validate_event
         stored, continued = EXAMPLES["result_stored"], EXAMPLES["run_continued"]
         taken, one = EXAMPLES["transition_taken"], {"finding": "full-rereview:1", "criteria": ["AC2"]}
-        for accepted in ({**taken, "dropped": [one]}, {**stored, "head": "a" * 40}, {**stored, "head": "b" * 64},
+        for accepted in ({**taken, "dropped": [one]},
                          {**stored, "outcome": "failed"},
-                         {**stored, "head": "a" * 40, "outcome": "ok"},
                          {**continued, "step": "draft"},
                          {**continued, "step": "draft", "visit": 2}):
             with self.subTest(accepted=accepted):
@@ -385,8 +384,6 @@ class EventShapeTest(unittest.TestCase):
                         {**taken, "dropped": [{**one, "criteria": [""]}]},
                         {**taken, "dropped": [{**one, "extra": 1}]},
                         {**EXAMPLES["outcome_graded"], "dropped": [one]},
-                        {**stored, "head": "A" * 40}, {**stored, "head": "a" * 39},
-                        {**stored, "head": 40}, {**stored, "head": None},
                         {**stored, "outcome": ""}, {**stored, "outcome": 3},
                         {**continued, "step": "draft", "visit": 0},
                         {**continued, "step": "draft", "visit": True},
@@ -422,17 +419,16 @@ class ResultOrderTest(unittest.TestCase):
                              {"verdict": "ok"})
             self.assertEqual((run / "events.jsonl").read_bytes(), b"")
 
-    def test_a_stored_result_carries_head_and_outcome_only_when_given(self):
+    def test_a_stored_result_carries_an_outcome_only_when_given(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = new_run(tmp)
             common = dict(result={}, at=AT, wall_seconds=0, turns=0, tokens=ZERO_TOKENS,
                           spend_usd=0)
-            engine_ledger.store_result(run, step="scope", visit=1, head="c" * 40,
+            engine_ledger.store_result(run, step="scope", visit=1,
                                        outcome="failed", **common)
             engine_ledger.store_result(run, step="scope", visit=2, **common)
             first, second = engine_ledger.replay(run / "events.jsonl")
-            self.assertEqual((first["head"], first["outcome"]), ("c" * 40, "failed"))
-            self.assertNotIn("head", second)
+            self.assertEqual(first["outcome"], "failed")
             self.assertNotIn("outcome", second)
 
     def test_a_failed_result_write_appends_no_event(self):
@@ -492,7 +488,7 @@ class ResultOrderTest(unittest.TestCase):
                 real(path, document)
 
             with mock.patch.object(engine_ledger, "_write_result", side_effect=spy):
-                store(run, outcome="made", head="d" * 40, turns=3)
+                store(run, outcome="made", turns=3)
             self.assertEqual(seen, [True])
             (appended,) = engine_ledger.replay(run / "events.jsonl")
             self.assertEqual(engine_ledger.staged_event(run, "scope", 1), appended)
