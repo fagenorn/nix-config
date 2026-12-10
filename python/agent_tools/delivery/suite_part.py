@@ -50,6 +50,10 @@ the failed classes and fails the part. `--list` does not call it.
 A `load_tests` hook may call the loader itself: only the outermost call filters, so the hook sees
 every test and the filter runs once on the suite the hook returns.
 
+Skip line (issue 2544). A measured part that exits 5 because no test ran its body, with at least one skip reason, ends its
+stderr with `suite-part: skipped ` and the distinct skip reasons, each on one line (whitespace runs collapsed), in
+first-skip order and joined with '; ', so the suite runner can record why the case was not measured. Any other exit prints no such line.
+
 Exits. Those of `python -m unittest`: 1 when the result is not successful, else 5 when no
 test ran and none was skipped, else 0. With `SUITE_PART_MEASURED=1` (the suite runner sets it for a run that writes a
 results file, issue 2262) 5 means no test ran its body: a class whose fixture skips it, a class or test skipped by a
@@ -68,7 +72,9 @@ from typing import TextIO
 from unittest.util import strclass
 
 FAILED_CLASSES = "suite-part: failed classes "
+SKIPPED = "suite-part: skipped "
 MEASURED_ENV = "SUITE_PART_MEASURED"
+NO_TESTS_EXIT = 5
 
 LOADER_MODULE = "unittest.loader"
 FIXTURE = re.compile(r"^(?P<method>\w+) \((?P<parent>.+)\)$")
@@ -218,10 +224,15 @@ def exit_code(result: unittest.TestResult, measured: bool = False) -> int:
     if not result.wasSuccessful():
         return 1
     if measured and tests_executed(result) <= 0:
-        return 5
+        return NO_TESTS_EXIT
     if result.testsRun == 0 and len(result.skipped) == 0:
-        return 5
+        return NO_TESTS_EXIT
     return 0
+
+
+def skip_reasons(result: unittest.TestResult) -> list[str]:
+    """The distinct skip reasons of `result`, each on one line, in the order they were skipped; blank ones are left out."""
+    return list(dict.fromkeys(line for _, reason in result.skipped if (line := " ".join(str(reason).split()))))
 
 
 def parse(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -266,7 +277,11 @@ def run_part(args: argparse.Namespace, module: str | None) -> int:
     if not result.wasSuccessful() or ending:
         print(FAILED_CLASSES + ",".join(sorted({*failed_classes(result, loader.names, module), *ending})),
               file=sys.stderr)
-    return 1 if ending else exit_code(result, os.environ.get(MEASURED_ENV) == "1")
+    measured = os.environ.get(MEASURED_ENV) == "1"
+    code = 1 if ending else exit_code(result, measured)
+    if measured and code == NO_TESTS_EXIT and (reasons := skip_reasons(result)):
+        print(SKIPPED + "; ".join(reasons), file=sys.stderr)
+    return code
 
 
 def part_finished(module: str | None) -> list[str]:

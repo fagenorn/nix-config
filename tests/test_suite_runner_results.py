@@ -17,6 +17,8 @@ from pathlib import Path
 
 from agent_tools.delivery import fail_proof
 
+from .process_liveness import SANDBOXED
+
 TIER = "fast"
 
 PYTHON_PATH = str(Path(__file__).resolve().parents[1] / "python")
@@ -144,6 +146,25 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         # Outside a measured run the same case still passes, as unittest has it.
         plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
         self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+
+    def test_a_case_skipped_because_the_shell_cannot_see_processes_is_unmeasured_with_that_reason(self):
+        (self.directory / "sandboxed.py").write_text(
+            "import unittest\n\n\nclass Sandboxed(unittest.TestCase):\n"
+            f"    def test_one(self):\n        self.skipTest({SANDBOXED!r})\n", encoding="utf-8")
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs):
+                self.run_runner("--jobs", jobs, "--results", "out/results.json",
+                                "sandboxed.py::Sandboxed", "good.py")
+                path = self.directory / "out" / "results.json"
+                rows = {row["name"]: row for row in json.loads(path.read_text(encoding="utf-8"))["tests"]}
+                row = rows["sandboxed.py::Sandboxed"]
+                self.assertEqual({key: row[key] for key in ("passed", "ran", "reason")},
+                                 {"passed": False, "ran": False, "reason": SANDBOXED})
+                self.assertNotIn("ran", rows["good.py"])
+                self.assertNotIn("reason", rows["good.py"])
+                read = fail_proof.read_form(path.read_bytes(), "the run", 1, ["sandboxed.py"])
+                self.assertEqual(fail_proof.no_test_ran(["sandboxed.py::Sandboxed"], read),
+                                 f"no test ran in sandboxed.py::Sandboxed: {SANDBOXED}")
 
     def test_proof_base_runs_each_case_of_the_named_paths_as_a_member_of_its_own(self):
         environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}

@@ -218,6 +218,9 @@ A member `suite_member_env` removed (its variable's command failed) is written a
 and a `"reason"`, the text `<NAME> is unavailable (<CMD> ...)` of its `skipped` line, so the proof records it as unmeasured with that reason (issue 2526).
 A `.py` member that exited 5 (no test ran) carries one more member, `"ran": false`, which the proof records as unmeasured,
 naming the member, never as a passing or a failing test; it is written only when false, so every other entry keeps exactly those three.
+When the member's output (a serial measured run copies the member's stderr through and reads it too) holds a `suite-part: skipped <reasons>` line, which a measured
+part that exited 5 prints (`suite_part`), the row also carries `"reason"`, that text: the lines of the parts of one member, distinct and in part order,
+joined with '; ' (issue 2544). A row with no such line keeps the form above.
 With `--proof-base`, an entry that the selection marks as a case the change neither adds nor edits (issue 2251) carries
 `"untouched": true` too, written only when true. Every entry of a `--proof-base` run also carries `"text"`, the sha256
 digest of its case's own text (`touched_cases.target_text`), which a sibling test's edit leaves unchanged.
@@ -256,7 +259,7 @@ from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 from agent_tools.delivery import engine_stop, host_admission, suite_member_env
 from agent_tools.hosts import build_slot
 from agent_tools.delivery.local_suite import load_online_only
-from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV
+from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV, SKIPPED
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
 
@@ -306,6 +309,7 @@ SUITE_PART = "delivery.suite_part"
 CASE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 LISTED_CLASS = re.compile(r"^(\S+) ([1-9][0-9]*)$")
 FAILED_LINE = re.compile("^" + re.escape(FAILED_CLASSES) + r"(\S+)$", re.MULTILINE)
+SKIPPED_LINE = re.compile("^" + re.escape(SKIPPED) + r"(.+)$", re.MULTILINE)
 
 
 class UsageError(ValueError):
@@ -319,6 +323,7 @@ class MemberResult:
     returncode: int | None
     seconds: float
     cpu_seconds: float
+    reasons: tuple[str, ...] = ()  # the `suite-part: skipped` line of each part that exited 5 (issue 2544)
 
     @property
     def passed(self) -> bool:
@@ -916,6 +921,14 @@ def part_failure(unit: Unit, result: MemberResult, output: bytes) -> str | None:
     return f"{unit.member}{PART_SEPARATOR}{named[-1]}"
 
 
+def skip_reasons(result: MemberResult, output: bytes) -> MemberResult:
+    """`result` with the last `suite-part: skipped` line of `output` as its reason, when it is a `.py` member that exited 5."""
+    if result.ran:
+        return result
+    named = SKIPPED_LINE.findall(output.decode(errors="replace"))
+    return replace(result, reasons=(named[-1].strip(),)) if named else result
+
+
 def join_results(members: Sequence[str], units: Sequence[Unit],
                  results: Sequence[MemberResult]) -> list[MemberResult]:
     """One result per member, in member order: the seconds and CPU of its units summed, the exit
@@ -927,7 +940,8 @@ def join_results(members: Sequence[str], units: Sequence[Unit],
         index, member,
         next((result.returncode for result in group if result.returncode != 0), 0),
         sum(result.seconds for result in group),
-        sum(result.cpu_seconds for result in group))
+        sum(result.cpu_seconds for result in group),
+        tuple(dict.fromkeys(reason for result in group for reason in result.reasons)))
         for index, (member, group) in enumerate(zip(members, grouped))]
 
 
@@ -1013,10 +1027,25 @@ def _reap(index: int, member: str, process: subprocess.Popen | None,
                         cpu_seconds)
 
 
+def _forward_stderr(process: subprocess.Popen) -> bytes:
+    """Copy the member's piped stderr to this process's stderr line by line until it closes, and return its
+    `suite-part: skipped` lines: a measured serial run reads the reason a part skipped as a parallel one does (issue 2544)."""
+    skipped = b""
+    with process.stderr:
+        for line in process.stderr:
+            sys.stderr.buffer.write(line)
+            sys.stderr.buffer.flush()
+            if line.startswith(SKIPPED.encode()):
+                skipped += line
+    return skipped
+
+
 def _run_serial(members: Sequence[str], environment: Mapping[str, str],
                 out: _Output, member_env: Mapping[str, Mapping[str, str]] = {}) -> list[MemberResult]:
     results = []
+    measured = environment.get(MEASURED_ENV) == "1"
     for index, member in enumerate(members):
+        skipped = b""
         out.write(_line(f"{PREFIX} start {member}") + _line(f"{PREFIX} begin {member}"))
         started = time.monotonic()
         process = result = None
@@ -1026,18 +1055,21 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
         try:
             try:
                 process = subprocess.Popen(member_command(member),
-                                           env={**environment, **member_env.get(member, {})})
+                                           env={**environment, **member_env.get(member, {})},
+                                           stderr=subprocess.PIPE if measured else None)
             except OSError as error:
                 out.write(_line(str(error)))
             finally:
                 hold.release()
             if process is not None:
+                if measured:
+                    skipped = _forward_stderr(process)
                 _wait_exited(process)
             # The member has exited. A SIGINT while it is reaped is held until
             # its result is bound (issue 497 D2).
             hold = _HeldSigint()
             try:
-                result = _reap(index, member, process, started)
+                result = skip_reasons(_reap(index, member, process, started), skipped)
             finally:
                 hold.release()
         except KeyboardInterrupt:
@@ -1120,6 +1152,7 @@ def _run_parallel(units: Sequence[Unit], order: Sequence[int], jobs: int,
                         removal_error = error
             if output and not output.endswith(b"\n"):
                 output += b"\n"
+            result = skip_reasons(result, output)
             if removal_error is not None:
                 output += _line(f"{PREFIX} {label}: {member_tmp.name} was not removed: "
                                 f"{removal_error}")
@@ -1210,7 +1243,8 @@ def results_form(results: Sequence[MemberResult], untouched: Collection[str] = f
     reason: `suite_member_env` removed it) follows, never run: `"ran": false`, seconds 0 and its `"reason"` (issue 2526)."""
     texts = texts or {}
     rows = [{"name": result.member, "passed": result.passed, "seconds": result.seconds,
-             **({} if result.ran else {"ran": False})}
+             **({} if result.ran else {"ran": False}),
+             **({"reason": "; ".join(result.reasons)} if not result.ran and result.reasons else {})}
             for result in sorted(results, key=lambda result: result.index)]
     rows += [{"name": member, "passed": False, "seconds": 0, "ran": False, "reason": reason}
              for member, reason in (skipped or {}).items()]
