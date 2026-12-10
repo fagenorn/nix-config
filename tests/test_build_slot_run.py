@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.canonical import parse_rfc3339_utc
+from agent_tools.delivery import verify_history
 from agent_tools.hosts import build_slot, build_slot_run
 
 TIER = "fast"  # standard library only; the holder and the wrapper are small child processes
@@ -62,6 +64,20 @@ except BlockingIOError:
 """
 
 
+# The outer command runs a `build-slot run` of its own inside the slot it holds, lives long enough for a footprint read,
+# and exits 3.
+OUTER_AND_NESTED = """
+import subprocess, sys, time
+from agent_tools.hosts import build_slot
+subprocess.run([sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c", "pass"],
+               pass_fds=build_slot.fds(), check=True)
+time.sleep(0.5)
+sys.exit(3)
+"""
+GIB = 1 << 30
+FOOTPRINT_REPORT = {"unit": "byte", "bytes per unit": 1, "errors": [], "total footprint": 3 * GIB, "processes": []}
+
+
 class BuildSlotRunTest(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
@@ -70,7 +86,15 @@ class BuildSlotRunTest(unittest.TestCase):
         self.slots = self.tmp / "slots"
         self.procs: list[subprocess.Popen] = []
         self.addCleanup(self.kill_all)
-        patched = mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.slots)})
+        self.history = self.tmp / "verify-slots" / "history.jsonl"
+        footprint = self.tmp / "footprint"
+        footprint.write_text(  # answers every read with one report, as `footprint -j <file>` would
+            '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-j" ]; then dest="$2"; fi; shift; done\n'
+            f"printf '%s' '{json.dumps(FOOTPRINT_REPORT)}' > \"$dest\"\n")
+        footprint.chmod(0o755)
+        patched = mock.patch.dict(os.environ, {
+            build_slot.DIR_ENV: str(self.slots), "VERIFY_SLOT_DIR": str(self.history.parent),
+            "VERIFY_SLOT_FOOTPRINT": str(footprint)})
         patched.start()
         self.addCleanup(patched.stop)
         for name in SLOT_AND_DOTNET_ENV:  # the proof itself may run inside a held slot, which sets these for its children
@@ -203,6 +227,25 @@ class BuildSlotRunTest(unittest.TestCase):
                     env={**self.env(self.home(name, build_slots=build_slots)), "UseSharedCompilation": "true"},
                     capture_output=True, text=True, timeout=60)
                 self.assertEqual((completed.returncode, completed.stdout), (0, expected), completed.stderr)
+
+    def test_a_run_that_takes_a_slot_appends_one_record_and_a_run_inside_it_appends_none(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
+             sys.executable, "-c", OUTER_AND_NESTED],
+            env=self.env(self.home("agent", build_slots=1)), cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 3, completed.stderr)
+        records, skipped = verify_history.read(self.history)
+        self.assertEqual((len(records), skipped), (1, 0))
+        record = records[0]
+        self.assertEqual(record["lane"], "build-slot")
+        self.assertEqual(record["exit"], 3)
+        self.assertEqual(record["command"], f"{sys.executable} -c import")  # the outer run's, cut to three words
+        self.assertGreaterEqual(record["held_seconds"], 0.5)  # the outer command's sleep, so not the nested run's hold
+        self.assertLess(record["waited_seconds"], 30)
+        self.assertEqual(record["tree_peak_bytes"], 3 * GIB)
+        started = parse_rfc3339_utc(record["started"])
+        peak_at = parse_rfc3339_utc(record["tree_peak_at"])
+        self.assertLessEqual(started, peak_at)
 
 
 if __name__ == "__main__":

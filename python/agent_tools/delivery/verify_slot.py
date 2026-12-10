@@ -306,7 +306,7 @@ def slot_dir() -> Path:
     return Path(os.environ.get(SLOT_DIR_ENV) or DEFAULT_SLOT_DIR)
 
 
-def _prepare_dir(directory: Path) -> None:
+def prepare_dir(directory: Path) -> None:
     """Make the shared slot directory (sticky, world-writable) and refuse a non-directory."""
     directory.parent.mkdir(parents=True, exist_ok=True)
     old = os.umask(0)
@@ -896,7 +896,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             rule = MemoryRule(*declared)
     directory = slot_dir()
     try:
-        _prepare_dir(directory)
+        prepare_dir(directory)
     except OSError as error:
         raise SlotError(f"cannot create {directory}: {error}") from None
     key = verify_queue.request_key(Path.cwd(), argv)
