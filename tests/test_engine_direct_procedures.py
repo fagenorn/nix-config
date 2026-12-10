@@ -36,7 +36,7 @@ LISTED_NAMES = re.compile(
 NAMED = [{"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}]
 GRADING = [{"id": "AC1", "met": True, "evidence": "test_x"}]
 PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "base": "origin/main", "issue_text": "t", "plan": "",
-             "fail_proof": "builder"}
+             "fail_proof": "builder", "published": None}
 IMPLEMENTED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": [],
                "acceptance": [{"id": "AC1", "text": "t", "kind": "code", "result": "r"}],
                "sensitive": False, "ineligible": False}
