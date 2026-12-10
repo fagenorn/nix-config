@@ -1158,7 +1158,7 @@ def alive(pid: int) -> bool:
 
 
 HELD_RUNS = 20
-HELD_SLACK_SECONDS = 10
+HELD_SLACK_SECONDS = 3
 # The engine, run with SIGTERM blocked in its main thread and unblocked in every other thread: the kernel then hands a
 # process-directed SIGTERM to a member or reader thread, so the main thread stays held in the group join.
 HELD_JOIN = """
