@@ -9,11 +9,16 @@ it names the bare ps calls of `engine_stop.py`, `engine_strays.py`, `manager_che
 two cases, `test_the_scan_refuses_a_planted_module_with_each_form` and
 `test_the_scan_leaves_an_absolute_path_and_a_constant_alone`, are the scanner's own guards: the scanner lives in this file,
 so they pass on `main` by design, and they keep the scan from going blind or from refusing a path.
+
+`test_no_test_module_skips_for_a_shell_that_cannot_see_or_signal_processes` (#2566) is the case that fails without the
+removal of the sandbox skip: it reads the text of every module under `tests/` (this one excluded) and names each that
+still carries a removed probe helper or the phrase of its skip reason. It parses nothing.
 """
 
 from __future__ import annotations
 
 import ast
+import re
 import unittest
 from pathlib import Path
 
@@ -35,6 +40,10 @@ which("lsof")
 shutil.which("pgrep", path="/bin")
 '''
 PLANTED_LINES = [5, 6, 7, 8, 9, 10]
+
+TESTS_ROOT = REPO_ROOT / "tests"
+REMOVED_PROBE_TEXT = re.compile(r"\b(?:require_process_visibility|require_process_tables|processes_visible|"
+                                r"process_tables_answer)\b|cannot see or signal processes")
 
 
 def _is_name(node: ast.AST | None) -> bool:
@@ -62,6 +71,13 @@ class ProcessProgramsByPathTest(unittest.TestCase):
         found = [f"{path.relative_to(REPO_ROOT)}:{line}"
                  for path in modules for line in offences(path.read_text(encoding="utf-8"))]
         self.assertEqual(found, [], "these start ps, lsof or pgrep by name; use agent_tools.system.process_programs")
+
+    def test_no_test_module_skips_for_a_shell_that_cannot_see_or_signal_processes(self):
+        modules = sorted(path for path in TESTS_ROOT.rglob("*.py") if path != Path(__file__).resolve())
+        self.assertTrue(modules, "no module found under tests/")
+        found = [f"{path.relative_to(REPO_ROOT)}: {hit.group(0)}" for path in modules
+                 for hit in REMOVED_PROBE_TEXT.finditer(path.read_text(encoding="utf-8"))]
+        self.assertEqual(found, [], "a test reads a process state through process_alive and never skips for a shell")
 
     def test_the_scan_refuses_a_planted_module_with_each_form(self):
         self.assertEqual(offences(PLANTED), PLANTED_LINES)
