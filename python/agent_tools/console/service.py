@@ -33,8 +33,8 @@ Rebuilds (#2473, ADR-console-121; #2537, ADR-console-125): `_publish` only marks
 the guests ORed in, `clock` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
 stale and no pass pending, hands the passes to `rebuild_dispatch`. The default starts one daemon thread named `REBUILD_THREAD`
 (`console-rebuild`) at a time, which keeps passing while the view is stale, so a write answers once its rows are stored and
-folded. A pass starts at once when none has run yet or the last one started `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.0 s)
-ago on `monotonic`, else it waits out the rest through `rebuild_wait` (default `_stop.wait`). After the stop the dispatch runs
+folded. A pass starts at once when none has run yet or the last one ended `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.5 s)
+ago on `monotonic` (`_last_pass_end`, set when a pass ends drawn, skipped or failed, ADR-console-126), else it waits out the rest through `rebuild_wait` (default `_stop.wait`). After the stop the dispatch runs
 the pass on the releasing thread, the thread skips the wait and drains every stale mark, and `close` joins it before the log
 closes. The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
@@ -2446,7 +2446,10 @@ PROBE_TICK_SECONDS = 15.0
 PROBE_LOOP_THREAD = "console-probe-poll"
 PROBE_THREAD = "console-probe"
 REBUILD_THREAD = "console-rebuild"
-REBUILD_INTERVAL_SECONDS = 1.0  # a pass due sooner than this after the last one started waits out the rest (ADR-console-125)
+# A pass due sooner than this after the last one ended waits out the rest (ADR-console-125, ADR-console-126). At the measured pass cost
+# of 1.2 to 1.72 s a change shows within 1.72 + 1.5 + 1.72 = 4.9 s, inside the 5 s bound, and under continuous change the console
+# is idle about 47 percent of each cycle (1.5 of 3.22 s).
+REBUILD_INTERVAL_SECONDS = 1.5
 TRUST_START_THREAD = "console-trust-start"
 
 
@@ -5334,7 +5337,7 @@ class ConsoleService(ActionPermit):
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
         self._rebuild_thread: threading.Thread | None = None
         self._rebuild_start = threading.Lock()  # a rebuild thread is started and listed, or refused after the stop, under it
-        self._last_pass_start: float | None = None  # `_monotonic` when the last pass started; in memory
+        self._last_pass_end: float | None = None  # `_monotonic` when the last pass ended, drawn, skipped or failed; in memory (ADR-console-126)
         self._ingest = self._ingest_lock = _IngestLock(self._claim_rebuild)
         self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
@@ -5799,15 +5802,14 @@ class ConsoleService(ActionPermit):
             print(f"console: rebuild_failed {type(error).__name__}", file=sys.stderr)
 
     def _wait_for_interval(self) -> None:
-        """Wait out the rest of the interval since the last pass started, unless it has passed or the stop is set; then note the start."""
+        """Wait out the rest of the interval since the last pass ended, unless it has passed or the stop is set."""
         if self._rebuild_interval <= 0:
             return
-        last = self._last_pass_start
+        last = self._last_pass_end
         if last is not None and not self._stop.is_set():
             remaining = self._rebuild_interval - (self._monotonic() - last)
             if remaining > 0:
                 self._rebuild_wait(remaining)
-        self._last_pass_start = self._monotonic()
 
     def _run_passes(self) -> None:
         """Run passes until no stale mark is left; the end of the last one clears the pending flag (ADR-console-125).
@@ -5822,7 +5824,10 @@ class ConsoleService(ActionPermit):
             while True:
                 self._wait_for_interval()
                 try:
-                    self._rebuild_pass()
+                    try:
+                        self._rebuild_pass()
+                    finally:
+                        self._last_pass_end = self._monotonic()  # drawn, skipped or failed (ADR-console-126)
                 except Exception as error:
                     with self._ingest:
                         if self._stale is None:

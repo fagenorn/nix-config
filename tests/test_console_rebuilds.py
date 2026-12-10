@@ -8,6 +8,8 @@ import time
 import unittest
 from unittest import mock
 
+from agent_tools.console import service
+
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT
 from .test_console_writes import Case
@@ -59,6 +61,39 @@ class IdleRebuildTest(Case):
         self.assertEqual(svc.version, version + 1)
         svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
         self.assertEqual(rebuilt(svc)["hook"], after["hook"] + 1)  # a hook that changes a session still rebuilds
+
+    def test_under_continuous_writes_each_pass_starts_no_sooner_than_the_interval_after_the_last_one_ended(self):
+        support.write_registry(self.registry, support.entries(2))
+        mono, waits, starts, ends = [0.0], [], [], []
+        pass_seconds = 1.7  # the measured pass cost (ADR-console-126)
+
+        def wait(seconds):
+            waits.append(seconds)
+            mono[0] += seconds
+
+        svc = self.start(rebuild_dispatch=None, rebuild_interval=service.REBUILD_INTERVAL_SECONDS,
+                         monotonic=lambda: mono[0], rebuild_wait=wait, session_poll_seconds=3600)
+        mono[0] += 10.0  # long after the startup passes, so the first pass is due at once
+        waits.clear()
+        real_derive = service.derive_view
+
+        def seam(**kwargs):
+            starts.append(mono[0])
+            mono[0] += pass_seconds
+            ends.append(mono[0])
+            if len(starts) < 4:  # a write lands during each of the first three passes
+                svc.ingest_hook(support.hook_body("session start", session_id=f"ses-{len(starts)}"), received_ms=HOOK_MS)
+            return real_derive(**kwargs)
+
+        with mock.patch.object(service, "derive_view", seam):
+            svc.ingest_hook(support.hook_body("session start", session_id="ses-0"), received_ms=HOOK_MS)
+            self.assertIsNone(svc._rebuild_thread.join(5))
+        self.assertEqual(service.REBUILD_INTERVAL_SECONDS, 1.5)
+        self.assertEqual(len(starts), 4)
+        self.assertEqual(waits, [service.REBUILD_INTERVAL_SECONDS] * 3)  # the full interval after each pass's end
+        gaps = [later - earlier for earlier, later in zip(ends, starts[1:])]
+        self.assertTrue(all(gap >= service.REBUILD_INTERVAL_SECONDS - 1e-9 for gap in gaps), gaps)
+        self.assertEqual(svc._drawn, svc._marked)
 
     def test_a_repeated_account_reading_does_not_rebuild_and_a_changed_one_does(self):
         support.write_registry(self.registry, support.entries(2))
