@@ -85,6 +85,13 @@ class PassCostTest(Case):
             with self.assertRaisesRegex(RuntimeError, "unchanged inputs derived the view"):
                 self.run_command("--passes", "1")
 
+    def test_a_pass_over_unchanged_inputs_that_planned_is_refused_though_the_key_compare_skipped_its_derive(self):
+        """#2590 M3: a signature compare that misses falls back to `_plan` and the key compare, whose cost is no signature compare's."""
+        self.fixture()
+        with mock.patch.object(service, "_same_signature", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "unchanged inputs planned the view"):
+                self.run_command("--passes", "1")
+
     def test_the_table_names_every_stage_and_read_and_leaves_the_source_store_untouched(self):
         self.fixture()
         marker = self.store.parent / "marker"

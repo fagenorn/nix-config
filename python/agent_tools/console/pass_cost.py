@@ -430,6 +430,8 @@ def measure(store: Path, registry: Path, passes: int, until: datetime | None = N
                     reads = {key: (count, seconds) for key, (count, seconds) in meter.reads.items()}
                     if cause == "clock" and meter.derives:  # a table headed "Unchanged pass" must never hold a full pass
                         raise RuntimeError("a pass over unchanged inputs derived the view: the signature compare did not skip it")
+                    if cause == "clock" and "_plan (rest)" in meter.seconds:  # nor the cost of the key compare the signature compare falls back to
+                        raise RuntimeError("a pass over unchanged inputs planned the view: the signature compare did not skip it")
                     into.append((total, dict(meter.seconds), reads))
             result.sprints, result.key_bytes = len(console._sprints), meter.key_bytes
     return result
