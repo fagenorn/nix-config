@@ -102,10 +102,10 @@ SHARD_NEEDS = f"    needs: {SCHEDULE_JOB}"
 JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
         "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard "
         "--shards-dir suite-timing/shards --out suite-timing/suite-timing.json "
-        '--needs-result "$SHARDS_RESULT"')
+        '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json')
 SHARD_ENV = ['SUITE_RUNNER_JOBS: "4"', "SUITE_RUNNER_REPORT: suite-timing/suite-timing.json",
              "SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}",
-             "SUITE_RUNNER_TIMINGS: suite-schedule/timings.json"]
+             "SUITE_RUNNER_SKIP_PLACE: online", "SUITE_RUNNER_TIMINGS: suite-schedule/timings.json"]
 SHARD_MATRIX_RE = re.compile(r"^        shard: \[(\d+(?:, \d+)*)\]$")
 # Each required join runs the drift check after its join (issue 2549): no `if:`, so it runs only after a successful join,
 # and no `continue-on-error:`, so a broken refresh fails the context. The output also goes to the step summary.
@@ -138,7 +138,7 @@ DOTNET_JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing j
                f"--workflow .github/workflows/ci.yaml --shard-job {DOTNET_SHARD_JOB} "
                "--shards-dir suite-timing/dotnet-shards "
                f"--artifact-prefix {DOTNET_SHARD_ARTIFACT_PREFIX} --out suite-timing/dotnet-joined.json "
-               '--needs-result "$SHARDS_RESULT"')
+               '--needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json')
 DOTNET_SUITE_INVOCATION = ("WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
                            "nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet")
 DOTNET_FINAL_STEPS = ["Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards", CHECK_STEP,

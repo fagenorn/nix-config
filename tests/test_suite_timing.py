@@ -83,12 +83,12 @@ def run_module(root: Path, *arguments: str) -> subprocess.CompletedProcess:
         env={"PYTHONPATH": PYTHON_PATH, "PATH": "/usr/bin:/bin"})
 
 
-def join(root: Path, needs: str = "success", shards_dir: Path | None = None
-         ) -> subprocess.CompletedProcess:
+def join(root: Path, needs: str = "success", shards_dir: Path | None = None,
+         extra: tuple[str, ...] = ()) -> subprocess.CompletedProcess:
     return run_module(
         root, "join", "--workflow", str(root / "ci.yaml"), "--shard-job",
         "agent-workflow-tests-shard", "--shards-dir", str(shards_dir or root / "shards"),
-        "--out", str(root / "out" / "suite-timing.json"), "--needs-result", needs)
+        "--out", str(root / "out" / "suite-timing.json"), "--needs-result", needs, *extra)
 
 
 def line_for(base: dict[str, float], head: dict[str, float]) -> str:
@@ -395,6 +395,29 @@ class JoinCommandTest(unittest.TestCase):
         self.assertIn("Suite time changed by +0.0s over main, within the 60s threshold:",
                       compared.stdout)
         self.assertNotIn("no main baseline", compared.stdout)
+
+    def test_the_join_judges_the_joined_skips_against_the_list_for_online(self):
+        workflow(self.root)
+        listed = self.root / "allowed_skips.json"
+        listed.write_text(json.dumps([{"reason": "A", "where": "online", "count": 3},
+                                      {"reason": "L", "where": "local", "count": 1}]), encoding="utf-8")
+
+        def shards(second: list[dict]):
+            write_artifact(self.shards, {**shard_report(1, 2, {"a": 30}), "skips": [
+                {"reason": "A", "count": 2, "members": ["tests/test_a.py"]}]})
+            write_artifact(self.shards, {**shard_report(2, 2, {"c": 20}), "skips": second})
+            return join(self.root, extra=("--allowed-skips", str(listed)))
+
+        fits = shards([{"reason": "A", "count": 1, "members": ["tests/test_c.py"]}])
+        self.assertEqual(fits.returncode, 0, fits.stdout + fits.stderr)
+        self.assertNotIn("skip refused", fits.stdout)
+        over = shards([{"reason": "A", "count": 2, "members": ["tests/test_c.py"]}])  # each shard fits, the sum is 4
+        self.assertEqual(over.returncode, 1, over.stdout + over.stderr)
+        self.assertEqual([line for line in over.stdout.splitlines() if "skip refused" in line], [
+            "suite-timing: skip refused: A: 4 skipped, 3 allowed"])
+        unlisted = shards([{"reason": "L", "count": 1, "members": ["tests/test_c.py"]}])  # local only: not allowed online
+        self.assertEqual(unlisted.returncode, 1, unlisted.stdout)
+        self.assertIn("suite-timing: skip refused: L: not allowed at online", unlisted.stdout)
 
     def test_a_failed_shard_fails_the_join_naming_it_and_still_writes_the_report(self):
         workflow(self.root)

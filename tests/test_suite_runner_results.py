@@ -147,8 +147,9 @@ class SuiteRunnerResultsTests(unittest.TestCase):
             self.assertEqual((rows[name]["ran"], rows[name]["passed"]), (False, False), name)
         self.assertNotIn("ran", rows["good.py"])
         # Outside a measured run the same case still passes, as unittest has it.
+        # (the fixture's reason is on no allowance list, so the run's exit is 1 for the skip, though no member failed)
         plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
-        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+        self.assertIn("suite-runner: summary members=1 passed=1 failed=0", plain.stdout)
 
     def test_a_case_skipped_because_the_shell_cannot_see_processes_is_unmeasured_with_that_reason(self):
         (self.directory / "sandboxed.py").write_text(
