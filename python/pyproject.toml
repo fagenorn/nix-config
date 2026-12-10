@@ -12,4 +12,4 @@ include = ["agent_tools*"]
 
 [tool.setuptools.package-data]
 "agent_tools.console" = ["page.html", "spend.html", "manager-contract.md"]
-"agent_tools.delivery" = ["command_verdicts.json", "suite_alone.json", "procedures/*.json", "procedures/*.md"]
+"agent_tools.delivery" = ["command_verdicts.json", "suite_alone.json", "suite_by_class.json", "procedures/*.json", "procedures/*.md"]

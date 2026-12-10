@@ -10,6 +10,7 @@ the committed wrapper.
 import contextlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,8 @@ from agent_tools.delivery.suite_runner import MemberResult
 from agent_tools.delivery.suite_timing import (
     ReportError, compare, declared_shard_count, join_reports, load_report, load_shard_report,
     speed_factor, summary_line)
+from tests.test_branch_protection import (
+    WORKFLOW, job_blocks, job_body, job_if_expression, job_names, step_blocks, step_env, with_value)
 
 TIER = "integration"  # this module reads the git index and runs a wrapper
 
@@ -816,6 +819,85 @@ class ObservedTest(unittest.TestCase):
         self.assertIn("--repo", bare.stderr)
         self.assertEqual(helped.returncode, 0)
         self.assertIn("--target-seconds", helped.stdout)
+
+
+class RefreshWorkflowTest(unittest.TestCase):
+    """What `ci.yaml` does with `suite_refresh` (issue 2549): the cache a green main push saves, the one schedule
+    every shard reads and the drift check both required joins run. Read from the workflow's job blocks."""
+
+    SCHEDULE_JOB = "suite-schedule"
+    REFRESH = "agent_tools.delivery.suite_refresh"
+
+    def needs(self, key: str) -> list[str]:
+        lines = [line for line in job_blocks()[key] if line.startswith("    needs:")]
+        self.assertEqual(len(lines), 1, key)
+        return re.findall(r"[A-Za-z0-9_-]+", lines[0].split(":", 1)[1])
+
+    def run_text(self, step: list[str]) -> str:
+        return "\n".join(line for line in step if not line.lstrip().startswith("#"))
+
+    def step_using(self, key: str, action: str) -> list[str]:
+        found = [step for step in step_blocks(key).values() if f"uses: {action}" in "\n".join(step)]
+        self.assertEqual(len(found), 1, f"{key} does not use {action} once")
+        return found[0]
+
+    def test_main_pushes_refresh_the_timings_every_shard_schedules_from_one_file_and_both_required_joins_fail_on_a_broken_refresh(self):
+        schedule_restore = self.step_using(self.SCHEDULE_JOB, "actions/cache/restore@v4")
+        restore_path = with_value(schedule_restore, "path")
+        self.assertEqual(job_if_expression(self.SCHEDULE_JOB), "github.event_name != 'schedule'")
+        upload = self.step_using(self.SCHEDULE_JOB, "actions/upload-artifact@v4")
+        self.assertEqual(with_value(upload, "name"), "suite-timings")
+
+        with self.subTest("a push job refreshes, records and saves the cache at the schedule's restore path"):
+            pushing = [key for key in job_blocks()
+                       if "github.event_name == 'push'" in (job_if_expression(key) or "")
+                       and f"{self.REFRESH} refresh" in job_body(key)]
+            self.assertEqual(len(pushing), 1, pushing)
+            body = job_body(pushing[0])
+            self.assertIn(f"{self.REFRESH} record", body)
+            self.assertEqual(with_value(self.step_using(pushing[0], "actions/cache/save@v4"), "path"), restore_path)
+            save_key = with_value(self.step_using(pushing[0], "actions/cache/save@v4"), "key")
+            self.assertEqual(save_key, "suite-refresh-${{ github.sha }}")
+            self.assertEqual(with_value(schedule_restore, "restore-keys"), "suite-refresh-")
+            self.assertEqual(with_value(self.step_using(pushing[0], "actions/cache/restore@v4"), "path"), restore_path)
+            self.assertEqual(sorted(self.needs(pushing[0])), ["agent-workflow-tests", "agent-workflow-tests-dotnet"])
+            self.assertRegex(body, rf"{self.REFRESH} drift --main {restore_path} --timings "
+                                   r"python/agent_tools/delivery/suite_timings.json --report \S+ --report \S+ --fail")
+
+        download = {key: self.step_using(key, "actions/download-artifact@v4") for key in
+                    ("agent-workflow-tests-shard", "agent-workflow-tests-dotnet-shard")}
+        for key in ("agent-workflow-tests-shard", "agent-workflow-tests-dotnet-shard"):
+            with self.subTest(f"{key} needs the schedule and runs from its file"):
+                self.assertIn(self.SCHEDULE_JOB, self.needs(key))
+                self.assertEqual(with_value(download[key], "name"), "suite-timings")
+                environment = step_env(next(step for step in step_blocks(key).values()
+                                            if any("SUITE_RUNNER_SHARD" in line for line in step)))
+                timings = [line for line in environment if line.startswith("SUITE_RUNNER_TIMINGS: ")]
+                self.assertEqual(len(timings), 1, environment)
+                self.assertEqual(timings[0].split(": ", 1)[1], with_value(download[key], "path") + "/timings.json")
+
+        joins = {"Agent Workflow Tests": "suite-timing/suite-timing.json",
+                 "Agent Workflow Tests .NET": "suite-timing/dotnet-joined.json"}
+        for name, joined in joins.items():
+            key = job_names()[name]
+            with self.subTest(f"{name} fails on a broken refresh"):
+                self.assertIn(self.SCHEDULE_JOB, self.needs(key))
+                fetched = [step for step in step_blocks(key).values() if "name: suite-timings" in "\n".join(step)]
+                self.assertEqual(len(fetched), 1)
+                root = with_value(fetched[0], "path")
+                steps = step_blocks(key)
+                checking = [step for title, step in steps.items() if title.startswith("Check the refresh")]
+                self.assertEqual(len(checking), 1)
+                self.assertEqual(checking[0][0], "      - name: Check the refresh records every member main measured")
+                self.assertTrue(all(not line.startswith("        if:") for line in checking[0]))
+                self.assertLess(list(steps).index("Join the shards"), list(steps).index(checking[0][0].split(": ", 1)[1]))
+                text = self.run_text(checking[0])
+                self.assertIn(f"{self.REFRESH} drift", text)
+                self.assertRegex(text, rf"--main {re.escape(root)}/suite-refresh\b")
+                self.assertRegex(text, rf"--timings {re.escape(root)}/timings.json\b")
+                self.assertRegex(text, rf"--report {re.escape(joined)}\b")
+                self.assertRegex(text, r"--fail\b")
+                self.assertIn("GITHUB_STEP_SUMMARY", text)
 
 
 if __name__ == "__main__":
