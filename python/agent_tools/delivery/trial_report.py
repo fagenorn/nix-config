@@ -16,8 +16,9 @@ Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trial
 (the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
 record, whatever its `trials` or its last run say: in the arms of the recorded switch, `trial` is `on:SWITCH` and `control`
 is `off:SWITCH`, by the latest line that records it, and the issue is never re-placed, so it is not counted in `placed`.
-An arm of another switch or a window places it by its last run as any other issue. A `trial_arm` of another shape is a
-`ReportError` naming the run, never a silent re-placement.
+An arm of another switch or a window places it by its last run as any other issue. A `trial_arm` of another shape on a
+line the report reads (the last line of a run, of the project named) is a `ReportError` naming the run, never a silent
+re-placement. A `runs` that names no directory, or one that cannot be read, is a `ReportError` too.
 
 Which lines count. The faults and the diffs name an issue by its number alone, so the report is of one project: `project`
 keeps the lines of that project, and a history of several projects with none named is refused (`ReportError`). A run that
@@ -157,7 +158,6 @@ def read_history(path: Path) -> list[dict]:
             parse_rfc3339_utc(found["ended"])
         except (ValueError, RecursionError):
             continue
-        _check_trial_arm(found)
         last.pop(found["run"], None)
         last[found["run"]] = found
     return list(last.values())
@@ -241,10 +241,16 @@ def _count(value: object) -> float:
     return value if type(value) in (int, float) and math.isfinite(value) else 0
 
 
+def _last_line(group: list[dict]) -> dict:
+    """The latest line of an issue (the last of those that ended at the same instant): its last run, the delivery's end."""
+    return max(reversed(group), key=lambda line: parse_rfc3339_utc(line["ended"]))
+
+
 def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict]:
     totals: dict[int, dict] = {}
-    latest: dict[int, tuple[datetime, str]] = {}
+    groups: dict[int, list[dict]] = defaultdict(list)
     for line in lines:
+        groups[line["issue"]].append(line)
         each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None, "stops": 0})
         each["stops"] += stops.get(line["run"], 0)
         for step in line["steps"]:
@@ -258,11 +264,9 @@ def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict
             name = str(step.get("step"))
             if name.endswith("-fix") or name.endswith("-fix-review"):
                 each["fix"] += spend
-        ended = parse_rfc3339_utc(line["ended"])
-        if line["issue"] not in latest or ended >= latest[line["issue"]][0]:
-            latest[line["issue"]] = (ended, line["end"])
-    for issue, (ended, end) in latest.items():
-        totals[issue]["merged"] = ended if end == "done" else None
+    for issue, group in groups.items():
+        last = _last_line(group)
+        totals[issue]["merged"] = parse_rfc3339_utc(last["ended"]) if last["end"] == "done" else None
     return totals
 
 
@@ -286,7 +290,7 @@ def _recorded_arm(group: list[dict]) -> tuple[str, str] | None:
     recording = [line for line in group if "trial_arm" in line]
     if not recording:
         return None
-    found = max(reversed(recording), key=lambda line: parse_rfc3339_utc(line["ended"]))["trial_arm"]
+    found = _last_line(recording)["trial_arm"]
     return found["switch"], found["arm"]
 
 
@@ -301,7 +305,7 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
         if recorded is not None and recorded[0] == arm.switch:  # placed by the record, never re-placed
             if (recorded[1] == "trial") == arm.on:
                 held += group
-        elif arm.holds(max(reversed(group), key=lambda line: parse_rfc3339_utc(line["ended"]))):  # the last run
+        elif arm.holds(_last_line(group)):  # the last run
             held += group
             placed += any(not arm.holds(line) for line in group)
     totals = _issue_totals(held, stops)
@@ -333,10 +337,17 @@ def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Pa
     elif len({line["project"] for line in lines}) > 1:
         raise ReportError("the history holds runs of several projects, and the faults and diffs name an issue by its "
                           "number alone: name one with --project")
+    for each in lines:  # only a line the report reads: a superseded line or another project's is never refused
+        _check_trial_arm(each)
     recorded = None if faults is None else read_faults(faults)
     if diffs is not None and not Path(diffs).is_dir():
         raise ReportError(f"the diffs directory {diffs} is not a directory")
-    stops, _ = owner_stops.per_run(runs or engine_ledger.runs_root())
+    if runs is not None and not Path(runs).is_dir():
+        raise ReportError(f"the runs directory {runs} is not a directory")
+    try:
+        stops = owner_stops.per_run(runs or engine_ledger.runs_root())
+    except OSError as error:
+        raise ReportError(f"the runs directory is not readable: {error.strerror or error}") from None
     return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs), stops)
                      for arm in arms], "placement_rule": PLACEMENT_RULE}
 

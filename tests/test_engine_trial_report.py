@@ -284,6 +284,30 @@ class ReportTest(unittest.TestCase):
                 self.assertIn("403-a", err)
                 self.assertIn("trial_arm", err)
 
+    def test_a_malformed_trial_arm_refuses_the_report_only_when_the_line_is_one_the_report_reads(self):
+        bad = line("6-a", 6, "2026-12-03T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
+        bad["trial_arm"] = "trial"
+        continued = line("6-a", 6, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
+        other = {**bad, "run": "7-a", "issue": 7, "project": "example/other"}
+        mine = line("8-a", 8, "2026-12-04T10:00:00Z", [step("implement", "implementer", 1.0, 1)], ON)
+        self.write_history(bad, continued, other, mine)  # 6-a's malformed line is superseded; 7-a is another project's
+
+        code, out, err = self.main("--history", str(self.history), "--project", "example/engine", "--arm", f"on=on:{SWITCH}")
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(out)["arms"][0]["issues"], 2)
+
+    def test_a_runs_directory_that_is_missing_or_unreadable_is_a_usage_error_not_zero_stops(self):
+        arm = ("--arm", f"on=on:{SWITCH}")
+        code, out, err = self.main("--history", str(self.history), "--runs", str(self.runs / "mistyped"), *arm)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("mistyped", err)
+
+        with mock.patch.object(Path, "iterdir", side_effect=PermissionError(13, "Permission denied")):
+            code, out, err = self.main("--history", str(self.history), *arm)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("Permission denied", err)
+
     def test_a_history_of_several_projects_is_refused_until_one_is_named(self):
         other = {**line("5-x", 5, "2026-12-09T10:00:00Z", [step("implement", "implementer", 9.0, 9)], ON),
                  "project": "example/other"}
@@ -356,7 +380,7 @@ class OwnerStopsTest(unittest.TestCase):
         self.runs, self.run_dir, self.stop = ledgers.runs, ledgers.run_dir, ledgers.stop
 
     def test_an_arm_counts_a_child_stop_and_its_parents_echo_once(self):
-        parent, child = self.run_dir(1, "deliver"), None
+        parent = self.run_dir(1, "deliver")
         child = self.run_dir(1, "build", parent)
         self.stop(child, "build-step")
         self.stop(parent, "building", echoes=child.name)       # the parent's echo of the child's stop
@@ -378,6 +402,26 @@ class OwnerStopsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(arm["owner_stops"], {"median": 1, "mean": 0.67, "total": 2})  # 1, 1 and 0, not 3 events
         self.assertEqual(arm["owner_stops_unread"], 0)
+
+    def test_a_swept_run_and_a_run_with_a_corrupt_ledger_are_counted_unread_not_as_zero_stops(self):
+        read = self.run_dir(1, "deliver")
+        self.stop(read, "verify")
+        corrupt = self.run_dir(2, "deliver")
+        (corrupt / "events.jsonl").write_text("not a ledger\n", encoding="utf-8")
+        steps = [step("implement", "implementer", 1.0, 1)]
+        history = [line(read.name, 1, "2026-12-09T10:00:00Z", steps, ON),
+                   line(corrupt.name, 2, "2026-12-09T11:00:00Z", steps, ON),
+                   line("3-swept", 3, "2026-12-09T12:00:00Z", steps, ON)]  # no run directory
+        path = self.root / "history.jsonl"
+        path.write_text("".join(json.dumps(each) + "\n" for each in history), encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = trial_report.main(["--history", str(path), "--runs", str(self.runs), "--arm", f"on=on:{SWITCH}"])
+        arm = json.loads(out.getvalue())["arms"][0]
+
+        self.assertEqual(code, 0)
+        self.assertEqual(arm["owner_stops_unread"], 2)
+        self.assertEqual(arm["owner_stops"]["total"], 1)
 
 
 class LoosenedTest(unittest.TestCase):

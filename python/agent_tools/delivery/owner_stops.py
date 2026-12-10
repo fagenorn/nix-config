@@ -20,7 +20,7 @@ the stop's `at`. The output is one JSON line: `events` (every owner-decision sto
 `decisions` (the same without the echoes) and `unreadable` (the runs the ledger refused, which count nothing).
 
 `per_run(runs_root)` is the same count by run and on any date, for a reader that groups runs itself (`trial-report`):
-each readable run mapped to its owner-decision stops with the echoes excluded, and the unreadable runs.
+each readable run mapped to its owner-decision stops with the echoes excluded; a run the ledger refused is absent.
 """
 
 from __future__ import annotations
@@ -95,14 +95,14 @@ def count(runs_root: Path, since: str, until: str) -> Count:
     return counted
 
 
-def per_run(runs_root: Path) -> tuple[dict[str, int], list[str]]:
-    """Each readable run under `runs_root` mapped to its owner-decision stops, echoes excluded and on any date, and the
-    runs the ledger refused, which count nothing. A stop counts in the run that reached it, so a child's stop counts in
-    the child run and the parent's echo of it counts nowhere."""
-    runs, unreadable = _walk(runs_root)
-    return ({name: sum(1 for index, event in enumerate(events)
-                       if event["event"] == "stop_reached" and event["need"] == OWNER and not _echo(events, index, runs))
-             for name, events in runs.items()}, unreadable)
+def per_run(runs_root: Path) -> dict[str, int]:
+    """Each readable run under `runs_root` mapped to its owner-decision stops, echoes excluded and on any date; a run the
+    ledger refused is absent. A stop counts in the run that reached it, so a child's stop counts in the child run and
+    the parent's echo of it counts nowhere."""
+    runs, _ = _walk(runs_root)
+    return {name: sum(1 for index, event in enumerate(events)
+                      if event["event"] == "stop_reached" and event["need"] == OWNER and not _echo(events, index, runs))
+            for name, events in runs.items()}
 
 
 def parser() -> argparse.ArgumentParser:
