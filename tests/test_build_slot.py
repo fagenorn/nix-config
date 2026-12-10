@@ -623,9 +623,9 @@ except build_slot.NoBuildSlot:
 # The same probe with every process-table reader answering nothing, as ps does in a sandboxed shell: only the name route can answer.
 PROBE_BLIND = """
 from agent_tools.hosts import slot_ancestry
-slot_ancestry._linux_ancestors = slot_ancestry._macos_ancestors = lambda: []
+slot_ancestry._linux_ancestors = lambda: []
+slot_ancestry._macos_ancestors = lambda: ([], True)
 slot_ancestry._linux_holding = slot_ancestry._macos_holding = lambda files: None  # unreadable, not "nobody holds"
-slot_ancestry._run = lambda argv: None
 """ + PROBE_TAKE
 
 
@@ -649,14 +649,14 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
         return run
 
     def test_the_macos_reader_is_unreadable_when_lsof_does_not_show_this_process_its_own_open_file(self) -> None:
-        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]):
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=([self.ANCESTOR], True)):
             with mock.patch.object(slot_ancestry, "_run", self.lsof("", f"p{self.ANCESTOR}\n")):
                 self.assertIsNone(slot_ancestry._macos_holding([self.path]))
             with mock.patch.object(slot_ancestry, "_run", self.lsof(f"p{os.getpid()}\n", "")):
                 self.assertEqual(slot_ancestry._macos_holding([self.path]), [])
             with mock.patch.object(slot_ancestry, "_run", self.lsof(f"p{os.getpid()}\n", f"p{self.ANCESTOR}\n")):
                 self.assertEqual(slot_ancestry._macos_holding([self.path]), [self.path])
-        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[]):
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=([], True)):
             self.assertIsNone(slot_ancestry._macos_holding([self.path]))
 
     def test_an_lsof_read_that_times_out_on_a_slot_file_leaves_the_tables_unreadable(self) -> None:
@@ -666,7 +666,7 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
             return types.SimpleNamespace(stdout=f"p{os.getpid()}\n", returncode=0)
         fake_subprocess = types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError,
                                                 TimeoutExpired=subprocess.TimeoutExpired)
-        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]), \
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=([self.ANCESTOR], True)), \
                 mock.patch.object(slot_ancestry, "subprocess", fake_subprocess):
             self.assertIsNone(slot_ancestry._macos_holding([self.path]))
 
@@ -685,7 +685,7 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
         sees = self.lsof(f"p{os.getpid()}\n", "")
         fake_darwin = types.SimpleNamespace(platform="darwin")
         with open(self.path, "rb") as holder, mock.patch.object(slot_ancestry, "sys", fake_darwin), \
-                mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]):
+                mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=([self.ANCESTOR], True)):
             fcntl.flock(holder, fcntl.LOCK_EX)
             with mock.patch.object(slot_ancestry, "_run", blind):
                 with mock.patch.dict(os.environ, named):
@@ -743,6 +743,28 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
             os.environ.pop(slot_ancestry.HANDED_ENV, None)
             fcntl.flock(holder, fcntl.LOCK_EX)
             self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+            self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
+
+    def test_a_ps_read_cut_above_the_holder_still_finds_a_holder_among_the_pids_already_listed(self) -> None:
+        def run(argv: list[str], **_: object) -> types.SimpleNamespace:
+            if argv[0] == slot_ancestry.PS:
+                run.ps_reads += 1
+                if run.ps_reads > 1:
+                    raise subprocess.TimeoutExpired(argv, slot_ancestry.TABLE_SECONDS)
+                return types.SimpleNamespace(stdout=f"{self.ANCESTOR}\n", returncode=0)
+            asked = argv[argv.index("-p") + 1]
+            shown = f"p{os.getpid()}\n" if asked == str(os.getpid()) else f"p{self.ANCESTOR}\n"
+            return types.SimpleNamespace(stdout=shown, returncode=0)
+        run.ps_reads = 0
+        fake_subprocess = types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError,
+                                                TimeoutExpired=subprocess.TimeoutExpired)
+        environment = {build_slot.DIR_ENV: str(self.slots)}
+        with open(self.path, "rb") as holder, mock.patch.object(slot_ancestry, "sys", types.SimpleNamespace(platform="darwin")), \
+                mock.patch.object(slot_ancestry, "subprocess", fake_subprocess), mock.patch.dict(os.environ, environment):
+            os.environ.pop(slot_ancestry.ENV, None)
+            os.environ.pop(slot_ancestry.HANDED_ENV, None)
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            self.assertEqual(slot_ancestry._macos_holding([self.path]), [self.path])
             self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
 
 
