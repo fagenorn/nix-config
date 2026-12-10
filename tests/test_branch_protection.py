@@ -1576,44 +1576,18 @@ class LintTimeWorkflowTest(unittest.TestCase):
         self.assertEqual(LINT_TIME_WORKFLOW, required_jobs()["Lint Time"][0])
 
 
-def trigger_paths(name, path):
-    """The `paths:` list of a trigger, or None if the trigger or the key is absent."""
-    block = trigger_block(name, path)
-    if block is None or "    paths:" not in block:
-        return None
-    out = []
-    for line in block[block.index("    paths:") + 1:]:
-        if not re.match(r"^      - ", line):
-            break
-        out.append(line.strip()[2:].strip().strip("'\""))
-    return out
-
-
-def path_filter_matches(patterns, changed):
-    """Whether GitHub's `paths:` filter runs a workflow for the changed path: `**` crosses `/`, `*` does not."""
-    def regex(pattern):
-        return "".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
-                       for part in re.split(r"(\*\*|\*)", pattern))
-    return any(re.fullmatch(regex(pattern), changed) for pattern in patterns)
-
-
 class ConsoleBrowserWorkflowTest(unittest.TestCase):
     """The report-only job that runs the console browser test files with a Chromium (issue 2586)."""
 
-    def test_the_job_runs_the_browser_files_for_a_console_change_and_not_for_an_unrelated_one(self):
+    def test_the_job_runs_the_browser_files_on_a_push_to_main_and_not_on_a_pull_request(self):
         self.assertEqual(["main"], trigger_branches("push", CONSOLE_BROWSER_WORKFLOW))
         self.assertNotIn("    paths:", trigger_block("push", CONSOLE_BROWSER_WORKFLOW))
-        self.assertEqual(["main"], trigger_branches("pull_request", CONSOLE_BROWSER_WORKFLOW))
-        filters = trigger_paths("pull_request", CONSOLE_BROWSER_WORKFLOW)
-        self.assertEqual(
-            ["python/agent_tools/console/**", "tests/test_console_*.py", "tests/console_*.py",
-             "python/agent_tools/delivery/browser_tier.py", "justfile",
-             ".github/workflows/console-browser.yaml"],
-            filters,
-        )
-        for changed in ("python/agent_tools/console/page.html", "tests/test_console_page.py"):
-            self.assertTrue(path_filter_matches(filters, changed), changed)
-        self.assertFalse(path_filter_matches(filters, "python/agent_tools/delivery/engine.py"))
+        self.assertIsNone(trigger_block("pull_request", CONSOLE_BROWSER_WORKFLOW))
+        self.assertIsNone(trigger_block("pull_request_target", CONSOLE_BROWSER_WORKFLOW))
+        header = " ".join(CONSOLE_BROWSER_WORKFLOW.read_text(encoding="utf-8").split("\nname:")[0]
+                          .replace("# ", " ").split())
+        self.assertIn("moves to proposed changes and becomes required once 2584 is in and the job is green on main",
+                      header)
 
         self.assertEqual({"Console Browser Tests": "console-browser-tests",
                           "Console Browser Flaky": "console-browser-flaky"},

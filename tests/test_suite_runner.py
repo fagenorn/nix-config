@@ -1150,6 +1150,44 @@ class AllowedSkipsTest(RunnerCase):
                 allowed_skips.parse(text)
 
 
+class EmittedReasonsTest(RunnerCase):
+    """The allowance holds only reasons a test file can emit (issue 2598)."""
+
+    def tree(self, files: Mapping[str, str]) -> Path:
+        for name, text in files.items():
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return self.work
+
+    def test_an_entry_whose_reason_no_test_file_emits_is_refused_by_name(self):
+        root = self.tree({
+            "tests/test_a.py": 'import unittest\nclass A(unittest.TestCase):\n'
+                               '    def test_x(self):\n        self.skipTest("the disk is full")\n',
+            "tests/helper.py": 'def go(err):\n    raise Unavailable(f"no widget: {err}")\n',
+            "home/x/tests/test_b.py": 'import unittest\n@unittest.skipUnless(False, "only on a " "big host")\n'
+                                      'def test_y(self): pass\n',
+            "tests/fixtures/stub/tests/test_c.py": 'skip("a fixture reason")\n',
+            "lib/notes.py": 'REASON = "a reason outside the tests"\n',
+        })
+        allowed = [allowed_skips.Allowance("the disk is full", "both", 1),
+                   allowed_skips.Allowance("no widget: *", "local", 2),
+                   allowed_skips.Allowance("* is full", "local", 1),
+                   allowed_skips.Allowance("only on a big host", "local", 1),
+                   allowed_skips.Allowance("a fixture reason", "local", 1),
+                   allowed_skips.Allowance("a reason outside the tests", "local", 1),
+                   allowed_skips.Allowance("the disk is not full", "online", 1)]
+        self.assertEqual(["a fixture reason: no test file emits this reason",
+                          "a reason outside the tests: no test file emits this reason",
+                          "the disk is not full: no test file emits this reason"],
+                         allowed_skips.unemitted(allowed, root))
+
+    def test_the_committed_list_holds_no_reason_the_tests_stopped_emitting(self):
+        committed = allowed_skips.load()
+        self.assertEqual([], allowed_skips.unemitted(committed, REPO_ROOT))
+        self.assertEqual([], [entry.reason for entry in committed if "cannot see or signal" in entry.reason])
+
+
 class ReportFileTest(RunnerCase):
     def test_timing_report_lists_every_member_slowest_first_with_the_summary_figures(self):
         results = [

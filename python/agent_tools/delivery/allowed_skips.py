@@ -15,10 +15,20 @@ and the timing join's) and returns one line for each breach, empty when the run 
   runner never saw printed.
 
 A reason is judged by the first entry for this place that matches it, in file order.
+
+`unemitted(allowed, root)` is the check that the list holds only reasons a test emits (issue 2598): it returns
+`<reason>: no test file emits this reason` for each entry that no string of a test file can produce. A test file is a
+`.py` file with a `tests` directory in its path under `root` (hidden and `fixtures` directories are left out). A string
+it can produce is a string constant, or an f-string that spells out at least `MIN_LITERAL` letters and digits and whose
+substituted parts stand for any text. An entry is met by a string when either one, with its `*` or substituted parts
+read as `x`, matches the other. The match is an upper bound, not a proof the skip runs.
 """
 
+import ast
 import json
+import os
 import re
+import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +40,8 @@ PLACE_ENV = "SUITE_RUNNER_SKIP_PLACE"
 DEFAULT_PLACE = "local"
 COMMITTED = Path(__file__).with_name("allowed_skips.json")
 KEYS = frozenset({"reason", "where", "count"})
+REPO_ROOT = Path(__file__).resolve().parents[3]
+MIN_LITERAL = 8  # letters an f-string must spell out to count: `f"{a}: {b}"` could say anything
 
 
 class AllowedSkipsError(ValueError):
@@ -113,3 +125,55 @@ def judge(skips: Iterable[Mapping], allowed: Iterable[Allowance], place: str) ->
     lines.extend(f"{entry.reason}: {count} skipped, {entry.count} allowed"
                  for entry, count in used.items() if count > entry.count)
     return lines
+
+
+def _test_files(root: Path) -> Iterable[Path]:
+    for directory, names, files in os.walk(root):
+        names[:] = [name for name in names if not name.startswith(".") and name != "fixtures"]
+        if "tests" in Path(directory).relative_to(root).parts:
+            yield from (Path(directory, name) for name in files if name.endswith(".py"))
+
+
+def _strings(path: Path) -> set[tuple[str, ...]]:
+    """The texts a file's strings can produce: each as the tuple of the literal parts around its substituted parts."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse(path.read_bytes())
+    except (OSError, SyntaxError, ValueError):
+        return set()
+    found: set[tuple[str, ...]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add((node.value,))
+        elif isinstance(node, ast.JoinedStr):
+            parts = [""]
+            for part in node.values:
+                if isinstance(part, ast.Constant):
+                    parts[-1] += part.value
+                else:
+                    parts.append("")
+            if sum(char.isalnum() for char in "".join(parts)) >= MIN_LITERAL:
+                found.add(tuple(parts))
+    return found
+
+
+def unemitted(allowed: Iterable[Allowance], root: Path = REPO_ROOT) -> list[str]:
+    """One line for each entry of `allowed` whose reason no string of a test file under `root` can produce."""
+    texts: set[tuple[str, ...]] = set()
+    for path in _test_files(root):
+        texts |= _strings(path)
+    pending = list(allowed)
+    for parts in texts:
+        if not pending:
+            break
+        pending = [entry for entry in pending if not _emits(parts, entry)]
+    return [f"{entry.reason}: no test file emits this reason" for entry in pending]
+
+
+def _emits(parts: tuple[str, ...], entry: Allowance) -> bool:
+    """Whether a string spelled as `parts` (substituted text between them) and `entry` can say the same text."""
+    if entry.matches("x".join(parts)):
+        return True
+    wanted = entry.reason.replace("*", "x")
+    return len(parts) > 1 and re.fullmatch(".*".join(re.escape(part) for part in parts), wanted, re.DOTALL) is not None

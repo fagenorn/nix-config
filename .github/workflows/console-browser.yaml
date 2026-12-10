@@ -1,29 +1,20 @@
 # Runs every console browser test file, each in its own process, with a Chromium required (issue 2586).
 # `just console-browser-tests` builds the playwright Python and Chromium and runs agent_tools.delivery.browser_tier,
-# which sets CONSOLE_REQUIRE_CHROMIUM=1 so a missing browser fails a test rather than skipping it. It runs on every
-# push to main, and on a pull request only when the change touches the console page, a console test, the runner,
-# the recipe or this file. The job is report-only: it is no required context (a path-filtered job reports nothing
-# on a pull request outside its paths, so making it required needs an always-reporting gate first), and the
-# console's red browser tests keep it red until they are fixed. On a push to main the job also keeps the files each run
-# retried in the Actions cache (console-browser-retries-<sha>: it restores the newest entry, keeps the last three runs
-# and saves a new key; an evicted cache restarts the count), and the follow-on job files one flaky-test issue for each
-# file retried on all three (issue 2586). Only that job holds `issues: write`. tests/test_branch_protection.py pins this file's shape.
+# which sets CONSOLE_REQUIRE_CHROMIUM=1 so a missing browser fails a test rather than skipping it. It runs on pushes to
+# main only (issue 2598) and is report-only: it is no required context, and the console's red browser tests (the console
+# sprint mends them in issue 2584) keep it red, so on a pull request it would only block the landing, which reads every
+# check. It moves to proposed changes and becomes required once 2584 is in and the job is green on main; a path-filtered
+# job reports nothing on a pull request outside its paths, so making it required first needs an always-reporting gate.
+# On a push to main the job also keeps the files each run retried in the Actions cache (console-browser-retries-<sha>: it
+# restores the newest entry, keeps the last three runs and saves a new key; an evicted cache restarts the count), and the
+# follow-on job files one flaky-test issue for each file retried on all three (issue 2586). Only that job holds
+# `issues: write`. tests/test_branch_protection.py pins this file's shape.
 name: Console Browser Tests
 
 on:
   push:
     branches:
       - main
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'python/agent_tools/console/**'
-      - 'tests/test_console_*.py'
-      - 'tests/console_*.py'
-      - 'python/agent_tools/delivery/browser_tier.py'
-      - 'justfile'
-      - '.github/workflows/console-browser.yaml'
 
 permissions:
   contents: read
