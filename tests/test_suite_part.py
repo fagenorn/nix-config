@@ -444,6 +444,26 @@ class SuitePartTest(unittest.TestCase):
                     done = self.part("test_skips.py", "--only", name, extra=extra)
                     self.assertEqual(done.returncode, expected, done.stderr)
 
+    def test_a_measured_part_that_ran_nothing_prints_its_distinct_skip_reasons_once_in_skip_order_on_one_line(self):
+        (self.work / "test_reasons.py").write_text(
+            "import unittest\n\n\nclass Skips(unittest.TestCase):\n"
+            "    def test_a(self):\n        self.skipTest('first\\n   reason')\n\n"
+            "    def test_b(self):\n        self.skipTest('second')\n\n"
+            "    def test_c(self):\n        self.skipTest('first reason')\n\n"
+            "    def test_d(self):\n        self.skipTest('  ')\n\n\n"
+            "class Mixed(unittest.TestCase):\n"
+            "    def test_a(self):\n        self.skipTest('no')\n\n    def test_b(self):\n        pass\n")
+        measured = {"SUITE_PART_MEASURED": "1"}
+        rows = (("Skips", measured, 5, ["suite-part: skipped first reason; second"]),
+                ("Skips", {}, 0, []),
+                ("Mixed", measured, 0, []))
+        for name, extra, code, expected in rows:
+            with self.subTest(name=name, extra=extra):
+                done = self.part("test_reasons.py", "--only", name, extra=extra)
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual([line for line in done.stderr.splitlines() if line.startswith("suite-part: skipped")],
+                                 expected)
+
     def test_usage_errors_exit_2_before_any_test_runs(self):
         (self.work / "run.sh").write_text("true\n")
         rows = (

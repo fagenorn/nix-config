@@ -259,7 +259,7 @@ from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 from agent_tools.delivery import engine_stop, host_admission, suite_member_env
 from agent_tools.hosts import build_slot
 from agent_tools.delivery.local_suite import load_online_only
-from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV, SKIPPED
+from agent_tools.delivery.suite_part import FAILED_CLASSES, MEASURED_ENV, NO_TESTS_EXIT, SKIPPED
 from agent_tools.delivery.suite_patterns import directory_listing, expand, path_listing
 from agent_tools.system.siblings import sibling_argv
 
@@ -304,7 +304,6 @@ PART_ENV = "SUITE_RUNNER_PART"
 PART_DIR_ENV = "SUITE_RUNNER_PART_DIR"
 PART_MEMBER_ENV = "SUITE_RUNNER_PART_MEMBER"
 PART_SEPARATOR = "::"
-NO_TESTS_EXIT = 5
 SUITE_PART = "delivery.suite_part"
 CASE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 LISTED_CLASS = re.compile(r"^(\S+) ([1-9][0-9]*)$")
@@ -1027,17 +1026,32 @@ def _reap(index: int, member: str, process: subprocess.Popen | None,
                         cpu_seconds)
 
 
-def _forward_stderr(process: subprocess.Popen) -> bytes:
-    """Copy the member's piped stderr to this process's stderr line by line until it closes, and return its
-    `suite-part: skipped` lines: a measured serial run reads the reason a part skipped as a parallel one does (issue 2544)."""
-    skipped = b""
-    with process.stderr:
-        for line in process.stderr:
-            sys.stderr.buffer.write(line)
-            sys.stderr.buffer.flush()
-            if line.startswith(SKIPPED.encode()):
-                skipped += line
-    return skipped
+class _StderrForwarder:
+    """Copies a member's piped stderr to this process's stderr line by line on a thread, and keeps its
+    `suite-part: skipped` lines: a measured serial run reads the reason a part skipped as a parallel one does
+    (issue 2544). The thread, not the run, waits for the pipe to close, so a leftover process of the member that
+    holds the pipe cannot hold the run: `finish` waits `DRAIN_SECONDS` after the member exits, then lets go."""
+
+    DRAIN_SECONDS = 1.0
+
+    def __init__(self, process: subprocess.Popen) -> None:
+        self._stream = process.stderr
+        self._skipped: list[bytes] = []
+        self._thread = threading.Thread(target=self._copy, daemon=True)
+        self._thread.start()
+
+    def _copy(self) -> None:
+        with self._stream:
+            for line in self._stream:
+                sys.stderr.buffer.write(line)
+                sys.stderr.buffer.flush()
+                if line.startswith(SKIPPED.encode()):
+                    self._skipped.append(line)
+
+    def finish(self) -> bytes:
+        """Call after the member exited: its skipped lines, once its pipe has closed or `DRAIN_SECONDS` passed."""
+        self._thread.join(self.DRAIN_SECONDS)
+        return b"".join(self._skipped)
 
 
 def _run_serial(members: Sequence[str], environment: Mapping[str, str],
@@ -1046,6 +1060,7 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
     measured = environment.get(MEASURED_ENV) == "1"
     for index, member in enumerate(members):
         skipped = b""
+        forwarder = None
         out.write(_line(f"{PREFIX} start {member}") + _line(f"{PREFIX} begin {member}"))
         started = time.monotonic()
         process = result = None
@@ -1063,8 +1078,10 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
                 hold.release()
             if process is not None:
                 if measured:
-                    skipped = _forward_stderr(process)
+                    forwarder = _StderrForwarder(process)
                 _wait_exited(process)
+                if forwarder is not None:
+                    skipped = forwarder.finish()
             # The member has exited. A SIGINT while it is reaped is held until
             # its result is bound (issue 497 D2).
             hold = _HeldSigint()
@@ -1080,6 +1097,8 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
             out.write(_line(INTERRUPTED))
             if result is None and process is not None:
                 _wait_exited(process)
+                if forwarder is not None:
+                    forwarder.finish()  # the member's interrupted output reaches stderr before its block closes
             hold = _HeldSigint()
             try:
                 if result is None:
