@@ -109,6 +109,10 @@ class RouteRefusalTest(unittest.TestCase):
              {"schema_version": 1,
               "routes": {"claude-code": CLAUDE_CODE, "codex": {"support": "unsupported"}}},
              "route_undeclared"),
+            # These guard the shape of `build_slot_wrapped_repositories`. They pass without the member too (a host that does
+            # not know it refuses every unknown member as `declaration_invalid`, so a bad value and an unknown member read the
+            # same); the admitted list is proved by `test_a_declaration_listing_wrapped_repositories_is_admitted` and the
+            # slot behavior by `HostBuildSlotsTest`.
             *((f"wrapped repositories {label}", {**ONE_SLOT, "build_slot_wrapped_repositories": listed}, "declaration_invalid")
               for label, listed in (("not a list", "fagenorn/nix-config"), ("a duplicate", ["a/b", "a/b"]),
                                     ("not a slug", ["nix-config"]), ("not a string", [3]), ("in capitals", ["Fagenorn/Nix-Config"]))),
@@ -134,6 +138,15 @@ class RouteRefusalTest(unittest.TestCase):
         done = project.deliver(project.procedures([step("a", "standin-json", "done")]))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(len(project.runs()), 1)
+
+    def test_a_declaration_listing_wrapped_repositories_is_admitted(self) -> None:
+        for label, listed in (("one repository", ["fagenorn/nix-config"]), ("none", [])):
+            with self.subTest(label):
+                project = EngineProject(self)
+                project.declare({**ONE_SLOT, "build_slot_wrapped_repositories": listed})
+                done = project.deliver(project.procedures([step("a", "standin-json", "done")]))
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(len(project.runs()), 1)
 
 
 class SlotWaitTest(unittest.TestCase):
