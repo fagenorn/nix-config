@@ -1150,6 +1150,18 @@ class AllowedSkipsTest(RunnerCase):
             with self.assertRaises(allowed_skips.AllowedSkipsError):
                 allowed_skips.parse(json.dumps([row]))
 
+    def test_every_entry_to_commit_is_one_the_list_accepts_and_a_malformed_online_entry_is_not_blamed_on_its_host(self):
+        table = [{"reason": reason, "count": 1, "members": []}
+                 for reason in ("boom * bang", "two  spaces", "tail  ", "*", "plain")]
+        entries = allowed_skips.to_commit(table, [], "h")
+        parsed = allowed_skips.parse(json.dumps(entries))  # parse refuses a * not at the end and a doubled space
+        self.assertEqual(sorted(entry.reason for entry in parsed), ["boom *", "plain", "tail *", "two *"])
+        for entry in parsed:
+            self.assertTrue(entry.matches(next(row["reason"] for row in table
+                                               if row["reason"].startswith(entry.reason.rstrip("*")))))
+        with self.assertRaisesRegex(allowed_skips.AllowedSkipsError, "a host only on a local or both entry"):
+            allowed_skips.parse('[{"reason": "r", "where": "online", "count": 1, "cuont": 1}]')
+
     def test_main_judges_with_the_committed_list_for_the_place_in_the_environment_and_a_proof_base_run_judges_nothing(self):
         member = self.member("test_a.py", "import unittest\n")
         place = {"SUITE_RUNNER_SKIP_PLACE": "online"}

@@ -102,7 +102,8 @@ def parse(text: str) -> list[Allowance]:
     entries: list[Allowance] = []
     for index, row in enumerate(rows):
         if not (isinstance(row, dict) and set(row) - {HOST_KEY} == KEYS):
-            raise AllowedSkipsError(f"entry {index} is not an object with exactly reason, where, count and a host")
+            raise AllowedSkipsError(f"entry {index} is not an object with exactly reason, where and count, "
+                                    "and a host only on a local or both entry")
         reason, where, count, host = row["reason"], row["where"], row["count"], row.get(HOST_KEY)
         if not (isinstance(reason, str) and reason.strip() and reason == " ".join(reason.split())):
             raise AllowedSkipsError(f"entry {index}: reason is not a non-empty text on one line with single spaces")
@@ -152,6 +153,17 @@ def measured(allowed: Iterable[Allowance], place: str, host: str | None) -> bool
     return place == "online" or (host is not None and any(entry.host == host for entry in allowed))
 
 
+def notes(skips: Iterable[Mapping], allowed: Iterable[Allowance], place: str, host: str) -> list[str]:
+    """The lines a judged run says before its breaches: the host it was judged on and, when a local run's host has no
+    entries, that it is unmeasured with the `skip to commit` entries (as JSON) that would measure it."""
+    allowed = list(allowed)
+    lines = [f"skip judged on {host}"]
+    if not measured(allowed, place, host):
+        lines.append(f"skip unmeasured on {host}")
+        lines.extend(f"skip to commit: {json.dumps(entry)}" for entry in to_commit(skips, allowed, host))
+    return lines
+
+
 def judge(skips: Iterable[Mapping], allowed: Iterable[Allowance], place: str, host: str | None) -> list[str]:
     """One line for each breach of `allowed` at `place` (on `host`, locally) by the rows of a skip table.
 
@@ -182,15 +194,31 @@ def to_commit(skips: Iterable[Mapping], allowed: Iterable[Allowance], host: str)
     """The entries to commit for `host` from the rows of a skip table: one `{reason, where, host, count}` for each reason.
 
     A reason an existing local or both entry matches is committed under that entry's pattern, with the counts of every
-    reason the pattern covers summed; any other reason is committed as it is. A skip with no reason has no entry."""
+    reason the pattern covers summed; any other reason is committed as it is, or, when `parse` would refuse its text (a
+    `*` before the end, a doubled or edge space, a line break), as the text up to that point followed by `*`. A skip with
+    no reason, and a reason with nothing before such a point, has no entry."""
     patterns = [entry for entry in allowed if entry.where != "online"]
     counts: dict[str, int] = {}
     for row in skips:
         reason = row["reason"]
         if reason != NO_REASON:
-            pattern = next((entry.reason for entry in patterns if entry.matches(reason)), reason)
-            counts[pattern] = counts.get(pattern, 0) + row["count"]
+            pattern = next((entry.reason for entry in patterns if entry.matches(reason)), _acceptable(reason))
+            if pattern is not None:
+                counts[pattern] = counts.get(pattern, 0) + row["count"]
     return [{"reason": reason, "where": "local", "host": host, "count": count} for reason, count in counts.items()]
+
+
+def _acceptable(reason: str) -> str | None:
+    """`reason`, or the entry `parse` accepts that covers it: its text up to the first fault, then `*`; None for none."""
+    for index, char in enumerate(reason):
+        if (char == "*" and index < len(reason) - 1) or (char.isspace() and (
+                char != " " or index == 0 or reason[index - 1] == " ")):
+            reason = reason[:index] + "*"
+            break
+    else:
+        if reason.endswith(" "):
+            reason += "*"
+    return None if reason in ("", "*") else reason
 
 
 def _test_files(root: Path) -> Iterable[Path]:

@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import suite_runner, suite_timing
+from agent_tools.delivery import allowed_skips, suite_runner, suite_timing
 from agent_tools.delivery.suite_runner import MemberResult
 from agent_tools.delivery.suite_timing import (
     ReportError, compare, declared_shard_count, join_reports, load_report, load_shard_report,
@@ -418,6 +418,27 @@ class JoinCommandTest(unittest.TestCase):
         unlisted = shards([{"reason": "L", "count": 1, "members": ["tests/test_c.py"]}])  # local only: not allowed online
         self.assertEqual(unlisted.returncode, 1, unlisted.stdout)
         self.assertIn("suite-timing: skip refused: L: not allowed at online", unlisted.stdout)
+
+    def test_a_local_join_on_a_host_with_no_entries_says_it_judged_unmeasured_and_lists_the_counts_to_commit(self):
+        workflow(self.root)
+        listed = self.root / "allowed_skips.json"
+        listed.write_text(json.dumps([{"reason": "L", "where": "local", "count": 1, "host": "no-such-host"}]),
+                          encoding="utf-8")
+        write_artifact(self.shards, {**shard_report(1, 2, {"a": 30}), "skips": [
+            {"reason": "Z 1", "count": 2, "members": ["tests/test_a.py"]}]})
+        write_artifact(self.shards, {**shard_report(2, 2, {"c": 20}), "skips": [
+            {"reason": "Z 2", "count": 1, "members": ["tests/test_c.py"]}]})
+        result = join(self.root, extra=("--allowed-skips", str(listed), "--skip-place", "local"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        host = allowed_skips.host_name()
+        lines = result.stdout.splitlines()
+        self.assertIn(f"suite-timing: skip judged on {host}", lines)
+        self.assertIn(f"suite-timing: skip unmeasured on {host}", lines)
+        prefix = "suite-timing: skip to commit: "
+        self.assertEqual(sorted((json.loads(line[len(prefix):]) for line in lines if line.startswith(prefix)),
+                                key=lambda row: row["reason"]),
+                         [{"reason": "Z 1", "where": "local", "host": host, "count": 2},
+                          {"reason": "Z 2", "where": "local", "host": host, "count": 1}])
 
     def test_a_failed_shard_fails_the_join_naming_it_and_still_writes_the_report(self):
         workflow(self.root)

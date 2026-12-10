@@ -1563,11 +1563,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
         if allowed_skips is not None:
             host = skip_host or skip_list.host_name()
             table = skip_table(results)
-            output.write(_line(f"{PREFIX} skip judged on {host}"))
-            if not skip_list.measured(allowed_skips, skip_place, host):
-                output.write(_line(f"{PREFIX} skip unmeasured on {host}"))
-                output.write(b"".join(_line(f"{PREFIX} skip to commit: {json.dumps(entry)}")
-                                      for entry in skip_list.to_commit(table, allowed_skips, host)))
+            output.write(b"".join(_line(f"{PREFIX} {line}")
+                                  for line in skip_list.notes(table, allowed_skips, skip_place, host)))
             breaches = skip_list.judge(table, allowed_skips, skip_place, host)
         output.write(b"".join(_line(f"{PREFIX} skip refused: {breach}") for breach in breaches))
         return 0 if all(result.passed for result in results) and not breaches else 1
