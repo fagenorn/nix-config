@@ -3,7 +3,7 @@
 An engine installed before 2493 holds one slot for its whole run and passes its checks neither the descriptor nor
 `AGENT_BUILD_SLOT`, so a wrapped recipe below it would wait for a second slot and exit 75. `held_by_ancestor(directory)` has two routes.
 The table route is first (below). The name route (#2561) answers only when the tables cannot be read (no ancestor can be listed, a ps
-read of the ancestry times out or fails partway and the pids listed so far hold nothing, or lsof does not show this process its own open file): it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
+read of the ancestry times out or fails partway, or an lsof of a slot file gives no answer, and no locked slot file is shown held by the ancestors found so far, or lsof does not show this process its own open file): it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
 `AGENT_BUILD_SLOT=<file>:<descriptor>` names a regular `slot-<i>.lock` (no link) of `directory` that a fresh shared probe finds
 locked. A whole-run engine hands the name down, and Claude Code's Bash tool closes the descriptor but keeps the variable, so
 a session's shell has the name and no descriptor, and in a sandboxed shell ps and lsof answer nothing. Where the tables do
@@ -169,11 +169,11 @@ def _lsof(pids: list[int], path: Path) -> bool | None:
 
 def _macos_holding(files: list[Path]) -> list[Path] | None:
     """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids); None when
-    the tables cannot be read: no ancestor listed, an lsof of an ancestor and a file that gave no answer, or lsof does not
-    show this process its own open file (a sandboxed shell's lsof answers nothing, which is no answer that nobody holds).
-    When a ps read cut the walk, the pids already listed are still asked: a holder among them is an answer, and only a
-    cut walk that finds none that is locked is unreadable, because the holder may sit above the cut: a listed ancestor's
-    unlocked leftover open file is no holder, and the name route then decides."""
+    the tables cannot be read: no ancestor listed, or lsof does not show this process its own open file (a sandboxed
+    shell's lsof answers nothing, which is no answer that nobody holds). When a ps read cut the walk, or an lsof of an
+    ancestor and a file gave no answer, what was already shown is still an answer: a locked held file is a holder, and only
+    a read that found none locked is unreadable, because the holder may sit above the cut or in the file not answered: a
+    listed ancestor's unlocked leftover open file is no holder, and the name route then decides."""
     pids, complete = _macos_ancestors()
     if not pids:
         return None
@@ -190,7 +190,7 @@ def _macos_holding(files: list[Path]) -> list[Path] | None:
     for path in files:
         answer = _lsof(pids, path)
         if answer is None:  # no answer (timed out or raised) is no answer that nobody holds
-            return None
+            return held if any(locked(path) for path in held) else None  # a locked holder already shown is still a holder
         if answer:
             held.append(path)
     return held if complete or any(locked(path) for path in held) else None

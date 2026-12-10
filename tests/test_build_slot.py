@@ -670,6 +670,22 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
                 mock.patch.object(slot_ancestry, "subprocess", fake_subprocess):
             self.assertIsNone(slot_ancestry._macos_holding([self.path]))
 
+    def test_an_lsof_read_with_no_answer_on_a_later_slot_file_keeps_a_locked_holder_already_found(self) -> None:
+        other = self.slots / "slot-1.lock"
+        other.touch()
+
+        def run(argv: list[str]) -> str | None:
+            if argv[argv.index("-p") + 1] == str(os.getpid()):
+                return f"p{os.getpid()}\n"
+            return None if argv[-1] == str(other) else f"p{self.ANCESTOR}\n"
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=([self.ANCESTOR], True)), \
+                mock.patch.object(slot_ancestry, "_run", run), mock.patch.object(slot_ancestry, "sys", types.SimpleNamespace(platform="darwin")):
+            self.assertIsNone(slot_ancestry._macos_holding([self.path, other]))  # slot-0 is open but unlocked: no holder found
+            with open(self.path, "rb") as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX)
+                self.assertEqual(slot_ancestry._macos_holding([self.path, other]), [self.path])
+                self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
+
     def test_the_linux_reader_is_unreadable_when_no_ancestors_descriptors_can_be_listed(self) -> None:
         with mock.patch.object(slot_ancestry, "_linux_ancestors", return_value=[self.ANCESTOR]):
             with mock.patch.object(os, "listdir", side_effect=OSError("sandboxed")):
