@@ -509,7 +509,7 @@ def _join(args: argparse.Namespace) -> int:
             if args.allowed_skips is not None:
                 try:
                     breaches = allowed_skips.judge(joined["skips"], allowed_skips.load(args.allowed_skips),
-                                                   args.skip_place)
+                                                   args.skip_place, allowed_skips.host_name())
                 except allowed_skips.AllowedSkipsError as error:
                     breaches = [str(error)]
                 for breach in breaches:

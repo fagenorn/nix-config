@@ -400,7 +400,7 @@ class JoinCommandTest(unittest.TestCase):
         workflow(self.root)
         listed = self.root / "allowed_skips.json"
         listed.write_text(json.dumps([{"reason": "A", "where": "online", "count": 3},
-                                      {"reason": "L", "where": "local", "count": 1}]), encoding="utf-8")
+                                      {"reason": "L", "where": "local", "count": 1, "host": "h"}]), encoding="utf-8")
 
         def shards(second: list[dict]):
             write_artifact(self.shards, {**shard_report(1, 2, {"a": 30}), "skips": [

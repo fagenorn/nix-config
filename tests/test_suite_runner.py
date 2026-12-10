@@ -1085,14 +1085,16 @@ class SkipCountTest(RunnerCase):
 class AllowedSkipsTest(RunnerCase):
     """The runner fails a run whose skips are not all on the allowance list for its place (issue 2586)."""
 
-    ALLOWED = [allowed_skips.Allowance("A", "both", 2), allowed_skips.Allowance("B *", "local", 1)]
+    ALLOWED = [allowed_skips.Allowance("A", "both", 2, "eleven-m5"), allowed_skips.Allowance("B *", "local", 1, "eleven-m5")]
 
-    def judged(self, sources: list[str], allowed, place: str = "local", jobs: int = 1) -> tuple[int, str]:
+    def judged(self, sources: list[str], allowed, place: str = "local", jobs: int = 1,
+               host: str = "eleven-m5") -> tuple[int, str]:
         members = [self.member(f"test_{index}.py", source) for index, source in enumerate(sources)]
         out = io.BytesIO()
         member_stderr = io.TextIOWrapper(io.BytesIO())  # a serial run copies each member's stderr to ours
         with contextlib.chdir(self.work), contextlib.redirect_stderr(member_stderr):
-            code = suite_runner.run_suite(members, jobs=jobs, out=out, allowed_skips=allowed, skip_place=place)
+            code = suite_runner.run_suite(members, jobs=jobs, out=out, allowed_skips=allowed, skip_place=place,
+                                    skip_host=host)
         return code, out.getvalue().decode()
 
     def test_a_run_fails_for_an_unlisted_reason_a_count_over_its_allowance_and_a_reasonless_skip(self):
@@ -1115,6 +1117,38 @@ class AllowedSkipsTest(RunnerCase):
                     self.assertIn(named, refused[0])
         code, out = self.judged([skipping("Z")], None)
         self.assertEqual(code, 0, out)  # no list given: nothing is judged
+
+    def test_a_local_run_on_a_host_with_no_measured_counts_reports_its_skips_fails_only_a_reasonless_skip_and_lists_the_counts_to_commit(self):
+        skipping = SkipCountTest.skipping
+        sources = [skipping("Z"), skipping("B 1", "B 2")]
+        code, out = self.judged(sources + [skipping("")], self.ALLOWED, host="anis-desktop")
+        lines = out.splitlines()
+        self.assertEqual(code, 1, out)
+        self.assertIn("suite-runner: skip judged on anis-desktop", lines)
+        self.assertIn("suite-runner: skip unmeasured on anis-desktop", lines)
+        self.assertEqual([line for line in lines if line.startswith("suite-runner: skip refused")],
+                         [f"suite-runner: skip refused: {suite_runner.NO_REASON}: 1 skipped with no reason"])
+        prefix = "suite-runner: skip to commit: "
+        self.assertEqual(sorted((json.loads(line[len(prefix):]) for line in lines if line.startswith(prefix)),
+                                key=lambda row: row["reason"]),
+                         [{"reason": "B *", "where": "local", "host": "anis-desktop", "count": 2},
+                          {"reason": "Z", "where": "local", "host": "anis-desktop", "count": 1}])
+        code, out = self.judged(sources, self.ALLOWED, host="anis-desktop")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("skip refused", out)
+        code, out = self.judged(sources, self.ALLOWED)  # eleven-m5 has entries: Z is not allowed there
+        self.assertEqual(code, 1, out)
+        self.assertIn("suite-runner: skip judged on eleven-m5", out)
+        self.assertNotIn("skip unmeasured", out)
+        self.assertIn("suite-runner: skip refused: Z: not allowed at local", out)
+        self.assertIn("suite-runner: skip refused: B *: 2 skipped, 1 allowed", out)
+        for hosts in (("one", "two"), ("two", "one")):
+            allowed_skips.parse(json.dumps([{"reason": "same", "where": "local", "count": 1, "host": host}
+                                            for host in hosts]))
+        for row in ({"reason": "r", "where": "local", "count": 1}, {"reason": "r", "where": "both", "count": 1},
+                    {"reason": "r", "where": "online", "count": 1, "host": "h"}):
+            with self.assertRaises(allowed_skips.AllowedSkipsError):
+                allowed_skips.parse(json.dumps([row]))
 
     def test_main_judges_with_the_committed_list_for_the_place_in_the_environment_and_a_proof_base_run_judges_nothing(self):
         member = self.member("test_a.py", "import unittest\n")
@@ -1151,7 +1185,8 @@ class AllowedSkipsTest(RunnerCase):
 
     def test_each_unset_variable_has_its_own_reachable_entry_no_wildcard_hides_a_subject_and_a_no_chromium_skip_is_refused(self):
         def entry(reason: str, where: str, count: int = 1) -> dict:
-            return {"reason": reason, "where": where, "count": count}
+            row = {"reason": reason, "where": where, "count": count}
+            return row if where == "online" else {**row, "host": "h"}
 
         for case, rows in (
                 ("a wildcard for the whole subject", [entry("* is unset; run *", "local")]),
@@ -1170,7 +1205,7 @@ class AllowedSkipsTest(RunnerCase):
             with self.subTest(place=place, case="no Chromium"):
                 self.assertEqual(["no Chromium to launch: boom: not allowed at " + place],
                                  allowed_skips.judge([{"reason": "no Chromium to launch: boom", "count": 1, "members": []}],
-                                                     committed, place))
+                                                     committed, place, "eleven-m5"))
         recipe = "`just agent-installed-skill-tests`"
         for phrase, tail in (
                 ("CLAUDE_SETTINGS_PATH", "to check the settings the Nix build generates"),
@@ -1179,16 +1214,16 @@ class AllowedSkipsTest(RunnerCase):
                 ("AGENT_SKILLS_INSTALLED_HOME", "")):
             reason = f"{phrase} is unset; run {recipe} {tail}".strip()
             own = [known for known in committed
-                   if known.applies_at("local") and known.reason.startswith(f"{phrase} is unset;")]
+                   if known.applies_at("local", "eleven-m5") and known.reason.startswith(f"{phrase} is unset;")]
             with self.subTest(phrase=phrase):
                 self.assertEqual(1, len(own), own)
                 self.assertEqual("local", own[0].where)
                 at = lambda count: [{"reason": reason, "count": count, "members": []}]  # noqa: E731
-                self.assertEqual([], allowed_skips.judge(at(own[0].count), committed, "local"))
+                self.assertEqual([], allowed_skips.judge(at(own[0].count), committed, "local", "eleven-m5"))
                 self.assertEqual([f"{own[0].reason}: {own[0].count + 1} skipped, {own[0].count} allowed"],
-                                 allowed_skips.judge(at(own[0].count + 1), committed, "local"))
+                                 allowed_skips.judge(at(own[0].count + 1), committed, "local", "eleven-m5"))
         online = [known for known in committed
-                  if known.applies_at("online") and known.reason.startswith("AGENT_SKILLS_INSTALLED_HOME is unset;")]
+                  if known.applies_at("online", None) and known.reason.startswith("AGENT_SKILLS_INSTALLED_HOME is unset;")]
         self.assertEqual([("online", 3)], [(known.where, known.count) for known in online])
 
 
@@ -1212,12 +1247,12 @@ class EmittedReasonsTest(RunnerCase):
             "tests/fixtures/stub/tests/test_c.py": 'skip("a fixture reason")\n',
             "lib/notes.py": 'REASON = "a reason outside the tests"\n',
         })
-        allowed = [allowed_skips.Allowance("the disk is full", "both", 1),
-                   allowed_skips.Allowance("no widget: *", "local", 2),
-                   allowed_skips.Allowance("* is full", "local", 1),
-                   allowed_skips.Allowance("only on a big host", "local", 1),
-                   allowed_skips.Allowance("a fixture reason", "local", 1),
-                   allowed_skips.Allowance("a reason outside the tests", "local", 1),
+        allowed = [allowed_skips.Allowance("the disk is full", "both", 1, "h"),
+                   allowed_skips.Allowance("no widget: *", "local", 2, "h"),
+                   allowed_skips.Allowance("* is full", "local", 1, "h"),
+                   allowed_skips.Allowance("only on a big host", "local", 1, "h"),
+                   allowed_skips.Allowance("a fixture reason", "local", 1, "h"),
+                   allowed_skips.Allowance("a reason outside the tests", "local", 1, "h"),
                    allowed_skips.Allowance("the disk is not full", "online", 1)]
         self.assertEqual(["a fixture reason: no test file emits this reason",
                           "a reason outside the tests: no test file emits this reason",
@@ -1230,8 +1265,8 @@ class EmittedReasonsTest(RunnerCase):
                                '    def test_x(self):\n'
                                '        self.skipTest(f"{ENV} is unset; run `just widgets` to check")\n',
         })
-        allowed = [allowed_skips.Allowance("WIDGET_HOME is unset; run *", "local", 1),
-                   allowed_skips.Allowance("OTHER_HOME is unset; run *", "local", 1)]
+        allowed = [allowed_skips.Allowance("WIDGET_HOME is unset; run *", "local", 1, "h"),
+                   allowed_skips.Allowance("OTHER_HOME is unset; run *", "local", 1, "h")]
         self.assertEqual(["OTHER_HOME is unset; run *: no test file emits this reason"],
                          allowed_skips.unemitted(allowed, root))
 
