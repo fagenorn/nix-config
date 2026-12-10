@@ -21,7 +21,8 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from .console_screenshot_controls import PHONE_WIDTH, TARGET_SELECTOR, open_sprint_folds
 from .console_screenshot_desk_rows import (DESK_BUSY_IDLE_STATE, DESK_LANES_STATE, DESK_ROW_OPEN_STATE,
                                            DESK_ROWS_STATE)
-from .test_console_screenshot_clock import LAUNCH_ARGS, chromium_or_skip, own_tempdir
+from .console_browser import LAUNCH_ARGS, chromium_or_skip
+from .test_console_screenshot_clock import own_tempdir
 
 TIER = "integration"  # it serves the seeded console and drives Chromium
 
