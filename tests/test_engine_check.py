@@ -1377,7 +1377,7 @@ SHIPPED_MEMBERS = {
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
     **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": "", **extra},)
-       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main"}), ("plan-preflight", {}))},
+       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main", "published": None}), ("plan-preflight", {}))},
     "plan": ({"evidence": "p", "task_numbers": [1], "tasks": [PLAN_TASK]},
              {"evidence": "p", "task_numbers": [1], "tasks": [{"n": 1, "title": "t", "file": "task-1.md"}]}),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
