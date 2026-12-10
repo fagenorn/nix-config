@@ -291,8 +291,8 @@ owner's ball), is one entry of `inbox.open`, after the stalls and the failed sta
      "waiting_since": "<time the stop was noticed>"}
 
 An account-out card (issue 2400) is one entry of `inbox.open`, right after the progress entries, for a sprint whose manager
-(read against the account it runs under, issue 2539: `manager.live_profile`, the profile of its lowest-id unended listed session
-when that is known, else the `manager.started` row's; the row's wait, the card's `profile` and its `owner` all read it)
+(read against the account it runs under, issue 2539: `manager.live_profile`: the profile of its working listed sessions, else of the newest unended one, the `manager.started` row's
+only when none is listed, and unknown (no wait, no card, no move) when that session has no profile or they disagree; the row's wait, the card's `profile` and its `owner` all read it)
 waits on its account's reset (`waits_on_reset`) and that is in the `room` argument (another account has room; none on a guest's
 view), when a step holds: the first of `move` (the sprint's `moves` note offers the move) and `signout` (the capacity entry of the
 manager's live profile has a colleague's `owner`); a `moves` note that offers no move gives none. A sprint whose listed manager is working (`manager.listed_working`, or `working_managers`) is never offered the move and never drawn as
@@ -2088,7 +2088,7 @@ def started_quota(state: SprintState, capacity: Mapping, listed: Iterable[Sessio
     """The wait of a started manager whose profile `capacity` reads out (`manager.quota_wait`), else None.
 
     The profile is the one the manager runs under (`manager.live_profile` over the sprint's `listed` sessions, issue 2539),
-    the record's only when none is listed."""
+    the record's only when none is listed, None when the listed session's account is not known."""
     return (quota_wait(capacity, live_profile(state, listed))
             if state.manager is not None and state.manager.state == STARTED else None)
 

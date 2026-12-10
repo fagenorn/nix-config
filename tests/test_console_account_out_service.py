@@ -317,6 +317,94 @@ class AccountOutServiceTest(IdleCase):
                 self.assertNotIn(sid, svc._move_cancelled)
         self.assertEqual(reserved, [])
 
+    def unprofiled(self, svc, sid):
+        """`s-1` folded with no profile row, as a session only a hook has reported is."""
+        self.gone(svc)
+        self.seen_row(svc, sid, profile=None)
+        self.assertIsNone(svc._sessions["s-1"].profile)
+
+    def ended(self, svc, session_id):
+        """The SessionEnd hook of `session_id`, received now."""
+        self.append(svc, [("session.hook", "owner/p01", {
+            "event": "SessionEnd", "session_id": session_id, "cwd": "/srv/p01", "repo": "/srv/p01",
+            "received_ms": int(self.now[0] * 1000)})])
+
+    def live_out(self, session_hook=False, **overrides):
+        """The record says `work` (room) and names `s-1`, but the live session `s-2` runs under `home`, which is out (issue 2539).
+
+        With `session_hook` the stopper ends the session as its SessionEnd hook does, after the stop."""
+        def stopper(session_id, profile):
+            self.stopper(session_id, profile)
+            if session_hook:
+                self.ended(self.svc, session_id)
+
+        svc, sid = self.listed_out(stopper=stopper, readings=False, **overrides)
+        self.readings(svc, lambda p: self.exhausted(RESET) if p == "home" else self.weekly(0.1))
+        self.seen_row(svc, sid, "s-2", profile="home")
+        self.seen_row(svc, sid)  # the latest row naming the manager is `s-1`'s: the record's session, ended below
+        self.ended(svc, "s-1")
+        self.listed.clear()
+        self.listed["s-2"] = self.observed("s-2", sid, profile="home")
+        return svc, sid
+
+    def test_a_move_off_the_live_account_runs_to_its_end_when_the_session_ends_after_the_stop_and_resumes_the_live_session(self):
+        reserved = []
+
+        class Counted(service._ListedMoveReservation):
+            def __init__(self, *args, **kwargs):
+                reserved.append(args)
+                super().__init__(*args, **kwargs)
+
+        svc, sid = self.live_out(session_hook=True)
+        self.transcript("s-1")
+        self.transcript("s-2")
+        self.assertEqual(svc._manager_profile(svc._sprints[sid]), "home")
+        with mock.patch.object(service, "_ListedMoveReservation", Counted):
+            self.poll(svc, 300)
+        self.assertEqual(len(reserved), 1)
+        self.assertEqual([(s, p) for s, p, _ in self.stops], [("s-2", "home")])
+        self.assertEqual(self.sprint_profiles(), ["work", "work"])
+        self.assertEqual(len(self.rows("manager.started")), 2)
+        self.assertEqual(self.launches.calls[-1].resume, "s-2")  # the session that was live, not the record's `s-1`
+        self.assertNotIn(sid, svc._move_cancelled)
+        self.assertNotIn(sid, svc._launching)
+
+    def sprint_profiles(self):
+        return [c.profile for c in self.launches.calls]
+
+    def test_a_listed_session_with_no_known_account_is_not_moved_nor_offered_a_move_and_draws_no_wait(self):
+        svc, sid = self.listed_out()  # the record says `work`, which is out
+        self.unprofiled(svc, sid)
+        with svc._ingest:
+            svc._move_cancelled.add(sid)
+        for seconds in (200, 300, 400):
+            self.poll(svc, seconds)
+            self.assertEqual((self.stops, self.sprint_profiles()), ([], ["work"]))
+            self.assertNotIn(sid, svc._move_notes)
+            with self.assertRaises(sprints.Refused):
+                svc.retry_manager("owner/p01", sid)
+            self.assertEqual(self.cards(svc), [])
+            self.assertNotIn("allowance", " ".join(self.entry(svc, sid)[k] or "" for k in ("now_text", "state_text", "manager_text")))
+        with svc._ingest:
+            svc._shown_under["s-1"] = "work"  # the presence reading shows it under `work`: the account is known
+            svc._move_cancelled.discard(sid)
+        self.poll(svc, 500)
+        self.assertEqual(len(self.stops), 1)
+
+    def test_an_account_the_presence_reading_shows_a_session_under_is_the_account_of_a_session_with_no_profile_row(self):
+        svc, sid = self.listed_out()
+        self.unprofiled(svc, sid)
+        with svc._ingest:
+            sprint = svc._sprints[sid]
+            self.assertIsNone(svc._manager_profile(sprint))
+            svc._shown_under["s-1"] = "home"
+            self.assertEqual(svc._manager_profile(sprint), "home")
+            svc._shown_under["s-1"] = "work"
+            self.assertEqual(svc._manager_profile(sprint), "work")
+        with svc._ingest:  # the view reads the same account
+            (listed,) = [x for x in svc._view_inputs()["sessions"] if x.session_id == "s-1"]
+        self.assertEqual(listed.profile, "work")
+
     def test_the_view_says_another_account_has_room_for_a_marked_manager_out_of_allowance(self):
         svc, sid, _ = self.arrived()
         self.mark(svc, sid, 100)

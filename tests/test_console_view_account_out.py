@@ -387,3 +387,55 @@ class AccountOutLiveSessionTest(unittest.TestCase):
         shown = line(self.sprint, self.NOW, capacity=owned, sessions=[working], room=[A],
                      moves={A: MoveNote("a note", True)})
         self.assertEqual([c["action"] for c in shown["inbox"]["open"] if c["reason"] == "account_out"], ["signout"])
+
+    def live(self, sid, state, profile, state_ms=None):
+        return dataclasses.replace(session(sid, state, name=NAME), profile=profile, state_ms=state_ms)
+
+    def room_on(self, out_profile, *with_room):
+        capacity = out(out_profile)
+        capacity["profiles"].extend({"profile": p, "state": "ok", "week_left": 50, "five_hour_left": 50,
+                                     "next_reset": None, "out_until": None, "read_at": T0} for p in with_room)
+        capacity["profiles"][0]["owner"] = "colleague"
+        return capacity
+
+    def cards(self, shown):
+        return [(c["action"], c["profile"]) for c in shown["inbox"]["open"] if c["reason"] == "account_out"]
+
+    def test_the_account_follows_the_working_session_of_several_sessions_of_one_manager_name_across_accounts(self):
+        """The real case: ids 8e6d85f2 (stopped, `work`), de0e1345 (working, `home`), f961bf27 (failed, `home`); `home` is out."""
+        listed = [self.live("8e6d85f2", "idle", "work", 100), self.live("de0e1345", "working", "home", 200),
+                  self.live("f961bf27", "limit", "home", 50)]
+        shown = line(self.sprint, self.NOW, capacity=self.room_on("home", "work"), sessions=listed, room=[A])
+        self.assertEqual(self.cards(shown), [("signout", "home")])
+        self.assertEqual(entry(shown)["now_text"], KNOWN)
+
+    def test_without_a_working_session_the_account_is_the_newest_sessions_not_the_lowest_ids(self):
+        capacity = self.room_on("home", "work")
+        for label, older, newer, expected in (
+                ("the newer session is on the account that is out", ("work", 100), ("home", 200), [("signout", "home")]),
+                ("the newer session is on the account with room", ("home", 100), ("work", 200), [])):
+            with self.subTest(label):
+                listed = [self.live("a-1", "idle", older[0], older[1]), self.live("a-2", "idle", newer[0], newer[1])]
+                shown = line(self.sprint, self.NOW, capacity=capacity, sessions=listed, room=[A])
+                self.assertEqual(self.cards(shown), expected)
+                self.assertEqual(entry(shown)["now_text"] == KNOWN, bool(expected))
+
+    def test_sessions_of_one_rank_on_different_accounts_leave_the_account_unknown_and_nothing_is_drawn(self):
+        for label, listed in (
+                ("two work", [self.live("a-1", "working", "work", 100), self.live("a-2", "working", "home", 100)]),
+                ("two as new", [self.live("a-1", "idle", "work", 100), self.live("a-2", "idle", "home", 100)])):
+            with self.subTest(label):
+                shown = line(self.sprint, self.NOW, capacity=self.room_on("home", "work"), sessions=listed, room=[A],
+                             moves={A: MoveNote("a note", True)})
+                self.assertEqual(self.cards(shown), [])
+                self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
+
+    def test_a_listed_session_with_no_known_profile_draws_no_wait_from_the_record_alone(self):
+        """The record says `work`, which is out; the one listed session has no profile: the account is unknown."""
+        capacity = self.room_on("work", "home")
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[self.live("a-1", "idle", None)], room=[A],
+                     moves={A: MoveNote("a note", True)})
+        self.assertEqual(self.cards(shown), [])
+        self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[], room=[A])  # none listed: the record's
+        self.assertEqual(self.cards(shown), [("signout", "work")])
