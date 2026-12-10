@@ -152,8 +152,9 @@ list of member paths (`load_by_class`; a file that is missing or is not such a l
 and read on every sharded run, like the run-alone list, so a change takes effect on the next run. In a sharded run,
 before the partition, each listed member that is among the run's members is replaced, in place, by one
 `<file>::<Class>` case per class `test_classes` lists (`split_by_class`), so the classes of a slow file spread over
-the shards and each runs through `suite_part --only`, with no part variables. The member runs whole when the listing
-fails, lists fewer than two classes, or names a class imported from another module (`<module>:Class`). A case
+the shards and each runs through `suite_part --only`, with no part variables. A listing that fails or is empty is a
+usage error (exit 2): every shard lists alone, so one that ran the file whole would partition differently from its
+siblings. The member runs whole when the listing lists fewer than two classes, or names a class imported from another module (`<module>:Class`). A case
 weighs its own recorded row, else its file's row times the case's share of the file's tests, else the default
 estimate. An unsharded run is unchanged, and an entry must never be a module that joins its parts through
 `SUITE_RUNNER_PART_DIR` (the engine step-coverage modules), because a case gets no part directory and the shards
@@ -495,7 +496,7 @@ def schedule_order(members: Sequence[str], timings: Mapping[str, float]) -> list
 def test_classes(member: str, environment: Mapping[str, str], cwd: Path) -> list[tuple[str, int]]:
     """The `(class qualname, test count)` pairs the unittest loader finds in `member`, in order,
     as `suite_part --list` prints them; empty when the member is not a `.py` file or the listing
-    fails, times out, prints anything else or names a class twice, so the member runs whole."""
+    fails, times out, prints anything else or names a class twice (a plain member then runs whole; a by-class one is refused by `split_by_class`)."""
     if not member.endswith(".py"):
         return []
     try:
@@ -608,6 +609,9 @@ def split_by_class(members: Sequence[str], by_class: Collection[str], timings: M
     weights = dict(timings)
     for member in members:
         listed = classes(member) if (cwd / member).resolve() in held else ()
+        if not listed and (cwd / member).resolve() in held:
+            raise UsageError(f"{member}: the class listing failed or was empty, so this shard cannot plan "
+                             f"the by-class split its siblings plan; run the listing: suite_part {member} --list")
         if len(listed) < 2 or any(CASE_NAME.fullmatch(name) is None for name, _ in listed):
             planned.append(member)
             continue
@@ -1555,9 +1559,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(str(error))
         with tempfile.TemporaryDirectory(prefix="suite-runner-pycache-") as cache:
             listing_environment = member_environment(os.environ, cache)
-            members, timings = split_by_class(
-                members, by_class, timings,
-                lambda member: test_classes(member, listing_environment, Path.cwd()), Path.cwd())
+            try:
+                members, timings = split_by_class(
+                    members, by_class, timings,
+                    lambda member: test_classes(member, listing_environment, Path.cwd()), Path.cwd())
+            except UsageError as error:
+                parser.error(str(error))
         index, count = shard
         if index <= len(members):  # a larger index is an empty shard; never allocate for it
             members = assign_shards(members, timings, min(count, len(members)))[index - 1]

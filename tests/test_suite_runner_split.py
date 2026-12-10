@@ -575,6 +575,29 @@ class CommittedSplitTest(unittest.TestCase):
                                  tuple(name for name, _ in listing if name in others))
 
 
+class ByClassListingFailureTest(unittest.TestCase):
+    """Issue 2549 (review I1): shards list a by-class file's classes independently, so one shard's failed
+    listing must stop that shard, never run the file whole against its siblings' split plan."""
+
+    def split(self, listed):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "big.py").write_text("")
+            (work / "other.py").write_text("")
+            return suite_runner.split_by_class(
+                ["big.py", "other.py"], ["big.py"], {"big.py": 10.0},
+                lambda member: listed if member == "big.py" else [("Never", 1), ("Asked", 1)], work)
+
+    def test_a_by_class_file_whose_listing_is_empty_is_refused_naming_the_file(self):
+        with self.assertRaises(suite_runner.UsageError) as caught:
+            self.split([])
+        self.assertIn("big.py", str(caught.exception))
+
+    def test_a_listing_every_shard_reads_alike_still_leaves_the_file_whole_or_split(self):
+        self.assertEqual(self.split([("Only", 3)])[0], ["big.py", "other.py"])
+        self.assertEqual(self.split([("A", 1), ("B", 3)])[0], ["big.py::A", "big.py::B", "other.py"])
+
+
 class CommittedByClassTest(unittest.TestCase):
     def test_the_engine_check_file_is_sharded_as_its_classes_and_every_test_runs_exactly_once(self):
         environment = {**os.environ, "PYTHONPATH": os.pathsep.join(
