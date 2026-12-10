@@ -90,8 +90,8 @@ class BuildSlotTest(unittest.TestCase):
 
         # This process is no descendant of either holder: their exported values name no descriptor of its own, so
         # `inherited` is false. A build that carries one and is marked handed (the 2493 engine marks what it starts) still
-        # waits, and gives up, while both slots are held. One with no marker is admitted by the name route (#2561, ADR-delivery-042)
-        # while that slot is locked, and takes none.
+        # waits, and gives up, while both slots are held. So does one with no marker: where the process tables answer, a name no
+        # ancestor holds open is no holder (the name route needs tables that answer nothing, #2561, ADR-delivery-042).
         self.assertFalse(build_slot.inherited({}))
         for value in (first_value, second_value):
             self.assertFalse(build_slot.inherited({build_slot.ENV: value}))
@@ -100,8 +100,9 @@ class BuildSlotTest(unittest.TestCase):
                     with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
                         self.fail("a process that carries a holder's value and the handed marker skipped admission")
             with mock.patch.dict(os.environ, {build_slot.ENV: value}):
-                with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3) as slot:
-                    self.assertIsNone(slot)
+                with self.assertRaises(build_slot.NoBuildSlot):
+                    with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
+                        self.fail("a process that carries a holder's value, with tables that answer, skipped admission")
 
         # A third build waits, once, and gets a slot only after one holder is SIGKILLed.
         events: list[str] = []
@@ -619,7 +620,7 @@ except build_slot.NoBuildSlot:
 PROBE_BLIND = """
 from agent_tools.hosts import slot_ancestry
 slot_ancestry._linux_ancestors = slot_ancestry._macos_ancestors = lambda: []
-slot_ancestry._linux_holding = slot_ancestry._macos_holding = lambda files: []
+slot_ancestry._linux_holding = slot_ancestry._macos_holding = lambda files: None  # unreadable, not "nobody holds"
 slot_ancestry._run = lambda argv: None
 """ + PROBE_TAKE
 

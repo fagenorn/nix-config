@@ -2,16 +2,18 @@
 
 An engine installed before 2493 holds one slot for its whole run and passes its checks neither the descriptor nor
 `AGENT_BUILD_SLOT`, so a wrapped recipe below it would wait for a second slot and exit 75. `held_by_ancestor(directory)` has two routes.
-The name route (#2561) reads no process table: it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
+The table route is first (below). The name route (#2561) answers only when the tables cannot be read (no ancestor can be listed,
+or lsof does not show this process its own open file): it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
 `AGENT_BUILD_SLOT=<file>:<descriptor>` names a regular `slot-<i>.lock` (no link) of `directory` that a fresh shared probe finds
 locked. A whole-run engine hands the name down, and Claude Code's Bash tool closes the descriptor but keeps the variable, so
-a session's shell has the name and no descriptor, and in a sandboxed shell ps and lsof answer nothing. A leftover process
-that inherited the name is admitted too while that slot is locked, by anyone.
+a session's shell has the name and no descriptor, and in a sandboxed shell ps and lsof answer nothing. Where the tables do
+answer, a bare or stale name with no ancestor holding the file open is no holder, so an unrelated process that carries a
+holder's value is refused. A leftover process that inherited the name is admitted by the name route while that slot is locked, by anyone.
 The table route is true when an ancestor of this process has a `slot-<i>.lock` of `directory` open (the same device and
 inode) and that file is locked (a fresh `LOCK_SH|LOCK_NB` probe is refused), for a holder that hands nothing down. The
 ancestry is read from the kernel's tables on each call and
 nothing is written or cached: on Linux `/proc/<pid>/stat` for the parent pid and `/proc/<pid>/fd`; on macOS the absolute
-`/bin/ps` and `/usr/sbin/lsof`, limited to the ancestor pids and the slot files. When the tables cannot be read the answer
+`/bin/ps` and `/usr/sbin/lsof`, limited to the ancestor pids and the slot files. When the tables cannot be read and the name route does not apply the answer
 is false, so the caller waits in line as before. An ancestor that merely probes a slot file while another holds it counts
 as holding; the whole-run engine waits before it starts anything, and the 2493 engine marks what it starts
 (`build_slot.HANDED_ENV`, which `build_slot.take` checks first), so neither case arises. The check is by path, not by the
@@ -90,8 +92,9 @@ def _linux_ancestors() -> list[int]:
     return pids
 
 
-def _linux_holding(files: list[Path]) -> list[Path]:
-    """The files of `files` that an ancestor has open."""
+def _linux_holding(files: list[Path]) -> list[Path] | None:
+    """The files of `files` that an ancestor has open; None when the tables cannot be read (no ancestor, or no
+    ancestor's descriptors, can be listed), which is no answer that nobody holds."""
     wanted: dict[tuple[int, int], Path] = {}
     for path in files:
         try:
@@ -100,11 +103,13 @@ def _linux_holding(files: list[Path]) -> list[Path]:
             continue
         wanted[(status.st_dev, status.st_ino)] = path
     held: list[Path] = []
+    listed = False
     for pid in _linux_ancestors():
         try:
             descriptors = os.listdir(f"/proc/{pid}/fd")
         except OSError:
             continue
+        listed = True
         for number in descriptors:
             try:
                 status = os.stat(f"/proc/{pid}/fd/{number}")
@@ -113,7 +118,7 @@ def _linux_holding(files: list[Path]) -> list[Path]:
             path = wanted.get((status.st_dev, status.st_ino))
             if path is not None and path not in held:
                 held.append(path)
-    return held
+    return held if listed else None
 
 
 def _run(argv: list[str]) -> str | None:
@@ -137,17 +142,31 @@ def _macos_ancestors() -> list[int]:
     return pids
 
 
-def _macos_holding(files: list[Path]) -> list[Path]:
-    """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids)."""
+def _lsof(pids: list[int], path: Path) -> bool | None:
+    """Whether one of `pids` has `path` open, None when lsof gave no answer."""
+    text = _run([LSOF, "-n", "-P", "-a", "-Fp", "-p", ",".join(str(pid) for pid in pids), "--", str(path)])
+    if text is None:
+        return None
+    return any(line.startswith("p") and line[1:].isdigit() for line in text.splitlines())
+
+
+def _macos_holding(files: list[Path]) -> list[Path] | None:
+    """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids); None when
+    the tables cannot be read: no ancestor listed, or lsof does not show this process its own open file (a sandboxed
+    shell's lsof answers nothing, which is no answer that nobody holds)."""
     pids = _macos_ancestors()
     if not pids:
-        return []
-    held: list[Path] = []
-    for path in files:
-        text = _run([LSOF, "-n", "-P", "-a", "-Fp", "-p", ",".join(str(pid) for pid in pids), "--", str(path)])
-        if text is not None and any(line.startswith("p") and line[1:].isdigit() for line in text.splitlines()):
-            held.append(path)
-    return held
+        return None
+    try:
+        control = os.open(files[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not _lsof([os.getpid()], files[0]):
+            return None
+    finally:
+        os.close(control)
+    return [path for path in files if _lsof(pids, path)]
 
 
 def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:
@@ -168,10 +187,10 @@ def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:
 
 
 def held_by_ancestor(directory: Path) -> bool:
-    """True when the environment names a locked slot file of `directory` and `HANDED_ENV` is absent (no table is read),
-    or when a process above the caller has a slot file of `directory` open and that very file is locked."""
-    if _named_and_locked(directory, os.environ):
-        return True
+    """True when a process above the caller has a slot file of `directory` open and that very file is locked. Only when
+    the tables cannot be read (a sandboxed shell) does the environment's name decide: it then must name a locked slot
+    file of `directory` and `HANDED_ENV` must be absent. Where the tables answer, a name no ancestor holds open is no
+    holder, so a process that merely carries a holder's value is refused as any other."""
     files = _slot_files(directory)
     if not files:
         return False
@@ -180,5 +199,7 @@ def held_by_ancestor(directory: Path) -> bool:
     elif sys.platform.startswith("linux"):
         held = _linux_holding(files)
     else:
-        held = []
+        held = None
+    if held is None:
+        return _named_and_locked(directory, os.environ)
     return any(locked(path) for path in held)
