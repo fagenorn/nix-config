@@ -1368,16 +1368,6 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
     _graded(run_dir, step, action.visit, outcome)
 
 
-def _refused(step: dict, args: Mapping) -> dict:
-    """The step's `refuse` outcomes with a listed `in` value set (not None and not ""), each -> its first such path: the
-    shell's own reading of the step's resolved arguments, passed with `nonblank` into `engine_reply.reply_problem`."""
-    refused = {}
-    for outcome, paths in (step.get("refuse") or {}).items():
-        if path := next((p for p in paths if args.get(p) not in (None, "")), None):
-            refused[outcome] = path
-    return refused
-
-
 def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.StartSession,
                    scope: _Scope, member: bool = False,
                    resumed: engine_resume.Resumed | None = None) -> tuple[int, dict] | None:
@@ -1426,7 +1416,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
             _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
                     account=os.environ.get("CLAUDE_ACCOUNT") or "console")
         launched, reading, stopped, no_reply = _launch_until_answered(
-            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], _refused(step, args)), scope.stop,
+            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args), scope.stop,
             defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
                 build_slot.session_holds(scope.repo), key=scope.root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
     if stopped is not None:
@@ -1451,7 +1441,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         reason = engine_session.diagnostic(launched.stderr)
         raise Fault(f"step {name} gave no structured reply, exit {launched.exit_code}"
                     + (f": {reason}" if reason else ""))
-    problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"], _refused(step, args))
+    problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"], step.get("refuse"), args)
     if problem is None and engine_reply.cites_rules(reply):
         blanked = engine_reply.without_unknown_rules(reply, rule_reader.known_ids(
             agent_platform.standards_dir(), Path(root) / rule_reader.PROJECT_STANDARDS))
