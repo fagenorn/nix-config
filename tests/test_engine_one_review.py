@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import (engine, engine_core, engine_graders, engine_housekeeping, engine_ledger, engine_shell,
-                                  engine_trials, fail_proof, issue_setup)
+                                  engine_trials, fail_proof, issue_setup, trial_report)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import ARM_OFF, CLOSE_OUT_INPUTS, DirectWalk, Replayed, reported
 from tests.engine_step_coverage import StepCoverage
@@ -331,6 +331,114 @@ class RouteTest(Case):
         self.assertEqual(group["members"][1:], plain_group["members"][1:])
         # every other step is `direct`'s own, which `direct`'s coverage judges
         self.addCleanup(lambda: STEPS.record({("direct-one", step["id"]) for step in one["steps"]}))
+
+
+def hstep(name: str, role: str | None = None, spend: float | None = None, turns: int | None = None, outcome: str = "ok") -> dict:
+    return {"step": name, "visit": 1, "outcome": outcome, "wall_seconds": 60.0, "waits": [], "tokens": None,
+            "spend_usd": spend, "account": None if role is None else "console", "role": role, "turns": turns,
+            "startup_seconds": None, "procedure": "direct", "bounds": None}
+
+
+def hline(run: str, issue: int, ended: str, steps: list[dict], arm: str | None = "trial", on: bool = True) -> dict:
+    found = {"format": 1, "run": run, "project": PROJECT, "issue": issue, "end": "done", "need": None, "ended": ended,
+             "steps": steps, "trials": {"one-builder": False, "one-review": on}}
+    if arm is not None:
+        found.update(arm=arm, arm_key=f"{PROJECT}#{issue}")
+    return found
+
+
+def routed(issue: int, arm: str, outcomes: tuple, ended: str, work: list[dict], light: bool = True) -> list[dict]:
+    """An issue's two lines: the parent's, with a `review-arm` step per visit, and the child's, ahead of it by half an hour."""
+    parent = [hstep("review-arm", outcome=outcome) for outcome in outcomes]
+    child = [*work, hstep("lite-independent" if light else "full-independent")]
+    return [hline(f"{issue}-child", issue, ended.replace("T1", "T0"), child, arm), hline(f"{issue}-root", issue, ended, parent, arm)]
+
+
+# Each value below is worked out by hand from these numbers (merges 2026-12-09, faults from the faults file).
+REPORT_HISTORY = [
+    # trial arm, eligible: issue 1 spend 4+2+1=7 turns 10+5+3=18, one session cut, fix spend 2; issue 3 spend 6 turns 20
+    *routed(1, "trial", ("one",), "2026-12-09T10:00:00Z", [
+        hstep("implement", "implementer", 4.0, 10), hstep("lite-fix", "implementer", 2.0, 5),
+        hstep("build", "implementer", 1.0, 3, "out-of-bounds")]),
+    *routed(3, "trial", ("one", "one"), "2026-12-09T12:00:00Z", [hstep("implement", "implementer", 6.0, 20)]),
+    # control arm, eligible: issue 2 spend 8+1+3=12 turns 16+4+6=26 fix spend 3; issue 4 spend 2 turns 4
+    *routed(2, "control", ("both",), "2026-12-09T11:00:00Z", [
+        hstep("implement", "implementer", 8.0, 16), hstep("lite-review", "reviewer-lite", 1.0, 4),
+        hstep("lite-fix", "implementer", 3.0, 6)]),
+    *routed(4, "control", ("both",), "2026-12-09T13:00:00Z", [hstep("implement", "implementer", 2.0, 4)]),
+    # left out of their arm: outside (both arms), mixed outcomes (both arms), a full-route issue
+    *routed(5, "trial", ("outside",), "2026-12-09T14:00:00Z", [hstep("implement", "implementer", 50.0, 90)]),
+    *routed(6, "control", ("outside",), "2026-12-09T14:00:00Z", [hstep("implement", "implementer", 50.0, 90)]),
+    *routed(7, "trial", ("one", "off"), "2026-12-09T14:00:00Z", [hstep("implement", "implementer", 50.0, 90)]),
+    *routed(10, "control", ("both", "off"), "2026-12-09T14:00:00Z", [hstep("implement", "implementer", 50.0, 90)]),
+    *routed(8, "trial", ("one",), "2026-12-09T14:00:00Z", [hstep("implement", "implementer", 50.0, 90)], light=False),
+    # a line without an arm (the switch was on, no arm recorded) is in neither arm and no `left_out`
+    hline("9-root", 9, "2026-12-09T14:00:00Z", [hstep("review-arm", outcome="one"), hstep("lite-independent")], arm=None),
+    # the baseline window: before the switch, no arm
+    hline("201-root", 201, "2026-12-02T09:00:00Z", [hstep("implement", "implementer", 5.0, 12)], arm=None, on=False),
+]
+REPORT_FAULTS = [
+    {"issue": 1, "kind": "revert", "at": "2026-12-11T10:00:00Z"},     # 2 days after the merge: counts for the trial arm
+    {"issue": 3, "kind": "follow-up", "at": "2026-12-18T12:00:00Z"},  # 9 days after: counts for none
+    {"issue": 2, "kind": "follow-up", "at": "2026-12-10T11:00:00Z"},  # 1 day after: counts for the control arm
+    {"issue": 5, "kind": "revert", "at": "2026-12-10T14:00:00Z"},     # an issue left out: counts for none
+    {"issue": 201, "kind": "revert", "at": "2026-12-04T09:00:00Z"},   # the date arm's
+]
+
+
+class ReportTest(Case):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = Path(directory.name)
+        self.history = self.dir / "history.jsonl"
+        self.history.write_text("".join(json.dumps(each) + "\n" for each in REPORT_HISTORY), encoding="utf-8")
+        self.faults = self.dir / "faults.jsonl"
+        self.faults.write_text("".join(json.dumps(each) + "\n" for each in REPORT_FAULTS), encoding="utf-8")
+
+    def main(self, *arms: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = trial_report.main(["--history", str(self.history), "--faults", str(self.faults), "--project", PROJECT,
+                                      *(f"--arm={arm}" for arm in arms)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_report_groups_a_stand_in_history_by_its_recorded_arm_over_eligible_light_route_issues(self):
+        code, out, _ = self.main("trial=trial:one-review", "control=control:one-review", "base=2026-12-01..2026-12-08")
+
+        self.assertEqual(code, 0)
+        trial, control, base = json.loads(out)["arms"]
+        self.assertEqual(trial, {"arm": "trial", "issues": 2, "spend_usd": {"median": 6.5, "mean": 6.5},
+                                 "turns": {"median": 19, "mean": 19}, "cut_sessions": 1, "fix_round_spend_usd": 1.0,
+                                 "after_merge_faults": 1, "loosened_checks": None, "left_out": 3})
+        self.assertEqual(control, {"arm": "control", "issues": 2, "spend_usd": {"median": 7.0, "mean": 7.0},
+                                   "turns": {"median": 15, "mean": 15}, "cut_sessions": 0, "fix_round_spend_usd": 1.5,
+                                   "after_merge_faults": 1, "loosened_checks": None, "left_out": 2})
+        # the date arm is the separate comparison, as it was: no `left_out`, no eligibility
+        self.assertEqual(base, {"arm": "base", "issues": 1, "spend_usd": {"median": 5.0, "mean": 5.0},
+                                "turns": {"median": 12, "mean": 12}, "cut_sessions": 0, "fix_round_spend_usd": 0.0,
+                                "after_merge_faults": 1, "loosened_checks": None})
+
+    def test_an_on_arm_over_a_controlled_switch_keeps_its_issues_and_gives_no_left_out(self):
+        _, out, _ = self.main("on=on:one-review")
+
+        arm = json.loads(out)["arms"][0]
+        self.assertEqual((arm["issues"], "left_out" in arm), (10, False))
+
+    def test_merges_gives_each_done_issue_its_latest_line_instant(self):
+        merged = trial_report.merges(trial_report.read_history(self.history))
+
+        self.assertEqual(merged[1], datetime(2026, 12, 9, 10, tzinfo=timezone.utc))
+        self.assertEqual(merged[201], datetime(2026, 12, 2, 9, tzinfo=timezone.utc))
+        self.assertEqual(set(merged), {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 201})
+
+    def test_a_malformed_arm_or_one_naming_a_switch_outside_controlled_exits_2(self):
+        for spec in ("x=trial:one-builder", "x=control:no-such-switch", "x=trial", "x=trial:", "x=both:one-review", "trial:one-review"):
+            with self.subTest(spec):
+                code, out, err = self.main(spec)
+                self.assertEqual((code, out), (2, ""))
+                self.assertEqual(len(err.splitlines()), 1)
+                self.assertIn("--arm", err)
 
 
 if __name__ == "__main__":
