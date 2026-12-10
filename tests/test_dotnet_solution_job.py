@@ -468,7 +468,7 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None, recipe=SUITE_R
 
     The recipe is one of the two that run the suite runner (`agent-workflow-tests`, the default, and
     `agent-workflow-tests-on-dotnet`). The runner gets the call's entries first, then the recipe's own (whatever
-    follows the runner's module name in the recipe's body), and expands them together.
+    follows the recipe's `{{args}}` in its body), and expands them together.
     """
     justfile = justfile_text or (REPO_ROOT / "justfile").read_text(encoding="utf-8")
     lines = justfile.splitlines()
@@ -478,7 +478,7 @@ def suite_jobs_running(member, path=WORKFLOW, justfile_text=None, recipe=SUITE_R
         if not line.startswith("  "):
             break
         body.append(line.strip().removesuffix("\\").rstrip())
-    runner = " ".join(body).split("agent_tools.delivery.suite_runner", 1)[1]
+    runner = " ".join(body).split("{{args}}", 1)[1]  # what follows the call's own arguments, the recipe's entries
     own = [token for token in shlex.split(runner) if not token.startswith("{{")]
     jobs = []
     for key in job_blocks(path):
