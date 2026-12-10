@@ -905,7 +905,7 @@ least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause s
 `turn`: `owner` to owner, `lead` to lead, `paused` to pause, `moving` to a working, merge-line or idle bucket.
 `time` (#1795) is null when no sprint has a lane; else `legend` lists every bucket with its words (`LANE_WORDS`, in `sprint_time.BUCKETS`
 order) and `text` is the biggest-wait sentence: the minutes of the last 24 hours that the lanes' sprints spent in owner, lead, merge-line
-colleague and idle (each sprint's `sprint_time.lane_minutes`, the same stretches its lane draws, each minute once, not the sum of its tasks, #2399: ADR-console-110's 'a sprint sums its tasks' is stale on this), the largest bucket named with its amount ("12 hours", "1 hour",
+colleague and idle (each colleague ranked apart by login, named in the sentence: "65 hours went on waiting for c1@example.com, mostly p00's Release", and Idle then counts only minutes where no one was asked; each sprint's `sprint_time.lane_minutes`, the same stretches its lane draws, each minute once, not the sum of its tasks, #2399: ADR-console-110's 'a sprint sums its tasks' is stale on this), the largest bucket named with its amount ("12 hours", "1 hour",
 "30 minutes") and the sprint with most of that bucket ("12 hours went on waiting for you, mostly p00's Release"), or `NO_WAIT_TEXT`
 when none went.
 `host_time` (#1796, ADR-console-112; a sprint row counts its lane's minutes, activity included, #2399) is null with no `now_ms`, no kept engine ledger event or in a guest's view (money and time are the owner's);
@@ -916,7 +916,7 @@ Each running or finished sprint's tasks are placed over the span (`sprint_time.p
 shows it; the runs of a registered project no sprint shows are one row with `sprint_id` and `project_id` null and the title `OUTSIDE_TITLE`.
 `rows` hold the rows with a placed minute, most waiting first (the wait set `HOST_WAITS`: checking, in line to merge, waiting on you, waiting on a colleague, waiting on the lead and idle or stuck),
 and `buckets` and `unknown` are the sums of the rows. A row's `unknown` is `sprint_time.lane_unknown`: the minutes inside its tasks' own spans that its lane (activity
-included) places nowhere, each once. `text` is "Most waiting today: checking, 6 h across 2 sprints" (the largest wait bucket by its table label (`LANE_WORDS`), its amount, and the sprints with minutes in
+included) places nowhere, each once. `text` is "Most waiting today: checking, 6 h across 2 sprints" (the largest wait bucket by its table label (`LANE_WORDS`; each colleague is ranked apart and named: "waiting on c1@example.com", their rows' `colleague`), its amount, and the sprints with minutes in
 it: "in p00's Quiet one" naming the sprint when exactly one has; the 7-day sentence reads "in the last 7 days", an outside row is no sprint), or "Nothing waited today." / "Nothing waited in the last 7 days." when no wait reached half a minute.
 `ended_at` is `sprints.ended_at` for every route to done (a stop, a closing, or a latest report of
 phase `done`), so the `done` state and `ended_at` never disagree; `stoppable` is true exactly when
@@ -2365,7 +2365,7 @@ LANE_WORDS = {sprint_time.WORKING_BUILD: "building", sprint_time.WORKING_REVIEW:
               sprint_time.IDLE: "idle or stuck", sprint_time.PAUSE: "paused",
               sprint_time.COLLEAGUE: "waiting on a colleague"}
 # The buckets the biggest-wait sentence sums, in the order a tie is decided, with the words each is named by.
-WAIT_PHRASES = {sprint_time.OWNER: "waiting for you", sprint_time.COLLEAGUE: "waiting for a colleague",
+WAIT_PHRASES = {sprint_time.OWNER: "waiting for you", sprint_time.COLLEAGUE: "waiting for {login}",
                 sprint_time.LEAD: "waiting for the lead", sprint_time.MERGE_LINE: "waiting in line to merge", sprint_time.IDLE: "sitting idle"}
 WAIT_TEXT_SENTENCE = "{amount} went on {phrase}, mostly {project}'s {title}"
 NO_WAIT_TEXT = "Nothing waited in the last 24 hours."
@@ -2517,12 +2517,16 @@ def lanes(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: 
             waited.append((sprint, sprint_time.lane_minutes(stretches)))
     if not found:
         return {}, None
-    totals = {bucket: sum(minutes[bucket] for _, minutes in waited) for bucket in WAIT_PHRASES}
-    biggest = max(WAIT_PHRASES, key=lambda bucket: totals[bucket])
-    top = max(waited, key=lambda pair: pair[1][biggest])[0]
-    text = (WAIT_TEXT_SENTENCE.format(amount=_amount(totals[biggest]), phrase=WAIT_PHRASES[biggest],
-                                      project=top.project_id, title=sprint_title(top))
-            if totals[biggest] >= 0.5 else NO_WAIT_TEXT)
+    # Each colleague is ranked apart, one entry per login (after the owner, before the lead), so the amount is that person's.
+    ranked = []
+    for bucket, phrase in WAIT_PHRASES.items():
+        for login in (sorted({s.started_by for s, _ in waited if s.started_by}) if bucket == sprint_time.COLLEAGUE else (None,)):
+            mine = [(s, m[bucket]) for s, m in waited if login is None or s.started_by == login]
+            ranked.append((phrase.format(login=login), sum(minutes for _, minutes in mine), mine))
+    phrase, total, mine = max(ranked, key=lambda entry: entry[1])
+    top = max(mine, key=lambda pair: pair[1])[0]
+    text = (WAIT_TEXT_SENTENCE.format(amount=_amount(total), phrase=phrase, project=top.project_id, title=sprint_title(top))
+            if total >= 0.5 else NO_WAIT_TEXT)
     return found, {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], "text": text}
 
 
@@ -2544,14 +2548,21 @@ def _host_span(rows: list[dict], label: str) -> dict:
                    key=lambda r: (-sum(r["buckets"][b] for b in HOST_WAITS), -sum(r["buckets"].values()),
                                   r["sprint_id"] or "", r["project_id"] or ""))
     buckets = {bucket: sum(r["buckets"][bucket] for r in shown) for bucket in sprint_time.BUCKETS}
-    biggest = max(HOST_WAITS, key=lambda bucket: buckets[bucket])
-    if buckets[biggest] < 0.5:
+    # Each colleague is ranked apart, one entry per login, so the amount is that person's (#2458).
+    ranked = []
+    for bucket in HOST_WAITS:
+        for login in (sorted({r["colleague"] for r in shown if r["colleague"]}) if bucket == sprint_time.COLLEAGUE else (None,)):
+            mine = [r for r in shown if login is None or r["colleague"] == login]
+            ranked.append((LANE_WORDS[bucket] if login is None else f"waiting on {login}", bucket,
+                           sum(r["buckets"][bucket] for r in mine), mine))
+    words, biggest, amount, mine = max(ranked, key=lambda entry: entry[2])
+    if amount < 0.5:
         text = f"Nothing waited {label}."
     else:
-        named = [r for r in shown if r["sprint_id"] is not None and r["buckets"][biggest] > 0]
+        named = [r for r in mine if r["sprint_id"] is not None and r["buckets"][biggest] > 0]
         across = (" outside a sprint" if not named else f" in {named[0]['project_id']}'s {named[0]['title']}" if len(named) == 1
                   else f" across {len(named)} sprints")
-        text = f"Most waiting {label}: {LANE_WORDS[biggest]}, {_hours(buckets[biggest])}{across}"
+        text = f"Most waiting {label}: {words}, {_hours(amount)}{across}"
     return {"buckets": buckets, "unknown": sum(r["unknown"] for r in shown), "rows": shown, "text": text}
 
 

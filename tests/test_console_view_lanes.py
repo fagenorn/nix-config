@@ -374,6 +374,30 @@ class ViewLanesTest(unittest.TestCase):
         self.assertEqual(rows["today"][IDS["b"]]["buckets"]["colleague"], 0)
         self.assertEqual((rows["today"][IDS["a"]]["colleague"], rows["today"][IDS["b"]]["colleague"]), (login, None))
 
+    def test_the_sentence_above_the_rows_names_the_colleague_when_their_wait_is_largest(self):
+        first, second = "c1@example.com", "c2@example.com"
+        # Two colleagues' sprints stall (an open card) when their runs stop, 10 h and 3 h ago; the owner's sprint stops 7 h ago
+        # and sits idle. The colleagues' 13 h together beat its 7 h, but only the first colleague's 10 h does apart.
+        sprints = {IDS["a"]: titled(running(IDS["a"], 3, 20, started_by=first, stalled="manager down", stalled_at=shown(10)), "Slow one"),
+                   IDS["b"]: running(IDS["b"], 2, 21, started_by=second, stalled="manager down", stalled_at=shown(3)),
+                   IDS["c"]: running(IDS["c"], 1, 22)}
+        runs = [run_of(issue, "landing") for issue in (20, 21, 22)]
+        stops = {20: (12, 10), 21: (4, 3), 22: (9, 7)}
+        events = {run.run: (entered(stops[run.issue][0], "landing"),
+                            ev("stop_reached", stops[run.issue][1], step="land", stop="claim-lost", need="retry"))
+                  for run in runs}
+        view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
+        self.assertEqual(view["time"]["text"], f"10 hours went on waiting for {first}, mostly p00's Slow one")
+        self.assertEqual(view["host_time"]["today"]["text"], f"Most waiting today: waiting on {first}, 10 h in p00's Slow one")
+        self.assertEqual(view["host_time"]["week"]["text"],
+                         f"Most waiting in the last 7 days: waiting on {first}, 10 h in p00's Slow one")
+
+        quiet = {k: v for k, v in sprints.items() if k != IDS["a"]}
+        view = derive_view([state("p00", 1)], {}, sprints=quiet, now_ms=NOW, engine_runs=runs[1:], engine_events=events)
+        self.assertEqual(view["time"]["text"].split(",")[0], "7 hours went on sitting idle",
+                         "the other colleague's 3 h do not count with anyone else's")
+        self.assertTrue(view["host_time"]["today"]["text"].startswith("Most waiting today: idle or stuck, 7 h"))
+
 
 if __name__ == "__main__":
     unittest.main()
