@@ -77,6 +77,10 @@ _Avoid_: incident, outage, hotfix
 What the owner asks about one registered project, from the page, in its project's Ask box, where the answer opens in the main column, formatted, with what the session needs from the owner as buttons (ADR-console-067). A short read-only session the console starts in the project's folder answers it; the question and its one answer, failure or time-out are kept only in the console's log, never on the tracker, until the owner deletes its thread; a question that looks like a password, token or key is refused and nothing of it is kept (ADR-console-058, ADR-console-093). Its session's spend shows on the Spend page under its project and the questions aspect (ADR-console-059). Its session reads the console's own records of that project (spend, sprints, deliveries, activations and held checks) from a file the console writes for it, and no other file of the console's state (ADR-console-089). An answer offers Dig deeper, which asks again on a stronger model with a longer limit, reads only its checkout and the counts, times and token sums of the project's own delivery transcripts that the console aggregates, and shows its spend before and after (ADR-console-101).
 _Avoid_: query, ask
 
+**Chat box**:
+The one place on the page a project question is asked: a box on the right of the page, under the page when it is narrow and behind an Ask button at phone width, where the words typed choose the project, the conversation and past threads of every project show, and Open wide opens a thread in the main column (ADR-console-130). A guest's box lists only their listed projects and their own threads; a question runs under the lead's limits, path confinement and withheld lines (ADR-console-130).
+_Avoid_: ask box, assistant
+
 **Question thread**:
 A project question and its follow-ups, in order: a follow-up's session gets the thread's earlier questions and answers under the same read-only rules. A thread is kept only in the console's log, and a project's past threads are listed newest first in its closed "Questions (n)" fold, which counts in nothing (ADR-console-059).
 _Avoid_: conversation, chat
