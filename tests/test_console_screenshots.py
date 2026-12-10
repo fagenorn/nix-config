@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -3126,6 +3127,46 @@ class ScreenshotFixtureTest(unittest.TestCase):
                      if i["reason"] == "adoption"], [])
             finally:
                 svc.close()
+
+    def test_start_service_hands_back_a_drawn_view(self) -> None:
+        """A pass in flight on another thread leaves the spend mark to its own next loop; the fixture waits for the draw (#2594)."""
+        main = threading.current_thread()
+        held = threading.Event()  # another thread's pass is in flight
+        released = threading.Event()  # the fixture's thread entered `need_view`
+        real_pass = service.ConsoleService._rebuild_pass
+        real_need = service.ConsoleService.need_view
+        real_spend = service.ConsoleService.poll_spend
+
+        def hold_pass(svc):
+            if threading.current_thread() is not main:
+                held.set()
+                released.wait(30)
+            return real_pass(svc)
+
+        def need_view(svc, *args, **kwargs):
+            if threading.current_thread() is main:
+                released.set()
+            return real_need(svc, *args, **kwargs)
+
+        def poll_spend(svc):
+            # put a pass in flight on another thread, as the service's own poll threads do, before the fixture marks spend
+            threading.Thread(target=svc._publish, kwargs={"cause": "held"}, daemon=True).start()
+            self.assertTrue(held.wait(10), "no pass was held in flight on another thread")
+            return real_spend(svc)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp), "live-several", now_s)
+            with mock.patch.object(service.ConsoleService, "_rebuild_pass", hold_pass), \
+                    mock.patch.object(service.ConsoleService, "need_view", need_view), \
+                    mock.patch.object(service.ConsoleService, "poll_spend", poll_spend):
+                svc = shots.start_service(fixture, now_s)
+                try:
+                    view = json.loads(svc.view_bytes)
+                finally:
+                    released.set()
+                    svc.close()
+        self.assertIsNotNone(view["spend"])
 
     def test_each_fixture_view_shows_its_state(self) -> None:
         for state in shots.STATES:
