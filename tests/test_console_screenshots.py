@@ -3133,6 +3133,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
         main = threading.current_thread()
         held = threading.Event()  # another thread's pass is in flight
         released = threading.Event()  # the fixture's thread entered `need_view`
+        calls: list = []  # the fixture thread's `poll_spend` and the answer of each `need_view` it asks, in order
         real_pass = service.ConsoleService._rebuild_pass
         real_need = service.ConsoleService.need_view
         real_spend = service.ConsoleService.poll_spend
@@ -3146,13 +3147,19 @@ class ScreenshotFixtureTest(unittest.TestCase):
         def need_view(svc, *args, **kwargs):
             if threading.current_thread() is main:
                 released.set()
-            return real_need(svc, *args, **kwargs)
+            drawn = real_need(svc, *args, **kwargs)
+            if threading.current_thread() is main:
+                calls.append(drawn)
+            return drawn
 
         def poll_spend(svc):
             # put a pass in flight on another thread, as the service's own poll threads do, before the fixture marks spend
             threading.Thread(target=svc._publish, kwargs={"cause": "held"}, daemon=True).start()
             self.assertTrue(held.wait(10), "no pass was held in flight on another thread")
-            return real_spend(svc)
+            result = real_spend(svc)
+            if threading.current_thread() is main:
+                calls.append("spend")
+            return result
 
         with tempfile.TemporaryDirectory() as tmp:
             now_s = time.time()
@@ -3162,10 +3169,13 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     mock.patch.object(service.ConsoleService, "poll_spend", poll_spend):
                 svc = shots.start_service(fixture, now_s)
                 try:
+                    fixture_calls = list(calls)  # taken before any wait of the test's own
                     view = support.published_view(svc)
                 finally:
                     released.set()
                     svc.close()
+        self.assertEqual(fixture_calls[-1:], [True], "start_service's last step is not a wait that saw the view drawn")
+        self.assertIn("spend", fixture_calls)
         self.assertIsNotNone(view["spend"])
 
     def test_each_fixture_view_shows_its_state(self) -> None:
