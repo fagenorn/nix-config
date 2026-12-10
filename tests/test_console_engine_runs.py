@@ -188,8 +188,9 @@ class ReadingTest(unittest.TestCase):
         state = bare_state(stage="setup", engine_alive=True, last_event=LAST_AT,
                            stop={"name": "dirty", "need": "owner-decision", "answerable": False},
                            answer_unread="verify-fix")
-        self.assertEqual(engine_runs.line_text(state),
-                         "its manager is working on it; an answer given to it was not taken up")
+        self.assertEqual(engine_runs.line_text(state), "its manager is working on it")
+        self.assertEqual(engine_runs.engine_entry(state, None)["unread"], "an answer given to it was not taken up")
+        self.assertIsNone(engine_runs.engine_entry(bare_state(stage="setup", engine_alive=True, last_event=LAST_AT), None)["unread"])
 
     def test_a_faulted_or_crashed_run_reads_stopped_waiting_on_a_retry(self):
         for fixture, probe, text in (("faulted.jsonl", DEAD, "its manager is working on it"),
@@ -210,8 +211,8 @@ class ReadingTest(unittest.TestCase):
         entry = engine_runs.engine_entry(poll_state("moving.jsonl", LIVE), None)
         self.assertEqual(entry, {
             "run_id": RUN_ID, "issue": 41, "stage": "planning", "stage_text": "planning",
-            "reading": "moving", "text": "its manager is working on it, planning", "who": "manager",
-            "wait_until": None,
+            "reading": "moving", "text": "its manager is working on it, planning", "since": None, "unread": None,
+            "who": "manager", "wait_until": None,
             "need": None, "last_event_at": LAST_AT, "spend": None,
             "tests_measured": None, "tests_reason": None})
 
@@ -752,7 +753,8 @@ class ViewLineTest(unittest.TestCase):
                                       engine_runs=[state])
                 (drawn,) = derived["entries"][0]["engine_runs"]
                 self.assertNotRegex(drawn["text"], r"(?i)\byour\b")
-                self.assertIn("; an answer given to it was not taken up", drawn["text"])
+                self.assertEqual(drawn["unread"], "an answer given to it was not taken up")
+                self.assertNotIn("answer", drawn["text"])
 
 
 def stopped_state(need):
@@ -972,7 +974,8 @@ class ServiceLineTest(unittest.TestCase):
         runs = self.root / "runs"
         child = self.holder()
         self.make_run(runs, child)
-        svc = support.service(self, self.store, self.registry, engine_runs_root=runs)
+        svc = support.service(self, self.store, self.registry, engine_runs_root=runs,
+                              clock=lambda: (LAST_MS + 60 * 1000) / 1000)
         svc.poll_engine_runs()
         self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "its manager is working on it, planning")
         os.close(self.lock)  # the engine process ends: its lock is released
