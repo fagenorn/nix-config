@@ -3044,12 +3044,30 @@ class SpendServiceTest(Case):
         status, _, body = support.request(svc.address, "GET", "/api/state")
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["spend"]["days"][-1]["total"]["input"], 42)
-        connection = http.client.HTTPConnection(*svc.address, timeout=3)
+        # a service of its own: the state read above has already waited for the spend read of `svc`
+        streamed = self.begin()
+        connection = http.client.HTTPConnection(*streamed.address, timeout=3)
         self.addCleanup(connection.close)
         connection.request("GET", "/api/stream")
         response = connection.getresponse()
         frame = next(line for line in iter(response.readline, b"") if line.startswith(b"data: "))
         self.assertEqual(json.loads(frame[len(b"data: "):])["spend"]["days"][-1]["total"]["input"], 42)
+
+    def test_a_cancel_is_not_refused_for_a_first_spend_read_that_outlasts_the_bound(self):
+        """The card a cancel reads has no spend: a slow first spend read leaves every stored write drawn, so it is no refusal (#2594)."""
+        release = threading.Event()
+        real = service.ConsoleService._poll_spend
+        with mock.patch.object(service.ConsoleService, "_poll_spend",
+                               lambda svc: (release.wait(30), real(svc))[1]):
+            svc = self.begin(view_wait=0.2)
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertFalse(svc.need_view())  # a state read or stream still waits on the first spend read
+                    with self.assertRaises(service.sprints.Refused) as refused:
+                        svc.cancel_registration("owner/p00")
+            finally:
+                release.set()
+        self.assertNotEqual(str(refused.exception), service.VIEW_NOT_DRAWN)  # nothing is registering: the card was read
 
     def test_poll_spend_publishes_todays_spend(self):
         svc = self.begin()

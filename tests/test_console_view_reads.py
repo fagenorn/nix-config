@@ -22,6 +22,10 @@ LISTED = {
     "test_console_issue_titles.py": ("test_the_live_several_console_names_each_running_sprints_work",),  # `start_service`
     "test_console_request_timing.py": ("test_a_service_hands_out_no_request_an_empty_view_while_its_first_pass_is_deferred",),
 }
+# Files whose every test function is scanned, since each starts a service without `settle_writes`; a new test there is held
+# to the same wait, not only the pinned ones.
+SCANNED = ("test_console_host.py", "test_console_issue_titles.py", "test_console_request_timing.py",
+           "test_console_issue_link_touch.py")
 # A listed read that stays as it is, with the reason.
 EXEMPT = {
     ("test_console_request_timing.py", "test_a_service_hands_out_no_request_an_empty_view_while_its_first_pass_is_deferred"):
@@ -41,13 +45,30 @@ def view_byte_reads(source: str) -> list[int]:
                   if isinstance(node, ast.Attribute) and node.attr == "view_bytes")
 
 
-def unwaited_view_reads(source: str, function: str) -> list[int]:
-    """The line of each `.view_bytes` read in `function` that no earlier `wait_drawn` or `published_view` call precedes."""
-    (node,) = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == function]
+def _unwaited(node: ast.FunctionDef) -> list[int]:
     waits = [call.lineno for call in ast.walk(node) if isinstance(call, ast.Call)
              and getattr(call.func, "attr", getattr(call.func, "id", None)) in WAITS]
     return sorted(read.lineno for read in ast.walk(node) if isinstance(read, ast.Attribute) and read.attr == "view_bytes"
                   and not any(wait < read.lineno for wait in waits))
+
+
+def unwaited_view_reads(source: str, function: str) -> list[int]:
+    """The line of each `.view_bytes` read in `function` that no earlier `wait_drawn` or `published_view` call precedes."""
+    (node,) = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == function]
+    return _unwaited(node)
+
+
+def _starts_unsettled(node: ast.FunctionDef) -> bool:
+    """True when `node` starts its service with `start_service` or straight from `ConsoleService(` (no `settle_writes`)."""
+    return any(isinstance(call, ast.Call) and getattr(call.func, "attr", getattr(call.func, "id", None))
+               in ("start_service", "ConsoleService") for call in ast.walk(node))
+
+
+def unwaited_in_file(source: str) -> dict[str, list[int]]:
+    """The unwaited `.view_bytes` reads of each test function in `source` that starts its service unsettled."""
+    return {f"{node.name}@{node.lineno}": lines for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.FunctionDef) and node.name.startswith("test_") and _starts_unsettled(node)
+            and (lines := _unwaited(node))}
 
 
 def picture_fixture_modules() -> list[Path]:
@@ -76,6 +97,14 @@ class ViewReadLintTest(unittest.TestCase):
                 if (lines := unwaited_view_reads(source, function)) and (name, function) not in EXEMPT:
                     unwaited[f"{name}::{function}"] = lines
         self.assertEqual(unwaited, {}, "a listed test reads `.view_bytes` unwaited: read through `support.published_view(svc)`")
+        for name in SCANNED:  # every function of the files that start services unsettled, not only the pinned ones
+            for function, lines in unwaited_in_file((TESTS / name).read_text(encoding="utf-8")).items():
+                if (name, function.split("@")[0]) not in EXEMPT:
+                    unwaited[f"{name}::{function}"] = lines
+        planted = "def test_f(svc):\n    svc = shots.start_service(x)\n    svc.poll_spend()\n    return svc.view_bytes\n"
+        self.assertEqual(unwaited_in_file(planted), {"test_f@1": [4]})  # a test the pinned list does not name is caught
+        self.assertEqual(unwaited_in_file(planted.replace("start_service", "start")), {})
+        self.assertEqual(unwaited, {}, "a test in a started-without-settle file reads `.view_bytes` unwaited")
         for key, reason in EXEMPT.items():
             self.assertIn(key[1], LISTED[key[0]])
             self.assertTrue(reason)

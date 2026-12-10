@@ -5829,7 +5829,7 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             self._readers = max(0, self._readers - 1)
 
-    def need_view(self, wait: float | None = None) -> bool:
+    def need_view(self, wait: float | None = None, *, spend: bool = True) -> bool:
         """Return once the published view covers every write stored before this call (ADR-console-126).
 
         A stale view asks for a pass, which runs though no reader is connected; the wait holds no lock and ends on
@@ -5837,12 +5837,13 @@ class ConsoleService(ActionPermit):
         The wait is always bounded, by `wait` seconds or else `view_wait`: when the bound passes it writes
         `console: view_wait_expired <seconds>` to stderr and returns False, and the pass goes on. A state read is then
         answered from the published view rather than outlast its caller's timeout. On a started service the first spend
-        read counts in the same bound: the wait ends once its publish is drawn (ADR-console-128).
+        read counts in the same bound: the wait ends once its publish is drawn (ADR-console-128). A caller whose
+        answer reads no spend passes `spend=False`: that read is neither waited for nor a cause of the False.
         """
         wait = self.view_wait if wait is None else wait
         end = time.monotonic() + wait
         read = True
-        if self._spend_first_pending:
+        if spend and self._spend_first_pending:
             with self._published:
                 # the first spend read comes first: the view drawn after it carries spend (ADR-console-128)
                 read = self._published.wait_for(lambda: not self._spend_first_pending or self._closing, wait)
@@ -7608,7 +7609,7 @@ class ConsoleService(ActionPermit):
         synchronous rebuild gives. The wait is bounded by `view_wait`; when it passes the cancel is refused, since the
         card it would read is not drawn from those writes (ADR-console-126).
         """
-        if not self.need_view():
+        if not self.need_view(spend=False):  # the card it reads carries no spend (ADR-console-128)
             raise sprints.Refused(VIEW_NOT_DRAWN)
         with self._ingest:
             latest = self._cancellable(root)

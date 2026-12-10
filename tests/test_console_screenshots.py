@@ -3133,13 +3133,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
         main = threading.current_thread()
         held = threading.Event()  # another thread's pass is in flight
         released = threading.Event()  # the fixture's thread entered `need_view`
+        holder: list = []  # the one thread `poll_spend` starts: the service's own threads' passes are never parked
         calls: list = []  # the fixture thread's `poll_spend` and the answer of each `need_view` it asks, in order
         real_pass = service.ConsoleService._rebuild_pass
         real_need = service.ConsoleService.need_view
         real_spend = service.ConsoleService.poll_spend
 
         def hold_pass(svc):
-            if threading.current_thread() is not main:
+            if threading.current_thread() in holder:
                 held.set()
                 released.wait(30)
             return real_pass(svc)
@@ -3154,7 +3155,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
 
         def poll_spend(svc):
             # put a pass in flight on another thread, as the service's own poll threads do, before the fixture marks spend
-            threading.Thread(target=svc._publish, kwargs={"cause": "held"}, daemon=True).start()
+            thread = threading.Thread(target=svc._publish, kwargs={"cause": "held"}, daemon=True)
+            holder.append(thread)
+            thread.start()
             self.assertTrue(held.wait(10), "no pass was held in flight on another thread")
             result = real_spend(svc)
             if threading.current_thread() is main:

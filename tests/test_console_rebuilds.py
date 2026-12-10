@@ -249,7 +249,7 @@ class IdleRebuildTest(Case):
         support.write_registry(self.registry, support.entries(2))
         passes = lambda svc: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
         svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job())
-        support.wait_until(lambda: not svc._spend_first_pending)  # the start's spend read is over
+        self.assertTrue(support.wait_until(lambda: not svc._spend_first_pending))  # the start's spend read is over
         before = passes(svc)
         svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
         self.assertEqual((passes(svc), svc._drawn < svc._marked), (before, True))  # no reader, no waiter: no pass
@@ -257,7 +257,7 @@ class IdleRebuildTest(Case):
         self.assertEqual((passes(svc), svc._drawn), (before + 1, svc._marked))
         held = []
         waiting = self.start(standing_reader=False, rebuild_dispatch=held.append)
-        support.wait_until(lambda: not waiting._spend_first_pending)
+        self.assertTrue(support.wait_until(lambda: not waiting._spend_first_pending))
         with self.assertRaises(AssertionError) as failed:  # a pass that does not come fails at the bound, plainly
             waiting.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
             support.wait_drawn(waiting, 0)
@@ -265,7 +265,7 @@ class IdleRebuildTest(Case):
         self.assertEqual(len(held), 1)  # the helper's ask handed the pass out; the seam never ran it
         parked = []
         settling = self.start(standing_reader=False, rebuild_dispatch=parked.append)
-        support.wait_until(lambda: not settling._spend_first_pending)
+        self.assertTrue(support.wait_until(lambda: not settling._spend_first_pending))
         with contextlib.redirect_stderr(io.StringIO()):
             settling.need_view(0)  # the start's spend mark is no write `settle_writes` counts: draw it first
         while parked:
