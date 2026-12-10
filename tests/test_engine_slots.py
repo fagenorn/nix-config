@@ -22,6 +22,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery import engine_ledger, engine_shell, engine_slots
+from tests.process_liveness import process_alive as alive  # the system ps, never the first on PATH (ADR-system-008)
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import agent_step, copy_roles, one_step, write_procedures
 
@@ -62,12 +63,6 @@ def held_slots(run: Path) -> int:
         finally:
             os.close(descriptor)
     return held
-
-
-def alive(pid: int) -> bool:
-    """Whether `pid` is a live process (a zombie is dead)."""
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-    return bool(state) and not state.startswith("Z")
 
 
 def kill_quietly(pid: int) -> None:

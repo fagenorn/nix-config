@@ -18,7 +18,6 @@ from unittest import mock
 
 from agent_tools.delivery import size_caps
 from agent_tools.hosts import build_slot, slot_ancestry
-from tests.process_liveness import require_process_tables, require_process_visibility
 
 TIER = "fast"  # standard library only; the holders are small child processes
 
@@ -76,7 +75,6 @@ class BuildSlotTest(unittest.TestCase):
         self.fail(message)
 
     def test_a_process_carrying_a_holders_value_with_no_marker_is_refused_where_the_process_tables_answer(self) -> None:
-        require_process_tables(self)  # a sandboxed shell's tables answer nothing, and the name route then admits it (#2561)
         _, first_value = self.start_holder("a", 2)
         _, second_value = self.start_holder("b", 2)
         for value in (first_value, second_value):
@@ -721,7 +719,6 @@ class AncestorHolderTest(unittest.TestCase):
         self.assertTrue(condition(), message)
 
     def test_a_take_under_an_ancestor_holder_that_hands_nothing_down_takes_none_and_one_marked_handed_or_unrelated_waits(self) -> None:
-        require_process_visibility(self)  # only the process tables can answer a holder that hands nothing down
         unrelated = self.tmp / "ready-unrelated"
         self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(unrelated)], env=self.env))
         self.wait_for(unrelated.exists, "the unrelated holder never held a slot")

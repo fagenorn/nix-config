@@ -31,7 +31,6 @@ from agent_tools.delivery.engine_session import (
     launch_argv, read_answer, read_result, read_role, render_prompt,
 )
 from tests.engine_fixture import narrowed_subprocess
-from tests.process_liveness import require_process_visibility
 from tests.test_engine_deliver_on_dotnet import EngineProject, shape
 
 TIER = "integration"
@@ -967,7 +966,6 @@ class DeliverSessionTest(unittest.TestCase):
                 self.assertNotIn("--continue", line)
 
     def test_a_session_past_a_shortened_wall_bound_ends_with_its_child_as_out_of_bounds(self):
-        require_process_visibility(self)
         project = self.project
         hold = project.tmp / "hold.pids"
         log = install_stub(project, RESULT_NORMAL, hold=hold)

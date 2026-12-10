@@ -416,6 +416,47 @@ def named_sentence(named: Sequence[Mapping]) -> str:
     return " " + "; ".join(f"{n['finding']} restates {n['restates']}" for n in named) + "." if named else ""
 
 
+NOTES_EXCERPT = 400  # the characters of a blocked implementer reply's `notes` a stop's detail carries
+
+
+def _blocked_notes(run_dir: Path, ledger: Sequence[Mapping], procedure: Mapping) -> str:
+    """` The <step> step reported it is blocked: <notes>` when the last implementer step (a builder or a fixer, whatever
+    its reply schema) that stored a reply since the last `stop_reached` of `ledger` answered `blocked` with notes (an
+    excerpt of `NOTES_EXCERPT` characters, whitespace collapsed), else empty: a reply of an earlier stop is never
+    quoted, and the command steps between the fixer and the stop (`merge-fixed`, `ci-fixed`) are passed over."""
+    last = next((i for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "stop_reached"), -1)
+    roles = {s["id"]: s.get("role") for s in procedure["steps"]}
+    stored = next((e for e in reversed(ledger[last + 1:])
+                   if e["event"] == "result_stored" and roles.get(e["step"]) == "implementer"), None)
+    held = engine_runs.load(Path(run_dir) / stored["result"]) if stored is not None else {}
+    held = held if isinstance(held, Mapping) else {}
+    notes = " ".join(str(held.get("notes", "")).split())
+    if held.get("status") != "blocked" or not notes:
+        return ""
+    return f" The {stored['step']} step reported it is blocked: {notes[:NOTES_EXCERPT]}" + (
+        "..." if len(notes) > NOTES_EXCERPT else "")
+
+
+def blocked_sentence(run_dir: Path, ledger: Sequence[Mapping], procedure: Mapping,
+                     transition: engine_core.Transition) -> str:
+    """The sentence that closes the detail of a stop a fix step's blocked reply caused: the rule that reply's `notes`
+    name it could not pass without changing, so the owner reads it without opening the stored reply. A call step's
+    stop reads it from the last child run that visit's `call` events name; a child run that cannot be read adds
+    nothing."""
+    own = _blocked_notes(run_dir, ledger, procedure)
+    children = call_children(ledger, transition)
+    if own or not children:
+        return own
+    child_dir = engine_ledger.runs_root() / children[-1][1]
+    try:
+        events = engine_ledger.replay(child_dir / "events.jsonl")
+        stops = [i for i, e in enumerate(events) if e["event"] == "stop_reached"]
+        document = engine_runs.load(child_dir / "procedure" / f"{engine_ledger.read_run(child_dir)['procedure']}.json")
+        return _blocked_notes(child_dir, events[:stops[-1]], document) if stops else ""
+    except (OSError, ValueError, KeyError, engine_ledger.LedgerError):
+        return ""
+
+
 def next_round(run_dir: Path, procedure: Mapping, inputs: Mapping, events: Sequence[Mapping],
                stop_name: str) -> None:
     """Record the round the walk stopped at and rewind to the stop's reenter step."""

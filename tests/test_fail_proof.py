@@ -23,7 +23,6 @@ from agent_tools.delivery import fail_proof
 from agent_tools.hosts import build_slot
 from agent_tools.delivery import stacked_branch
 from agent_tools.verification import suite_record
-from tests.process_liveness import require_process_tables
 
 TIER = "integration"  # every case builds a git repository and runs a shell adapter as a child
 
@@ -180,7 +179,6 @@ class ProveTest(unittest.TestCase):
         return holder, ready.read_text(encoding="utf-8")
 
     def test_a_fail_proof_that_carries_a_holders_value_is_refused_while_the_slot_is_full_where_the_process_tables_answer(self):
-        require_process_tables(self)  # a sandboxed shell's tables answer nothing, and the name route then admits it (#2561)
         _, token = self.hold_the_only_host_slot()
         with mock.patch.dict(os.environ, {build_slot.ENV: token}), contextlib.redirect_stderr(io.StringIO()):
             self.prove(self.declared(), expect=75)
