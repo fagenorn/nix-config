@@ -69,7 +69,7 @@
 | Grader | Delivery |
 | Grant | Delivery |
 | Guest | Console |
-| Handover | Claims |
+| Handover (retired) | Claims |
 | Held issue | Verification |
 | Held work | Console |
 | Inbox item | Console |
