@@ -1137,6 +1137,9 @@ class AllowedSkipsTest(RunnerCase):
 
     def test_the_committed_list_allows_the_110_browser_skips_of_a_run_without_playwright_or_chromium(self):
         # Issue 2584 added a browser test, so CI's join saw 110 "playwright is not installed" skips against an allowance of 109.
+        # The allowance is raised from 109 to 110 for tests/test_console_screenshots.py
+        # test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480 by the lead's word of 10 Dec (message 904519).
+        # The list's JSON is strict (reason, where, count and nothing else), so this is where the reason is recorded.
         committed = allowed_skips.load()
         for reason in ("playwright is not installed", "no Chromium to launch: no executable"):
             with self.subTest(reason=reason):
