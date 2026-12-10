@@ -416,6 +416,39 @@ def named_sentence(named: Sequence[Mapping]) -> str:
     return " " + "; ".join(f"{n['finding']} restates {n['restates']}" for n in named) + "." if named else ""
 
 
+NOTES_EXCERPT = 400  # the characters of a blocked fix reply's `notes` a stop's detail carries
+
+
+def _blocked_notes(run_dir: Path, ledger: Sequence[Mapping], again: Sequence[str]) -> str:
+    """` The <step> step reported it is blocked: <notes>` for the last entered step of `again` when its stored reply is
+    `blocked` with notes (an excerpt of `NOTES_EXCERPT` characters, whitespace collapsed), else empty."""
+    entered = [e for e in ledger if e["event"] == "step_entered" and e["step"] in again]
+    stored = next((e["result"] for e in ledger if entered and e["event"] == "result_stored"
+                   and (e["step"], e["visit"]) == (entered[-1]["step"], entered[-1]["visit"])), None)
+    held = engine_runs.load(Path(run_dir) / stored) if stored is not None else {}
+    notes = " ".join(str(held.get("notes", "")).split())
+    if held.get("status") != "blocked" or not notes:
+        return ""
+    return f" The {entered[-1]['step']} step reported it is blocked: {notes[:NOTES_EXCERPT]}" + (
+        "..." if len(notes) > NOTES_EXCERPT else "")
+
+
+def blocked_sentence(run_dir: Path, ledger: Sequence[Mapping], procedure: Mapping, stop_name: str,
+                     transition: engine_core.Transition) -> str:
+    """The sentence that closes the detail of a stop whose `again` fix step replied blocked: the rule that reply's
+    `notes` name it could not pass without changing, so the owner reads it without opening the stored reply. A call
+    step's stop reads it from the last child run that visit's `call` events name, or is empty."""
+    own = _blocked_notes(run_dir, ledger, procedure["stops"][stop_name].get("again", ()))
+    children = call_children(ledger, transition)
+    if own or not children:
+        return own
+    child_dir = engine_ledger.runs_root() / children[-1][1]
+    events = engine_ledger.replay(child_dir / "events.jsonl")
+    stops = [e for e in events if e["event"] == "stop_reached"]
+    document = engine_runs.load(child_dir / "procedure" / f"{engine_ledger.read_run(child_dir)['procedure']}.json")
+    return _blocked_notes(child_dir, events, document["stops"][stops[-1]["stop"]].get("again", ())) if stops else ""
+
+
 def next_round(run_dir: Path, procedure: Mapping, inputs: Mapping, events: Sequence[Mapping],
                stop_name: str) -> None:
     """Record the round the walk stopped at and rewind to the stop's reenter step."""

@@ -12,11 +12,16 @@ are the ones `independent_review.reply` builds. No repository is built and no ch
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+import tempfile
 import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import engine_core, engine_reply, independent_review
-from agent_tools.delivery.engine_core import Stop
+from agent_tools.delivery import engine_core, engine_ledger, engine_reply, engine_rounds, independent_review
+from agent_tools.delivery.engine_core import Stop, Transition
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import LITE_CLEAN, SHA, DirectWalk, edges_of, fixed, reported
 from tests.engine_step_coverage import StepCoverage
@@ -98,24 +103,69 @@ class ReviewStopsTest(DirectWalk):
         self.assertIn(("lite-fixed", "done"), edges_of(unfixed))
         self.assertEqual((type(unfixed.action), unfixed.action.step), (engine_core.RunCall, "lite-repush"))
 
+    def blocked_runs(self, reply: dict) -> tuple[Path, Path]:
+        """A `direct` run whose `lite-fix` stored `reply`, and a `default` run whose `build` call named it as child."""
+        base = Path(tempfile.mkdtemp(prefix="blocked-stop-"))
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        patch = mock.patch.object(engine_ledger, "runs_root", return_value=base)
+        patch.start()
+        self.addCleanup(patch.stop)
+        inputs = {"holder": "host/run", "issue": 7, "repo": "owner/repo", "repo_root": "/work"}
+        now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+        child, root = (engine_ledger.create_run(
+            project="project", issue=7, procedure=name, procedures_dir=PROCEDURES, platform_revision="revision",
+            host="host", inputs=inputs, now=now, token=token, root=base, parent=parent)
+            for name, token, parent in (("direct", "cd34", None), ("default", "ab12", None)))
+        stamp = "2026-12-02T00:00:0%dZ"
+        engine_ledger.append_event(child, {"event": "step_entered", "at": stamp % 1, "step": "lite-fix", "visit": 1,
+                                           "stage": "final review"})
+        engine_ledger.store_result(child, step="lite-fix", visit=1, result=reply, at=stamp % 2, wall_seconds=1.0,
+                                   turns=1, tokens=dict.fromkeys(engine_ledger.TOKEN_COUNTS, 0), spend_usd=0.0,
+                                   outcome="blocked")
+        engine_ledger.append_event(child, {"event": "stop_reached", "at": stamp % 3, "step": "lite-fixed",
+                                           "stop": "direct-fix", "need": "owner-decision"})
+        engine_ledger.append_event(root, {"event": "step_entered", "at": stamp % 3, "step": "build", "visit": 1,
+                                          "stage": "building"})
+        engine_ledger.append_event(root, {"event": "call", "at": stamp % 3, "step": "build", "visit": 1,
+                                          "child": child.name, "index": 0, "items": 1})
+        return child, root
+
     def test_a_fix_that_reports_the_rule_it_could_not_pass_without_changing_stops_direct_fix_naming_it(self):
-        """A guard of existing behaviour, not proof of this change: the engine already stops for
-        the owner on any blocked fix reply, and this pins that for the rule-naming reply. The rule
-        is named in the blocked reply's `notes`, which the reply schema accepts and the run stores;
-        the stop's own detail names the step and the need, not the notes, and this test does not
-        claim otherwise."""
-        reason = "the delivery code's size cap: passing needs it raised, which a fixer never does"
+        """A blocked fix reply that names the rule it could not pass without changing stops `direct-fix` for the
+        owner, and the stop's detail, which `engine deliver` prints and `engine status` shows, names that rule."""
+        reason = "size cap PACKAGE_LINES must rise: passing needs it raised, which a fixer never does"
         blocked = fixed(commit="", start_head=SHA, status="blocked", notes=reason)
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
         schema = json.loads((PROCEDURES / "direct-fix.reply.json").read_text(encoding="utf-8"))
 
         replay = self.direct(self.built(), self.lite_group(findings), self.marked("lite"),
                              reported("lite-fix", "blocked", blocked))
+        child, root = self.blocked_runs(blocked)
+        direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
+        default = json.loads((PROCEDURES / "default.json").read_text(encoding="utf-8"))
+        own = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl"), direct,
+                                             "direct-fix", replay.transitions[-1])
+        called = engine_rounds.blocked_sentence(root, engine_ledger.replay(root / "events.jsonl"), default,
+                                                "direct-fix", Transition("build", "blocked", "direct-fix", 1))
 
         self.assertIsNone(engine_reply.reply_problem(schema, blocked))
         self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "preflight"))
         self.assertIn(("lite-fixed", "not-done"), edges_of(replay))
         self.assertNotIn("lite-rereview", {step for step, _ in edges_of(replay)})
+        self.assertIn(reason, own)
+        self.assertIn(reason, called)
+
+    def test_a_blocked_fix_with_long_notes_puts_a_bounded_excerpt_in_the_stop_detail(self):
+        notes = "size cap PACKAGE_LINES must rise " + "x" * 2000
+        blocked = fixed(commit="", start_head=SHA, status="blocked", notes=notes)
+        child, _ = self.blocked_runs(blocked)
+        direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
+
+        sentence = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl"), direct,
+                                                  "direct-fix", Transition("lite-fixed", "not-done", "direct-fix", 1))
+
+        self.assertIn("size cap PACKAGE_LINES must rise", sentence)
+        self.assertLess(len(sentence), engine_rounds.NOTES_EXCERPT + 100)
 
 
 if __name__ == "__main__":
