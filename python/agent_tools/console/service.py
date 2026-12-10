@@ -2049,7 +2049,8 @@ logs only the ending of a run (`engine_run.ended`, once per run, see `engine_run
 and `console: engine_poll_failed <Type>: <message>`.
 
 Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
-`spend_seconds` (`SPEND_SECONDS`), the first poll `spend_seconds` after `start()`; construction never
+`spend_seconds` (`SPEND_SECONDS`), the first poll `spend_first_seconds` after `start()` (default 0.0, so the
+first read starts at once and not a minute later, #2606); construction never
 reads a transcript, so the view's `spend` is null until that poll; a question job that finds no view runs
 one spend read itself (#1357), the spend loop, that read and a direct `poll_spend()` hold one lock so they
 never read at once, and a job that finds a view once it holds the lock reads nothing. `poll_spend()` reads the session,
@@ -5032,6 +5033,7 @@ class ConsoleService(ActionPermit):
                  retention_seconds: float = RETENTION_SECONDS,
                  digest_seconds: float = DIGEST_SECONDS,
                  spend_seconds: float = SPEND_SECONDS,
+                 spend_first_seconds: float = 0.0,
                  ping_log: Callable[[], Path | None] = spend.default_ping_log,
                  log_clock: Callable[[], str] = utc_now,
                  token_path: Path | None = None,
@@ -5332,6 +5334,7 @@ class ConsoleService(ActionPermit):
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
         self._spend_seconds = spend_seconds
+        self._spend_first_seconds = spend_first_seconds
         self._serve_reader = serve_reader
         self._status_reader = status_reader
         self._tailnet_name: str | None = None
@@ -12548,8 +12551,10 @@ class ConsoleService(ActionPermit):
                   file=sys.stderr)
 
     def _spend_loop(self) -> None:
-        while not self._stop.wait(self._spend_seconds):
+        wait = self._spend_first_seconds
+        while not self._stop.wait(wait):
             self._spend_step()
+            wait = self._spend_seconds
 
     def poll_tracker(self) -> None:
         """One refresh of the inbox of every active project; see the module docstring."""

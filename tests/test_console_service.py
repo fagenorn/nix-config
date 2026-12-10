@@ -3129,6 +3129,25 @@ class SpendServiceTest(Case):
         self.assertTrue(wait_until(lambda: self.spend_of(svc) is not None))
         self.assertEqual(self.spend_of(svc)["days"][-1]["total"]["input"], 42)
 
+    def test_the_first_spend_read_starts_at_the_start(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def held(reader, *args, **kwargs):
+            entered.set()
+            release.wait(30)
+
+        self.write_transcript()
+        with mock.patch.object(spend.SpendReader, "read", autospec=True, side_effect=held):
+            svc = service.ConsoleService(  # the constructor's own default for spend_first_seconds
+                self.store, self.registry, port=0, session_dirs=lambda: [self.sessions],
+                repo_of=lambda cwd: cwd, peer_reader=support.OWNER_PEER,
+                guest_socket=support.guest_socket_path(self), ping_log=lambda: None,
+                clock=lambda: self.NOW, session_poll_seconds=3600)
+            self.addCleanup(svc.close)
+            self.addCleanup(release.set)
+            svc.start()
+            self.assertTrue(entered.wait(5), "the first spend read waited instead of starting")
+
     def test_a_failed_iteration_is_followed_by_a_successful_one(self):
         original = spend.SpendReader.read
         calls = []
