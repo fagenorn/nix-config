@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import issue_branch, stacked_branch
+from agent_tools.delivery import fetch_race, stacked_branch
 from agent_tools.verification import verified_tree
 
 from .outline_runs import RunTree
@@ -228,7 +228,7 @@ class StackedBranchTest(unittest.TestCase):
             reading = self.state(stack)
         self.assertEqual((reading.state, reading.tip), ("live", tip))
         self.assertEqual(len(fetches), 2)
-        clock.sleep.assert_called_once_with(issue_branch.FETCH_RETRY_PAUSE)
+        clock.sleep.assert_called_once_with(fetch_race.FETCH_RETRY_PAUSE)
 
     def test_a_fetch_of_the_blocker_branch_that_loses_a_race_for_a_tracking_ref_is_run_once_more(self):
         self.lose_the_first_fetch_of_the_blocker_branch(

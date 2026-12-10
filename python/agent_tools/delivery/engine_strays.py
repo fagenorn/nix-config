@@ -8,17 +8,18 @@ as `Process` rows, zombies left out; none when it cannot be read, and then nothi
 cannot be known) and takes from it the candidates: the live processes of the engine's uid that are not on a person's
 side (a controlling tty, or an ancestor with one: a person's shell has a tty, and so does a terminal Claude session,
 whose Bash tool commands leave the tty with `setsid` but keep the ancestor) and are not the engine's own pid, its
-ancestors or its live descendants. A stray is what an ended tree left to init, so it has no such ancestor. It then reads the working directory of those candidates only, once, with `cwds(pids)`: on darwin `lsof -a -d cwd -Fpn -p
-<pids>` (on PATH, else `SYSTEM_LSOF`), the pids chunked to `LSOF_CHUNK` a call to keep argv short and the whole listing
-bounded by `LSOF_SECONDS`, not the uid-wide `-u <uid>` listing, and elsewhere `/proc/<pid>/cwd`. A listing that failed or
-timed out is read as none.
+ancestors or its live descendants. A stray is what an ended tree left to init, so it has no such ancestor. It then
+reads the working directory of those candidates only, once, with `cwds(pids)`: on darwin
+`lsof -a -d cwd -Fpn -p <pids>` (on PATH, else `SYSTEM_LSOF`), the pids chunked to `LSOF_CHUNK` a call to keep argv
+short and the whole listing bounded by `LSOF_SECONDS`, not the uid-wide `-u <uid>` listing, and elsewhere
+`/proc/<pid>/cwd`. A listing that failed or timed out is read as none.
 
 `in_worktrees(paths)` matches every worktree of `paths` against that one reading and returns `{path: [{pid, cwd}, ...]}`,
 each list sorted by pid, of the processes whose cwd is the path as recorded or below it, and only while the path is
-still its own real path and a directory (a link at it or a parent, or a path gone, matches none). `end_in_worktree(path, run_dir)` ends each of them through
-`engine_stop.end_tree` (a process an
-earlier tree took is not signalled again, and one whose cwd is no longer the one read, as when its pid was reused while
-an earlier tree ended, is not signalled at all) and returns the sorted pids signalled. Given the `run_dir` of the run
+still its own real path and a directory (a link at it or a parent, or a path gone, matches none).
+`end_in_worktree(path, run_dir)` ends each of them through `engine_stop.end_tree` (a process an earlier tree took is
+not signalled again, and one whose cwd is no longer the one read, as when its pid was reused while an earlier tree
+ended, is not signalled at all) and returns the sorted pids signalled. Given the `run_dir` of the run
 that asks, it ends none that, or whose tree, has its cwd in a worktree another live run recorded (`_spared`), so a
 session of an engine that shares the worktree is never ended by this one; the runs of the asking run's own call family
 (`_own_family`: its ancestors and everything they called, held by the one engine) are not another run, so the steps of

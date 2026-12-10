@@ -1,7 +1,7 @@
-"""How a failed `git fetch origin` is read: a failure of the network, or a lost race for a tracking ref (issue 999).
+"""How a failed `git fetch origin` is read: a failure of the network, or a lost race for a tracking ref.
 
-`issue_branch.fetch_origin`, `fail_proof` and `stacked_branch` run the fetch once more after `FETCH_RETRY_PAUSE` seconds
-when its stderr is one of these.
+`issue_branch.fetch_origin` and `fail_proof` run the fetch once more after `FETCH_RETRY_PAUSE` seconds when its stderr is
+either of these; `stacked_branch` does so for a lost race only.
 """
 
 FETCH_RETRY_PAUSE = 2
