@@ -899,7 +899,7 @@ and `order` the running sprints' ids by rank owner, lead, moving, paused, in the
 `lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label", "until"}, ...]}` for a running sprint with a placed minute in the
 last 24 hours, else null (an ended sprint, no ledger kept for its issues, a guest's view, or no `now_ms`). Its stretches come from
 `sprint_time.sprint_lane` over the sprint's tasks and its activity (`derive_view`'s `activity`: the working and delivery-moving intervals of the sessions `sprint_session` ties to the sprint (its current manager and any earlier manager the log named for it) and of the deliveries naming its issues, whichever session runs them, drawn as working time just above idle, so a sprint with activity and no engine run has a lane too, #2399) (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
-holds for the run id (its child runs' included; only `engine_roots`' own events, when it has the run, end the task), the issue's owner inbox records outside the sprint's check lines, and the sprint's hold history (`SprintState.holds`: each pause, stated wait and merge refusal its reports stated, from the report that first stated it, a repeat never moving it), and, for a sprint a colleague started (`started_by`), its waits on that person (`colleague_waits`, #2458: each open sprint card from its `waiting_since`, each answered or withdrawn question, the decided brief and each person check the sprint names, an ended one to its end, each cut at the three days after it began: `sprint_time.colleague_intervals`) drawn as `colleague` just below the owner's rank, in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
+holds for the run id (its child runs' included; only `engine_roots`' own events, when it has the run, end the task), the issue's owner inbox records outside the sprint's check lines, and the sprint's hold history (`SprintState.holds`: each pause, stated wait and merge refusal its reports stated, from the report that first stated it, a repeat never moving it), and, for a sprint a colleague started (`started_by`), its waits on that person (`colleague_waits`, #2458: each open sprint card but a held sprint's, from its `waiting_since`, each answered or withdrawn question, the decided brief and each person check the sprint names, an ended one to its end, each cut at the three days after it began: `sprint_time.colleague_intervals`) drawn as `colleague` just below the owner's rank, in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
 `words` the bucket's words for hover (`LANE_WORDS`; a `colleague` stretch reads "waiting on <login>", the sprint's `started_by`) and `label` the words with the length ("waiting on you 9 h 50") for a stretch of at
 least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause stretch states (a stated wait's time or a usage limit's) when it lies past `to`, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
 `turn`: `owner` to owner, `lead` to lead, `paused` to pause, `moving` to a working, merge-line or idle bucket.
@@ -2456,7 +2456,7 @@ def colleague_waits(sprints: Iterable[SprintState], cards: Iterable[Mapping], re
                     sprint_of: Callable[[str, object], SprintState | None]) -> dict[str, list[tuple[datetime, datetime | None]]]:
     """The `(since, end)` waits on the colleague who started each sprint, by sprint id (a sprint the owner started has none; `end`
     None while open; `sprint_time.colleague_intervals` cuts each at its handover): every open `cards` entry of a sprint from its
-    `waiting_since`; each answered or withdrawn question from `first_asked or at` to the end; the decided brief from `sent_at` to
+    `waiting_since` (`derive_view` passes no held sprint's card: it is nobody's turn); each answered or withdrawn question from `first_asked or at` to the end; the decided brief from `sent_at` to
     `decided_at`; and each person check `sprint_of` names to a sprint, from `ready_since` (else `waiting_since`) to `answered_at`
     (open: no end), read from the whole `records` before the owner's handoff clips them (`derive_view`'s `owner_time`, #2458)."""
     starters = {s.sprint_id: s for s in sprints if s.started_by is not None}
@@ -3588,8 +3588,10 @@ def derive_view(
     colleague_cards = [_waiting_on_colleague(card) for card in sprint_cards if theirs(card)]
     # The time each sprint's starter was waited on is the whole record of its checks and every open card, whoever they now
     # wait on, so it is built here, after the held cards (which need the entries), and each running sprint's lane is set last.
-    waited = colleague_waits((s for group in (*drafted.values(), *finished.values()) for s in group), sprint_cards,
-                             [*shown, *gone], check_sprint)
+    # A held sprint's card is no one's turn (it is no part of `addressees`), so its quiet span is not the starter's wait.
+    waited = colleague_waits((s for group in (*drafted.values(), *finished.values()) for s in group),
+                             (*brief_cards, *stall_cards, *start_cards, *progress_cards, *unwakeable_cards, *prompt_cards,
+                              *question_cards), [*shown, *gone], check_sprint)
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *owned_gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {}, closed_runs, activity, waited)
     host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),

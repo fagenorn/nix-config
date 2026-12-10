@@ -12,7 +12,7 @@ from agent_tools.console.view import InboxRecord, derive_view, inbox_past, inbox
 from agent_tools.delivery.engine_ledger import RunState
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_view import MIN, PARTS, R, check_item, item, iso, reported, started, state
+from .test_console_view import MIN, PARTS, R, check_item, item, iso, reported, started, state, with_manager
 from .test_console_view_turns import refused, running
 
 TIER = "fast"
@@ -397,6 +397,36 @@ class ViewLanesTest(unittest.TestCase):
         self.assertEqual(view["time"]["text"].split(",")[0], "7 hours went on sitting idle",
                          "the other colleague's 3 h do not count with anyone else's")
         self.assertTrue(view["host_time"]["today"]["text"].startswith("Most waiting today: idle or stuck, 7 h"))
+
+    def test_a_colleagues_withdrawn_question_keeps_its_time_as_theirs_up_to_the_withdrawal(self):
+        login = "c1@example.com"
+        # The question was asked 6 h ago and withdrawn 5 h ago with no answer; the run stopped 7 h ago and sits idle.
+        withdrawn = Question(41, 0, shown(6), False, "Which store?", "the slice", ("sqlite", "files"), "files",
+                             withdrawn_at=shown(5))
+        sprints = {IDS["a"]: running(IDS["a"], 1, 20, started_by=login, questions=(withdrawn,))}
+        runs = [run_of(20, "landing")]
+        events = {runs[0].run: (entered(22, "landing"), ev("stop_reached", 7, step="land", stop="claim-lost", need="retry"))}
+        view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
+        self.assertEqual([(b, f, t) for b, f, t, _, _ in lane_of(sprints_of(view)[IDS["a"]])], [
+            ("working-checks", shown(22), shown(7)), ("idle", shown(7), shown(6)), ("colleague", shown(6), shown(5)),
+            ("idle", shown(5), shown(0))])
+        (row,) = view["host_time"]["week"]["rows"]
+        self.assertEqual(row["buckets"]["colleague"], 60)
+
+    def test_a_colleagues_held_sprint_is_nobodys_turn_so_its_quiet_span_is_not_their_time(self):
+        login = "c1@example.com"
+        # The colleague's sprint has reported nothing for 30 h and holds work, so it reads a held card and `turn` moving; the
+        # owner's sprint gives the view its one run.
+        sprints = {IDS["a"]: with_manager(running(IDS["a"], 2, 20, started_by=login)), IDS["c"]: running(IDS["c"], 1, 22)}
+        runs = [run_of(22, "landing")]
+        events = {runs[0].run: (entered(12, "landing"), ev("stop_reached", 7, step="land", stop="claim-lost", need="retry"))}
+        view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
+        held = sprints_of(view)[IDS["a"]]
+        self.assertEqual([c["reason"] for c in view["inbox"]["open"]], ["held_sprint"])
+        self.assertEqual(held["turn"], "moving")
+        self.assertIsNone(held["lane"], "a held sprint's quiet span is no one's wait")
+        self.assertEqual({r["sprint_id"]: r["buckets"]["colleague"] for r in view["host_time"]["week"]["rows"]}, {IDS["c"]: 0})
+        self.assertTrue(view["time"]["text"].startswith("7 hours went on sitting idle"), view["time"]["text"])
 
 
 if __name__ == "__main__":
