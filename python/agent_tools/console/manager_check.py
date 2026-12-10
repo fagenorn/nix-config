@@ -107,6 +107,7 @@ from urllib.parse import urlsplit
 
 from agent_tools.console import manager, service, sessions
 from agent_tools.project_contract import agent_platform
+from agent_tools.system.process_programs import LSOF, PS
 
 DEFAULT_URL = "http://127.0.0.1:27184"
 DEFAULT_BUDGET = 540
@@ -120,7 +121,6 @@ GOALS = ("[verify #888 a] check that a stated goal starts a manager; withdraw me
          "[verify #888 b] check that a second manager on the same profile keeps its own sprint; "
          "withdraw me")
 CONSOLE_LABEL = "org.nixos.agent-console"
-LSOF = "/usr/sbin/lsof"
 NOT_THE_JOB_TEXT = "the console on the port is not the console's launchd job"
 PID_LINE = re.compile(r"^\tpid = (\d+)$", re.MULTILINE)
 NOT_RUNNING_TEXT = "the manager is not running after the restart"
@@ -291,7 +291,7 @@ def serves(pid: int, port: int, *, run=subprocess.run) -> bool:
                 return True
             if step == 5:
                 break
-            parent = run(["ps", "-o", "ppid=", "-p", str(current)], capture_output=True,
+            parent = run([PS, "-o", "ppid=", "-p", str(current)], capture_output=True,
                          text=True, timeout=30, check=False)
             current = int(parent.stdout.strip()) if (parent.stdout or "").strip().isdigit() else 0
             if current in (0, 1):
