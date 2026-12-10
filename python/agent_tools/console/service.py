@@ -46,7 +46,12 @@ to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a ke
 without `fast`, whose C pickler fails with a `KeyError` at the live sprints' frozensets (ADR-console-126). A pass is skipped when the
 arguments of its `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the
 service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
-digests; it derives, encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
+digests; it derives, encodes, bumps and counts nothing. Before anything is planned the pass compares a cheap signature (ADR-console-128):
+`guests`, whether a guest server stands and each attribute of `VIEW_INPUTS` (what `_plan` and `_view_inputs` read; the clock is not one),
+each by identity and then by equality against the last pass's, pinned beside `_last_rebuild` as `_last_signature` (a deep copy for an
+`IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
+`_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `verify_signature`
+(on in `console_test_support`) also computes the key on an equal signature and raises `SignatureMissed` when it differs. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
 clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write; both happen only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -4908,6 +4913,53 @@ def _read_only(members: dict) -> types.MappingProxyType:
     return types.MappingProxyType(members)
 
 
+# The service attributes `_plan` and `_view_inputs` read (ADR-console-128): a pass compares them, through `_input_signature`, before it
+# plans. The guard test `test_every_attribute_the_plan_reads_is_a_declared_view_input` traces a plan's reads and fails on one
+# missing here. The clock stays out; `guests`, `_guest_server`'s presence and the pass's own bookkeeping are not attributes of it.
+VIEW_INPUTS: tuple[str, ...] = (
+    "_access", "_account_identities", "_account_numbers", "_account_owners", "_accounts_added", "_activation",
+    "_activation_after", "_activation_run", "_adoptions", "_answer_refusal", "_answering", "_approving", "_capacity",
+    "_closed_issues", "_copy_faults", "_deferred", "_deliveries", "_engine_earlier", "_engine_events", "_engine_roots",
+    "_engine_states", "_enrolling", "_excluded", "_guest_epoch", "_guest_reading", "_health", "_host_alerts_entry",
+    "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
+    "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
+    "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
+    "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_registering", "_registration",
+    "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
+    "_signin_generation", "_signin_live", "_signins", "_spend_view", "_sprints", "_states", "_suite_time",
+    "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
+# The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
+# gave: the signature pins a deep copy of each, since the object itself would always compare equal to itself.
+IN_PLACE_INPUTS = frozenset({
+    "_closed_issues", "_copy_faults", "_enrolling", "_health", "_identities_seen", "_issue_repos", "_last_listed",
+    "_move_notes", "_movement", "_probe_failed", "_probe_returned", "_probe_started", "_probing", "_prompt_contact",
+    "_shown_under", "_signin_generation", "_signin_live", "_suite_time", "_titles"})
+_UNPINNED = object()  # an input that cannot be copied: it equals nothing, so the pass that meets it plans
+
+
+class SignatureMissed(BaseException):
+    """`verify_signature`: a pass found its inputs unchanged by signature while its full key had changed (ADR-console-128).
+
+    A `BaseException`, so that the pass loop's `except Exception` does not turn it into a `rebuild_failed` line."""
+
+
+def _pinned(name: str, value: object) -> object:
+    if name not in IN_PLACE_INPUTS:
+        return value
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return _UNPINNED
+
+
+def _same_signature(pinned: tuple, current: tuple) -> bool:
+    """Whether every member of `current` is the object pinned, or equals it (identity first, then equality)."""
+    try:
+        return len(pinned) == len(current) and all(a is b or a == b for a, b in zip(pinned, current))
+    except Exception:
+        return False
+
+
 def _input_key(arguments: object) -> bytes:
     """The pickled bytes of a rebuild's arguments: equal bytes mean equal values, unequal bytes may still mean equal ones.
 
@@ -5072,6 +5124,7 @@ class ConsoleService(ActionPermit):
                  probe_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  rebuild_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  rebuild_interval: float = REBUILD_INTERVAL_SECONDS,
+                 verify_signature: bool = False,
                  rebuild_wait: Callable[[float], object] | None = None,
                  state_wait: float = STATE_WAIT_SECONDS,
                  view_wait: float = VIEW_WAIT_SECONDS,
@@ -5327,6 +5380,7 @@ class ConsoleService(ActionPermit):
         self._real_clock = clock
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
+        self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-128)
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
@@ -5374,6 +5428,8 @@ class ConsoleService(ActionPermit):
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
+        self._verify_signature = verify_signature
+        self.signature_misses: list[str] = []
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
         self.state_wait = state_wait  # how long a state read waits for the pass it asked for (ADR-console-126)
         self.view_wait = view_wait  # how long any other wait for the drawn page lasts (ADR-console-126)
@@ -5945,9 +6001,18 @@ class ConsoleService(ActionPermit):
                 covered = self._marked
                 cause = "clock" if forced else first
                 last = self._last_rebuild
+                signature = self._input_signature(guests)
                 if not forced and last is not None:
+                    if self._last_signature is not None and _same_signature(self._last_signature, signature):
+                        if self._verify_signature:
+                            self._check_signature(guests, last)
+                        with self._published:
+                            self._drawn = covered
+                            self._published.notify_all()
+                        return
                     key = self._plan(guests, last[1]).key
                     if key is not None and hashlib.sha256(key).digest() == last[0]:
+                        self._last_signature = self._pin_signature(signature)
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -5955,6 +6020,7 @@ class ConsoleService(ActionPermit):
                 started = time.monotonic()
                 plan = self._plan(guests, self._real_clock())
                 self._keep_numbers(plan)
+                pinned = self._pin_signature(self._input_signature(guests))  # after the numbers the plan kept, which are inputs too
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
                 derived = snapshot = None
                 if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
@@ -5969,7 +6035,7 @@ class ConsoleService(ActionPermit):
                 else:
                     owner, members = snapshot
                 derived = self._derive(owner, members, guests)
-            self._publish_derived(plan, derived, tailnet, epoch, guests, covered)
+            self._publish_derived(plan, derived, tailnet, epoch, guests, covered, pinned)
         except BaseException:
             if covered is not None:
                 self._abandon_pass(guests, covered)
@@ -5982,6 +6048,24 @@ class ConsoleService(ActionPermit):
                 tally[1] += seconds
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _input_signature(self, guests: bool) -> tuple:
+        """The inputs a pass derives from, read before anything is planned: `guests`, whether a guest server stands, and
+        each of `VIEW_INPUTS` as it is now. The clock is not one of them. `_ingest` held; nothing is read from disk (ADR-console-128)."""
+        return (guests, self._guest_server is not None, *(getattr(self, name) for name in VIEW_INPUTS))
+
+    @staticmethod
+    def _pin_signature(signature: tuple) -> tuple:
+        """`signature` as a later pass compares against it: the objects themselves, and a copy of each input changed in place."""
+        return (*signature[:2], *(_pinned(name, value) for name, value in zip(VIEW_INPUTS, signature[2:])))
+
+    def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
+        """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
+        key = self._plan(guests, last[1]).key
+        if key is not None and hashlib.sha256(key).digest() != last[0]:
+            line = "console: signature_missed an input changed that VIEW_INPUTS does not see (changed in place?)"
+            self.signature_misses.append(line)
+            raise SignatureMissed(line)
 
     def _abandon_pass(self, guests: bool, covered: int) -> None:
         """A pass that failed after its plan counts its writes drawn, so nothing waits on it, and has the view retried.
@@ -6055,7 +6139,7 @@ class ConsoleService(ActionPermit):
         return view, views, seen_pictures
 
     def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
-                         epoch: int, guests: bool, covered: int) -> None:
+                         epoch: int, guests: bool, covered: int, signature: tuple | None = None) -> None:
         """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
         view, views, seen_pictures = derived
         with self._published:
@@ -6081,6 +6165,7 @@ class ConsoleService(ActionPermit):
             self._drawn = covered
             self._published.notify_all()
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
+        self._last_signature = signature if plan.key is not None else None
 
     def _narrow_guest_snapshot(self) -> None:
         """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.

@@ -3,6 +3,7 @@
 Run: just agent-workflow-tests
 """
 import contextlib
+import dataclasses
 import http.client
 import io
 import json
@@ -12,6 +13,7 @@ import unittest
 from unittest import mock
 
 from agent_tools.console import service
+from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT
@@ -26,6 +28,11 @@ HOOK_MS = 1_794_000_000_000
 IDLE_STEPS = ("poll_sessions", "poll_deliveries", "poll_engine_runs")
 CAUSES = (*IDLE_STEPS, "hook", "clock")
 RESET = 4_000_000_000
+COLLEAGUE = "colleague@example.invalid"
+# Read by a plan and no input: set once at construction (the guest server's presence is a member of the signature itself),
+# or the pass's own bookkeeping that releasing `_ingest` reads.
+FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_name", "_launcher", "_nudger", "_revive_since_ms",
+                   "_ingest", "_stale", "_marked", "_drawn"})
 
 
 def reading(utilization, session_id="ses-1"):
@@ -65,6 +72,73 @@ class IdleRebuildTest(Case):
         self.assertEqual(svc.version, version + 1)
         svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
         self.assertEqual(rebuilt(svc)["hook"], after["hook"] + 1)  # a hook that changes a session still rebuilds
+
+    def test_repeated_passes_over_equal_inputs_read_and_derive_nothing(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [time.time() + 5]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)  # verifying plans too
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        version, marked = svc.version, svc._marked
+        with mock.patch.object(svc, "_view_inputs", wraps=svc._view_inputs) as inputs, \
+                mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            for _ in range(ROUNDS):
+                for step in IDLE_STEPS:
+                    getattr(svc, step)()
+            self.assertGreater(svc._marked, marked)  # every round marked the view, and each pass was drawn
+            self.assertEqual(svc._drawn, svc._marked)
+            self.assertEqual((inputs.call_count, derives.call_count, svc.version), (0, 0, version))
+            svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)  # a changed reading derives once
+            self.assertEqual(derives.call_count, 1)
+            self.assertGreater(inputs.call_count, 0)
+        self.assertGreater(svc.version, version)
+
+    def test_a_verifying_service_raises_when_an_input_changed_in_place_and_the_signature_missed_it(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(session_poll_seconds=3600)
+        svc.open_reader()
+        sprint_id = svc.state_goal("owner/p01", GOAL_TEXT)
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        svc._sprints[sprint_id] = dataclasses.replace(svc._sprints[sprint_id], goal="a goal changed in place")  # the same dict object
+        with self.assertRaises(service.SignatureMissed):
+            svc.poll_deliveries()
+        self.assertEqual(len(svc.signature_misses), 1)
+        svc.signature_misses.clear()  # this test is the miss the cleanup would fail on
+
+    def test_every_attribute_the_plan_reads_is_a_declared_view_input(self):
+        support.write_registry(self.registry, support.entries(2))
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        log = EventLog(self.store)
+        log.append([(SHARING_TAILNET, None, {"shared": True}),  # a shared service, so the plan builds its guests' members
+                    (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})])
+        log.close()
+        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
+        svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status,
+                         serve_seconds=3600, session_poll_seconds=3600, prober=lambda probe: None)
+        svc.poll_serve()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        read, tracing = set(), [False]
+        real = service.ConsoleService.__getattribute__
+
+        def trace(self, name):
+            if tracing[0]:
+                read.add(name)
+            return real(self, name)
+
+        with mock.patch.object(service.ConsoleService, "__getattribute__", trace):
+            tracing[0] = True
+            try:
+                with svc._ingest:
+                    plan = svc._plan(True, time.time())
+            finally:
+                tracing[0] = False
+        self.assertEqual([login for login, *_ in plan.guests], [COLLEAGUE])
+        state = {name for name in read if name in vars(svc) and not callable(vars(svc)[name])}
+        self.assertEqual(sorted(state - set(service.VIEW_INPUTS) - FIXED), [])
 
     def test_under_continuous_writes_each_pass_starts_no_sooner_than_the_interval_after_the_last_one_ended(self):
         support.write_registry(self.registry, support.entries(2))
