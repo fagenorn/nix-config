@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import peer
+from agent_tools.system.process_programs import LSOF
 from agent_tools.console.peer import (
     LOOKUP_TIMEOUT_SECONDS, NOT_OWNER_TEXT, UNREADABLE_TEXT, Holder, parse_lsof, read_lsof,
     read_proc, read_ucred, read_xucred, reader_for, refusal, unix_reader_for, unix_refusal)
@@ -116,7 +117,7 @@ class LsofTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         argv, kwargs = calls[0]
         self.assertEqual(
-            argv, ["/usr/sbin/lsof", "-nP", "-iTCP@127.0.0.1:53075", "-Fpcun"])
+            argv, [LSOF, "-nP", "-iTCP@127.0.0.1:53075", "-Fpcun"])
         self.assertEqual(kwargs, {"capture_output": True, "text": True,
                                   "timeout": LOOKUP_TIMEOUT_SECONDS, "check": False})
         self.assertEqual(result, (Holder(65310, 502, "sshd-session"),))

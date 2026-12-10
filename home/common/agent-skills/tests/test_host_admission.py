@@ -64,6 +64,7 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.suite_jobs(eleven), 9)
         self.assertEqual(build_slot.count(eleven), 4)
         self.assertIsNone(build_slot.count(shared))
+        self.assertEqual(eleven["build_slot_wrapped_repositories"], ["fagenorn/nix-config"])
         self.assertEqual(eleven["verify_repository_slots"],
                          {"fagenorn/nix-config": 4, "elevenyellow/jarbird": 2})
         self.assertEqual(host_admission.repository_verify_slots(eleven, "fagenorn/nix-config"), 4)
@@ -72,7 +73,8 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in eleven.items()
                           if k not in ("verify_slots", "verify_budget_seconds",
                                        "verify_repository_slots", "verify_short_lane",
-                                       "verify_memory", "suite_jobs", "build_slots")}, shared)
+                                       "verify_memory", "suite_jobs", "build_slots",
+                                       "build_slot_wrapped_repositories")}, shared)
         self.assertEqual(host_admission.verify_memory(eleven, "elevenyellow/nodocom"),
                          (Path("/var/db/memory-watch/floor.json"), 9))
         self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)

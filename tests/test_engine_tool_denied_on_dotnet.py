@@ -330,7 +330,7 @@ class FanOutDeniedTest(unittest.TestCase):
         taken, remembered = threading.Lock(), {}
         both = threading.Barrier(2, timeout=60)
 
-        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             resumed = "--resume" in argv
             session = after(argv, "--resume" if resumed else "--session-id")
             if not resumed:
@@ -347,7 +347,7 @@ class FanOutDeniedTest(unittest.TestCase):
         directory = with_session_files(self.project.procedures(REVIEWS()))
         commands = {"ra": "echo first", "rb": "echo second"}
 
-        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             name = "ra" if argv[-1].endswith("ra.1.system.md") else "rb"
             on_start(os.getpid())
             self.answer(env, {"account": "stub"})
@@ -405,7 +405,7 @@ class FanOutDeniedTest(unittest.TestCase):
         both = threading.Barrier(2, timeout=60)
         denying = True
 
-        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             on_start(os.getpid())
             self.answer(env, {"account": "stub"})
             if denying:
@@ -446,7 +446,7 @@ class FanOutDeniedTest(unittest.TestCase):
 
         queues, launches = {}, []
 
-        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             name = Path(argv[-1]).name.split(".")[0]
             launches.append((name, argv, prompt))
             on_start(os.getpid())
@@ -489,7 +489,7 @@ class FanOutDeniedTest(unittest.TestCase):
 
         queues, launches = {}, []
 
-        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             name = Path(argv[-1]).name.split(".")[0]
             launches.append((name, argv, prompt))
             on_start(os.getpid())
@@ -527,7 +527,7 @@ class FanOutDeniedTest(unittest.TestCase):
     def test_a_group_member_denied_beside_a_member_that_faults_still_stops_the_run_at_tool_denied(self):
         directory = with_session_files(self.project.procedures(REVIEWS()))
 
-        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             name = "ra" if argv[-1].endswith("ra.1.system.md") else "rb"
             on_start(os.getpid())
             self.answer(env, {"account": "stub"})

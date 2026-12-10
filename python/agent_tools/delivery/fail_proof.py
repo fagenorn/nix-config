@@ -56,8 +56,8 @@ step reported is model text, which never rides this command's line.
    registration's administrative directory, never `git worktree prune`, which would take every registration whose
    directory is missing.
    The checkout runs are heavy, so a call with a tests declaration holds one of the host's build slots
-   (`build_slot`, issue 2447, ADR-delivery-042) or uses the one its environment inherits, as the engine's run does for its
-   steps, before it changes anything. A host that declares no `build_slots` has no bound. When every slot is held the call is not waited for: it
+   (`build_slot`, issue 2447, ADR-delivery-042) or uses the one its environment inherits, as a nested run inside the engine's heavy step does (the step holds a slot around its
+   own process, not the whole walk), before it changes anything. A host that declares no `build_slots` has no bound. When every slot is held the call is not waited for: it
    prints the `fail-proof: no build slot of this host's N came free; nothing ran` line on stderr, the `error` result
    on stdout, clears no checkout, merges nothing, makes no checkout and exits 75.
 4. Run one is the declared command with its argv, then the base sha, then the changed test paths,

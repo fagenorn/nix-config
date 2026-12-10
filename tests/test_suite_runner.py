@@ -1671,9 +1671,11 @@ class RecipeWiringTest(unittest.TestCase):
         body = lines[start + 1:end]
         self.assertEqual(
             body[0],
-            '  {{dotnet_env}}; tools="$(nix build --no-link --print-out-paths \'{{justfile_directory()}}#agent-platform.tools\')"'
+            '  {{dotnet_env}}; {{build_slot}} sh -c \'dir="$1"; path="$2"; shift 2;'
+            ' tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")"'
             ' && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin"'
-            ' PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.suite_runner {{args}} \\')
+            ' PYTHONPATH="$path" python3 -m agent_tools.delivery.suite_runner "$@"\''
+            ' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} {{args}} \\')
         self.assertTrue(all(line.endswith(" \\") for line in body[:-1]), body)
         self.assertFalse(body[-1].endswith("\\"), body[-1])
         entries = [line.strip().removesuffix(" \\") for line in body[1:]]
@@ -1688,8 +1690,9 @@ class RecipeWiringTest(unittest.TestCase):
         lines = (REPO_ROOT / "justfile").read_text(encoding="utf-8").splitlines()
         first = lines[lines.index("agent-workflow-tests *args:") + 1]
         return (first.strip().removesuffix(" \\").removeprefix("{{dotnet_env}}; ")
-                .replace("{{justfile_directory()}}", "/repo")
-                .replace("{{agent_tools_path}}", "/repo/python").replace("{{args}}", ""))
+                .replace("{{build_slot}} ", "")  # the build slot is the wrapper's, not this stub run's
+                .replace("{{quote(justfile_directory())}}", "/repo")
+                .replace("{{quote(agent_tools_path)}}", "/repo/python").replace("{{args}}", ""))
 
     def run_recipe(self, nix_script: str) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as tmp:

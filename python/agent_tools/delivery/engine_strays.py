@@ -3,15 +3,16 @@
 A step that names a worktree records it as the `cwd` of its `process_started` (`engine_ledger`). A process that escaped
 the step's tree (`engine_stop.end_tree`) can still be found by that directory.
 
-One reading serves every worktree. `reading()` reads the process table once (`ps -A -o pid=,ppid=,uid=,pgid=,tty=,stat=`,
+One reading serves every worktree. `reading()` reads the process table once through the system `ps`
+(`process_programs.PS`, never the `ps` first on PATH: `ps -A -o pid=,ppid=,uid=,pgid=,tty=,stat=`),
 as `Process` rows, zombies left out; none when it cannot be read, and then nothing is listed, since what to keep out
 cannot be known) and takes from it the candidates: the live processes of the engine's uid that are not on a person's
 side (a controlling tty, or an ancestor with one: a person's shell has a tty, and so does a terminal Claude session,
 whose Bash tool commands leave the tty with `setsid` but keep the ancestor) and are not the engine's own pid, its
 ancestors or its live descendants. A stray is what an ended tree left to init, so it has no such ancestor. It then
 reads the working directory of those candidates only, once, with `cwds(pids)`: on darwin
-`lsof -a -d cwd -Fpn -p <pids>` (on PATH, else `SYSTEM_LSOF`), the pids chunked to `LSOF_CHUNK` a call to keep argv
-short and the whole listing bounded by `LSOF_SECONDS`, not the uid-wide `-u <uid>` listing, and elsewhere
+the system `lsof -a -d cwd -Fpn -p <pids>` (`process_programs.LSOF`), the pids chunked to `LSOF_CHUNK` a call to keep
+argv short and the whole listing bounded by `LSOF_SECONDS`, not the uid-wide `-u <uid>` listing, and elsewhere
 `/proc/<pid>/cwd`. A listing that failed or timed out is read as none.
 
 `in_worktrees(paths)` matches every worktree of `paths` against that one reading and returns `{path: [{pid, cwd}, ...]}`,
@@ -46,7 +47,6 @@ from __future__ import annotations
 
 import fcntl
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -56,10 +56,10 @@ from typing import NamedTuple
 
 from agent_tools.delivery import engine_ledger, engine_stop
 from agent_tools.delivery.engine_ledger import now as _now
+from agent_tools.system.process_programs import LSOF, PS
 
 LSOF_SECONDS = 20
 LSOF_CHUNK = 200
-SYSTEM_LSOF = "/usr/sbin/lsof"  # where macOS keeps it, for a PATH that omits it
 PS_SECONDS = 10
 
 
@@ -82,7 +82,6 @@ def cwds(pids: Iterable[int]) -> dict[int, str]:
 
 def _lsof(pids: list[int]) -> dict[int, str]:
     found: dict[int, str] = {}
-    command = shutil.which("lsof") or SYSTEM_LSOF
     deadline = time.monotonic() + LSOF_SECONDS
     for start in range(0, len(pids), LSOF_CHUNK):
         remaining = deadline - time.monotonic()
@@ -90,7 +89,7 @@ def _lsof(pids: list[int]) -> dict[int, str]:
             break
         chunk = ",".join(str(pid) for pid in pids[start:start + LSOF_CHUNK])
         try:
-            done = subprocess.run([command, "-a", "-d", "cwd", "-Fpn", "-p", chunk],
+            done = subprocess.run([LSOF, "-a", "-d", "cwd", "-Fpn", "-p", chunk],
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                   timeout=remaining, check=False)
         except (OSError, subprocess.SubprocessError):
@@ -118,7 +117,7 @@ def _proc(pids: Iterable[int]) -> dict[int, str]:
 def _table() -> dict[int, Process] | None:
     """The live processes as {pid: Process}, or None when `ps` timed out or failed."""
     try:
-        done = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,uid=,pgid=,tty=,stat="], stdin=subprocess.DEVNULL,
+        done = subprocess.run([PS, "-A", "-o", "pid=,ppid=,uid=,pgid=,tty=,stat="], stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=PS_SECONDS, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
