@@ -476,6 +476,32 @@ class LedgerTest(LedgerMaker, unittest.TestCase):
             land_tally.current("host-a/" + only_verify.name)
         self.assertEqual(none.exception.code, "no_attempt")
 
+    def test_a_land_answer_round_counts_until_a_later_land_attempt_and_prepare_and_looked_then_ignore_it(self):
+        from agent_tools.delivery import landing
+        (self.procedures / "land-answer.json").write_text("{}", encoding="utf-8")
+        root = self.run_of("deliver")
+        holder = "host-a/" + root.name
+        attempt = self.called(root, "land-attempt", 1)
+        round_run = self.called(root, "land-answer", 2)
+        self.enter(round_run, "answer-fix")
+        self.visit(round_run, "answer-fixed", 1, "committed", {})
+        self.assertEqual((land_tally.current(holder), land_tally.unreviewed(holder),
+                          land_tally.answer_unreviewed(holder), landing._owed(holder)),
+                         (round_run, True, True, True))
+        later = self.called(root, "land-attempt", 3)
+        self.assertEqual((land_tally.current(holder), land_tally.unreviewed(holder),
+                          land_tally.answer_unreviewed(holder), land_tally.answer_fix_pending(holder),
+                          landing._owed(holder)),
+                         (later, False, False, False, False))
+        self.assertEqual(land_tally.counting(holder), [attempt, later])
+        # A round with no attempt after it is unaffected by an earlier attempt, and a graded `clear` settles it.
+        reviewed = self.run_of("deliver")
+        self.called(reviewed, "land-attempt", 1)
+        again = self.called(reviewed, "land-answer", 2)
+        self.visit(again, "answer-fixed", 1, "committed", {})
+        self.visit(again, "answer-graded", 1, "clear", {})
+        self.assertIs(land_tally.unreviewed("host-a/" + reviewed.name), False)
+
     def test_a_ci_fix_entered_in_a_look_run_spends_the_deliverys_one_red_check_fix(self):
         root = self.run_of("deliver")
         look = self.called(root, "look", 1)

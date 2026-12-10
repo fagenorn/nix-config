@@ -384,6 +384,7 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
     kwargs.setdefault("rebuild_interval", 0)
     kwargs.setdefault("peer_reader", OWNER_PEER)
     kwargs.setdefault("ping_log", lambda: None)
+    kwargs.setdefault("spend_first_seconds", kwargs.get("spend_seconds", console_service.SPEND_SECONDS))  # suite services keep the first read a spend interval after start, not at once (#2606)
     if "engine_runs_root" not in kwargs:
         kwargs["engine_runs_root"] = Path(tempfile.mkdtemp(prefix="console-engine-runs-"))
         test.addCleanup(shutil.rmtree, kwargs["engine_runs_root"], True)

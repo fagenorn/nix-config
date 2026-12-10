@@ -381,7 +381,10 @@ function render(view) {
   if (view.spend === null || view.spend === undefined) {
     note.textContent = "";
     item.replaceChildren();
-    summary.replaceChildren(el("p", "empty", "Spend shows once the console has read the transcripts."));
+    // No spend_state (an older console) reads as `reading`; the page never shows a blank or a zero here.
+    summary.replaceChildren(el("p", "empty", view.spend_state === "unreadable"
+      ? "The transcripts could not be read, so spend is unknown."
+      : "Reading the transcripts. Spend shows when the first read finishes."));
     trend.replaceChildren();
     breakdowns.replaceChildren();
     return;

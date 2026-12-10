@@ -2972,47 +2972,35 @@ class QuestionRecordsServiceTest(QuestionCase):
                 _ask, records = self.records_of(svc)
                 self.assertIs(records["deliveries"][0]["live"], False)
 
-    def test_a_question_before_the_first_spend_poll_gets_its_projects_spend(self):
-        now = datetime(2026, 11, 17, 12, tzinfo=timezone.utc).timestamp()
-        sessions = self.store.parent.parent / "sessions"
-        run = sessions.parent / "projects" / "-srv-p01" / "s-1" / "subagents" / "workflows" / "wf_a"
-        run.mkdir(parents=True)
-        journal = run / "journal.jsonl"
-        journal.write_text(json.dumps(
-            {"type": "started", "agentId": "a1", "label": "impl-1", "phase": "Tasks"}) + "\n")
-        agent = run / "agent-a1.jsonl"
-        agent.write_text(json.dumps(
-            {"type": "assistant", "sessionId": "s-1", "cwd": "/srv/p01",
-             "timestamp": "2026-11-17T10:00:00.000Z",
-             "message": {"id": "msg_r1", "model": "claude-sonnet-4-6",
-                         "usage": {"input_tokens": 40}}}) + "\n")
-        for path in (journal, agent):
-            os.utime(path, (now, now))
-        svc = self.arrange(with_spend=False, session_dirs=[sessions], clock=lambda: now)
-        _ask, records = self.records_of(svc)
-        held = records["spend"]
-        self.assertIsNotNone(held)
-        self.assertEqual(held["days"][-1]["day"], "2026-11-17")
-        self.assertEqual(held["days"][-1]["tokens"], 40)
-        self.assertEqual([(r["run_id"], r["tokens"]) for r in held["runs"]], [("wf_a", 40)])
-        self.assertEqual(held["runs"][0]["phases"]["implement"]["tokens"], 40)
-        self.assertEqual(list(held["runs"][0]["days"]), ["2026-11-17"])
-        self.assertEqual(held["runs"][0]["days"]["2026-11-17"]["tokens"], 40)
-        self.assertEqual([i["issue"] for i in held["issues"]], [7])
-
-    def test_the_jobs_spend_read_runs_under_the_spend_lock_and_only_without_a_view(self):
+    def test_a_question_during_a_held_spend_read_answers_with_spend_as_it_stands(self):
         svc = self.arrange(with_spend=False)
-        held = []
-        real = svc._spend.read
+        entered, release, reads = threading.Event(), threading.Event(), []
 
-        def read(*args, **kwargs):
-            held.append(svc._spend_lock.locked())
-            return real(*args, **kwargs)
+        def held(*args, **kwargs):
+            reads.append(1)
+            entered.set()
+            release.wait(30)
 
-        with mock.patch.object(svc._spend, "read", side_effect=read):
-            self.records_of(svc)
-            self.records_of(svc)
-        self.assertEqual(held, [True])
+        self.addCleanup(release.set)
+        with mock.patch.object(svc._spend, "read", side_effect=held):
+            poller = threading.Thread(target=svc.poll_spend)
+            poller.start()
+            self.addCleanup(poller.join, 5)
+            self.assertTrue(entered.wait(5))
+            answered = threading.Event()
+            asking = threading.Thread(
+                target=lambda: (svc.ask_project_question(WHY, "what costs the most tokens per issue?"), answered.set()))
+            asking.start()
+            self.addCleanup(asking.join, 5)
+            self.assertTrue(answered.wait(5), "the question waited for the held spend read")
+            self.assertEqual(reads, [1])
+            release.set()
+            poller.join(5)
+        records = json.loads(self.asked[-1][0].records)
+        self.assertIsNone(records["spend"])
+        self.assertEqual(records["spend_state"], "reading")
+        self.assertIn("not read yet", records["spend_state_note"])
+        self.assertTrue(records["deliveries"])
 
     def test_a_direct_poll_spend_runs_under_the_spend_lock(self):
         svc = self.arrange(with_spend=False)
@@ -3027,72 +3015,21 @@ class QuestionRecordsServiceTest(QuestionCase):
             svc.poll_spend()
         self.assertEqual(held, [True])
 
-    def test_questions_started_together_before_the_first_poll_share_one_spend_read(self):
-        threads = []
-
-        def dispatch(job):
-            thread = threading.Thread(target=job)
-            threads.append(thread)
-            thread.start()
-
-        svc = self.arrange(with_spend=False, project_question_dispatch=dispatch)
-
-        class Recording:
-            lock = svc._spend_lock
-            attempts = []
-            both = threading.Event()
-
-            def __enter__(self):
-                self.attempts.append(1)
-                if len(self.attempts) == 2:
-                    self.both.set()
-                self.lock.acquire()
-
-            def __exit__(self, *exc):
-                self.lock.release()
-
-            def locked(self):
-                return self.lock.locked()
-
-        svc._spend_lock = Recording()
-        entered, release = threading.Event(), threading.Event()
-        reads = []
-        real = svc._spend.read
-
-        def read(*args, **kwargs):
-            reads.append(1)
-            if len(reads) == 1:
-                entered.set()
-                release.wait(5)
-            return real(*args, **kwargs)
-
-        with mock.patch.object(svc._spend, "read", side_effect=read):
-            svc.ask_project_question(WHY, "what costs the most tokens per issue?")
-            self.assertTrue(entered.wait(5))
-            svc.ask_project_question("owner/p00", "what costs the most tokens per issue?",
-                                    by=guest.GuestActor("ana", "ana.tail"))  # one running question a person
-            self.assertTrue(svc._spend_lock.both.wait(5))
-            release.set()
-            for thread in threads:
-                thread.join(timeout=5)
-        self.assertEqual(reads, [1])
-        self.assertEqual(len(self.asked), 2)
-        for ask, _cancel in self.asked:
-            self.assertIsNotNone(json.loads(ask.records)["spend"])
-
-    def test_a_spend_read_that_fails_leaves_null_spend_and_the_rest_written(self):
+    def test_a_spend_read_that_fails_leaves_null_spend_reading_and_the_rest_written(self):
         svc = self.arrange(with_spend=False)
         stderr = io.StringIO()
         with mock.patch.object(svc._spend, "read", side_effect=OSError(5, "boom")), \
                 contextlib.redirect_stderr(stderr):
-            ask, records = self.records_of(svc)
+            svc._spend_step()
+        ask, records = self.records_of(svc)
         self.assertIsNone(records["spend"])
+        self.assertEqual(records["spend_state"], "reading")
         self.assertTrue(records["deliveries"])
         self.assertTrue(any(line.startswith("console: spend_poll_failed OSError")
                             for line in stderr.getvalue().splitlines()))
         self.assertIs(ask, self.asked[-1][0])
 
-    def test_a_cold_start_whose_transcript_root_cannot_be_listed_leaves_null_spend_not_zero_days(self):
+    def test_a_cold_start_whose_transcript_root_cannot_be_listed_leaves_null_spend_unreadable(self):
         svc = self.arrange(with_spend=False)
         root = Path("/accounts/profiles/work")
 
@@ -3100,14 +3037,14 @@ class QuestionRecordsServiceTest(QuestionCase):
             raise PermissionError(13, "denied")
 
         svc._spend = spend.SpendReader(scandir=denied)
-        stderr = io.StringIO()
-        with mock.patch.object(svc, "_session_dirs", return_value=[root / "sessions"]), \
-                contextlib.redirect_stderr(stderr):
-            ask, records = self.records_of(svc)
+        with mock.patch.object(svc, "_session_dirs", return_value=[root / "sessions"]):
+            with self.assertRaises(OSError):
+                svc.poll_spend()
+        ask, records = self.records_of(svc)
         self.assertIsNone(records["spend"])
+        self.assertEqual(records["spend_state"], "unreadable")
+        self.assertIn("could not be read", records["spend_state_note"])
         self.assertIsNone(svc._spend_view)
-        self.assertTrue(any(line.startswith("console: spend_poll_failed OSError")
-                            for line in stderr.getvalue().splitlines()))
         self.assertTrue(records["deliveries"])
 
     def test_a_warm_service_whose_transcript_root_cannot_be_listed_keeps_its_spend_view(self):
@@ -3384,6 +3321,36 @@ class QuestionDeepServiceTest(QuestionRecordsServiceTest):
         svc.ask_project_question(WHY, "where does time go?", deep=True)
         day = json.loads(svc.view_bytes)["spend"]["days"][-1]
         self.assertEqual(day["session"][SESSION_ID]["input"], 40)
+
+    def test_a_deeper_answer_skips_its_after_read_while_a_spend_read_holds_the_lock(self):
+        sessions_dir = self.store.parent.parent / "sessions"
+        reads = []
+        svc = self.arrange(session_dirs=[sessions_dir], clock=lambda: self.NOW,
+                           project_asker=lambda ask, cancel: self.outcome)
+        real = svc._spend.read
+
+        def read(*args, **kwargs):
+            reads.append(1)
+            return real(*args, **kwargs)
+
+        held, release = threading.Event(), threading.Event()
+        holder = threading.Thread(target=lambda: (svc._spend_lock.acquire(), held.set(), release.wait(30), svc._spend_lock.release()))
+        holder.start()
+        self.addCleanup(holder.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(held.wait(5))
+        with mock.patch.object(svc._spend, "read", side_effect=read):
+            done = threading.Event()
+            asking = threading.Thread(
+                target=lambda: (svc.ask_project_question(WHY, "where does time go?", deep=True), done.set()))
+            asking.start()
+            self.addCleanup(asking.join, 5)
+            self.assertTrue(done.wait(5), "the deep job waited for the held spend lock")
+            self.assertEqual(reads, [])
+            release.set()
+            holder.join(5)
+            svc.ask_project_question(WHY, "where does money go?", deep=True)
+        self.assertEqual(reads, [1])
 
     def test_a_non_boolean_deep_is_a_bad_question(self):
         svc = self.start()

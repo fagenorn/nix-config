@@ -613,7 +613,7 @@ def state(name: str, probe, *, extra: bytes = b"", lines: list[bytes] | None = N
 
 def expected(**members) -> dict:
     return {"run": RUN["run"], "project": RUN["project"], "issue": RUN["issue"],
-            "engine": None, "engine_alive": False, "fanout": None, "answer_unread": None, **members}
+            "engine": None, "engine_alive": False, "fanout": None, "answer_unread": None, "grants": [], **members}
 
 
 class FoldTableTest(unittest.TestCase):
@@ -946,6 +946,31 @@ class StatusTest(unittest.TestCase):
             self.assertEqual(printed["stop"], STOP)
             self.assertEqual(printed["strays"], [])
             self.assertEqual(tree_digest(Path(tmp) / ".agents"), before)
+
+    def test_status_shows_each_landing_grant_and_who_gave_it(self):
+        stop = {"event": "stop_reached", "step": "land", "stop": "checks", "need": "owner-decision"}
+        lines = [{"event": "step_entered", "at": "2026-11-21T16:02:31Z", "stage": "landing", "step": "land", "visit": 1},
+                 {**stop, "at": "2026-11-21T16:03:00Z"},
+                 {"event": "run_continued", "at": "2026-11-21T16:04:00Z", "step": "land-answer",
+                  "answer": "fix it", "grant": {"by": "owner"}},
+                 {"event": "run_continued", "at": "2026-11-21T16:05:00Z", "step": "land"},
+                 {**stop, "stop": "land", "at": "2026-11-21T16:06:00Z"},
+                 {"event": "run_continued", "at": "2026-11-21T16:07:00Z", "step": "land-answer",
+                  "answer": "again", "grant": {"by": "lead"}}]
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = sibling_run(tmp, RUN_ID)
+            (run_dir / "events.jsonl").write_text("".join(compact(line) for line in lines), encoding="utf-8")
+            home_with(tmp, run_dir)
+            result = run_status(tmp, "1511")
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(json.loads(result.stdout)["grants"],
+                             [{"by": "owner", "stop": "checks", "at": "2026-11-21T16:04:00Z"},
+                              {"by": "lead", "stop": "land", "at": "2026-11-21T16:07:00Z"}])
+        plain = {**EXAMPLES["run_continued"], "step": "land-answer", "answer": "x"}
+        self.assertEqual(engine_ledger.validate_event({**plain, "grant": {"by": "lead"}})["grant"], {"by": "lead"})
+        for bad in ({"by": "stranger"}, {"by": "owner", "x": 1}, {}, "owner", {"by": None}):
+            with self.subTest(grant=bad), self.assertRaises(LedgerError):
+                engine_ledger.validate_event({**plain, "grant": bad})
 
     def test_status_reports_the_lock_holder(self):
         with tempfile.TemporaryDirectory() as tmp:
