@@ -30,7 +30,9 @@ the tool options are variadic and would swallow a positional prompt, so `launch`
 
 A session that gave no usable structured answer is asked once more on the same session (`resume=True`: `--session-id <id>`
 becomes `--resume <id>`, never `--fork-session`) with the prompt `REASK_PROMPT`. A miss is a reading with no reply that
-conforms to the schema or the step's `nonblank` rule (`engine_reply.reply_problem`) whose stdout is a `result` with a `subtype` in `MISS_SUBTYPES`:
+conforms to the schema, the step's `nonblank` rule or its `refuse` rule (`engine_reply.reply_problem`; the shell passes the
+outcomes whose listed values are set with `nonblank`, to `reading_problem` and `store_record`, which keeps the problem in
+the launch record) whose stdout is a `result` with a `subtype` in `MISS_SUBTYPES`:
 `success` with `is_error` not set, or the client's own `error_max_structured_output_retries`, flagged or not (`is_miss`). Any
 other reading without a usable reply is never resumed. A continued run resumes a session its predecessor left interrupted
 with `CONTINUE_PROMPT`, which asks it to finish the task it was given and then give only the structured answer.

@@ -41,12 +41,19 @@ def schema_problem(schema: object, where: str = "reply") -> str | None:
     return _node_problem(schema, where)
 
 
-def reply_problem(schema: Mapping, value: object, where: str = "reply", nonblank: Mapping | None = None, outcome_from: str = "") -> str | None:
-    """None when `value` conforms to the subset `schema` and leaves blank no member `nonblank` lists for its outcome."""
+def reply_problem(schema: Mapping, value: object, where: str = "reply", nonblank: Mapping | None = None, outcome_from: str = "",
+                  refused: Mapping | None = None) -> str | None:
+    """None when `value` conforms to the subset `schema`, leaves blank no member `nonblank` lists for its outcome and
+    does not answer an outcome of `refused` (outcome -> the `in` path whose value is set)."""
     if problem := schema_problem(schema, where):
         return f"the schema uses {problem}"
-    return (_value_problem(schema, value, where) or next((f"{where}.{m} is blank for the outcome {value[outcome_from]!r}"
-            for m in (nonblank or {}).get(value.get(outcome_from), ()) if not value[m].strip()), None))
+    if problem := _value_problem(schema, value, where):
+        return problem
+    outcome = value.get(outcome_from)
+    if outcome in (refused or {}):
+        return f"{where}.{outcome_from} {outcome!r} is refused: {refused[outcome]} is set"
+    return next((f"{where}.{m} is blank for the outcome {value[outcome_from]!r}"
+                 for m in (nonblank or {}).get(outcome, ()) if not value[m].strip()), None)
 
 
 def cites_rules(reply: object) -> bool:
