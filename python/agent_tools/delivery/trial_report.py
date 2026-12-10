@@ -12,6 +12,13 @@ A switch arm holds the issue by that line's `trials` reading of the switch, a wi
 the window; then every line of the issue counts in that arm, so an issue is in exactly one of any set of windows that do not
 overlap, and in exactly one of a switch's on and off arms.
 
+Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES name>, "arm": "trial" or "control"}`
+(the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
+record, whatever its `trials` or its last run say: in the arms of the recorded switch, `trial` is `on:SWITCH` and `control`
+is `off:SWITCH`, by the latest line that records it, and the issue is never re-placed, so it is not counted in `placed`.
+An arm of another switch or a window places it by its last run as any other issue. A `trial_arm` of another shape is a
+`ReportError` naming the run, never a silent re-placement.
+
 Which lines count. The faults and the diffs name an issue by its number alone, so the report is of one project: `project`
 keeps the lines of that project, and a history of several projects with none named is refused (`ReportError`). A run that
 is continued and ends again has several lines; only its last line is read, the complete one. A line that is no history
@@ -69,6 +76,7 @@ PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its late
                   "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
                   "run of the issue then counts there.")
 FAULT_KINDS = ("revert", "follow-up")
+TRIAL_ARMS = ("trial", "control")
 # The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the
 # engine's size ceilings and the agnostic lint's exemptions.
 RULE_TABLES = ("tests/test_agent_tools_layout.py", "python/agent_tools/delivery/size_caps.py",
@@ -120,6 +128,17 @@ def parse_arm(spec: str) -> Arm:
     return Arm(found["name"], first=first, last=last)
 
 
+def _check_trial_arm(found: Mapping) -> None:
+    """Refuse a history line whose `trial_arm` is not `{switch, arm}` of a known switch and `trial` or `control`."""
+    if "trial_arm" not in found:
+        return
+    record = found["trial_arm"]
+    if not (isinstance(record, dict) and set(record) == {"switch", "arm"} and record["switch"] in engine_trials.SWITCHES
+            and record["arm"] in TRIAL_ARMS):
+        raise ReportError(f"the history line of run {found['run']} has a malformed trial_arm: it must be "
+                          f"{{\"switch\": one of {', '.join(engine_trials.SWITCHES)}, \"arm\": \"trial\" or \"control\"}}")
+
+
 def read_history(path: Path) -> list[dict]:
     """The last readable line of each run of the history file, in file order of those last lines."""
     try:
@@ -138,6 +157,7 @@ def read_history(path: Path) -> list[dict]:
             parse_rfc3339_utc(found["ended"])
         except (ValueError, RecursionError):
             continue
+        _check_trial_arm(found)
         last.pop(found["run"], None)
         last[found["run"]] = found
     return list(last.values())
@@ -261,6 +281,15 @@ def _loosened(path: Path) -> bool:
         raise ReportError(f"the diff {path} is not readable: {error.strerror or error}") from None
 
 
+def _recorded_arm(group: list[dict]) -> tuple[str, str] | None:
+    """The `(switch, arm)` the latest line of an issue that records `trial_arm` holds, or `None` when none does."""
+    recording = [line for line in group if "trial_arm" in line]
+    if not recording:
+        return None
+    found = max(reversed(recording), key=lambda line: parse_rfc3339_utc(line["ended"]))["trial_arm"]
+    return found["switch"], found["arm"]
+
+
 def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] | None,
                 diffs: Path | None, stops: Mapping[str, int]) -> dict:
     issues: dict[int, list[dict]] = defaultdict(list)
@@ -268,7 +297,11 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
         issues[line["issue"]].append(line)
     held, placed = [], 0
     for group in issues.values():
-        if arm.holds(max(reversed(group), key=lambda line: parse_rfc3339_utc(line["ended"]))):  # the last run
+        recorded = _recorded_arm(group)
+        if recorded is not None and recorded[0] == arm.switch:  # placed by the record, never re-placed
+            if (recorded[1] == "trial") == arm.on:
+                held += group
+        elif arm.holds(max(reversed(group), key=lambda line: parse_rfc3339_utc(line["ended"]))):  # the last run
             held += group
             placed += any(not arm.holds(line) for line in group)
     totals = _issue_totals(held, stops)

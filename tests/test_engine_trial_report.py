@@ -250,6 +250,40 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(found["trial"]["spend_usd"], {"median": 3.0, "mean": 3.0})
         self.assertIn("last run", document["placement_rule"])
 
+    def test_an_issue_whose_runs_record_their_arm_is_counted_in_that_arm_and_never_re_placed(self):
+        def recorded(run: str, issue: int, ended: str, trials: dict, arm: str | None, switch: str = SWITCH) -> dict:
+            found = line(run, issue, ended, [step("implement", "implementer", 2.0, 4)], trials)
+            if arm is not None:
+                found["trial_arm"] = {"switch": switch, "arm": arm}
+            return found
+
+        # issue 401: every run reads the switch on, but its runs record the control; 402: its last run reads off, its
+        # latest recording line records the trial (an earlier one recorded the control)
+        self.write_history(recorded("401-a", 401, "2026-12-02T10:00:00Z", ON, "control"),
+                           recorded("401-b", 401, "2026-12-03T10:00:00Z", ON, None),
+                           recorded("402-a", 402, "2026-12-02T10:00:00Z", ON, "control"),
+                           recorded("402-b", 402, "2026-12-03T10:00:00Z", OFF, "trial"),
+                           recorded("402-c", 402, "2026-12-04T10:00:00Z", OFF, None))
+        code, out, err = self.main("--history", str(self.history), "--arm", f"on=on:{SWITCH}", "--arm", f"off=off:{SWITCH}")
+        found = {each["arm"]: each for each in json.loads(out)["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["on"]["placed"]), (1, 0))   # 402 whole: 3 runs, not re-placed
+        self.assertEqual(found["on"]["spend_usd"], {"median": 6.0, "mean": 6.0})
+        self.assertEqual((found["off"]["issues"], found["off"]["placed"]), (1, 0))  # 401 whole: both its runs
+        self.assertEqual(found["off"]["spend_usd"], {"median": 4.0, "mean": 4.0})
+
+        for malformed in ("trial", {"switch": SWITCH}, {"switch": "no-such-switch", "arm": "trial"},
+                          {"switch": SWITCH, "arm": "both"}, {"switch": SWITCH, "arm": "trial", "extra": 1}):
+            with self.subTest(trial_arm=malformed):
+                bad = recorded("403-a", 403, "2026-12-03T10:00:00Z", ON, None)
+                bad["trial_arm"] = malformed
+                self.write_history(recorded("401-a", 401, "2026-12-02T10:00:00Z", ON, "control"), bad)
+                code, out, err = self.main("--history", str(self.history), "--arm", f"on=on:{SWITCH}")
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn("403-a", err)
+                self.assertIn("trial_arm", err)
+
     def test_a_history_of_several_projects_is_refused_until_one_is_named(self):
         other = {**line("5-x", 5, "2026-12-09T10:00:00Z", [step("implement", "implementer", 9.0, 9)], ON),
                  "project": "example/other"}
