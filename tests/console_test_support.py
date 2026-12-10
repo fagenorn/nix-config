@@ -80,10 +80,12 @@ def wait_rows(store, kind, count):
 def wait_drawn(svc, bound=30):
     """Return once the view covers every write marked so far, whichever thread runs the pass (ADR-console-125).
 
-    The wait is the service's own `need_view`: it asks for the pass, counts the writes under `_ingest`, so a write
-    another thread is still making is in it, and ends on the `_drawn` mark the pass sets: no sleep, no polling. A pass
-    that does not come fails the test at `bound` (ADR-console-126).
+    The helper first takes `_ingest` once, so a write another thread is still making is in the count, then waits with
+    the service's own `need_view`: it asks for the pass and ends on the `_drawn` mark the pass sets: no sleep, no
+    polling. A pass that does not come fails the test at `bound` (ADR-console-126).
     """
+    with svc._ingest:
+        pass  # a write another thread is still making finishes first: `need_view` answers an undrawn-free view without the lock
     if not svc.need_view(bound):  # the helper is a waiter: it asks for its pass with no reader connected, and its wait is bounded
         raise AssertionError(f"wait_drawn: the view was not drawn from the {svc._marked} writes marked "
                              f"({svc._drawn} drawn) within {bound} s")
