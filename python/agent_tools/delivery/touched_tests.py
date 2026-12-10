@@ -124,7 +124,9 @@ Results file (issue 2140): `--results PATH` writes the common results form, `{"t
 "seconds"}]}`, of the whole selection at PATH (resolved against the root). Each suite-runner process of the
 selection writes its own `--results` form to a temporary file and the runs' tests are merged, in run order, into
 one form, as the `SUITE_RUNNER_REPORT` merge does; a run that wrote none adds no rows. A selection that runs
-no suite member writes `{"tests": []}`. A results file that cannot be written is named on stderr and never changes
+no suite member writes `{"tests": []}`. The form also carries `left_out: [{"name", "seconds", "reason"}]` beside
+`tests`: the online-only members the budget leaves out (reason `runs online only`), also when nothing runs, rewritten
+whole by each run; they never change the exit status. A results file that cannot be written is named on stderr and never changes
 the exit status of the selection.
 
 Variable after the build: `--env-after-build NAME=CMD` gives every run NAME, set to what CMD prints
@@ -217,7 +219,9 @@ either side full; either side being full is an overlap, and an empty `overlap` m
 share nothing the rules see.
 
 Output: when nothing is selected, on stdout `test-touched: no suite member is touched by
-<base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr,
+<base>...HEAD`, and the result is 0 (or the build's 0). Otherwise, on stderr, when the budget leaves online-only
+members out, one `test-touched: left out <n> online-only over the 600 s budget:` line lists each as
+`<path> (<seconds> s, runs online only)`, then
 `test-touched: running <n>: <paths>`, and the result is the exit code of
 `agent_tools.delivery.suite_runner` run on the selection from the root, `<base>` being the override when set. A failing
 `git diff`, such as an unknown base, prints git's stderr and returns 2.
@@ -931,18 +935,25 @@ def online_only_budget(selected: Sequence[str], members: Sequence[str], online_o
     return run, left_out
 
 
-def budgeted_selection(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
-                       edited: Collection[str], timings: Mapping[str, float]) -> list[str]:
-    """The members of the `selection` result `chosen` that run: `online_only_budget` over its `selected`.
+def budgeted_split(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
+                   edited: Collection[str], timings: Mapping[str, float]) -> tuple[list[str], list[tuple[str, float]]]:
+    """The members of the `selection` result `chosen` that run and the online-only ones the budget leaves out.
 
-    A full selection keeps leaving every online-only member out but the `edited` ones, which the budget alone decides.
+    `online_only_budget` over its `selected`. A full selection keeps leaving every online-only member out but the
+    `edited` ones, which the budget alone decides; the ones it drops that way are not named as left out.
     """
     selected = list(chosen["selected"])  # type: ignore[arg-type]
     if chosen["full"]:
         suite, edited_set = set(members), set(edited)
         selected = [m for m in selected if m in edited_set or m not in suite
                     or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
-    return online_only_budget(selected, members, online_only, edited, timings)[0]
+    return online_only_budget(selected, members, online_only, edited, timings)
+
+
+def budgeted_selection(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
+                       edited: Collection[str], timings: Mapping[str, float]) -> list[str]:
+    """The members of `chosen` that run: the first of `budgeted_split`."""
+    return budgeted_split(chosen, members, online_only, edited, timings)[0]
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
@@ -1289,13 +1300,15 @@ def _say(stream, line: str) -> None:
     print(line, file=stream, flush=True)
 
 
-def _write_results(path: Path, parts: Sequence[Path]) -> None:
-    """Write the common results form of the runs' `parts` at `path`; a failure is said on stderr and never changes the
+def _write_results(path: Path, parts: Sequence[Path], left_out: Sequence[tuple[str, float]] = ()) -> None:
+    """Write the common results form of the runs' `parts` at `path`, with the `left_out` online-only members as
+    `left_out: [{name, seconds, reason}]` beside `tests`; the file is written whole each run. A failure is said on stderr and never changes the
     checks' exit status, the missing timings being the only loss."""
     try:
         tests = [row for part in parts if part.is_file()
                  for row in json.loads(part.read_text(encoding="utf-8"))["tests"]]
-        write_report(path, {"tests": tests})
+        write_report(path, {"tests": tests, "left_out": [
+            {"name": name, "seconds": seconds, "reason": "runs online only"} for name, seconds in left_out]})
     except (OSError, ValueError, KeyError, TypeError) as error:
         _say(sys.stderr, f"test-touched: cannot write the results {path}: {error}")
 
@@ -1418,7 +1431,7 @@ def main(argv: Sequence[str] | None = None, *,
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
     edited = (set(exact) & set(members)) | set(added or [])  # a retry's carried members are its failures
-    chosen["selected"] = budgeted_selection(chosen, members, online_only, edited, timings)  # once, after every merge
+    chosen["selected"], left_out = budgeted_split(chosen, members, online_only, edited, timings)  # once, after every merge
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:
@@ -1451,6 +1464,9 @@ def main(argv: Sequence[str] | None = None, *,
 
     for line in report_scope(chosen):
         _say(sys.stderr, line)
+    if left_out:
+        _say(sys.stderr, f"test-touched: left out {len(left_out)} online-only over the {ONLINE_ONLY_BUDGET_SECONDS} s "
+                         "budget: " + ", ".join(f"{name} ({seconds:g} s, runs online only)" for name, seconds in left_out))
     built = bool(chosen["full_because"])
     if built:
         _say(sys.stderr, f"test-touched: building with {args.build_command}: "
@@ -1461,7 +1477,7 @@ def main(argv: Sequence[str] | None = None, *,
     selected = chosen["selected"]
     if not selected and not dotnet_targets:
         if args.results:
-            _write_results(root / args.results, [])
+            _write_results(root / args.results, [], left_out)
         _say(sys.stdout, f"test-touched: no suite member is touched by {base}...HEAD")
         return 0
     prepared: dict[str, dict[str, str]] = {}
@@ -1550,7 +1566,7 @@ def main(argv: Sequence[str] | None = None, *,
         if written:
             write_report(root / report_value, merge_reports(written))
         if args.results:
-            _write_results(root / args.results, result_parts)
+            _write_results(root / args.results, result_parts, left_out)
     if dotnet_targets:
         try:
             tools = (dotnet_tools or tools_directory)(root)

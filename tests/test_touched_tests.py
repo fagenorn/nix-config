@@ -791,6 +791,30 @@ class OnlineOnlyTest(FixtureRepoCase):
         members = ["tests/test_alpha.py", "tests/test_beta.py"]
         self.assertEqual(local_members(members, ["tests/test_alpha.py", "tests/test_beta.py"]), [])
 
+    def test_main_names_each_online_only_file_the_budget_leaves_out_in_its_output_and_results(self):
+        self.write("justfile", "agent-workflow-tests *args:\n  runner {{args}} \\\n    tests/test_alpha.py \\\n"
+                               "    tests/test_beta.py \\\n    tests/test_gamma.py \\\n    tests/test_delta.py\n")
+        self.write("tests/test_gamma.py", "from pkg import alpha\n")
+        self.write("tests/test_delta.py", "from pkg import alpha\n")
+        self.commit("more members")
+        self.write("python/pkg/alpha.py", "VALUE = 3\n")
+        self.write("tests/test_beta.py", "import json\n# edited\n")
+        self.commit("edit a module and an online-only member")
+        self.write("timings.json", json.dumps({"tests/test_beta.py": 580, "tests/test_gamma.py": 15,
+                                               "tests/test_alpha.py": 30, "tests/test_delta.py": 40}))
+        code, _, err = self.run_main(
+            "--base", "HEAD~1", "--source-root", "python", "--timings", "timings.json", "--results", "out/results.json",
+            "--online-only", "tests/test_*.py", execute=self.stub({"runner": 3}))
+        self.assertEqual((code, [argv for argv, _ in self.calls]),
+                         (3, [[*RUNNER, "--results", mock.ANY, "tests/test_beta.py", "tests/test_gamma.py"]]))
+        self.assertIn("test-touched: left out 2 online-only over the 600 s budget: "
+                      "tests/test_alpha.py (30 s, runs online only), tests/test_delta.py (40 s, runs online only)", err)
+        written = json.loads((self.root / "out/results.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["left_out"], [
+            {"name": "tests/test_alpha.py", "seconds": 30, "reason": "runs online only"},
+            {"name": "tests/test_delta.py", "seconds": 40, "reason": "runs online only"}])
+        self.assertEqual(written["tests"], [])
+
     def test_a_retry_carrying_an_online_only_member_reruns_it(self):
         out = self.root / "selection.json"
         retry = ["tests/test_alpha.py", "tests/test_beta.py"]
@@ -1376,7 +1400,8 @@ class MemberEnvTest(FixtureRepoCase):
                                      "--results", "out/results.json", capture=self.making(1, ""))
         self.assertEqual(code, 0)
         self.assertEqual(self.runs(), [])
-        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
+        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")),
+                         {"tests": [], "left_out": []})
         self.assertNotIn("no suite member is touched", out)
 
     def test_a_malformed_member_env_is_a_usage_error(self):
@@ -1417,11 +1442,12 @@ class ResultsTest(FixtureRepoCase):
         self.assertEqual(sorted(merged["tests"], key=lambda row: row["name"]),
                          [{"name": "tests/test_alpha.py", "passed": True, "seconds": 1.25},
                           {"name": "tests/test_beta.py", "passed": False, "seconds": 2.5}])
-        self.assertEqual(list(merged), ["tests"])
+        self.assertEqual(list(merged), ["tests", "left_out"])
 
     def test_a_selection_that_runs_nothing_writes_an_empty_results_form(self):
         self.run_main("--base", "HEAD", "--source-root", "python", "--results", "out/results.json")
-        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")), {"tests": []})
+        self.assertEqual(json.loads((self.root / "out/results.json").read_text(encoding="utf-8")),
+                         {"tests": [], "left_out": []})
 
     def test_a_results_file_that_cannot_be_written_is_named_and_leaves_the_exit_status_alone(self):
         (self.root / "out").write_text("a file, so out/results.json cannot be made", encoding="utf-8")
