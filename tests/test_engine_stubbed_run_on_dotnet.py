@@ -133,6 +133,20 @@ class StubbedRunTest(Landing):
         self.assertNotIn("create", outcomes)  # the draft pull request was opened before the review
 
 
+    def test_a_stubbed_delivery_started_inside_a_split_part_stores_its_verified_pass_and_lands(self):
+        # the variables a split part (`suite_runner`) sets for its member; `verified_tree` stores no pass while
+        # `SUITE_RUNNER_PART` is set, so a delivery that inherited them stopped at `land` (issue 2567)
+        part = {"SUITE_RUNNER_PART": "1/2", "SUITE_RUNNER_PART_DIR": "/part-dir",
+                "SUITE_RUNNER_PART_MEMBER": "/part-member.py"}
+        with mock.patch.dict(os.environ, part):
+            run = self.stubbed()
+            done = run.deliver()
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(run.line(done)["end"], "done")
+        self.assertEqual([pull["state"] for pull in run.pulls()], ["MERGED"])
+
+
 class ProcessRefusalTest(Scenario):
     def test_a_procedure_that_fails_the_check_is_refused_before_its_first_step_with_the_validator_unimportable(self):
         run = self.stubbed()
