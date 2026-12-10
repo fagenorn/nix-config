@@ -2174,7 +2174,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    action_permit, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -6705,7 +6705,8 @@ class ConsoleService(ActionPermit):
 
     def ask_project_question(self, project_id: str, text: str,
                              thread_id: str | None = None, request_key: str | None = None,
-                             *, deep: bool = False) -> str:
+                             *, deep: bool = False,
+                             by: "guest.GuestActor | None" = None) -> str:
         """Accept one question about a registered project and return its id (#1176, ADR-console-058).
 
         Admission, the asked row and the open count are one section under the ingest lock; the
@@ -6719,7 +6720,9 @@ class ConsoleService(ActionPermit):
         refused first, before every other check and before the request-key replay (#1272). A `deep`
         question (#1274, ADR-console-101) with a `thread_id` is checked by `project_question.deep_follow_up`
         in this same section, so a stale Dig deeper confirmation appends nothing; one without a thread is a
-        new thread.
+        new thread. A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
+        `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
+        (#2625, ADR-console-130), so a refused question appends nothing and starts no session.
         """
         if project_question.credential_shaped(text):
             raise project_question.Refused(project_question.CREDENTIAL)
@@ -6740,6 +6743,11 @@ class ConsoleService(ActionPermit):
             thread = () if thread_id is None else (
                 project_question.deep_follow_up if deep else project_question.follow_up)(
                     self._project_questions.get(project_id, ()), thread_id, text)
+            limited = question_limits.rate_refusal(
+                (item for items in self._project_questions.values() for item in items),
+                self._project_questions_running, None if by is None else by.login, self._now(), deep)
+            if limited is not None:
+                raise project_question.Refused(limited)
             profile = self._session_choice(self._read_profiles())
             if profile is None:
                 raise project_question.Refused(project_question.NO_PROFILE)
@@ -6754,6 +6762,7 @@ class ConsoleService(ActionPermit):
                 payload["request_key"] = request_key
             if deep:
                 payload["deep"] = True
+            payload.update(_by(by))
             rows = [(PROJECT_QUESTION_ASKED, project_id, payload)]
             if request_key is not None:
                 rows.append((PROJECT_QUESTION_KEYED, project_id,

@@ -978,6 +978,7 @@ class AskedQuestion:
     request_key: str | None = None
     deep: bool = False
     session_id: str | None = None
+    by: str | None = None
 
 
 def _part(lines: list[str], key: str) -> str | None:
@@ -1057,7 +1058,8 @@ def asked_questions(events: Iterable[Event],
                     question_id, question, event.at, event.seq, thread_id=thread_id,
                     request_key=key if isinstance(key, str) and REQUEST_KEY.fullmatch(key) else None,
                     deep=payload.get("deep") is True,
-                    session_id=session if isinstance(session, str) and session else None))
+                    session_id=session if isinstance(session, str) and session else None,
+                    by=payload.get("by") if isinstance(payload.get("by"), str) and payload.get("by") else None))
         elif event.kind == PROJECT_QUESTION_ANSWERED:
             if index is not None and items[index].state == WORKING:
                 items[index] = _answered(items[index], event)

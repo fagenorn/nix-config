@@ -3069,7 +3069,8 @@ class QuestionRecordsServiceTest(QuestionCase):
         with mock.patch.object(svc._spend, "read", side_effect=read):
             svc.ask_project_question(WHY, "what costs the most tokens per issue?")
             self.assertTrue(entered.wait(5))
-            svc.ask_project_question("owner/p00", "what costs the most tokens per issue?")
+            svc.ask_project_question("owner/p00", "what costs the most tokens per issue?",
+                                    by=guest.GuestActor("ana", "ana.tail"))  # one running question a person
             self.assertTrue(svc._spend_lock.both.wait(5))
             release.set()
             for thread in threads:
@@ -3498,8 +3499,9 @@ class QuestionLifecycleTest(QuestionCase):
             return project_question.Outcome("failed", reason=project_question.STOPPED_TEXT)
         svc = self.start(project_question_dispatch=None, project_asker=asker)
         ids = []
-        askers = [threading.Thread(target=lambda text=text: ids.append(
-            svc.ask_project_question(WHY, text))) for text in ("one?", "two?")]
+        askers = [threading.Thread(target=lambda text=text, who=who: ids.append(
+            svc.ask_project_question(WHY, text, by=who))) for text, who in (
+                ("one?", None), ("two?", guest.GuestActor("ana", "ana.tail")))]
         for each in askers:
             each.start()
         for each in askers:
@@ -3627,7 +3629,8 @@ class QuestionThreadServiceTest(QuestionCase):
         held = []
         svc = self.start(project_question_dispatch=held.append)
         try:
-            working = svc.ask_project_question(WHY, "still going?")  # its job stays held
+            working = svc.ask_project_question(  # its job stays held; a guest's, so the owner's are not held back
+                WHY, "still going?", by=guest.GuestActor("ana", "ana.tail"))
             self.outcome = project_question.Outcome("failed", reason="boom")
             failed = svc.ask_project_question(WHY, "will fail?")
             held.pop()()
