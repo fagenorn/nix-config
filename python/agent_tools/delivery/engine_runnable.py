@@ -26,7 +26,8 @@ def refuse_unrunnable(procedure: dict, directory: Path, supplied: tuple[str, ...
     validated = set() if validated is None else validated
     for item in procedure["steps"]:
         if item["kind"] not in RUNNABLE_KINDS:
-            raise Refused(f"step {item['id']} is a {item['kind']} step, " "which the engine does not run yet")
+            raise Refused(f"step {item['id']} is a {item['kind']} step, "
+                          "which the engine does not run yet")
     for item in procedure["steps"]:
         if item.get("mutates") is True and item["kind"] not in ("command", "agent"):
             raise Refused(f"step {item['id']} is a {item['kind']} step marked mutates, and the "
@@ -52,7 +53,8 @@ def refuse_unrunnable(procedure: dict, directory: Path, supplied: tuple[str, ...
             continue
         child = item["procedure"]
         if child in (*calling, name):
-            raise Refused(f"procedure {child} calls itself through step {item['id']}, " "which the engine does not run")
+            raise Refused(f"procedure {child} calls itself through step {item['id']}, "
+                          "which the engine does not run")
         given = (frozenset((*procedure["inputs"], *engine_rounds.LEDGER_INPUTS))
                  | ({"item"} if "each" in item else frozenset()))
         if (child, given) in validated:

@@ -53,8 +53,8 @@ from agent_tools.delivery.procedure_terms import OUT_OF_BOUNDS
 
 FAULT_DAYS = 7
 FAULT_KINDS = ("revert", "follow-up")
-# The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the engine's size
-# ceilings and the agnostic lint's exemptions.
+# The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the
+# engine's size ceilings and the agnostic lint's exemptions.
 RULE_TABLES = ("tests/test_agent_tools_layout.py", "python/agent_tools/delivery/size_caps.py",
                "python/agent_tools/delivery/agnostic_lint.py")
 _ARM = re.compile(r"^(?P<name>[A-Za-z0-9_.-]+)=(?:(?P<mode>on|off):(?P<switch>[a-z][a-z0-9-]*)"
@@ -279,8 +279,8 @@ def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Pa
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`trial-report [--history <file>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one line of
-    compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and one stderr
+    """`trial-report [--history <file>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one
+    line of compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and one stderr
     line for a malformed `--arm` or an unreadable input. It writes nothing."""
     parser = argparse.ArgumentParser(prog="trial-report", description=__doc__)
     parser.add_argument("--history", type=Path, help="the history file (default: the engine's own)")

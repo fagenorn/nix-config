@@ -429,7 +429,8 @@ def _record_end(run: Path, history: Path, now: datetime) -> None:
     if not (state.done or state.stop is not None) or _recorded(state.run, history):
         return
     ends = ("run_done",) if state.done else ("stop_reached",)
-    ended = [event["at"] for event in engine_ledger.replay(run / "events.jsonl") if event["event"] in ends][-1]
+    ended = [event["at"] for event in engine_ledger.replay(run / "events.jsonl")
+             if event["event"] in ends][-1]
     when = parse_rfc3339_utc(ended)
     if when >= now - timedelta(days=HISTORY_DAYS):
         append_history(history_line(state, when), history)
@@ -444,7 +445,8 @@ def _delete(root: Path, issue: int, run: Path, history: Path, now: datetime,
     descriptors = []
     try:
         try:
-            creation = os.open(engine_ledger.creation_lock_path(root, issue), os.O_RDWR | os.O_CREAT, 0o600)
+            creation = os.open(engine_ledger.creation_lock_path(root, issue),
+                               os.O_RDWR | os.O_CREAT, 0o600)
             descriptors.append(creation)
             fcntl.flock(creation, fcntl.LOCK_EX | fcntl.LOCK_NB)
             held = os.open(run / "lock", os.O_RDWR | os.O_CREAT, 0o600)
@@ -506,7 +508,8 @@ def sweep_runs(root: Path, *, project: str, tracker: Tracker, tracker_id: str, n
         _update_cursor(cursor, project, asked)
     for entry in entries:
         match = engine_ledger.RUN_ID_RE.match(entry.name[1:].removesuffix(".expired"))
-        if entry.name.startswith(".") and entry.name.endswith(".expired") and match is not None and entry.is_dir():
+        if entry.name.startswith(".") and entry.name.endswith(".expired") \
+                and match is not None and entry.is_dir():
             _remove(entry)
     deleted = []
     for issue in sorted(expired):
@@ -522,7 +525,8 @@ def housekeep(*, project: str, run: str, clock: Callable[[], datetime],
     try:
         now = clock()
     except Exception as error:
-        sys.stderr.write("engine: housekeeping skipped the history prune and the run sweep: " f"{_line(error)}\n")
+        sys.stderr.write("engine: housekeeping skipped the history prune and the run sweep: "
+                         f"{_line(error)}\n")
         return
     try:
         prune_history(now)
