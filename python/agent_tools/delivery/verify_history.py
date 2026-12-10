@@ -33,7 +33,9 @@ began waiting. `waited_seconds` is the time from just before the first slot try 
 the slot and repository lock given back, or null when no slot was taken. Both are rounded to one
 decimal. `exit` is the code the run returns. `place` is the place the run joined the queue at (at
 re-join for a resumed request), or null when it never joined. `lane` is `"long"` or `"short"`, the
-lane the run queued and ran in. `owner` is the session that asked
+lane a verify-slot run queued and ran in, or `"build-slot"` (`BUILD_LANE`) for a run of `build-slot run`,
+which has no queue lane. `runner(record)` answers `"build-slot"` for that lane and `"verify-slot"` for
+`"long"`, `"short"` and a record with no lane. `owner` is the session that asked
 the run (the caller's session id as set, in full), or null when none is set. `tree_peak_bytes` is the
 largest footprint, in bytes, that `agent_tools.delivery.verify_tree` read of the command's whole process
 tree while it ran, and `tree_peak_at` the UTC instant of that reading; both are null when nothing was read.
@@ -51,14 +53,15 @@ of `LANES`; `owner` absent as in older lines, null
 or a string; `tree_peak_bytes` absent as in older lines, null or an integer from 0 to `MAX_TREE_BYTES` and
 `tree_peak_at` absent, null or an RFC 3339 UTC string, the two both set or both null or absent);
 any other line, a torn last one included, is skipped and counted. Over the runs that
-started in the window, per repository (`NO_REPOSITORY` for null), it gives `runs`, the median and
+started in the window, per repository (`NO_REPOSITORY` for null) and runner, it gives `runs`, the median and
 the nearest-rank 90th percentile (the value at rank `ceil(0.9 * n)` of the sorted values) of the wait over every run,
 and of the hold over the runs that held a slot, plus the sum of those holds. Its line is
 
-    <label> runs=N held_median=Ns held_p90=Ns held_total=Ns waited_median=Ns waited_p90=Ns same_tree=N
+    <label> runner=<runner> runs=N held_median=Ns held_p90=Ns held_total=Ns waited_median=Ns waited_p90=Ns same_tree=N
 
 with each figure rounded to whole seconds, the hold medians `-` and the total `0s` when no run held
-a slot, and ` over budget <budget>s` appended when the hold median is strictly above the budget.
+a slot, and ` over budget <budget>s` appended on a `verify-slot` line when the hold median is strictly above
+the budget (a `build-slot` line is never marked). Lines are sorted by label, then runner.
 `same_tree` counts the window's runs that were repeats at a tree that had already passed: runs that
 carry a tree and held a slot (a run that waited out `--wait-limit` ran nothing and is neither a repeat
 nor an earlier pass) and for which another run of the same repository, command (its `command_digest` when
@@ -101,7 +104,9 @@ HISTORY_FILE = "history.jsonl"
 COMMAND_WORDS = 3
 READ_LIMIT = 1 << 20
 NO_REPOSITORY = "(no repository)"
-LANES = ("long", "short")
+BUILD_LANE = "build-slot"
+VERIFY_RUNNER = "verify-slot"
+LANES = ("long", "short", BUILD_LANE)
 MAX_TREE_BYTES = 1 << 63
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
@@ -204,6 +209,7 @@ def append(path: Path, line: Mapping) -> None:
 class Summary:
     """One repository's figures over the report window; hold figures are None without a hold."""
     repository: str | None
+    runner: str
     runs: int
     held_median: float | None
     held_p90: float | None
@@ -211,6 +217,11 @@ class Summary:
     waited_median: float
     waited_p90: float
     same_tree_repeats: int = 0
+
+
+def runner(record: Mapping) -> str:
+    """`build-slot` for a record of the build-slot lane, else `verify-slot` (long, short or no lane)."""
+    return BUILD_LANE if record.get("lane") == BUILD_LANE else VERIFY_RUNNER
 
 
 def _is_seconds(value: object) -> bool:
@@ -382,36 +393,37 @@ def _same_tree_repeats(records: Sequence[Mapping]) -> set[int]:
 
 
 def summarize(records: Iterable[Mapping], since: datetime) -> list[Summary]:
-    """Per-repository figures over the records that started at or after `since`, by label."""
+    """Per-repository, per-runner figures over the records that started at or after `since`, by label then runner."""
     everything = list(records)
     repeats = _same_tree_repeats(everything)
-    groups: dict[str | None, list[Mapping]] = defaultdict(list)
-    repeated: dict[str | None, int] = defaultdict(int)
+    groups: dict[tuple[str | None, str], list[Mapping]] = defaultdict(list)
+    repeated: dict[tuple[str | None, str], int] = defaultdict(int)
     for position, record in enumerate(everything):
         if canonical.parse_rfc3339_utc(record["started"]) >= since:
-            groups[record["repository"]].append(record)
-            repeated[record["repository"]] += position in repeats
+            key = (record["repository"], runner(record))
+            groups[key].append(record)
+            repeated[key] += position in repeats
     summaries = []
-    for repository, runs in groups.items():
+    for (repository, kind), runs in groups.items():
         waits = [record["waited_seconds"] for record in runs]
         holds = [record["held_seconds"] for record in runs if record["held_seconds"] is not None]
         summaries.append(Summary(
-            repository, len(runs),
+            repository, kind, len(runs),
             statistics.median(holds) if holds else None,
             nearest_rank_p90(holds) if holds else None,
             float(sum(holds)), statistics.median(waits), nearest_rank_p90(waits),
-            repeated[repository]))
-    return sorted(summaries, key=lambda summary: summary.repository or NO_REPOSITORY)
+            repeated[(repository, kind)]))
+    return sorted(summaries, key=lambda summary: (summary.repository or NO_REPOSITORY, summary.runner))
 
 
 def report_line(summary: Summary, budget: int | None) -> str:
-    """The report line of `summary`, marked when its hold median is strictly above `budget`."""
+    """The report line of `summary`; a verify-slot line is marked when its hold median is strictly above `budget`."""
     def seconds(value: float | None) -> str:
         return "-" if value is None else f"{round(value)}s"
-    line = (f"{summary.repository or NO_REPOSITORY} runs={summary.runs}"
+    line = (f"{summary.repository or NO_REPOSITORY} runner={summary.runner} runs={summary.runs}"
             f" held_median={seconds(summary.held_median)} held_p90={seconds(summary.held_p90)}"
             f" held_total={seconds(summary.held_total)} waited_median={seconds(summary.waited_median)}"
             f" waited_p90={seconds(summary.waited_p90)} same_tree={summary.same_tree_repeats}")
-    if budget is not None and summary.held_median is not None and summary.held_median > budget:
+    if (summary.runner == VERIFY_RUNNER and budget is not None and summary.held_median is not None and summary.held_median > budget):
         line += f" over budget {budget}s"
     return line

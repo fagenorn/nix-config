@@ -3,8 +3,8 @@
 Run: python3 -m agent_tools.delivery.verify_slot_timeouts --repository OWNER/REPO [--hours N] [--history FILE]
      [--command TEXT] [--max-timed-out N] [--median-wait-below SECONDS]
 
-The requests are the readable history records of the repository started within the last `--hours` hours (not
-after now); with `--command` only those of that command. A request timed out when it exited 75 without ever
+The requests are the readable verify-slot history records (not those of `build-slot run`, lane `build-slot`)
+of the repository started within the last `--hours` hours (not after now); with `--command` only those of that command. A request timed out when it exited 75 without ever
 holding a slot. The verdict is `met` when the timed-out share is strictly below the share before the queue
 (`BASELINE_TIMED_OUT` of `BASELINE_REQUESTS`), compared in integers, and `not_yet` while fewer than `MIN_REQUESTS`
 requests are in the window. With `--max-timed-out` the window is judged by count alone, whatever its size: `not_met`
@@ -55,9 +55,10 @@ def _positive_seconds(text: str) -> int:
 
 def _window(records: list[dict], repository: str, hours: int, now: datetime,
             command: str | None = None) -> list[dict]:
-    """The records of `repository` (of `command` when given) started in the window."""
+    """The verify-slot records of `repository` (of `command` when given) started in the window."""
     earliest = now - timedelta(hours=hours)
     return [record for record in records if record["repository"] == repository
+            and verify_history.runner(record) == verify_history.VERIFY_RUNNER
             and (command is None or record["command"] == command)
             and earliest <= canonical.parse_rfc3339_utc(record["started"]) <= now]
 
