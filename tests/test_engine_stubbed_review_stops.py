@@ -99,6 +99,8 @@ class ReviewStopsTest(DirectWalk):
         self.assertEqual((type(unfixed.action), unfixed.action.step), (engine_core.RunCall, "lite-repush"))
 
     def test_a_fix_that_reports_the_rule_it_could_not_pass_without_changing_stops_direct_fix_naming_it(self):
+        """A guard of existing behaviour, not proof of this change: the engine already stops for
+        the owner on any blocked fix reply, and this pins that for the rule-naming reply."""
         reason = "the delivery code's size cap: passing needs it raised, which a fixer never does"
         blocked = fixed(commit="", start_head=SHA, status="blocked", notes=reason)
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
