@@ -2624,7 +2624,6 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
     outside-a-sprint row has no activity. ADR-console-110's 'a sprint sums its tasks' is stale on every row."""
     if now_ms is None or not events:
         return None
-    clock_due.minute(now_ms)  # both windows slide with the clock: their minutes and sentences, to the minute (#2590)
     colleague = colleague or {}
     records, sprints = list(records), list(sprints)
     end = datetime.fromtimestamp(now_ms / 1000, timezone.utc)
@@ -2644,6 +2643,7 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
     owners.append((None, [run for run in sorted(runs, key=lambda r: (r.issue, r.run))
                           if run.project in registered and run.run in events and run.run not in claimants]))
     spans = {}
+    to_now = False  # a stretch or a span of unknown runs to now, so the minutes grow with the clock
     for name, window in windows.items():
         rows = []
         for sprint, mine in owners:
@@ -2659,12 +2659,15 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
             lane = sprint_time.sprint_lane(tasks, [] if sprint is None else _sprint_active(sprint, activity, end), window,
                                            [] if sprint is None else sprint_time.colleague_intervals(colleague.get(sprint.sprint_id, ()), end))
             placed, unknown = sprint_time.lane_minutes(lane), sprint_time.lane_unknown(tasks, lane)
+            to_now = to_now or any(s.open for s in lane) or any(t.span is not None and t.span[1] >= end for t in tasks)
             rows.append({"sprint_id": None if sprint is None else sprint.sprint_id,
                          "project_id": None if sprint is None else sprint.project_id,
                          "title": OUTSIDE_TITLE if sprint is None else sprint_title(sprint),
                          "colleague": None if sprint is None else sprint.started_by,
                          "buckets": placed, "unknown": unknown})
         spans[name] = _host_span(rows, "today" if name == "today" else "in the last 7 days")
+    # Both windows start at a UTC midnight: with nothing running to now their minutes and sentences change only at the next one (#2590)
+    (clock_due.minute if to_now else clock_due.midnight)(now_ms)
     return {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], **spans}
 
 
