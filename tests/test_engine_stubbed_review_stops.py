@@ -100,7 +100,10 @@ class ReviewStopsTest(DirectWalk):
 
     def test_a_fix_that_reports_the_rule_it_could_not_pass_without_changing_stops_direct_fix_naming_it(self):
         """A guard of existing behaviour, not proof of this change: the engine already stops for
-        the owner on any blocked fix reply, and this pins that for the rule-naming reply."""
+        the owner on any blocked fix reply, and this pins that for the rule-naming reply. The rule
+        is named in the blocked reply's `notes`, which the reply schema accepts and the run stores;
+        the stop's own detail names the step and the need, not the notes, and this test does not
+        claim otherwise."""
         reason = "the delivery code's size cap: passing needs it raised, which a fixer never does"
         blocked = fixed(commit="", start_head=SHA, status="blocked", notes=reason)
         findings = dict(LITE_CLEAN, verdict="findings", findings=[FINDING])
