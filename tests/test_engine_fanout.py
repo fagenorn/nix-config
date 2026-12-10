@@ -13,7 +13,6 @@ import os
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -1281,6 +1280,27 @@ class SigtermTest(unittest.TestCase):
             if engine.poll() is None:
                 engine.kill()
         return project, engine, kid
+
+    def test_a_sigterm_a_worker_thread_takes_during_a_call_ends_its_command_and_exits_143(self):
+        """The main thread is held in the call's wait (`HELD_JOIN`) and a child's worker thread takes the SIGTERM: the
+        wait returns to the main thread every `POLL_SECONDS`, so its handler ends the running command and the engine
+        exits 143 within `END_SECONDS`, not when the command reaches its own bound."""
+        project = EngineProject(self)
+        directory = project.procedures(FAN("standin-items", 1), children={"fan-child": child([
+            {"id": "work", "stage": "building", "kind": "command", "holds": "run", "command": "standin-block",
+             "in": ["run.item"], "on": {"ok": "done", "failed": "child-stop", "refused": "child-stop"}}])})
+        engine = self.start_held(project, directory)
+        (pid,) = started(project, wait_for_run(project, children=True), {"work"}, 1)
+        try:
+            os.kill(engine.pid, signal.SIGTERM)  # the release file stays absent: only the engine's own end frees the command
+            self.exits_within_bound(engine, "call wait")
+            self.assertEqual(engine.returncode, 143)
+            self.assertFalse(alive(pid))
+        finally:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
     def test_a_sigterm_during_a_call_admits_no_further_child(self):
         project, engine, _ = self.call_during_work([

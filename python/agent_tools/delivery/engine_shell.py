@@ -103,7 +103,7 @@ worker that cannot start stops admission the same way. The parent records a `cal
 child walks (a child whose event cannot be recorded is removed unwalked), stores `{"items": [{"end", "item", "run"},
 ...]}` and the members its `returns` names (`engine_resume.returned`), and takes `engine_core.call_outcome` of the ends.
 A fault in any child faults the parent with no call outcome. `engine status` reads the root run, never a child. A
-group's and a call's wait runs under `engine_session.reaping`, and a group's join returns to the main thread every `engine_stop.POLL_SECONDS` while each member's session watches `engine_session.ending()`, so a SIGTERM taken by any thread ends every live session, admits no further
+group's and a call's wait runs under `engine_session.reaping`, and each returns to the main thread every `engine_stop.POLL_SECONDS` while each member's session watches `engine_session.ending()`, so a SIGTERM taken by any thread ends every live session, admits no further
 child, starts no further step in any walk and exits 143 once the running steps end.
 
 Before each visit of a `mutates: true` command or agent step, and before each visit of a group with a `mutates: true`
@@ -1318,8 +1318,10 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
     def drain() -> None:
         # An event, not `Thread.join`: before Python 3.13 a join a stop interrupted marks its thread
         # ended though it still runs, so the join in `finally` would return at once.
+        # Sliced, so the main thread runs bytecode every `POLL_SECONDS` and a SIGTERM a worker thread took runs its handler.
         for ended in running:
-            ended.wait()
+            while not ended.wait(engine_stop.POLL_SECONDS):
+                pass
 
     try:
         with engine_session.reaping():
