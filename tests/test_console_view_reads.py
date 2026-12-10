@@ -21,6 +21,9 @@ LISTED = {
     "test_console_host.py": ("test_the_shots_name_one_fixed_host",),  # `start_service`
     "test_console_issue_titles.py": ("test_the_live_several_console_names_each_running_sprints_work",),  # `start_service`
     "test_console_request_timing.py": ("test_a_service_hands_out_no_request_an_empty_view_while_its_first_pass_is_deferred",),
+    # `support.service` returns as `start()` does, so the start's spend publish can land between a snapshot and its compare
+    "test_console_peer_service.py": ("unchanged",),
+    "test_console_guest_actions.py": ("test_a_peer_neither_root_nor_the_owner_writes_nothing",),
 }
 # Files whose every test function is scanned, since each starts a service without `settle_writes`; a new test there is held
 # to the same wait, not only the pinned ones.

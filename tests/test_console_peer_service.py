@@ -116,9 +116,12 @@ class Case(unittest.TestCase):
             return b"".join(chunks)
 
     def unchanged(self, svc, action):
-        rows, view = support.log_rows(self.store), svc.view_bytes
+        rows = support.log_rows(self.store)
+        support.wait_drawn(svc)  # the start's spend read is drawn first, so only `action` can change the view
+        view = svc.view_bytes
         result = action()
         self.assertEqual(support.log_rows(self.store), rows)
+        support.wait_drawn(svc)
         self.assertEqual(svc.view_bytes, view)
         return result
 
