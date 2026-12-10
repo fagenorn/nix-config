@@ -1,6 +1,6 @@
 """The `test-touched` slot hold of the changes to the justfile or the command table (issue 2612, measure of issue 1930).
 
-Run: python3 -m agent_tools.delivery.test_touched_hold --repository OWNER/REPO --since STAMP --median-below SECONDS
+Run: python3 -m agent_tools.delivery.touched_hold --repository OWNER/REPO --since STAMP --median-below SECONDS
      --min-runs N [--history FILE] [--root DIR] [--base REF]
 
 The runs are the readable verify-slot history records of the repository whose `command` is `just test-touched`,
