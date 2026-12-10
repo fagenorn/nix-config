@@ -1382,10 +1382,11 @@ class StubbedConsoleTimeoutTest(unittest.TestCase):
     """The command's wording when the console does not answer, and when it answers a repeat (#2473)."""
     REPEAT_AT = "2026-12-08T10:00:00.000000Z"
 
-    def serve(self, answer, hang=None):
+    def serve(self, answer, hang=None, status=200):
         """An in-process console; `answer` None accepts a request and never answers it. The request paths seen.
 
-        `hang` is how many leading requests are accepted and never answered (all of them when `answer` is None)."""
+        `hang` is how many leading requests are accepted and never answered (all of them when `answer` is None).
+        `status` is the HTTP status of every answer."""
         seen, release = [], threading.Event()
 
         class Console(BaseHTTPRequestHandler):
@@ -1395,7 +1396,7 @@ class StubbedConsoleTimeoutTest(unittest.TestCase):
                 if answer is None or len(seen) <= (hang or 0):
                     release.wait(10)
                     return
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(answer)))
                 self.end_headers()
                 self.wfile.write(answer)
@@ -1470,6 +1471,11 @@ class StubbedConsoleTimeoutTest(unittest.TestCase):
                 self.assertNotIn("answers a repeat without storing it twice", err)  # a withdrawal repeated is refused
                 self.assertNotIn("`sprint recap`", err)  # recap does not show a withdrawal or a close
         self.assertEqual(len(seen), len(sends))
+
+        port, seen = self.serve(b"this notice has ended", status=409)  # the refusal a second send would get
+        self.assertEqual(self.run_command(port, "withdraw-notice", "--notice", 3),
+                         (1, "", "sprint: refused 409: this notice has ended\n"))
+        self.assertEqual(len(seen), 1)  # a refusal is final: it is never sent again (#2473)
 
     def test_a_read_only_call_that_times_out_is_sent_once_more(self):
         answer = json.dumps({"notices": [], "overlaps": []})
@@ -1704,7 +1710,9 @@ class ManagerContractTest(unittest.TestCase):
                        "sprint withdraw-notice --notice <id>", "`claim`", "`heads-up`",
                        "`hand-off`", "280 characters", "200 characters", "140 characters",
                        "at most 5 open notices", "never approval",
-                       "heads-up from the owner"):
+                       "heads-up from the owner",
+                       "withdraw refused with `this notice has ended` is final",
+                       "do not run `sprint withdraw-notice` for it again"):
             with self.subTest(needle):
                 self.assertIn(needle, section)
 

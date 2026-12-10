@@ -13,8 +13,8 @@ local forward) is admitted like any other process of the owner.
 holder has a pid. The check fails closed: only a completed lookup whose every holder is the
 owner admits.
 
-macOS (`read_lsof`) runs `/usr/sbin/lsof -nP -iTCP@<client ip>:<client port> -Fpcun` once, with
-a `LOOKUP_TIMEOUT_SECONDS` timeout and no state filter, so a half-closed client end (FIN_WAIT_1
+macOS (`read_lsof`) runs the system `lsof` (`process_programs.LSOF`, `/usr/sbin/lsof` on macOS) as
+`lsof -nP -iTCP@<client ip>:<client port> -Fpcun` once, with a `LOOKUP_TIMEOUT_SECONDS` timeout and no state filter, so a half-closed client end (FIN_WAIT_1
 or 2 after `shutdown(SHUT_WR)`) is attributed like an established one. `-i` matches both ends of
 the connection; only the file named exactly `<client ip>:<client port>-><server ip>:<server
 port>` makes its process a holder, never the server end. lsof's warnings are kept (no `-w`): a warning means its output may be incomplete. Only a completed lookup admits: exit 0
@@ -56,7 +56,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-LSOF = "/usr/sbin/lsof"
+from agent_tools.system.process_programs import LSOF
+
 LOOKUP_TIMEOUT_SECONDS = 2.0
 NOT_OWNER_TEXT = "this console answers only its owner's own processes"
 UNREADABLE_TEXT = "the connecting process could not be read"

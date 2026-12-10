@@ -154,6 +154,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.project_contract.adopt_inspection",  # verify_exec
         "agent_tools.project_contract.adopt_verify",  # verify_exec
         "agent_tools.project_contract.adopt_apply",  # verify_checks (run_leashed)
+        "agent_tools.hosts.build_slot",  # verified_tree, verify_exec (pass the held build slot to the commands they start)
     }),
 }
 

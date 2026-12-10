@@ -327,6 +327,7 @@ import time
 import urllib.parse
 
 from agent_tools.project_contract import resolve_project
+from agent_tools.hosts import build_slot
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.system.siblings import sibling_argv
 from agent_tools.verification import suite_record
@@ -809,7 +810,7 @@ def _slotted(argv: Sequence[str], cwd: str, report: Path, selection: Path,
         try:
             child = subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL,
                                      stdout=captured, stderr=subprocess.STDOUT,
-                                     env=env,
+                                     env=env, pass_fds=build_slot.fds(),
                                      start_new_session=True)
         except OSError as error:
             return NOT_STARTED_EXIT, f"cannot start {argv[0]}: {error}"

@@ -45,6 +45,7 @@ from pathlib import Path
 
 from agent_tools.console import pictures
 from agent_tools.delivery import never_rise
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 
 RUN_SECONDS = 900
@@ -92,7 +93,7 @@ def remove_checkout(root: Path, checkout: Path) -> None:
 
 
 def command_env(entry: dict) -> dict[str, str]:
-    names = (*KEPT_ENV, *entry.get("env", ()))
+    names = (*KEPT_ENV, build_slot.ENV, build_slot.DIR_ENV, *entry.get("env", ()))
     return {name: os.environ[name] for name in names if name in os.environ}
 
 
@@ -151,7 +152,8 @@ def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: s
         try:
             done = subprocess.run(entry["argv"], cwd=cwd, env=command_env(entry),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.PIPE, timeout=RUN_SECONDS, check=False)
+                                  stderr=subprocess.PIPE, timeout=RUN_SECONDS, check=False,
+                                  pass_fds=build_slot.fds())
         except subprocess.TimeoutExpired:
             raise ShootFailed(f"the {run} run timed out after {RUN_SECONDS} s") from None
         except OSError as error:

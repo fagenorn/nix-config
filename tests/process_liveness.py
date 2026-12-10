@@ -77,3 +77,24 @@ def require_process_visibility(test) -> None:
     """Skip `test` as not measured, with `SANDBOXED`, when this shell cannot see or signal processes."""
     if not processes_visible():
         test.skipTest(SANDBOXED)
+
+
+@functools.cache
+def process_tables_answer() -> bool:
+    """True when the process tables answer the slot ancestry check: ps, lsof and /proc show this process what it has open
+    (a sandboxed shell's lsof does not show a process its own open file). Asked of a slot file this process holds open."""
+    import tempfile
+    from pathlib import Path
+
+    from agent_tools.hosts import slot_ancestry
+
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "slot-0.lock"
+        with open(path, "wb"):
+            return slot_ancestry.holding([path]) is not None
+
+
+def require_process_tables(test) -> None:
+    """Skip `test` as not measured, with `SANDBOXED`, when the process tables cannot answer who holds a slot file."""
+    if not process_tables_answer():
+        test.skipTest(SANDBOXED)

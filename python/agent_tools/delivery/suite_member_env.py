@@ -26,6 +26,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TextIO
 
+from agent_tools.hosts import build_slot
+
 ENV = "SUITE_RUNNER_MEMBER_ENV"
 PART_SEPARATOR = "::"
 
@@ -54,7 +56,8 @@ def resolve(members: Sequence[str], text: str, environ: Mapping[str, str], cwd: 
     if not matching or environ.get(name):
         return list(members), {}, ""
     try:
-        done = subprocess.run(shlex.split(command), cwd=cwd, stdout=subprocess.PIPE, text=True, check=False)
+        done = subprocess.run(shlex.split(command), cwd=cwd, stdout=subprocess.PIPE, text=True, check=False,
+                              pass_fds=build_slot.fds())
         code, output = done.returncode, done.stdout.strip()
         reason = f"exited {code}" if code else "printed nothing"
     except OSError as error:

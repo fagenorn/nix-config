@@ -40,6 +40,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+from agent_tools.hosts import build_slot
 from agent_tools.system.siblings import sibling_argv
 
 
@@ -84,7 +85,8 @@ def run(command: str, root: Path) -> list[str]:
         sys.stdout.flush()
         try:
             code = subprocess.run(
-                list(member.argv), cwd=root, env={**os.environ, **dict(member.env)}).returncode
+                list(member.argv), cwd=root, env={**os.environ, **dict(member.env)},
+                pass_fds=build_slot.fds()).returncode
         except OSError as error:
             _say(sys.stderr, f"{command}: {member.id} failed (cannot start: {error})")
             failed.append(member.id)
