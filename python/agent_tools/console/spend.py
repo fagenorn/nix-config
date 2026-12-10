@@ -102,6 +102,11 @@ per message key:
   checked before `MANAGERS`, which is for a session that is a sprint's, `OUTSIDE` otherwise, and
   `UNATTRIBUTED` when the session is unknown.
 
+`QUESTIONS_BUDGET` (`questions_budget`) is a member the console adds to the view it serves, not one of
+`spend_view`'s own (#2625, ADR-console-130): `{"mine", "mine_limit", "all", "all_limit"}`, today's dollars
+(this computer's date) of the owner's questions and of every asker's, against the $3 and $10 day ceilings
+(`question_limits.budget_figures`). The Spend page draws it under Questions.
+
 `run_figure(view, run)` is the desk's figure of one run: the sum of `run[<run id>]` over the view's
 days as `{"tokens", "dollars", "approximate"}`, None without a view or when no day holds the run.
 
@@ -187,6 +192,7 @@ DELIVERIES = "deliveries"
 OUTSIDE = "outside_sprint"
 KEEPALIVE = "keepalive"
 QUESTIONS = "questions"
+QUESTIONS_BUDGET = "questions_budget"
 DIMENSIONS = ("session", "project", "sprint", "run", "phase", "account", "aspect")
 
 BATCH = "deliver-batch"

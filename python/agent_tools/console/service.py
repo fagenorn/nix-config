@@ -2168,7 +2168,7 @@ import collections
 import concurrent.futures
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qsl
@@ -5079,6 +5079,7 @@ class ConsoleService(ActionPermit):
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
                  project_question_dispatch: Callable[[Callable[[], None]], None] | None = None,
+                 question_zone: tzinfo | None = None,
                  probe_tick_seconds: float = PROBE_TICK_SECONDS,
                  choice_file: Path | None = None,
                  screenshot_dirs: Iterable[Path] = (),
@@ -5159,6 +5160,7 @@ class ConsoleService(ActionPermit):
         self._probe_workers: list[threading.Thread] = []
         self._project_asker = project_asker
         self._project_reach = project_reach
+        self._question_zone = question_zone
         self._project_question_dispatch = (
             self._on_project_question_thread if project_question_dispatch is None
             else project_question_dispatch)
@@ -5697,6 +5699,15 @@ class ConsoleService(ActionPermit):
         """`folded` without the intervals that ended before the host week window (`HOST_WEEK_DAYS` and the day of UTC midnight) plus a day."""
         return worked_activity.prune(folded, int(self._clock() * 1000) - (HOST_WEEK_DAYS + 2) * 86_400_000)
 
+    def _spend_shown(self) -> dict | None:
+        """The spend view with today's question budget (`question_limits.budget_figures`) as its `spend.QUESTIONS_BUDGET` member."""
+        view = self._spend_view
+        if view is None:
+            return None
+        return {**view, spend.QUESTIONS_BUDGET: question_limits.budget_figures(
+            (item for items in self._project_questions.values() for item in items),
+            view, self._now(), self._question_zone)}
+
     def _view_inputs(self) -> dict:
         """The `derive_view` inputs of the owner's view as they stand; `_ingest` held, no side effect."""
         adoption, action, apply_items = self._approval_view()
@@ -5715,7 +5726,7 @@ class ConsoleService(ActionPermit):
             owner_notices=self._owner_notices,
             project_questions=self._project_questions,
             digest=digest.digest(self._moments, self._looked, self._now()),
-            spend=self._spend_view,
+            spend=self._spend_shown(),
             capacity=cap, activation=self._shown_activation(),
             activation_run=self._activation_run,
             signin_runs=self._signin_view(), accounts_added=self._accounts_added,
@@ -6720,7 +6731,9 @@ class ConsoleService(ActionPermit):
         refused first, before every other check and before the request-key replay (#1272). A `deep`
         question (#1274, ADR-console-101) with a `thread_id` is checked by `project_question.deep_follow_up`
         in this same section, so a stale Dig deeper confirmation appends nothing; one without a thread is a
-        new thread. A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
+        new thread. `question_limits.budget_refusal` joins the rate check with the money ceiling of the
+        asker and of all askers, read from the spend view and the asked rows (`question_zone`: the zone whose midnight
+        ends the day, default this computer's). A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
         `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
         (#2625, ADR-console-130), so a refused question appends nothing and starts no session.
         """
@@ -6746,6 +6759,9 @@ class ConsoleService(ActionPermit):
             limited = question_limits.rate_refusal(
                 (item for items in self._project_questions.values() for item in items),
                 self._project_questions_running, None if by is None else by.login, self._now(), deep)
+            limited = limited or question_limits.budget_refusal(
+                (item for items in self._project_questions.values() for item in items),
+                self._spend_view, None if by is None else by.login, self._now(), self._question_zone)
             if limited is not None:
                 raise project_question.Refused(limited)
             profile = self._session_choice(self._read_profiles())

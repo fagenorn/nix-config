@@ -27,7 +27,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import (
-    account_remove, deliveries, event_log, guest, project_question, project_question_hook as hook, question_records, service, sessions,
+    account_remove, deliveries, event_log, guest, project_question, question_limits, project_question_hook as hook, question_records, service, sessions,
     signin, spend, sprints, transcript_digest, view,
     write_guard)
 from agent_tools.project_contract import resolve_project
@@ -3747,6 +3747,60 @@ class QuestionLimitServiceTest(QuestionCase):
             refused("a 4th deeper?", T0 + 7300 + 3600, deep=True)
             svc.ask_project_question(WHY, "a light one?")
             finish()
+
+
+    def test_a_person_past_3_dollars_or_all_past_10_dollars_today_is_refused_until_tomorrow(self):
+        zone = timezone(timedelta(hours=-8))
+        now, held, names = [T0 + 3600], [], iter(
+            ["s-yesterday", "s-owner-a", "s-owner-b", "s-ana", "s-bo", "s-cy", "s-di"])
+        svc = self.start(**_clocks(now), project_question_dispatch=held.append, question_zone=zone)
+        dollars = {}
+
+        def spent(**by_session):
+            dollars.update(by_session)
+            tokens = lambda n: spend.Tokens(input=1).wire() | {"dollars": n}
+            empty = {"project": {}, "project_items": {}}
+            svc._spend_view = {"approximate": False, "days": [
+                {"day": "2025-12-31", "session": {}, **empty},
+                {"day": "2026-01-01", "session": {sid: tokens(n) for sid, n in dollars.items()}, **empty},
+                {"day": "2026-01-02", "session": {}, **empty}]}
+            svc._publish(cause="poll_spend")
+
+        def ask(text, who=None, **kwargs):
+            with mock.patch.object(project_question, "new_session_id", side_effect=lambda: next(names)):
+                svc.ask_project_question(WHY, text, by=who, **kwargs)
+            held.pop()()
+
+        def refused(text, who, expected):
+            rows, calls, queued = self.question_rows(), len(self.asked), len(held)
+            with self.assertRaises(project_question.Refused) as caught:
+                svc.ask_project_question(WHY, text, by=who)
+            self.assertEqual(str(caught.exception), expected)
+            self.assertEqual((self.question_rows(), len(self.asked), len(held)), (rows, calls, queued))
+
+        ana, bo, cy, di = (guest.GuestActor(name, name + ".tail") for name in ("ana", "bo", "cy", "di"))
+        midnight = datetime(2026, 1, 2, tzinfo=zone)
+        over = lambda text, spent, limit: text.format(spent=spent, limit=limit)
+        ask("asked yesterday, local?")  # 17:00 on 31 December in the zone, its spend on 1 January's UTC key
+        now[0] = T0 + 10 * 3600  # 02:00 on 1 January in the zone
+        spent(**{"s-yesterday": 9.0})
+        ask("owner a?")
+        spent(**{"s-owner-a": 2.99})
+        ask("owner b?")  # $2.99 is under the $3 and yesterday's $9 is not today's
+        spent(**{"s-owner-b": 0.02})
+        refused("owner c?", None, over(question_limits.OVER_PERSON_TEXT, 3.01, 3))
+        self.assertEqual(len(self.asked), 3)
+        ask("ana?", ana)  # the owner's spend does not stop a guest
+        ask("bo?", bo)
+        ask("cy?", cy)
+        spent(**{"s-ana": 2.5, "s-bo": 2.5, "s-cy": 2.0})
+        refused("di?", di, over(question_limits.OVER_ALL_TEXT, 10.01, 10))
+        refused("owner d?", None, over(question_limits.OVER_PERSON_TEXT, 3.01, 3))
+        wire = json.loads(svc.view_bytes)["spend"]["questions_budget"]
+        self.assertEqual(wire, {"mine": 3.01, "mine_limit": 3, "all": 10.01, "all_limit": 10})
+        now[0] = midnight.timestamp() + 60  # a new local day starts the count again
+        ask("a new day?", di)
+        self.assertEqual(len(self.asked), 7)
 
 
 class QuestionDeleteServiceTest(QuestionCase):

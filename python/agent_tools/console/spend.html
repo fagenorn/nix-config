@@ -253,6 +253,14 @@ function breakdown(heading, dimension, days, titles) {
     list.appendChild(item);
   }
   section.appendChild(list);
+  const budget = dimension === "aspect" && state.view && state.view.spend ? state.view.spend.questions_budget : null;
+  if (budget) {
+    const line = el("p", "tokens questions-budget", "Questions today: " + usd(budget.mine) + " of " +
+      usd(budget.mine_limit).replace("~", "") + " for you, " + usd(budget.all) + " of " +
+      usd(budget.all_limit).replace("~", "") + " for everyone.");
+    const row = [...list.children].find((item) => item.firstChild.textContent === ASPECTS.questions);
+    if (row) row.appendChild(line); else section.appendChild(line);
+  }
   return section;
 }
 function timeAmount(minutes) {

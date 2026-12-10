@@ -13,21 +13,40 @@ asked, their `HOUR_DEEP` deeper ones already asked (only for a deeper question).
 computer's time, when the next question is allowed: for a running question the latest time its session ends
 (its asked time plus the session's own time limit), for an hourly limit an hour after the oldest question
 counted. A row whose `asked_at` is not a timestamp with an offset is not counted.
+
+The money ceiling (#2625, ADR-console-130). `budget_refusal(questions, spend_view, by, now, zone)` takes every
+asked row whose `asked_at` falls on `now`'s date in `zone` (None: this computer's own zone, so the day starts at
+its local midnight, not the UTC key's) and counts the dollars of the row's `session_id` summed over every day of
+the spend view's `session` dimension: a question has one session (ADR-console-062) that ends within its time
+limit, so the view's UTC day keys never cut the day. The sums, rounded to cents, are per asker (`by`, None for
+the owner) and over every asker, a deeper question included. It returns `OVER_PERSON_TEXT` when the asker's sum
+is at or past `BUDGET_PERSON` dollars, else `OVER_ALL_TEXT` when the all-askers sum is at or past `BUDGET_ALL`,
+else None (also None without a spend view, or for a row without a session). The refusal holds until local
+midnight. `budget_figures` is the same two sums for the owner against both limits, the spend wire's
+`questions_budget` member: `{"mine", "mine_limit", "all", "all_limit"}`. Nothing is stored: the figures come
+from the spend view the console already polls and the asked rows already kept.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from collections.abc import Mapping
+from datetime import datetime, timedelta, tzinfo
 
 from agent_tools.console import project_question
 
 HOUR = timedelta(hours=1)
 HOUR_QUESTIONS = 20
 HOUR_DEEP = 3
+BUDGET_PERSON = 3
+BUDGET_ALL = 10
 
 RUNNING_TEXT = "a question of yours is still running; the next may be asked by {when}"
 HOUR_TEXT = "at most {limit} questions an hour; the next is allowed at {when}"
+OVER_PERSON_TEXT = ("your questions cost ${spent:.2f} today, at the ${limit} a day; "
+                    "the next is allowed after midnight, this computer's time")
+OVER_ALL_TEXT = ("all questions cost ${spent:.2f} today, at the ${limit} a day for everyone; "
+                 "the next is allowed after midnight, this computer's time")
 DEEP_TEXT = "at most {limit} Dig deeper an hour; the next is allowed at {when}"
 
 
@@ -54,11 +73,56 @@ def rate_refusal(questions: Iterable[project_question.AskedQuestion], running: I
             for moment, question in mine if question.question_id in held]
     if live:
         return RUNNING_TEXT.format(when=_clock(max(live)))
-    recent = sorted((moment, question) for moment, question in mine
-                    if now - HOUR < moment <= now)
+    recent = sorted(((moment, question) for moment, question in mine if now - HOUR < moment <= now),
+                    key=lambda found: found[0])
     if len(recent) >= HOUR_QUESTIONS:
         return HOUR_TEXT.format(limit=HOUR_QUESTIONS, when=_clock(recent[-HOUR_QUESTIONS][0] + HOUR))
     deeper = [moment for moment, question in recent if question.deep]
     if deep and len(deeper) >= HOUR_DEEP:
         return DEEP_TEXT.format(limit=HOUR_DEEP, when=_clock(deeper[-HOUR_DEEP] + HOUR))
     return None
+
+
+def _session_dollars(spend_view: Mapping | None) -> dict[str, float]:
+    """The dollars of each session summed over every day of the spend view's `session` dimension."""
+    found: dict[str, float] = {}
+    for day in (spend_view or {}).get("days", ()):
+        for session, tokens in day.get("session", {}).items():
+            found[session] = found.get(session, 0.0) + tokens.get("dollars", 0.0)
+    return found
+
+
+def _spent_today(questions: Iterable[project_question.AskedQuestion], spend_view: Mapping | None,
+                 now: datetime, zone: tzinfo | None) -> tuple[dict[str | None, float], float]:
+    """The dollars of today's questions (their local date) per asker, and over every asker."""
+    dollars = _session_dollars(spend_view)
+    today = now.astimezone(zone).date()
+    per: dict[str | None, float] = {}
+    for question in questions:
+        moment = _asked(question)
+        if moment is None or moment.astimezone(zone).date() != today or question.session_id is None:
+            continue
+        per[question.by] = per.get(question.by, 0.0) + dollars.get(question.session_id, 0.0)
+    return per, round(sum(per.values()), 2)
+
+
+def budget_refusal(questions: Iterable[project_question.AskedQuestion], spend_view: Mapping | None,
+                   by: str | None, now: datetime, zone: tzinfo | None) -> str | None:
+    """The over-budget refusal of a new question by `by` at `now`, or None; see the module docstring."""
+    if spend_view is None:
+        return None
+    per, everyone = _spent_today(questions, spend_view, now, zone)
+    mine = round(per.get(by, 0.0), 2)
+    if mine >= BUDGET_PERSON:
+        return OVER_PERSON_TEXT.format(spent=mine, limit=BUDGET_PERSON)
+    if everyone >= BUDGET_ALL:
+        return OVER_ALL_TEXT.format(spent=everyone, limit=BUDGET_ALL)
+    return None
+
+
+def budget_figures(questions: Iterable[project_question.AskedQuestion], spend_view: Mapping,
+                   now: datetime, zone: tzinfo | None) -> dict:
+    """Today's question dollars for the owner and for every asker, against both limits."""
+    per, everyone = _spent_today(questions, spend_view, now, zone)
+    return {"mine": round(per.get(None, 0.0), 2), "mine_limit": BUDGET_PERSON,
+            "all": everyone, "all_limit": BUDGET_ALL}
