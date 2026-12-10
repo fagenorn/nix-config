@@ -4223,7 +4223,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             taken = shots.capture(out, home=Path(tmp) / "home")
-            self.assertEqual([s for s in taken if s.width == 480 and s.scroll_width > 480], [])
+            self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
             self.assertEqual([s for s in taken if s.squeezed], [])
             self.assertEqual([s for s in taken if s.jargon], [])
             self.assertEqual([(s.path.name, s.scroll_y) for s in taken if s.scroll_y != 0], [])
@@ -4257,8 +4257,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
             self.assertEqual(shots.main(["--out", str(out)]), 0)
             names = sorted(p.name for p in out.iterdir())
             self.assertEqual(
-                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.WIDTHS))
-            self.assertEqual(len(names), 2 * len(shots.STATES))
+                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.state_widths(s)))
             for path in out.iterdir():
                 self.assertEqual(path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
