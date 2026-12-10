@@ -150,9 +150,10 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
         if waiting and isinstance(leaving.code, int):  # a signal ended the wait, so the command never ran
             _record(argv, started, time.monotonic() - begin, None, leaving.code, (None, None))
         raise
+    code = 128 - code if code < 0 else code  # a command a signal killed: the shell's 128 plus the signal, recorded as returned
     if took:
         _record(argv, started, waited, time.monotonic() - taken, code, peak)
-    return 128 - code if code < 0 else code
+    return code
 
 
 def build_parser() -> argparse.ArgumentParser:

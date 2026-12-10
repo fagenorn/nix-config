@@ -303,6 +303,16 @@ class BuildSlotRunTest(unittest.TestCase):
         self.assertEqual((record["lane"], record["exit"]), ("build-slot", 130))
         self.assertGreater(record["held_seconds"], 0)
 
+    def test_a_command_killed_by_a_signal_records_the_exit_code_the_run_returns(self) -> None:
+        wrapped = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c",
+             "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"],
+            env=self.env(self.home("agent", build_slots=1)), cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(wrapped.returncode, 128 + signal.SIGKILL, wrapped.stderr)
+        records, skipped = verify_history.read(self.history)
+        self.assertEqual((len(records), skipped), (1, 0))
+        self.assertEqual((records[0]["lane"], records[0]["exit"]), ("build-slot", 128 + signal.SIGKILL))
+
     def test_a_run_whose_history_cannot_be_written_runs_and_exits_with_the_commands_code(self) -> None:
         command = [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
                    sys.executable, "-c", "print('ran'); raise SystemExit(7)"]
