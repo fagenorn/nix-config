@@ -8780,9 +8780,11 @@ class ConsoleService(ActionPermit):
                 and project_for(s.repo, self._states) == sprint.project_id)
 
     def _accounted(self, session: sessions.SessionState) -> sessions.SessionState:
-        """`session` with the profile of the listing that shows it when it has none of its own (`_shown_under`, issue 2539)."""
-        shown = self._shown_under.get(session.session_id)
-        return session if session.profile is not None or shown is None else dataclasses.replace(session, profile=shown)
+        """`session` with the profile of the listing that shows it when it has none of its own (`_shown_under`, issue 2539),
+        else `manager.UNKNOWN_PROFILE`: no row and no listing says which account it runs under."""
+        if session.profile is not None:
+            return session
+        return dataclasses.replace(session, profile=self._shown_under.get(session.session_id, manager.UNKNOWN_PROFILE))
 
     def _accounted_sessions(self, sprint: sprints.SprintState) -> list[sessions.SessionState]:
         """The unended folded sessions carrying the sprint's manager name, each with the account it is known under."""

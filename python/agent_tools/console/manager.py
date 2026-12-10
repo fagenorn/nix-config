@@ -907,20 +907,25 @@ def live_sessions(sprint: "SprintState", listed: Iterable) -> list:
     return [s for s in mine if _recency(s) == newest]
 
 
+UNKNOWN_PROFILE = "(unknown)"
+"""The profile the service gives a listed session whose account it cannot tell (`ConsoleService._accounted`): no account
+name (`claude-account` takes `a-z`, `0-9`, `-`, `_`), so it never names a capacity entry. A session whose `profile` is
+None says nothing about its account (a derivation given sessions with no profile reads the record's)."""
+
+
 def live_profile(sprint: "SprintState", listed: Iterable) -> str | None:
     """The account the sprint's manager runs under (issue 2539), None with no manager or when it is not known.
 
-    With no unended session of its name in `listed` it is the profile of the `manager.started` row. Otherwise it is the
-    profile of the sessions `live_sessions` names, and None (unknown: no move, no Move offer, no wait read from the
-    record) when one of them has no profile (the caller gives a session its profile from the listing that shows it) or
-    they disagree."""
+    With no unended session of its name in `listed`, or none that says which account it runs under (`profile` None), it
+    is the profile of the `manager.started` row. Otherwise it is the profile of the sessions `live_sessions` names, and
+    None (unknown: no move, no Move offer, no wait read from the record) when one of them has the `UNKNOWN_PROFILE` (the
+    service gives a session that, when no listing shows it either) or they disagree."""
     if sprint.manager is None:
         return None
-    pool = live_sessions(sprint, listed)
-    if not pool:
+    profiles = {s.profile for s in live_sessions(sprint, listed)}
+    if profiles <= {None}:
         return sprint.manager.profile
-    profiles = {s.profile for s in pool}
-    return profiles.pop() if len(profiles) == 1 and None not in profiles else None
+    return profiles.pop() if len(profiles) == 1 and UNKNOWN_PROFILE not in profiles else None
 
 
 def live_session(sprint: "SprintState", listed: Iterable) -> str | None:

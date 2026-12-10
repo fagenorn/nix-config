@@ -6,7 +6,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from agent_tools.console import guest
 from agent_tools.console.capacity import MoveNote
 from agent_tools.console import view
-from agent_tools.console.manager import session_name
+from agent_tools.console.manager import UNKNOWN_PROFILE, session_name
 from agent_tools.console.view import _headline, derive_view
 from agent_tools.console.sprints import NOT_PICKED_UP_AFTER_MS, WAITING, Manager, Message
 from .test_console_view import (A, NAME, R, T0, T0_MS, MIN, U, SessionMovement, entry, iso, line, moving, out, reported, session,
@@ -431,11 +431,15 @@ class AccountOutLiveSessionTest(unittest.TestCase):
                 self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
 
     def test_a_listed_session_with_no_known_profile_draws_no_wait_from_the_record_alone(self):
-        """The record says `work`, which is out; the one listed session has no profile: the account is unknown."""
+        """The record says `work`, which is out; the one listed session's account is unknown (the profile the service gives
+        a session no row and no listing places): the account is unknown, not the record's. A session with no profile at all
+        says nothing about its account and the record's is read."""
         capacity = self.room_on("work", "home")
-        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[self.live("a-1", "idle", None)], room=[A],
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[self.live("a-1", "idle", UNKNOWN_PROFILE)], room=[A],
                      moves={A: MoveNote("a note", True)})
         self.assertEqual(self.cards(shown), [])
         self.assertNotIn("allowance", " ".join(entry(shown)[k] or "" for k in ("now_text", "state_text", "manager_text")))
         shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[], room=[A])  # none listed: the record's
         self.assertEqual(self.cards(shown), [("signout", "work")])
+        shown = line(self.sprint, self.NOW, capacity=capacity, sessions=[self.live("a-1", "idle", None)], room=[A])
+        self.assertEqual(self.cards(shown), [("signout", "work")], "a session with no profile at all says nothing: the record's")
