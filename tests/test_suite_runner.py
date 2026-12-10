@@ -1028,6 +1028,47 @@ class ReportTest(RunnerCase):
         ])
 
 
+class SkipCountTest(RunnerCase):
+    """The runner counts the `... skipped '<reason>'` lines of its `.py` members per reason (issue 2586)."""
+
+    @staticmethod
+    def skipping(*reasons: str) -> str:
+        tests = "".join(f"    def test_{index}(self):\n        self.skipTest({reason!r})\n"
+                        for index, reason in enumerate(reasons))
+        return f"import unittest\n\n\nclass T(unittest.TestCase):\n{tests}"
+
+    def test_skips_are_counted_per_reason_across_members_and_a_reasonless_skip_is_counted_apart(self):
+        members = [self.member("test_a.py", self.skipping("A", "B")),
+                   self.member("test_b.py", self.skipping("A", "")),
+                   self.member("test_c.py", "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                                            "    def test_ok(self):\n        pass\n")]
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs):
+                result = self.run_suite("--jobs", jobs, *members,
+                                        env={"SUITE_RUNNER_REPORT": f"out/{jobs}.json"})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertEqual(
+                    [line for line in lines if line.startswith("suite-runner: skipped ")],
+                    ["suite-runner: skipped 2 A", "suite-runner: skipped 1 <no reason printed>",
+                     "suite-runner: skipped 1 B"])
+                self.assertLess(lines.index("suite-runner: skipped 2 A"),
+                                max(i for i, line in enumerate(lines) if line.startswith("suite-runner: summary")))
+                report = json.loads((self.work / f"out/{jobs}.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["skips"], [
+                    {"reason": "A", "count": 2, "members": ["test_a.py", "test_b.py"]},
+                    {"reason": "<no reason printed>", "count": 1, "members": ["test_b.py"]},
+                    {"reason": "B", "count": 1, "members": ["test_a.py"]}])
+
+    def test_a_run_with_no_skip_prints_no_skipped_line_and_reports_an_empty_table(self):
+        member = self.member("test_ok.py", "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                                           "    def test_ok(self):\n        pass\n")
+        result = self.run_suite("--jobs", "1", member, env={"SUITE_RUNNER_REPORT": "out/r.json"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("suite-runner: skipped", result.stdout)
+        self.assertEqual(json.loads((self.work / "out/r.json").read_text(encoding="utf-8"))["skips"], [])
+
+
 class ReportFileTest(RunnerCase):
     def test_timing_report_lists_every_member_slowest_first_with_the_summary_figures(self):
         results = [
@@ -1045,11 +1086,11 @@ class ReportFileTest(RunnerCase):
         # (g.sh at 3.24 s before f.py at 3.21 s) and the member total is 20.49 s.
         self.assertEqual(list(report), [
             "version", "members", "passed", "failed", "jobs", "wall_seconds",
-            "member_seconds", "cpu_seconds", "timings"])
+            "member_seconds", "cpu_seconds", "timings", "skips"])
         self.assertAlmostEqual(report.pop("member_seconds"), 20.49, places=9)
         self.assertEqual(report, {
             "version": 1, "members": 7, "passed": 4, "failed": 3, "jobs": 3,
-            "wall_seconds": 12.3, "cpu_seconds": 8.5,
+            "wall_seconds": 12.3, "cpu_seconds": 8.5, "skips": [],
             "timings": [
                 {"member": "b.py", "seconds": 5.0, "cpu_seconds": 2.0, "passed": True},
                 {"member": "e.py", "seconds": 5.0, "cpu_seconds": 4.9, "passed": True},
