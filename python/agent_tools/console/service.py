@@ -33,15 +33,25 @@ Rebuilds (#2473, ADR-console-121; #2537, ADR-console-125): `_publish` only marks
 the guests ORed in, `clock` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
 stale and no pass pending, hands the passes to `rebuild_dispatch`. The default starts one daemon thread named `REBUILD_THREAD`
 (`console-rebuild`) at a time, which keeps passing while the view is stale, so a write answers once its rows are stored and
-folded. A pass starts at once when none has run yet or the last one started `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.0 s)
-ago on `monotonic`, else it waits out the rest through `rebuild_wait` (default `_stop.wait`). After the stop the dispatch runs
+folded. A pass starts at once when none has run yet or the last one ended `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.5 s)
+ago on `monotonic` (`_last_pass_end`, set when a pass ends drawn, skipped or failed, ADR-console-126), else it waits out the rest through `rebuild_wait` (default `_stop.wait`). After the stop the dispatch runs
 the pass on the releasing thread, the thread skips the wait and drains every stale mark, and `close` joins it before the log
-closes. The pass
+closes. A pass is claimed only while the view is stale and a reader is connected (`open_reader` and `close_reader`
+around each owner and guest `/api/stream`) or a call asked for one (`need_view`, used by `GET /api/state`, a guest state read, a
+stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask); with
+neither, stored changes, hooks and poll rounds (their forced `clock` marks too) only mark the view stale (ADR-console-126). The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
-to the writes it covers; no derive runs inside `_ingest` unless the key cannot be pickled. A pass is skipped when the arguments of its
-`derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the skip derives,
-encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
-clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write.
+to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
+`copy.deepcopy` of the derive arguments taken under the lock, and a derive runs under the lock only when both fail. The key is pickled
+without `fast`, whose C pickler fails with a `KeyError` at the live sprints' frozensets (ADR-console-126). A pass is skipped when the
+arguments of its `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the
+service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
+digests; it derives, encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
+clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write; both happen only while a pass is
+claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
+(`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
+3 s) and then answers from the published view, a stream's first frame does the same after `view_wait` (`VIEW_WAIT_SECONDS`, 10 s), and
+`cancel_registration` is refused as `VIEW_NOT_DRAWN` after it.
 
 Caller check once per command (#2473): a 200 answer to a manager route (`MANAGER_ROUTES`) or to `GET /api/sprint-status`
 carries `Keep-Alive: timeout=5` and leaves the connection open for `MANAGER_IDLE_SECONDS`, so the next call of the same
@@ -150,8 +160,11 @@ off, then a tailnet name this console cannot read (`guest.NAME_UNREAD_TEXT`: the
 this host's Tailscale, ADR-console-078), a `Host` that is not exactly one `localhost` or an `X-Forwarded-Host` that is not exactly one and the read name (no port form; ADR-console-077), then not exactly one `Tailscale-User-Login` header of a listed colleague.
 One request is judged by one `guest.Snapshot` (the switch, the list and the read name, with the scoped views
 and picture ids derived under them): the handler reads `ConsoleService.guest_snapshot` once, in `parse_request`,
-and the recorded reading, the decision, the state read and the picture check all use that snapshot; the
-service replaces the snapshot as one assignment.
+and the recorded reading, the decision and the picture check all use that snapshot; the
+service replaces the snapshot as one assignment. The state read waits for the pass it asked for (`need_view`) and then reads the
+views of the service's current snapshot, so it shows the writes stored before it; it does so only while that snapshot has the
+admitting one's access, name and epoch, else it answers from the admitting snapshot's own view: a read already admitted keeps the policy
+that admitted it, never a wider one, while a read not yet admitted when the name is revoked is refused at admission.
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
 sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
@@ -1065,7 +1078,7 @@ Success is 200 `application/json` (sorted keys, compact): `{"notice":<id>}` for 
 sprint's project root (a stat per part of a claim's `what`, so a claim naming a directory is refused; a project not
 registered has no folder); it appends exactly one `notice.posted` row (project the sprint's project) `{"sprint_id",
 "goal", "notice": <checked>}`, folds, publishes and returns the row's `seq`; a checked notice identical to an open notice of the sprint (`sprints.repeated_notice`, no time window) appends nothing and answers 200 `{"notice": <that id>, "repeat": true}` (ADR-console-122, #2473). `withdraw_notice` is `_manager_sprint`
-then `sprints.withdrawable_notice`; it appends exactly one `notice.withdrawn` row `{"sprint_id", "goal", "notice":
+then `sprints.withdrawable_notice` (first against one `_reads` snapshot without `_ingest`: a refusal `NOTICE_ENDED` answers at once, final because `withdrawn_at` and `ended_at` are never cleared, ADR-console-126; any other outcome takes the locked path); it appends exactly one `notice.withdrawn` row `{"sprint_id", "goal", "notice":
 <id>}` and returns the id. `list_notices` is `_manager_sprint` then `sprints.project_notices` over every folded sprint
 of the project, and appends and publishes nothing. None of the three nudges anybody, and none calls `tick`,
 `owner_path` or any other tracker writer; a refusal appends and publishes nothing.
@@ -1287,7 +1300,7 @@ refused` and 403 `secret refused`; any other `sprints.Refused` is `console: clos
 `{"at":"<the row's at>"}`. Every refusal is `text/plain`, one line, closes the connection, appends
 nothing and publishes nothing. The secret appears in no stderr line or answer.
 
-Once the connection's peer is admitted (one lookup per connection, ADR-console-076), a state request reads only `view_bytes`, which is memory: no log access, no
+Once the connection's peer is admitted (one lookup per connection, ADR-console-076), a state request reads only `view_bytes`, which is memory (after `need_view`'s wait for the pass it asked for, at most `state_wait`): no log access, no
 registry read, no derivation, no file, no filesystem metadata call, no
 subprocess. The view is rebuilt only by `refresh()`, which reads the fleet
 registry, appends the difference to the event log and publishes the new view;
@@ -2129,10 +2142,12 @@ and starts nothing, the session's own transcript outside the log, and the sessio
 """
 
 import contextlib
+import copy
 import dataclasses
 import errno
 import fcntl
 import glob
+import hashlib
 import hmac
 import io
 import http.server
@@ -2441,7 +2456,16 @@ PROBE_TICK_SECONDS = 15.0
 PROBE_LOOP_THREAD = "console-probe-poll"
 PROBE_THREAD = "console-probe"
 REBUILD_THREAD = "console-rebuild"
-REBUILD_INTERVAL_SECONDS = 1.0  # a pass due sooner than this after the last one started waits out the rest (ADR-console-125)
+# A pass due sooner than this after the last one ended waits out the rest (ADR-console-125, ADR-console-126). At the measured pass cost
+# of 1.2 to 1.72 s a change shows within 1.72 + 1.5 + 1.72 = 4.9 s, inside the 5 s bound, and under continuous change the console
+# is idle about 47 percent of each cycle (1.5 of 3.22 s).
+REBUILD_INTERVAL_SECONDS = 1.5
+# A state read waits at most this long for the pass it asked for, then answers from the published view (ADR-console-126): the
+# callers of `/api/state` time out at 5 s, and the rest of a running pass, the interval and one more pass can pass 4.9 s.
+STATE_WAIT_SECONDS = 3.0
+VIEW_NOT_DRAWN = "the page is not drawn yet from the latest changes; try again"
+# Every other wait for the drawn page (a stream's first frame, the registration cancel) is bounded too, at several passes (ADR-console-126).
+VIEW_WAIT_SECONDS = 10.0
 TRUST_START_THREAD = "console-trust-start"
 
 
@@ -4296,7 +4320,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, "text/html; charset=utf-8", SPEND_PAGE,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
-            self._send(200, "application/json", self.server.console.view_bytes)
+            console = self.server.console
+            console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            self._send(200, "application/json", console.view_bytes)
         elif route == STREAM_PATH:
             console = self.server.console
             self._stream(lambda seen: console.wait_for_change(seen, KEEPALIVE_SECONDS),
@@ -4350,6 +4376,14 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         """
         console = self.server.console
         self.close_connection = True
+        console.open_reader()  # a connected reader keeps passes running; released when the connection ends (ADR-console-126)
+        try:
+            self._write_stream(console, wait, delivered)
+        finally:
+            console.close_reader()
+
+    def _write_stream(self, console: "ConsoleService", wait: Callable[[int], tuple[int, bytes | None] | None],
+                      delivered: Callable[[int], None] | None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -4358,6 +4392,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         seen = -1
         try:
+            console.need_view()  # the first frame is drawn from every stored change
             while not console.closing:
                 change = wait(seen)
                 if change is None:
@@ -4442,7 +4477,11 @@ class GuestHandler(ConsoleHandler):
             self._send(200, "text/html; charset=utf-8", console.guest_page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
-            view = snapshot.views.get(login)
+            console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            fresh = console.guest_snapshot  # drawn from the writes just waited for, but only under the policy that admitted this read
+            kept = (fresh.policy.access == snapshot.policy.access and fresh.policy.name == snapshot.policy.name
+                    and fresh.epoch == snapshot.epoch)  # the tailnet addresses move with a pass and are no part of what admitted it
+            view = (fresh if kept else snapshot).views.get(login)  # a policy that moved in flight keeps the admitting snapshot's own view
             if view is None:
                 return self._refuse(403, guest.NOT_SHARED_TEXT)
             self._send(200, "application/json", view)
@@ -4870,10 +4909,14 @@ def _read_only(members: dict) -> types.MappingProxyType:
 
 
 def _input_key(arguments: object) -> bytes:
-    """The pickled bytes of a rebuild's arguments: equal bytes mean equal values, unequal bytes may still mean equal ones."""
+    """The pickled bytes of a rebuild's arguments: equal bytes mean equal values, unequal bytes may still mean equal ones.
+
+    The pickler keeps its memo: `fast` unbalances the C pickler's nesting count at each frozenset (the live sprints'
+    `pictures` and `delivered`), and a later container then deletes a memo key it never added, a `KeyError` (ADR-console-126).
+    With the memo, equal bytes still mean equal values, and values shared differently can only differ in bytes, a missed skip.
+    """
     stream = io.BytesIO()
     pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
-    pickler.fast = True  # no memo: whether two equal values are one object must not change the bytes
     pickler.dispatch_table = {types.MappingProxyType: lambda proxy: (_read_only, (dict(proxy),))}
     pickler.dump(arguments)
     return stream.getvalue()
@@ -5030,6 +5073,8 @@ class ConsoleService(ActionPermit):
                  rebuild_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  rebuild_interval: float = REBUILD_INTERVAL_SECONDS,
                  rebuild_wait: Callable[[float], object] | None = None,
+                 state_wait: float = STATE_WAIT_SECONDS,
+                 view_wait: float = VIEW_WAIT_SECONDS,
                  project_asker: Callable[[project_question.Ask, threading.Event | None],
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
@@ -5282,7 +5327,7 @@ class ConsoleService(ActionPermit):
         self._real_clock = clock
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
-        self._last_rebuild: tuple[bytes, float] | None = None  # the last rebuild's input key and clock; in memory only
+        self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
@@ -5323,14 +5368,18 @@ class ConsoleService(ActionPermit):
         self._rebuilding = False  # a pass is pending or running
         self._starting = True  # `__init__` has not built the first view: no pass is handed to the dispatch seam until it has
         self._failed_guests: bool | None = None  # a pass failed after its plan: the guests it was to derive, carried into the next mark
+        self._readers = 0  # the owner and guest streams open now (ADR-console-126); set under `_ingest`
+        self._page_asked = False  # a call needs the page drawn: a pass is due though no reader is connected; cleared by the plan
         self._marked = 0  # the writes that marked the view stale so far
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
+        self.state_wait = state_wait  # how long a state read waits for the pass it asked for (ADR-console-126)
+        self.view_wait = view_wait  # how long any other wait for the drawn page lasts (ADR-console-126)
         self._rebuild_thread: threading.Thread | None = None
         self._rebuild_start = threading.Lock()  # a rebuild thread is started and listed, or refused after the stop, under it
-        self._last_pass_start: float | None = None  # `_monotonic` when the last pass started; in memory
+        self._last_pass_end: float | None = None  # `_monotonic` when the last pass ended, drawn, skipped or failed; in memory (ADR-console-126)
         self._ingest = self._ingest_lock = _IngestLock(self._claim_rebuild)
         self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
@@ -5755,11 +5804,47 @@ class ConsoleService(ActionPermit):
             self._stale[2] = self._stale[2] or forced
 
     def _claim_rebuild(self) -> Callable[[], None] | None:
-        """The job that runs the pending passes, when the view is stale and no pass is pending; `_ingest` held."""
-        if self._stale is None or self._rebuilding or self._starting:
+        """The job that runs the pending passes, when the view is stale, wanted and no pass is pending; `_ingest` held."""
+        if not self._wanted() or self._rebuilding or self._starting:
             return None
         self._rebuilding = True
         return lambda: self._rebuild_dispatch(self._run_passes)
+
+    def _wanted(self) -> bool:
+        """True when the view is stale and a reader is connected or a call asked for a pass (ADR-console-126); `_ingest` held."""
+        return self._stale is not None and (self._readers > 0 or self._page_asked)
+
+    def open_reader(self) -> None:
+        """Count one connected reader (an owner or guest stream); passes run for the stale view while one is."""
+        with self._ingest:
+            self._readers += 1
+
+    def close_reader(self) -> None:
+        """Release one reader's count when its connection ends."""
+        with self._ingest:
+            self._readers = max(0, self._readers - 1)
+
+    def need_view(self, wait: float | None = None) -> bool:
+        """Return once the published view covers every write stored before this call (ADR-console-126).
+
+        A stale view asks for a pass, which runs though no reader is connected; the wait holds no lock and ends on
+        the `_drawn` mark of that pass (or a close), so the page a caller reads is drawn from every stored change.
+        The wait is always bounded, by `wait` seconds or else `view_wait`: when the bound passes it writes
+        `console: view_wait_expired <seconds>` to stderr and returns False, and the pass goes on. A state read is then
+        answered from the published view rather than outlast its caller's timeout.
+        """
+        wait = self.view_wait if wait is None else wait
+        if self._stale is None and self._drawn >= self._marked:
+            return True  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
+        with self._ingest:
+            if self._stale is not None:
+                self._page_asked = True
+            target = self._marked
+        with self._published:
+            drawn = self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
+        if not drawn:
+            print(f"console: view_wait_expired {wait:g}", file=sys.stderr)
+        return drawn
 
     def _build_first_view(self) -> None:
         """Build the first view on this thread, so no request is answered an empty one (ADR-console-125).
@@ -5795,15 +5880,14 @@ class ConsoleService(ActionPermit):
             print(f"console: rebuild_failed {type(error).__name__}", file=sys.stderr)
 
     def _wait_for_interval(self) -> None:
-        """Wait out the rest of the interval since the last pass started, unless it has passed or the stop is set; then note the start."""
+        """Wait out the rest of the interval since the last pass ended, unless it has passed or the stop is set."""
         if self._rebuild_interval <= 0:
             return
-        last = self._last_pass_start
+        last = self._last_pass_end
         if last is not None and not self._stop.is_set():
             remaining = self._rebuild_interval - (self._monotonic() - last)
             if remaining > 0:
                 self._rebuild_wait(remaining)
-        self._last_pass_start = self._monotonic()
 
     def _run_passes(self) -> None:
         """Run passes until no stale mark is left; the end of the last one clears the pending flag (ADR-console-125).
@@ -5818,10 +5902,13 @@ class ConsoleService(ActionPermit):
             while True:
                 self._wait_for_interval()
                 try:
-                    self._rebuild_pass()
+                    try:
+                        self._rebuild_pass()
+                    finally:
+                        self._last_pass_end = self._monotonic()  # drawn, skipped or failed (ADR-console-126)
                 except Exception as error:
                     with self._ingest:
-                        if self._stale is None:
+                        if not self._wanted():
                             self._rebuilding = False
                             done = True
                     if done:
@@ -5829,7 +5916,7 @@ class ConsoleService(ActionPermit):
                     print(f"console: rebuild_failed {type(error).__name__}", file=sys.stderr)
                     continue
                 with self._ingest:
-                    if self._stale is None:
+                    if not self._wanted():
                         self._rebuilding = False
                         done = True
                         return
@@ -5846,19 +5933,21 @@ class ConsoleService(ActionPermit):
         (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls, read at
         the last rebuild's clock, equal the last rebuild's. A pass counts under the cause that first marked it
         (`clock` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
-        `console: slow_rebuild <cause> <seconds>`.
+        `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
+        from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
         """
         started = covered = None
         try:
             with self._ingest:
                 first, guests, forced = self._stale
                 self._stale = None
+                self._page_asked = False
                 covered = self._marked
                 cause = "clock" if forced else first
                 last = self._last_rebuild
                 if not forced and last is not None:
                     key = self._plan(guests, last[1]).key
-                    if key is not None and key == last[0]:
+                    if key is not None and hashlib.sha256(key).digest() == last[0]:
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -5867,11 +5956,18 @@ class ConsoleService(ActionPermit):
                 plan = self._plan(guests, self._real_clock())
                 self._keep_numbers(plan)
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
-                derived = None
-                if plan.key is None:  # unpicklable: derive from the live inputs, under the lock
-                    derived = self._derive(plan.owner, plan.guests, guests)
+                derived = snapshot = None
+                if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
+                    try:
+                        snapshot = copy.deepcopy((plan.owner, plan.guests))
+                    except Exception as error:
+                        self._warn_once("rebuild_copy", f"console: rebuild_copy_unavailable {type(error).__name__}: {error}")
+                        derived = self._derive(plan.owner, plan.guests, guests)  # neither works: derive under the lock
             if derived is None:
-                _, owner, members = pickle.loads(plan.key)
+                if snapshot is None:
+                    _, owner, members = pickle.loads(plan.key)
+                else:
+                    owner, members = snapshot
                 derived = self._derive(owner, members, guests)
             self._publish_derived(plan, derived, tailnet, epoch, guests, covered)
         except BaseException:
@@ -5984,7 +6080,7 @@ class ConsoleService(ActionPermit):
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
-        self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
+        self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
 
     def _narrow_guest_snapshot(self) -> None:
         """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.
@@ -7496,12 +7592,11 @@ class ConsoleService(ActionPermit):
 
         The answer reads the published evidence card, so it waits, holding no lock, until the view is drawn
         from every write stored before the cancel (#2537, ADR-console-125): the answer is the one a
-        synchronous rebuild gives, and no refusal is added.
+        synchronous rebuild gives. The wait is bounded by `view_wait`; when it passes the cancel is refused, since the
+        card it would read is not drawn from those writes (ADR-console-126).
         """
-        with self._ingest:
-            target = self._marked
-        with self._published:
-            self._published.wait_for(lambda: self._drawn >= target or self._closing)
+        if not self.need_view():
+            raise sprints.Refused(VIEW_NOT_DRAWN)
         with self._ingest:
             latest = self._cancellable(root)
             failed = self._failed_applies(root)
@@ -11405,7 +11500,18 @@ class ConsoleService(ActionPermit):
             return self._permit_allows.pop(key) is not None
 
     def withdraw_notice(self, sprint_id: str, secret: str, notice_id: int) -> int:
-        """Append one `notice.withdrawn` event for an open notice of the sprint; the notice's id."""
+        """Append one `notice.withdrawn` event for an open notice of the sprint; the notice's id.
+
+        A notice that has ended or been withdrawn is refused from one `_reads` snapshot without `_ingest`: `withdrawn_at` and
+        `ended_at` are never cleared, so the refusal is final (ADR-console-126). Any other outcome takes the locked path.
+        """
+        try:
+            sprints.withdrawable_notice(self._manager_sprint(sprint_id, secret, self._reads.sprints), notice_id, ())
+        except sprints.SecretRefused:
+            pass
+        except sprints.Refused as error:
+            if str(error) == sprints.NOTICE_ENDED:
+                raise
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             others = [other for key, other in self._sprints.items() if key != sprint_id]

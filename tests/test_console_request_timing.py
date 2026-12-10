@@ -4,6 +4,7 @@ Run: just agent-workflow-tests
 """
 import ast
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -321,6 +322,13 @@ class RequestTimingTest(Case):
         sid, secret = self.started(svc)
         text = svc.send_message("owner/p01", sid, "leave the importer's schema alone")
         ids = [message["id"] for message in svc.read_inbox(sid, secret, confirms=True)]
+        withdrawn = svc.post_notice(sid, secret, HEADS_UP)
+        with svc._ingest:  # the live shape: 26 sprints carry 52 frozensets, which a `fast` pickler's key cannot hold (ADR-console-126)
+            mine = svc._sprints[sid]
+            for number in range(26):
+                svc._sprints[f"live{number:02d}"] = dataclasses.replace(
+                    mine, sprint_id=f"live{number:02d}", pictures=frozenset({f"pic-{number}"}), delivered=frozenset({number}))
+            svc._publish()
         self.drawn(svc)
         entered, release = threading.Event(), threading.Event()
         real_derive = service.derive_view
@@ -360,6 +368,7 @@ class RequestTimingTest(Case):
                 self.assertFalse(thread.is_alive(), "a write waited for the held rebuild")
             body = {"sprint_id": sid, "secret": secret}
             for path, extra in ((service.NOTICE_PATH, {"notice": HEADS_UP}),
+                                (service.WITHDRAW_NOTICE_PATH, {"notice": withdrawn}),
                                 (service.MESSAGE_REPLY_PATH, {"message": text, "reply": "kept the schema"}),
                                 (REPORT_PATH, {"report": REPORT}),
                                 (service.INBOX_CONFIRM_PATH, {"through": ids[-1]})):
@@ -370,6 +379,30 @@ class RequestTimingTest(Case):
             release.set()
             self.drawn(svc)
         self.assertIn(HEADS_UP["text"], json.dumps(support.published_view(svc)))
+        self.assertEqual(len(svc._last_rebuild[0]), 32)  # the key is kept as a SHA-256 digest
+
+    def test_a_withdraw_of_an_ended_notice_is_refused_while_the_ingest_lock_is_held(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start()
+        sid, secret = self.started(svc)
+        withdrawn = svc.post_notice(sid, secret, HEADS_UP)
+        svc.withdraw_notice(sid, secret, withdrawn)
+        self.drawn(svc)
+        body = json.dumps({"sprint_id": sid, "secret": secret, "notice": withdrawn}).encode()
+        answered, answer = threading.Event(), {}
+
+        def post():
+            answer["answer"] = support.post_page(svc.address, service.WITHDRAW_NOTICE_PATH, JSON, body)
+            answered.set()
+
+        poster = threading.Thread(target=post)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with svc._ingest:  # held by this thread until the refusal has come back (ADR-console-126)
+                poster.start()
+                self.assertTrue(answered.wait(5), "the refusal waited for the ingest lock")
+            self.assertIsNone(poster.join(5))
+        status, _, text = answer["answer"]
+        self.assertEqual((status, text.decode()), (409, "this notice has ended\n"))
 
     def test_writes_arriving_during_one_rebuild_cause_one_further_rebuild_that_shows_them_all(self):
         support.write_registry(self.registry, support.entries(2))
@@ -401,7 +434,6 @@ class RequestTimingTest(Case):
         with mock.patch.object(service, "derive_view", seam):
             svc.post_notice(sid, secret, {**HEADS_UP, "text": "the note that starts the held pass"})
             self.assertTrue(entered.wait(5), "no rebuild ran")
-            first_started = mono[0]
             mono[0] += 0.25
             for note in writes:
                 svc.post_notice(sid, secret, note)
@@ -411,7 +443,7 @@ class RequestTimingTest(Case):
             release.set()
             self.assertIsNone(first.join(5))  # the thread ends once no stale mark is left
             self.assertFalse(first.is_alive())
-            self.assertEqual(waits, [1.0 - (mono[0] - first_started)])
+            self.assertEqual(waits, [1.0])  # the full interval, counted from the end of the pass that was held
             self.assertEqual(sum(count for count, _ in svc._rebuild_tally.values()) - before, 2)
             self.assertEqual(held, [False] * len(held))
             self.assertEqual(svc._drawn, svc._marked)
@@ -660,8 +692,7 @@ class RequestTimingTest(Case):
 
     def drawn(self, svc):
         """Wait until the published view covers every write marked so far."""
-        with svc._published:
-            self.assertTrue(svc._published.wait_for(lambda: svc._drawn >= svc._marked, 5))
+        support.wait_drawn(svc, 5)
 
     def test_recap_notices_and_an_empty_inbox_answer_within_a_second_while_the_view_rebuilds(self):
         support.write_registry(self.registry, support.entries(2))

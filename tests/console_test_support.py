@@ -80,13 +80,15 @@ def wait_rows(store, kind, count):
 def wait_drawn(svc, bound=30):
     """Return once the view covers every write marked so far, whichever thread runs the pass (ADR-console-125).
 
-    The count is read under `_ingest`, so a write another thread is still making is in it, and the wait ends on
-    the `_drawn` mark the pass sets: no sleep, no polling.
+    The helper first takes `_ingest` once, so a write another thread is still making is in the count, then waits with
+    the service's own `need_view`: it asks for the pass and ends on the `_drawn` mark the pass sets: no sleep, no
+    polling. A pass that does not come fails the test at `bound` (ADR-console-126).
     """
     with svc._ingest:
-        covered = svc._marked
-    with svc._published:
-        svc._published.wait_for(lambda: svc._drawn >= covered, bound)
+        pass  # a write another thread is still making finishes first: `need_view` answers an undrawn-free view without the lock
+    if not svc.need_view(bound):  # the helper is a waiter: it asks for its pass with no reader connected, and its wait is bounded
+        raise AssertionError(f"wait_drawn: the view was not drawn from the {svc._marked} writes marked "
+                             f"({svc._drawn} drawn) within {bound} s")
 
 
 def published_view(svc):
@@ -374,9 +376,10 @@ SYNC_REBUILD = {"rebuild_dispatch": lambda job: job(), "rebuild_interval": 0}  #
 
 def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, profile_dirs=(),
             **kwargs):
+    own_seam = "rebuild_dispatch" in kwargs
+    standing_reader = kwargs.pop("standing_reader", own_seam)  # a seam-owning test is about the passes of a connected reader (ADR-console-126)
     kwargs.setdefault("branch_pattern_of", lambda repo: "issue-<num>-<slug>")
     kwargs.setdefault("dispatch", lambda job: job())
-    own_seam = "rebuild_dispatch" in kwargs
     kwargs.setdefault("rebuild_dispatch", lambda job: job())  # the suite reads the view right after a write (ADR-console-125)
     kwargs.setdefault("rebuild_interval", 0)
     kwargs.setdefault("peer_reader", OWNER_PEER)
@@ -387,8 +390,11 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
     svc = console_service.ConsoleService(
         store, registry, port=0, session_dirs=lambda: list(session_dirs),
         profile_dirs=lambda: list(profile_dirs), repo_of=repo_of, **kwargs)
+    if standing_reader:
+        svc.open_reader()
     if not own_seam:
-        settle_writes(svc)
+        settle_writes(svc)  # each write asks for its pass and waits for it, with no reader connected (ADR-console-126)
+        test.addCleanup(lambda: test.assertEqual(svc.unsettled_writes, [], "a write was not drawn within the bound"))
     svc.start()
     test.addCleanup(svc.close)
     return svc
@@ -403,8 +409,12 @@ def settle_writes(svc, bound=30):
     races that pass. The release of `_ingest` is given a wait on the `_drawn` mark its own write was counted in
     (`_marked`, read under the lock): no sleep and no polling, the wait ends when the pass sets the mark. A pass
     thread never waits for itself, and a test that replaced the seam after the service was built is left to wait
-    for its own pass.
+    for its own pass. The release asks for the pass (ADR-console-126), so no reader needs to be connected for the
+    write to draw. The wait is bounded: when `bound` passes with the write undrawn, the release raises an
+    AssertionError naming the write by the cause that first marked it, and the service's `unsettled_writes` keeps the
+    line, so a write made on a request thread, where the raise is lost, still fails the test at its cleanup.
     """
+    svc.unsettled_writes = []
     lock = svc._ingest_lock
     claim = lock._claim
     seam = svc._rebuild_dispatch
@@ -419,20 +429,30 @@ def settle_writes(svc, bound=30):
             passing.inside = False
 
     def claim_and_wait():
+        if getattr(passing, "inside", False) or svc._rebuild_dispatch is not seam:
+            return claim()
+        cause = "an earlier write" if svc._stale is None else svc._stale[0]
+        if svc._stale is not None:
+            svc._page_asked = True  # this helper waits for the drawn page, so it asks for the pass itself
         job = claim()
         covered = svc._marked
-        if getattr(passing, "inside", False) or covered <= svc._drawn or svc._rebuild_dispatch is not seam:
+        if covered <= svc._drawn:
             return job
 
         def run_then_wait():
             if job is not None:
                 job()
             with svc._published:
-                svc._published.wait_for(lambda: svc._drawn >= covered, bound)
+                drawn = svc._published.wait_for(lambda: svc._drawn >= covered or svc._closing, bound)
+            if not drawn:
+                line = f"settle_writes: the write {covered} (marked by {cause}) was not drawn within {bound} s"
+                svc.unsettled_writes.append(line)
+                raise AssertionError(line)
         return run_then_wait
 
     svc._run_passes = run_marked_passes
     lock._claim = claim_and_wait
+    wait_drawn(svc, bound)  # a write made before the helper was installed is waited for too
 
 
 def get_page(address, path, headers=None):

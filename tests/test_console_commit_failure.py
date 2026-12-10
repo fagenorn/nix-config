@@ -376,6 +376,16 @@ class CancelReadsTheCoveringViewTest(CancelChecks, CommitFailureCase):
         kwargs["rebuild_dispatch"] = lambda job: self.deferred.append(job) if self.deferring else job()
         return super().start(fake, **kwargs)
 
+    def view(self):
+        """The view as published; while the test holds the pass back, the stale view it holds, with no wait for the pass.
+
+        `published_view` asks for the pass and waits for it (ADR-console-126), and the pass is the one this test holds
+        back to prove a cancel waits for it, so the wait would only run out its bound.
+        """
+        if self.deferring:
+            return json.loads(self.svc.view_bytes)
+        return super().view()
+
     def run_deferred_pass(self):
         while self.deferred:
             self.deferred.pop()()

@@ -233,14 +233,14 @@ class PublishWaitTest(ApproveCase):
                     passes.pop()()  # the held pass runs only now, so a read that does not wait sees the stale view
                 return super().wait_for(predicate, timeout)
 
-        # the seam the test controls: a pass is queued, never run by the write that marks it
+        # the seam the test controls: a pass is queued, never run by the call that asks for it
         with mock.patch.object(self.svc, "_rebuild_dispatch", passes.append), \
                 mock.patch.object(self.svc, "_published", Waiting()):
             with self.svc._ingest:
                 self.svc._publish()
             marked = self.svc._marked
             self.assertGreater(marked, self.svc._drawn)
-            self.assertEqual(len(passes), 1)
+            self.assertEqual(passes, [])  # no reader: the write queues no pass; the view read asks
             real_steps, real_view = self.steps, self.view
             covered = []
 

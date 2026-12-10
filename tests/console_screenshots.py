@@ -3140,6 +3140,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
            and "engine_runs_root" in inspect.signature(ConsoleService).parameters else {}),
         **forge, **reading, **clock)
     bound.append(service)
+    service.open_reader()  # a standing reader, so each poll draws the view the shot reads (ADR-console-126)
     service.start()
     if fixture.reading:
         read_accounts(service, fixture, jobs, ticks, now_s)
