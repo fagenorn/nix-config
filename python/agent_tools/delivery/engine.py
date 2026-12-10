@@ -71,6 +71,11 @@ one faults; `engine status` reads the root run, never a child:
 - exit 2 with one stdout line and nothing on stderr: the procedure set the verdict refuses prints
   `engine check`'s refused line instead, a new run's before any run directory is created.
 
+`engine deliver` removes each variable of `verified_tree.SELECTION_ENVIRONMENT` that is set and non-empty from the environment its steps and
+children get, and writes one stderr line per variable removed (`engine: removed <name> from the delivery's environment: its
+verification is never narrowed`): a delivery's verification runs the whole tree, and `verified_tree` stores no pass while
+one of them is set (issue 2564).
+
 A run that ends at `engine-updated` (an installed file changed under the process) is continued by the active `engine` on
 PATH, which `engine deliver` execs with the caller's `--plan` and `--procedures` when given, never `--answer`; with none
 it stands. The reloaded engine records the continue as `run_reloaded` in the run's ledger, so `engine status` shows the
@@ -133,6 +138,7 @@ from pathlib import Path
 
 from agent_tools.delivery import engine_batch, engine_check, engine_ledger, engine_shell, engine_strays, procedure_terms
 from agent_tools.hosts import build_slot
+from agent_tools.verification import verified_tree
 
 PROCEDURES_DIR = Path(__file__).with_name("procedures")
 PLAN_ENTRIES = {"blueprint": "deliver", "outline": "outline"}
@@ -255,6 +261,11 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
             return _usage(f"the answer file {answer} is blank")
     if batch is not None:
         batch = batch.absolute()
+    for name in verified_tree.SELECTION_ENVIRONMENT:
+        if os.environ.get(name):  # the test `verified_tree` applies: an empty one narrows nothing
+            del os.environ[name]
+            sys.stderr.write(f"engine: removed {name} from the delivery's environment: "
+                             "its verification is never narrowed\n")
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
         code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
