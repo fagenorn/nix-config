@@ -15,7 +15,7 @@
             "out-of-bounds": "step-failed"}},
     {"id": "review", "stage": "final review", "kind": "agent", "role": "reviewer",
      "prompt": "review.md", "reply": "review.reply.json", "outcome_from": "verdict",
-     "holds": "head", "in": ["draft.summary"], "on": {"approve": "tally", "revise": "tally", "no-reply": "step-failed",
+     "holds": "run", "in": ["draft.summary"], "on": {"approve": "tally", "revise": "tally", "no-reply": "step-failed",
                                      "out-of-bounds": "step-failed"}},
     {"id": "tally", "stage": "final review", "kind": "decide", "grader": "toy-tally",
      "holds": "run", "in": ["review.verdict"], "on": {"accept": "done", "revise": "needs-owner"}}

@@ -8,33 +8,24 @@ the stand-in command and the shared step helpers come from there.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import signal
-import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_shell
 from tests.test_engine_deliver_on_dotnet import (
-    EngineProject, heads, mutating, run_continued, shape, start_deliver, step,
-    wait_for_process_started)
+    EngineProject, heads, mutating, run_continued, shape, step)
 
 TIER = "integration"  # every case runs `engine deliver` against the stand-in command
 
-def gated(project: EngineProject, b_holds: str = "head", c_holds: str = "run") -> Path:
+def gated(project: EngineProject, b_holds: str = "run", c_holds: str = "run") -> Path:
     return project.procedures([
         step("a", "count-a", "c"), step("b", "count-b", "g", holds=b_holds),
         step("c", "count-c", "b", holds=c_holds), step("g", "standin-gate", "done"),
         step("d", "count-d", "done")],
         stops={"needs-owner": {"need": "owner-decision", "reenter": "d"}})
-
-
-
-def head(project: EngineProject) -> str:
-    return project.world.git(project.root, "rev-parse", "HEAD").strip()
 
 
 
@@ -77,34 +68,10 @@ class ContinueTest(unittest.TestCase):
         self.assertLess(kinds.index("stop_reached"), kinds.index("run_continued"))
         self.assertEqual([project.calls(n) for n in ("a", "c", "b", "gate", "d")],
                          [1, 1, 1, 1, 1])
-        self.assertEqual(heads(events, "b"), [head(project)])
         self.assertEqual(heads(events, "a"), [None])
         self.assertEqual(heads(events, "c"), [None])
         self.assertTrue(all("head" not in e for e in events
                             if e["event"] == "result_stored" and e["step"] != "b"))
-
-    def test_a_moved_head_reenters_at_the_earliest_head_step_and_runs_no_earlier_run_step_again(self):
-        project = EngineProject(self)
-        procedures = gated(project, c_holds="head")
-        first = project.deliver(procedures)
-        self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
-        before = head(project)
-        project.world.git(project.root, "commit", "--quiet", "--allow-empty", "-m", "moved")
-        (project.tmp / "gate-open").write_text("go", encoding="utf-8")
-        second = project.deliver(procedures)
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        self.assertEqual(json.loads(second.stdout)["end"], "done")
-        self.assertEqual(json.loads(second.stdout)["run"], json.loads(first.stdout)["run"])
-        events = project.events(project.runs()[0])
-        continued = run_continued(events)
-        self.assertEqual([(e["step"], e["visit"]) for e in continued], [("c", 1)])
-        self.assertEqual([project.calls(n) for n in ("a", "c", "b", "gate", "d")],
-                         [1, 2, 2, 2, 0])
-        self.assertEqual(heads(events, "c"), [before, head(project)])
-        self.assertEqual(heads(events, "b"), [before, head(project)])
-        for name in ("c", "b", "g"):
-            self.assertEqual([e["visit"] for e in events
-                              if e["event"] == "step_entered" and e["step"] == name], [1, 2])
 
     def test_a_live_result_is_redone_by_a_continued_run_though_the_head_stayed(self):
         project = EngineProject(self)
@@ -250,44 +217,6 @@ class ContinueTest(unittest.TestCase):
         self.assertEqual(json.loads(second.stdout)["end"], "needs-owner")
         self.assertEqual([e["event"] for e in project.events(run)],
                          ["transition_taken", "stop_reached"])
-
-    def test_the_head_is_read_from_the_project_though_git_dir_names_another_checkout(self):
-        project = EngineProject(self)
-        other = Path(tempfile.mkdtemp(dir=project.tmp))
-        project.world.git(other, "init", "--quiet")
-        project.world.git(other, "commit", "--quiet", "--allow-empty", "-m", "elsewhere")
-        elsewhere = project.world.git(other, "rev-parse", "HEAD").strip()
-        before = head(project)
-        self.assertNotEqual(elsewhere, before)
-        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
-            self.assertEqual(engine_shell.read_head(str(project.root)), before)
-        project.world.git(project.root, "commit", "--quiet", "--allow-empty", "-m", "moved")
-        after = head(project)
-        self.assertNotEqual(after, before)
-        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
-            self.assertEqual(engine_shell.read_head(str(project.root)), after)
-
-    def test_a_head_that_moves_while_its_step_runs_leaves_the_result_stale(self):
-        project = EngineProject(self)
-        procedures = project.procedures(
-            [step("a", "standin-block", "g", holds="head"), step("g", "standin-gate", "done")],
-            stops={"needs-owner": {"need": "owner-decision", "reenter": "g"}})
-        first = start_deliver(self, project, procedures)
-        run = wait_for_process_started(project)
-        project.world.git(project.root, "commit", "--quiet", "--allow-empty", "-m", "moved")
-        project.release.write_text("go", encoding="utf-8")
-        stdout, stderr = first.communicate(timeout=60)
-        self.assertEqual(first.returncode, 3, stdout + stderr)
-        self.assertEqual(heads(project.events(run), "a"), [None])
-        (project.tmp / "gate-open").write_text("go", encoding="utf-8")
-        second = project.deliver(procedures)
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        events = project.events(run)
-        self.assertEqual([(e["step"], e["visit"]) for e in run_continued(events)], [("a", 1)])
-        self.assertEqual(len([e for e in events
-                              if e["event"] == "process_started" and e["step"] == "a"]), 2)
-        self.assertEqual(project.calls("gate"), 2)
-        self.assertEqual(heads(events, "a"), [None, head(project)])
 
     def test_a_continued_run_reads_its_own_procedure_copy_not_the_source(self):
         project = EngineProject(self)
@@ -532,11 +461,6 @@ def drop_result(root: Path, step_id: str) -> None:
 class StagedResultContinueTest(unittest.TestCase):
     """A result file a killed engine published before it appended `result_stored` is recorded as staged."""
 
-    def holding(self, project: EngineProject) -> Path:
-        a = step("a", "count-a", "b")
-        a["holds"] = "head"
-        return project.procedures([a, step("b", "count-b", "done")])
-
     def test_a_command_result_published_but_never_recorded_is_recorded_from_its_staged_event_and_not_run_again(self):
         project = EngineProject(self)
         procedures = project.procedures([step("a", "count-a", "done")])
@@ -556,33 +480,6 @@ class StagedResultContinueTest(unittest.TestCase):
             ("run_done", None, None)])
         self.assertEqual(after[0]["outcome"], "ok")
 
-    def moved_or_not(self, moved: bool) -> tuple[EngineProject, str, list[dict]]:
-        project = EngineProject(self)
-        procedures = self.holding(project)
-        first = project.deliver(procedures)
-        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-        (root,) = project.runs()
-        recorded = heads(project.events(root), "a")[0]
-        self.assertEqual(recorded, head(project))
-        cut = cut_ledger(root, "result_stored", keep=False, step_id="a")
-        drop_result(root, "b")
-        if moved:
-            project.world.git(project.root, "commit", "--quiet", "--allow-empty", "-m", "moved")
-        second = project.deliver(procedures)
-        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-        return project, recorded, project.events(root)[cut:]
-
-    def test_a_head_holding_command_adopted_after_the_head_moved_is_redone(self):
-        project, recorded, after = self.moved_or_not(True)
-        self.assertEqual((after[0]["event"], after[0]["step"], after[0]["head"]), ("result_stored", "a", recorded))
-        self.assertNotEqual(recorded, head(project))
-        self.assertIn("a", [e["step"] for e in run_continued(after)])
-        self.assertEqual((project.calls("a"), project.calls("b")), (2, 2))
-
-    def test_a_head_holding_command_adopted_on_an_unmoved_head_is_not_run_again(self):
-        project, recorded, after = self.moved_or_not(False)
-        self.assertEqual((after[0]["event"], after[0]["step"], after[0]["head"]), ("result_stored", "a", recorded))
-        self.assertEqual(project.calls("a"), 1)
 
 
 class InPlaceContinueTest(unittest.TestCase):

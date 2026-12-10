@@ -25,7 +25,7 @@ not read (`engine_shell`).
 
 Step. Common members: `id` (never `run` or `done`), `stage` (one of `STAGES`),
 `kind` (one of `KINDS`), `holds` (one of `HOLDS`, required: how long the step's
-stored result holds when a stopped run continues; `read` is `live` for a command that changes nothing, which a
+stored result holds when a stopped run continues: `run` for the rest of the run, `live` never, and `holds: head` was retired, so it is an `invalid_field`; `read` is `live` for a command that changes nothing, which a
 continue that would resume an interrupted session runs again first, and the session is resumed when it answers as before), `in` (distinct paths,
 `<step id>.<member>` or `run.<input>`), `on` (outcome -> target; required on every step except a group
 member, forbidden on one), `max_visits` (integer >= 1; its presence makes the
@@ -200,7 +200,7 @@ SUBCOMMAND_LISTS: Mapping[tuple[str, str], frozenset[str]] = {
     ("issue-setup", "outline-lane"): frozenset({"slices"}),
 }
 
-HOLDS = ("run", "head", "live", "read")
+HOLDS = ("run", "live", "read")
 COMMON_REQUIRED = ("id", "stage", "kind", "holds")
 COMMON_OPTIONAL = ("in", "on", "max_visits", "mutates", "heavy")
 KIND_MEMBERS = {

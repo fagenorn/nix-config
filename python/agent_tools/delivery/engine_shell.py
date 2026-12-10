@@ -130,16 +130,14 @@ One is continued on its own procedure copy with the inputs of its `run.json`: a 
 outcome but lacks its grading or its transition (either may be the one a kill left; a group member's lacks only its
 grading, the group's own grade being the core's) is first completed from the stored outcome, after a pending visit's
 result file and staged event a kill left with no `result_stored` are recorded as staged (`engine_resume.adopt_staged`);
-unless the walk is already `Done`, `engine_core.reentry` (given the current repository head) names the step to re-enter
+unless the walk is already `Done`, `engine_core.reentry` names the step to re-enter
 and a `run_continued` event records it, except that when every stale step is a `read` command that answers as it did the
 pending action stays in place and only its own entered visit is rewound (`engine_resume.pending_reentry`); the loop then
 runs as for a new run. A mutating command step's `check` runs first on every visit that replays one a continue discarded
 (`RunCommand.recheck`; a group member's likewise, and in the child runs of a call that replays one, the first visit of
 each mutating command), under the same guard, wall bound and stop polling as the command: the outcome `absent` runs the
 command, any other outcome stands for it, its document stored as the visit's result, and the keep-alive runs before that
-check as before any visit of the step. A `run_continued` carries no `head`; a `result_stored` carries the visit's graded
-`outcome` and, for a command step that holds `head`, the repository head only when it is the same before and after the
-step's process. None are open: a new run is created. A copy the active commands refuse (`ProcedureRefused`) is migrated
+check as before any visit of the step. A `result_stored` carries the visit's graded `outcome`. None are open: a new run is created. A copy the active commands refuse (`ProcedureRefused`) is migrated
 first (`engine_migrate`, ADR-delivery-027; a swap a kill cut is finished before the copy is read): from `procedures_dir`
 for a root run, from the parent's current copy for a child. A ledger that no longer replays through the source (a step it
 entered is renamed or gone) does not stop the run while the source has its procedure: the migration appends
@@ -277,8 +275,7 @@ def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = fr
     `reentered` carrying the highest visit each step has in the events before it. A `run_continued` with a `grant` is a
     `continued` with `granted`, the only way the core is given one (issue 2573); the grant is `{"by": "lead" | "owner"}`
     and the event has no visit, or `CoreError` is raised, since the core reads `granted` as given and checks no shape."""
-    heads = {(e["step"], e["visit"]): e for e in ledger if e["event"] == "result_stored"}
-    stored = {key: e["result"] for key, e in heads.items()}
+    stored = {(e["step"], e["visit"]): e["result"] for e in ledger if e["event"] == "result_stored"}
     events: list[dict] = []
     for position, event in enumerate(ledger):
         if event["event"] == "step_entered":
@@ -298,11 +295,8 @@ def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = fr
             events.append({"type": "reentered", "step": event["step"], "visits": visits})
         elif event["event"] == "outcome_graded" and event["step"] not in computed:
             relative = stored[(event["step"], event["visit"])]
-            outcome = {"type": "outcome", "step": event["step"], "visit": event["visit"],
-                       "outcome": event["outcome"], "result": _load(run_dir / relative)}
-            if "head" in heads[(event["step"], event["visit"])]:
-                outcome["head"] = heads[(event["step"], event["visit"])]["head"]
-            events.append(outcome)
+            events.append({"type": "outcome", "step": event["step"], "visit": event["visit"],
+                           "outcome": event["outcome"], "result": _load(run_dir / relative)})
     return events
 
 
@@ -694,7 +688,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     last = engine_ledger.last_decisive(ledger) or {}
     if isinstance(action, engine_core.Stop) and (last.get("event") != "stop_reached" or last["stop"] in procedure_terms.WALKED_ON):
         return  # the owner never saw this stop (an engine stop the walk recorded in its place is not it): the walk reports it
-    point = engine_core.reentry(procedure, inputs, events, read_head(table.root))
+    point = engine_core.reentry(procedure, inputs, events)
 
     def same_read(stale: tuple[str, ...]) -> bool:
         return engine_resume.unchanged(
@@ -1114,7 +1108,6 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
         engine_process_events.command_ended(run_dir, name, visit, ran, _now)
         return ran
 
-    before = read_head(table.root) if step["holds"] == "head" else None
     ran = None
     root = run_dir if root is None else root
     with build_slot.heavy(step.get("heavy") is True, key=root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(root, event, **fields)) as slot:
@@ -1127,12 +1120,11 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
             ran = run(action.command, action.subcommand, table.wall_seconds(action.command))
     if wait:
         _record(run_dir, "wait_ended", wait=wait)
-    after =read_head(table.root) if step["holds"] == "head" else None
     try:
         if (installed is not None and step.get("mutates") is not True
                 and (now := installed_fingerprint()) != installed):
             raise _Updated(now)
-        _grade_command(run_dir, step, name, visit, ran, before if before == after else None, member)
+        _grade_command(run_dir, step, name, visit, ran, member)
     finally:  # forwarding a diagnostic never decides whether the step is graded
         _forward(ran.stderr)
 
@@ -1147,11 +1139,11 @@ def _forward(diagnostic: bytes) -> None:
 
 
 def _grade_command(run_dir: Path, step: dict, name: str, visit: int,
-                   ran: engine_commands.Ran, head: str | None, member: bool) -> None:
+                   ran: engine_commands.Ran, member: bool) -> None:
     outcome = procedure_terms.OUT_OF_BOUNDS if ran.timed_out else ran.outcome
     result = {"bound": "wall-time"} if ran.timed_out else ran.result
     engine_ledger.store_result(run_dir, step=name, visit=visit, result=result, at=_now(), wall_seconds=ran.wall_seconds,
-                               turns=0, tokens=dict(NO_TOKENS), spend_usd=0, head=head, outcome=outcome)
+                               turns=0, tokens=dict(NO_TOKENS), spend_usd=0, outcome=outcome)
     if ran.timed_out:
         _graded(run_dir, step, visit, outcome, bound=True, member=member)
         return
