@@ -285,7 +285,7 @@ def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = fr
             if "grant" in event and (event.get("visit") is not None or not isinstance(grant, dict)
                                      or grant.get("by") not in engine_ledger.GRANTERS):
                 raise engine_core.CoreError(f"run_continued carries the grant {grant!r} with visit {event.get('visit')!r}")
-            events.append({"type": "continued", "step": event.get("step"), "visit": event.get("visit"),
+            events.append({"type": "continued", "step": event["step"], "visit": event.get("visit"),
                            **({"granted": True} if "grant" in event else {})})
         elif event["event"] == "procedure_reentered":
             visits: dict[str, int] = {}

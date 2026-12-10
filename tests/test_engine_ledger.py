@@ -87,7 +87,7 @@ EXAMPLES = {
              "child": "1511-20261121T160232Z-c3d4", "index": 0, "items": 3},
     "keep_alive_ran": {"event": "keep_alive_ran", "at": AT, "step": "draft", "visit": 1,
                        "attempt": 1, "verdict": "renewed"},
-    "run_continued": {"event": "run_continued", "at": AT},
+    "run_continued": {"event": "run_continued", "at": AT, "step": "draft"},
     "engine_reloading": {"event": "engine_reloading", "at": AT, "from": {"host-declaration.json": "a" * 64,
                                                                          "platform-revision.json": None},
                          "to": {"host-declaration.json": "b" * 64, "platform-revision.json": None}},
@@ -388,24 +388,25 @@ class EventShapeTest(unittest.TestCase):
                         {**continued, "step": "draft", "visit": 0},
                         {**continued, "step": "draft", "visit": True},
                         {**continued, "step": "no such"},
-                        {**continued, "visit": 2},
                         {**EXAMPLES["step_entered"], "head": "a" * 40}):
             with self.subTest(refused=refused), self.assertRaises(LedgerError):
                 validate(refused)
 
-    def test_a_recorded_continue_without_a_step_is_read_but_never_appended(self):
-        recorded = FIXTURES / "continued.jsonl"
-        line = json.loads(recorded.read_text(encoding="utf-8").splitlines()[6])
-        self.assertEqual(line["event"], "run_continued")
-        self.assertNotIn("step", line)
-        self.assertEqual(len(engine_ledger.replay(recorded)), 8)
+
+class ValidateEventTest(unittest.TestCase):
+    def test_a_continue_without_a_step_is_refused_when_read_and_when_appended(self):
+        bare = {"event": "run_continued", "at": AT}
+        with self.assertRaises(LedgerError):
+            engine_ledger.validate_event(dict(bare))
         with tempfile.TemporaryDirectory() as tmp:
+            recorded = Path(tmp) / "events.jsonl"
+            recorded.write_text(json.dumps(bare) + "\n", encoding="utf-8")
+            with self.assertRaises(LedgerError):
+                engine_ledger.replay(recorded)
             run = new_run(tmp)
             with self.assertRaises(LedgerError):
-                engine_ledger.append_event(run, EXAMPLES["run_continued"])
+                engine_ledger.append_event(run, bare)
             self.assertEqual((run / "events.jsonl").read_bytes(), b"")
-            engine_ledger.append_event(run, {**EXAMPLES["run_continued"], "step": "draft"})
-            self.assertEqual(len((run / "events.jsonl").read_text().splitlines()), 1)
 
 
 class ResultOrderTest(unittest.TestCase):
@@ -666,7 +667,7 @@ class FoldTableTest(unittest.TestCase):
 
     def test_a_continued_run_closes_its_open_wait(self):
         folded = state("waiting.jsonl", never,
-                       extra=b'{"at":"2026-11-21T16:30:00Z","event":"run_continued"}\n')
+                       extra=b'{"at":"2026-11-21T16:30:00Z","event":"run_continued","step":"draft"}\n')
         self.assertIsNone(folded.wait)
         self.assertEqual(folded.last_event, "2026-11-21T16:30:00Z")
 
