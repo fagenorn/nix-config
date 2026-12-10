@@ -30,8 +30,7 @@ tracker once per issue (an open issue never expires), skips an issue the tracker
 the tracker call fails. A run whose lock another process holds, or whose issue has a delivery being created, is skipped and
 swept by a later start. A run is swept only under the tracker it was created under: `run.json` carries `tracker`
 (`tracker_identity`), and a run with another identity is kept, so re-pointing a project's tracker never lets another
-repository's issue of the same number expire a run; a run with none (made before the member existed) is swept only when the
-project id is the tracker's repository slug. The forge answer must come from the host `GH_HOST` names (github.com by default)
+repository's issue of the same number expire a run; a run with none is kept. The forge answer must come from the host `GH_HOST` names (github.com by default)
 and the read goes through the binding's `cli`. `forge_issue_reader` makes the same read and checks and answers an
 `IssueReading` (the issue's `state`, open or closed, and `issue_digest` of its title and body) for the engine's moved-issue
 rule (`engine_runs.moved`). A run is renamed under an exclusive run lock, so a reader holding the lock keeps it. Before a
@@ -393,11 +392,7 @@ def _remove(path: Path) -> bool:
 
 def _candidates(root: Path, entries: list[Path], project: str, tracker_id: str,
                 skip_run: str | None) -> dict[int, list[Path]]:
-    """The runs of `project` the sweep may delete, by issue; every other run is kept.
-
-    A run made before runs recorded `tracker` is deleted only when the project id names the tracker's
-    own repository (`github:<project id>`): a project is that repository's, so the run is its too."""
-    adopt = tracker_id == f"github:{project.casefold()}"
+    """The runs of `project` the sweep may delete, by issue; every other run, one with no `tracker` too, is kept."""
     found: dict[int, list[Path]] = {}
     for entry in entries:
         match = engine_ledger.RUN_ID_RE.match(entry.name)
@@ -409,7 +404,7 @@ def _candidates(root: Path, entries: list[Path], project: str, tracker_id: str,
             continue
         issue = document["issue"]
         if (document["project"] == project
-                and document.get("tracker", tracker_id if adopt else None) == tracker_id
+                and document.get("tracker") == tracker_id
                 and isinstance(issue, int)
                 and not isinstance(issue, bool) and issue >= 1 and issue == int(match.group(1))):
             found.setdefault(issue, []).append(entry)
