@@ -851,7 +851,9 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                         and engine_rounds.repeated_stop(ledger, action.name, action.need, named, step, answerable))
             return _stop(run_dir, step, action.name, action.need,
                          f"The {name} procedure stopped at step {step} with {action.name}, which needs {action.need}."
-                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name), stop, named, look,
+                         + engine_rounds.named_sentence(named) + _dropped_sentence(run_dir, action.name)
+                         + engine_rounds.blocked_sentence(run_dir, ledger, procedure, walk.transitions[-1]),
+                         stop, named, look,
                          engine_carry.stop_head(run_dir, procedure, action.name, read_head), repeated, answerable,
                          next((c for _, c in engine_rounds.call_children(ledger, walk.transitions[-1]) if engine_resume.ended(engine_ledger.runs_root() / c) not in (None, engine_resume.DONE)), None))
         empty = isinstance(action, engine_core.RunCall) and action.items == ()  # launches no child: its items are known now
