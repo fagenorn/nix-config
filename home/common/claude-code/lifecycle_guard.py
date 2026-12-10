@@ -507,7 +507,10 @@ row check, so no push rule is written twice: a branch deleted is `delete`, a bra
 any other ref namespace match no form and are refused. The order is standing authorization, then the push URL, then
 the compiled policy, then each ref line in the order git handed them. A compiled policy that does not load (missing,
 unreadable or malformed) refuses the push whatever the repository, with the loader's reason and `repair: run
-claude-guard-policy`, instead of checking nothing. The first refusal wins; empty stdin admits once the repository
+claude-guard-policy`, instead of checking nothing. A repository with a derived row whose compiled
+`production.key_files` differ from those of the row the row check re-derives from the contract (lists, a missing
+production as `[]`) is refused with both lists: the compiled rows lag the contract until the next activation
+(`claude-guard-policy`). The first refusal wins; empty stdin admits once the repository
 checks pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64,
 or that lacks its newline is refused as `cannot read the refs git handed the pre-push hook`.
 
@@ -4685,6 +4688,9 @@ class Context:
             self.cwd = cwd
         rows, self.compiled_problem = load_compiled_policy(args.policy)
         self.derived_row = rows.get(self.repository)
+        # The row the row check's confirmed report carries; None when no row check ran
+        # or it did not confirm the row.
+        self.rechecked_row = None
         self.row_problem = self._row_problem(base, args)
         if self.named and self.derived_row is not None and self.row_problem is None:
             self.base_branch = self.derived_row["default_branch"]
@@ -4736,11 +4742,12 @@ class Context:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise DeadlineExhausted()
-        return row_check_problem(
+        problem, self.rechecked_row = row_check_problem(
             args.derive_bin, self.repository, row,
             min(args.derive_timeout_seconds, remaining),
             getattr(args, "row_check_dropped_env", ()),
         )
+        return problem
 
 
 def _refusal_with_detail(item):
@@ -4764,7 +4771,9 @@ def _report_mismatch(report, status, repository, row):
     alone. A shape failure, a `row.required_checks` that is not a list of strings
     included, is an unreadable report. The branches are compared first, then the
     required checks as lists, order included (issue 552 D5); `evidence` is never
-    compared.
+    compared. A row whose `production` is present and malformed is an unreadable report,
+    but its `production` is never part of the comparison here (the pre-push hook
+    compares `key_files` itself).
     """
     unreadable = f"unreadable report (exit {status})"
     if not isinstance(report, dict) or report.get("repository") != repository:
@@ -4780,6 +4789,7 @@ def _report_mismatch(report, status, repository, row):
             or not all(isinstance(derived.get(key), str) for key in branches)
             or not isinstance(derived.get("required_checks"), list)
             or not all(isinstance(check, str) for check in derived["required_checks"])
+            or ("production" in derived and production_problem(derived["production"]) is not None)
         ):
             return unreadable, False
         if any(derived[key] != row[key] for key in branches):
@@ -4836,7 +4846,8 @@ def row_check_env(dropped=()):
 
 
 def row_check_problem(derive_bin, repository, row, timeout, dropped_env=()):
-    """Why the row check does not confirm `row` for `repository`, or None when it does.
+    """`(problem, row)`: why the row check does not confirm `row` for `repository`, or
+    None when it does, and the row its confirmed report carries (None otherwise).
 
     The check is `derive_bin --repository <repository>`, run once with no stdin,
     the environment of `row_check_env`, its output captured and its own session,
@@ -4850,6 +4861,7 @@ def row_check_problem(derive_bin, repository, row, timeout, dropped_env=()):
     claude-guard-policy repair.
     """
     why = None
+    confirmed = None
     remedy = "repair: run claude-guard-policy"
     try:
         child = subprocess.Popen(
@@ -4884,12 +4896,14 @@ def row_check_problem(derive_bin, repository, row, timeout, dropped_env=()):
             why, transient = _report_mismatch(report, child.returncode, repository, row)
             if transient:
                 remedy = ROW_CHECK_TRANSIENT_REMEDY
+            if why is None:
+                confirmed = report["row"]
     if why is None:
-        return None
+        return None, confirmed
     return (
         f"repository {repository}: the row check did not confirm its derived "
         f"policy row: {why}; {remedy}"
-    )
+    ), None
 
 
 def ownership_problem(context):
@@ -5658,6 +5672,33 @@ def pre_push_form(remote_ref, local_sha, remote_sha, cwd, context):
         f"remote ref {shown_value(remote_ref)} is neither a branch nor a release tag")
 
 
+def row_key_files(row):
+    """The `production.key_files` of a derived row; a missing production or member is []."""
+    return (row or {}).get("production", {}).get("key_files", [])
+
+
+def key_files_lag_problem(context):
+    """Why the compiled key files differ from the contract's, or None.
+
+    The contract's key files are those of the row the row check re-derives from the
+    contract on origin's registered branch; the compiled row copies them at the last
+    activation, so a difference means the compiled rows lag the contract.
+    """
+    if context.derived_row is None or context.rechecked_row is None:
+        return None
+    compiled = row_key_files(context.derived_row)
+    contract = row_key_files(context.rechecked_row)
+    if compiled == contract:
+        return None
+    lists = (json.dumps(names, separators=(",", ":")) for names in (compiled, contract))
+    compiled_text, contract_text = lists
+    return (
+        f"repository {context.repository}: the compiled key files {compiled_text} differ "
+        f"from the project contract's {contract_text}; the compiled rows lag the contract "
+        "until the next activation; repair: run claude-guard-policy"
+    )
+
+
 def judge_pre_push(args, base, url, lines, cwd):
     """Judge one push in `cwd`: 0 when admitted, else the first refusal's status (1).
 
@@ -5674,6 +5715,8 @@ def judge_pre_push(args, base, url, lines, cwd):
         if problem is None and context.compiled_problem is not None:
             problem = (f"the compiled policy does not load: {context.compiled_problem}"
                        "; repair: run claude-guard-policy")
+        if problem is None:
+            problem = key_files_lag_problem(context)
         if problem is not None:
             return pre_push_refuse(problem)
         for _local_ref, local_sha, remote_ref, remote_sha in lines:

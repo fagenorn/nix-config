@@ -13,6 +13,10 @@ OTHER = "fagenorn/other"
 NODO = "elevenyellow/nodocom"
 NODO_ROW = {"default_branch": "main", "integration_branch": "dev",
             "required_checks": [], "evidence": {}}
+KEY_FILE_ROW = {"default_branch": "main", "integration_branch": "main", "required_checks": [],
+                "evidence": {}, "production": {"changes": [], "read_only": [],
+                                               "release_profile": "release",
+                                               "key_files": ["deploy/*"]}}
 HOOK = "lifecycle guard pre-push: unsafe push: "
 
 
@@ -440,5 +444,19 @@ class KeyFilePushTest(Refusals, unittest.TestCase):
         result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
         self.refused(result, "the compiled policy does not load: ")
         self.assertIn(f"{world.policy}: expected an object with exactly the keys", result.stderr)
+        self.assertIn("repair: run claude-guard-policy", result.stderr)
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_key_files_that_differ_from_the_contract_refuse_the_push_with_both_lists(self):
+        contract = {**KEY_FILE_ROW, "production": {
+            **KEY_FILE_ROW["production"], "key_files": ["deploy/*", "secrets.yaml"]}}
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW}, derived_rows={OWN: contract})
+        repo = world.fixture(OWN)
+        repo.git("switch", "-q", "-c", "issue-1-topic")
+        repo.commit("topic")
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, f"repository {OWN}: the compiled key files")
+        self.assertIn('["deploy/*"]', result.stderr)
+        self.assertIn('["deploy/*","secrets.yaml"]', result.stderr)
         self.assertIn("repair: run claude-guard-policy", result.stderr)
         self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
