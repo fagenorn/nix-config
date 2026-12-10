@@ -12,7 +12,10 @@ one of them when the run has one (`engine_core.again`), else the `reenter` step,
 `owner-decision` stop: the stop takes no `--answer` (a continue only), and optional `round`, a `<step>.<member>` path naming a step of the procedure: a round stop never ends
 a run, the engine continues it itself (`engine_rounds`), so a parent call's outcomes leave it out) and `steps` (a non-empty list), all required, and `keep_alive`,
 optional (a procedure with none runs no keep-alive): an object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the
-one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. A stop is never named `done`, `exhausted`,
+one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. `grant`, optional, an object of exactly `step`, `stage` and `stops` (issue 2573): `step` names a `call` step
+of the procedure whose stage is `stage`, one of `STAGES`, and `stops` is a non-empty list of distinct declared stops, none of them `pinned`: the stops at which a granted continue
+(`engine deliver --answer --grant`) enters that step with no visit, so `flow_graph` goes from `START` to it too and a step only a granted continue enters is not `unreachable_step`
+(a `grant` step absent or a stop undeclared is `unknown_target`; a step that is no `call` step or of another stage, or a pinned stop, is `invalid_field`; a stage outside `STAGES` is `unknown_stage`). A stop is never named `done`, `exhausted`,
 `out-of-bounds`, `quota-wait`, `tool-denied`, `procedure-moved`, `engine-updated`, `unread-answer`, `superseded` or like a step. `exhausted` and `out-of-bounds` are reserved: no stop, declared verdict or
 reply enum value carries either. `quota-wait` is the engine's own stop, taken when every account is out of usage (`engine_shell`); `tool-denied` is the engine's own stop,
 taken when a session was denied a tool call (`engine_shell`); `procedure-moved` is the engine's own stop, taken when a continued run's copy is refused and the active
@@ -290,9 +293,22 @@ def _paths(value: object, only_run: bool, found: _Findings, step: str | None,
 
 
 def _header(doc: dict, found: _Findings) -> None:
-    _members(doc, ("format", "inputs", "stops", "steps"), ("keep_alive",), found, None, "a procedure")
+    _members(doc, ("format", "inputs", "stops", "steps"), ("keep_alive", "grant"), found, None, "a procedure")
     if "format" in doc and not readable_format(doc["format"]):
         found.add("invalid_field", f"format must be the integer {FORMAT}.")
+    if "grant" in doc:
+        grant = doc["grant"]
+        if not isinstance(grant, dict):
+            found.add("invalid_field", "grant must be an object.")
+        else:
+            _members(grant, ("step", "stage", "stops"), (), found, None, "grant")
+            if "step" in grant and not _is_text(grant["step"]):
+                found.add("invalid_field", "grant step must be a step id.")
+            if "stage" in grant and not (isinstance(grant["stage"], str) and grant["stage"] in STAGES):
+                found.add("unknown_stage", f"grant stage must be one of {', '.join(STAGES)}.")
+            if "stops" in grant and not (_distinct_strings(grant["stops"]) and grant["stops"]
+                                         and all(_is_text(item) for item in grant["stops"])):
+                found.add("invalid_field", "grant stops must be a non-empty list of distinct stop names.")
     if "keep_alive" in doc:
         keep_alive = doc["keep_alive"]
         if not isinstance(keep_alive, dict):
@@ -708,6 +724,23 @@ def _agent_references(item: dict, directory: Path, replies: dict[str, _Reply | t
                         reply.lists, prompt=prompt)
 
 
+def _grant_references(doc: dict, ids: set[str], found: _Findings) -> None:
+    """Phase B, `grant`: its step is a `call` step of its stage, its stops are declared and none is pinned."""
+    grant = doc["grant"]
+    by_id = {item["id"]: item for item in doc["steps"]}
+    if grant["step"] not in ids:
+        found.add("unknown_target", f"grant step {grant['step']!r} is no step.")
+    elif by_id[grant["step"]]["kind"] != "call":
+        found.add("invalid_field", f"grant step {grant['step']!r} must be a call step.")
+    elif by_id[grant["step"]]["stage"] != grant["stage"]:
+        found.add("invalid_field", f"grant step {grant['step']!r} is not a step of the stage {grant['stage']!r}.")
+    for stop_name in grant["stops"]:
+        if stop_name not in doc["stops"]:
+            found.add("unknown_target", f"grant names stop {stop_name!r}, which no stop declares.")
+        elif doc["stops"][stop_name].get("pinned"):
+            found.add("invalid_field", f"grant names stop {stop_name!r}, which is pinned.")
+
+
 def check_references(name: str, doc: dict, directory: Path,
                      commands: Mapping[str, CommandDeclaration | None],
                      child_stops: Mapping[str, tuple[str, ...]]) -> tuple[list[Refusal], Resolved]:
@@ -721,6 +754,8 @@ def check_references(name: str, doc: dict, directory: Path,
         if CLAIM_LOST not in stops:
             found.add("missing_claim_lost",
                       f"keep_alive {doc['keep_alive']['command']!r} needs a stop {CLAIM_LOST!r}.")
+    if "grant" in doc:
+        _grant_references(doc, ids, found)
     for stop_name, stop in doc["stops"].items():
         if stop["reenter"] not in ids:
             found.add("unknown_target", f"stop {stop_name!r} re-enters {stop['reenter']!r}, which is no step.")
@@ -970,7 +1005,7 @@ def _changing_steps(procedure: dict) -> set[str]:
 
 
 def flow_graph(procedure: dict) -> dict[str, tuple[str, ...]]:
-    """Steps and stops -> where control can go (`START` to the first step), `done` and dead `exhausted` left out.
+    """Steps and stops -> where control can go (`START` to the first step and to the step a `grant` names), `done` and dead `exhausted` left out.
 
     A node entering a `mutates` step of a procedure with a `keep_alive` and a `claim-lost` stop also goes to that stop.
     """
@@ -978,7 +1013,8 @@ def flow_graph(procedure: dict) -> dict[str, tuple[str, ...]]:
     cyclic = exhaustible(procedure)
     renews = "keep_alive" in procedure and CLAIM_LOST in procedure["stops"]
     changing = _changing_steps(procedure)
-    graph: dict[str, tuple[str, ...]] = {START: (procedure["steps"][0]["id"],)}
+    entries = (procedure["steps"][0]["id"], *((procedure["grant"]["step"],) if "grant" in procedure else ()))
+    graph: dict[str, tuple[str, ...]] = {START: tuple(dict.fromkeys(entries))}
     for item in procedure["steps"]:
         if item["id"] in members:
             continue

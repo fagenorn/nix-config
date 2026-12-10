@@ -934,6 +934,50 @@ class ToyProcedureTest(unittest.TestCase):
         self.assertEqual((code, out), (0, SHIPPED_OK))
 
 
+class ProcedureCheckTest(unittest.TestCase):
+    @staticmethod
+    def granting(**grant: object) -> Callable[[Path], None]:
+        """The toy with a `call` step nothing reaches (`granted`) and a `grant` member, `grant` overriding its members."""
+        def change(toy: dict) -> None:
+            toy["steps"].append({"id": "granted", "stage": "landing", "kind": "call", "procedure": "toy-child",
+                                 "holds": "live", "in": ["run.issue"], "mutates": True,
+                                 "on": {"done": "done", "child-stop": "needs-owner", "claim-lost": "claim-lost"}})
+            toy["grant"] = {"step": "granted", "stage": "landing", "stops": ["needs-owner"], **grant}
+        return editing("toy", change)
+
+    def refusals(self, mutate: Callable[[Path], None]) -> list[tuple[str, str | None, str]]:
+        code, out = check(str(broken_copy(mutate)))
+        document = json.loads(out)
+        self.assertEqual(code, 0 if document["verdict"] == "ok" else 1)
+        return [(r["procedure"], r["step"], r["defect"]) for r in document.get("refusals", ())]
+
+    def test_a_declared_grant_step_is_an_entry_and_must_name_a_call_step_of_its_stage(self):
+        self.assertEqual(self.refusals(self.granting()), [])
+        # Without the grant member the same step is the orphan nothing reaches.
+        self.assertEqual(self.refusals(lambda directory: (self.granting()(directory),
+                                                          editing("toy", lambda toy: toy.pop("grant"))(directory))),
+                         [("toy", "granted", "unreachable_step")])
+        for name, grant, want in (
+                ("an absent step", {"step": "nope"}, "unknown_target"),
+                ("a non-call step", {"step": "scope", "stage": "setup"}, ["invalid_field", "unreachable_step"]),
+                ("a step of another stage", {"stage": "setup"}, "invalid_field"),
+                ("a stage outside STAGES", {"stage": "testing"}, "unknown_stage"),
+                ("an undeclared stop", {"stops": ["nope"]}, "unknown_target"),
+                ("no stops", {"stops": []}, "invalid_field"),
+                ("a repeated stop", {"stops": ["needs-owner", "needs-owner"]}, "invalid_field"),
+                ("a member it does not define", {"extra": 1}, "undefined_field"),
+        ):
+            with self.subTest(name):
+                refused = self.refusals(self.granting(**grant))
+                self.assertEqual(sorted(defect for _, _, defect in refused), [want] if isinstance(want, str) else want)
+        pinned = self.refusals(lambda directory: (
+            self.granting()(directory), editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True))(directory)))
+        self.assertEqual([defect for _, _, defect in pinned], ["invalid_field"])
+        self.assertEqual(self.refusals(lambda directory: (
+            self.granting()(directory), editing("toy", lambda toy: toy.update(grant="x"))(directory))),
+            [("toy", None, "invalid_field")])
+
+
 class NoReplyOutcomeTest(unittest.TestCase):
     def test_an_agent_step_may_map_no_reply_and_a_command_step_may_not(self):
         with self.subTest("agent step"):
