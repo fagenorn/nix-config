@@ -1917,6 +1917,17 @@ class PageReadingTest(unittest.TestCase):
         (opener,) = self.found(closed["projects"], "thread-open")
         self.assertEqual(opener["expanded"], "false")
 
+    def test_open_wide_opens_the_chat_thread_in_the_main_column_with_its_delete(self) -> None:
+        wide, closed = render([
+            self.begin, {"frame": view([asking(project(0, []), thread(ASK_FIRST))])},
+            {"click": "chat-thread"}, {"click": "chat-wide"}, {"snapshot": True},
+            {"click": "reading-close"}, {"snapshot": True}])
+        self.assertIs(wide["reading"]["hidden"], False)
+        (heading,) = self.found(wide["reading"], "reading-question")
+        self.assertEqual(full(heading), ASK_FIRST["question"])
+        self.assertEqual(len(self.found(wide["reading"], "reading-delete")), 1)
+        self.assertIs(closed["reading"]["hidden"], True)
+
     def test_an_opened_thread_shows_each_question_once_and_the_answer_before_the_call_out(self) -> None:
         (snap,) = render([*self.opened(thread(ASK_FIRST, ASK_CHOOSE)), {"snapshot": True}])
         reading = snap["reading"]
@@ -2419,6 +2430,68 @@ class PageFollowUpTest(unittest.TestCase):
         self.assertEqual(json.loads(post["body"]),
                          {"project_id": "owner/p00", "question": text, "thread_id": "q4"})
         self.assertIn("X-Console-Token", post["headers"])
+
+    def test_the_chat_box_lists_threads_newest_first_and_a_follow_up_from_it_posts_its_thread(self) -> None:
+        # Two projects, an older thread on p00 and a newer one on p01 (#2625, ADR-console-130).
+        newer = ask(id="q20", question="what is live on p01?", asked_at=utc(10000), state="answered",
+                    state_text="Answered", answered_at=utc(5000), answer="Nothing yet.")
+        older = thread(ASK_ANSWERED)
+        text = "and darwin?"
+        frame = view([asking(project(0, []), older), asking(project(1, []), thread(newer))])
+        carried = view([asking(project(0, []), thread(ASK_ANSWERED, ask(id="q8", question=text))),
+                        asking(project(1, []), thread(newer))])
+
+        def chat(snap: dict) -> dict:
+            (found,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+            return found
+
+        def role_of(snap: dict, cls: str) -> list:
+            return self.found(chat(snap), cls)
+
+        listed, opened, sending, sent, shown = render([
+            self.begin, {"frame": frame}, {"snapshot": "page"},
+            {"click": "chat-thread", "nth": 1}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": text}}, {"hold": True},
+            {"click": "chat-send"}, {"snapshot": "page"},
+            {"release": {"status": 204, "text": ""}}, {"snapshot": "page"},
+            {"frame": carried}, {"snapshot": "page"}])
+        self.assertEqual([full(n) for n in role_of(listed, "chat-thread-first")],
+                         ["what is live on p01?", ASK_ANSWERED["question"]])
+        self.assertEqual([full(n) for n in role_of(listed, "chat-thread-project")], ["owner/p01", "owner/p00"])
+        self.assertEqual(role_of(listed, "chat-conversation")[0]["hidden"], True)
+        (conversation,) = role_of(opened, "chat-conversation")
+        self.assertIs(conversation["hidden"], False)
+        (row,) = self.found(conversation, "ask")
+        self.assertIn(ASK_ANSWERED["answer"], full(row))
+        self.assertIn("Make it a goal", full(row))
+        self.assertEqual(full(role_of(opened, "chat-for")[0]), "Following up in owner/p00")
+        rows = self.found(role_of(sending, "chat-conversation")[0], "ask")
+        self.assertEqual(full(rows[-1]["children"][1]), "Sending\u2026")
+        self.assertIs(role_of(sending, "chat-send")[0]["disabled"], True)
+        rows = self.found(role_of(sent, "chat-conversation")[0], "ask")
+        self.assertEqual((full(rows[-1]["children"][0]).startswith(text), full(rows[-1]["children"][1])),
+                         (True, "Working on it"))
+        self.assertEqual(role_of(sent, "chat-text")[0]["value"], "")
+        rows = self.found(role_of(shown, "chat-conversation")[0], "ask")
+        self.assertEqual([full(r["children"][0]).startswith(text) for r in rows], [False, True])
+        self.assertEqual(full(rows[-1]["children"][1]), "Working on it")
+        (post,) = shown["posts"]
+        self.assertEqual(post["url"], "/api/project-question")
+        self.assertEqual(json.loads(post["body"]),
+                         {"project_id": "owner/p00", "question": text, "thread_id": "q4"})
+        self.assertIn("X-Console-Token", post["headers"])
+
+    def test_the_open_chat_thread_is_dropped_when_the_view_no_longer_carries_it(self) -> None:
+        both = view([asking(project(0, []), thread(ASK_ANSWERED))])
+        gone = view([project(0, [])])
+        opened, dropped = render([
+            self.begin, {"frame": both}, {"click": "chat-thread"}, {"snapshot": "page"},
+            {"frame": gone}, {"snapshot": "page"}])
+        (found,) = [n for n in opened["page"]["children"] if n["label"] == "Chat"]
+        self.assertIs(self.found(found, "chat-conversation")[0]["hidden"], False)
+        (found,) = [n for n in dropped["page"]["children"] if n["label"] == "Chat"]
+        self.assertIs(self.found(found, "chat-conversation")[0]["hidden"], True)
+        self.assertEqual(self.found(found, "chat-thread"), [])
 
     def test_a_credential_refusal_of_a_follow_up_clears_the_paste_and_survives_a_redraw(self) -> None:
         paste = "the key is " + "h" + "f_" + "abcd12" * 5

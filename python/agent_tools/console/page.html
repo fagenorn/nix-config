@@ -396,6 +396,17 @@ summary { min-height: 24px; }
 .chat-title { margin: 0; font-weight: 600; }
 .chat-for { margin: 0; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; }
 .chat-project { width: 100%; }
+.chat-threads { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; max-height: 12rem; overflow: auto; list-style: none; }
+.chat-thread { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; width: 100%; min-height: 32px; padding: 4px 8px; text-align: left; }
+.chat-thread[aria-expanded="true"] { background: var(--hover); }
+.chat-thread-first { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lav); }
+.chat-thread-project, .chat-thread-age { font-size: .8125rem; color: var(--ov2); overflow-wrap: anywhere; }
+.chat-conversation { display: flex; flex-direction: column; gap: 8px; }
+.chat-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: .8125rem; color: var(--ov2); }
+.chat-head-project { min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--sub0); }
+.chat-question { margin: 0; font-weight: 600; white-space: pre-line; overflow-wrap: anywhere; }
+.chat .ask-list { margin-top: 4px; }
+.chat .ask-answer { font-size: .9375rem; }
 .chat-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .8125rem; color: var(--sub0); }
 .empty { margin-top: 12px; color: var(--sub0); font-size: .84375rem; }
 #list { margin-top: 12px; }
@@ -988,6 +999,8 @@ let chatPick = null;
 let chatPost = null;
 let chatUi = null;
 let chatList = [];
+// The thread open in the chat box, {project, thread}, per tab and in memory: dropped when the view no longer carries it.
+let chatOpen = null;
 const askLatest = new Map();
 const followOpen = new Set();
 const followDrafts = new Map();
@@ -2619,6 +2632,7 @@ function redrawNotices() {
     const wasOpen = new Set();
     for (const fold of document.querySelectorAll("details[open]")) wasOpen.add(fold.dataset.key);
     renderProjects(lastView);
+    renderChat(lastView);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
@@ -2893,10 +2907,11 @@ function askReconcile(projectId, entry) {
   sent.list = sent.list.filter((submission) => !taken.has(submission));
 }
 // One project question posted with the door's headers: null when accepted, else the console's reason (or that it did not answer).
-async function postQuestion(projectId, text) {
+async function postQuestion(projectId, text, threadId = null) {
   try {
     return await ownerAnswer(await fetch("/api/project-question", {
-      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ project_id: projectId, question: text }),
+      method: "POST", headers: ownerHeaders(),
+      body: JSON.stringify(threadId === null ? { project_id: projectId, question: text } : { project_id: projectId, question: text, thread_id: threadId }),
     }));
   } catch (error) {
     console.error(error);
@@ -2989,21 +3004,45 @@ function chatChosen() {
   if (chatPick !== null && chatList.some((project) => project.project_id === chatPick)) return chatPick;
   return chatProject(chatWords(), chatList);
 }
-// Brings the drawn controls to the draft, the pick and the post; the field is never replaced, so a streamed frame keeps its focus and selection.
+// The open thread as {project, thread} while the view still carries it, else null (the open id is dropped then).
+function chatOpenThread() {
+  if (chatOpen === null) return null;
+  const thread = followLatest.get(followKey(chatOpen.project, chatOpen.thread));
+  if (thread === undefined) {
+    chatOpen = null;
+    return null;
+  }
+  return { project: chatOpen.project, thread };
+}
+// The post a Send of the box is in: a follow-up's own while a thread is open, else the new question's.
+function chatState(open) {
+  if (open === null) return chatPost;
+  const post = followPosts.get(followKey(open.project, open.thread.id));
+  return post !== undefined && post.chat === true ? post : null;
+}
+// Brings the drawn controls to the draft, the pick, the open thread and the post; the field is never replaced, so a streamed frame keeps its focus and selection.
 function syncChat() {
   if (chatUi === null) return;
   const words = chatWords();
-  const chosen = chatChosen();
-  const sending = chatPost !== null && chatPost.phase === "sending";
+  const open = chatOpenThread();
+  const chosen = open !== null ? open.project : chatChosen();
+  const state = chatState(open);
+  const sending = state !== null && state.phase === "sending";
+  const waiting = open !== null
+    && (open.thread.follow_up !== true || followOutstanding(followKey(open.project, open.thread.id), open.thread).length > 0);
   if (chatUi.field.value !== words) chatUi.field.value = words;
   chatUi.picker.value = chosen === null ? "" : chosen;
-  chatUi.about.textContent = chosen !== null ? "Asking about " + chosen
+  chatUi.picker.disabled = open !== null;
+  chatUi.about.textContent = open !== null ? (waiting ? "Waiting for the answer in " : "Following up in ") + chosen
+    : chosen !== null ? "Asking about " + chosen
     : chatList.length === 0 ? "No project to ask about" : "Choose the project this is about";
-  chatUi.send.disabled = sending || chosen === null || words.trim() === "";
+  chatUi.send.disabled = sending || waiting || chosen === null || words.trim() === "";
   markBusy(chatUi.send, sending);
-  chatUi.reason.textContent = chatPost !== null && chatPost.phase === "failed" ? chatPost.reason : "";
+  chatUi.reason.textContent = state !== null && state.phase === "failed" ? state.reason : "";
 }
 async function postChat() {
+  const open = chatOpenThread();
+  if (open !== null) return postChatFollowUp(open.project, open.thread);
   if (chatPost !== null && chatPost.phase === "sending") return;
   const text = chatWords();
   const project = chatChosen();
@@ -3023,6 +3062,101 @@ async function postChat() {
   }
   syncChat();
 }
+// A follow-up typed in the box: it posts with its thread's id and is kept as outstanding, as the reading panel's follow-up is, until the view carries its row.
+async function postChatFollowUp(projectId, thread) {
+  const key = followKey(projectId, thread.id);
+  const current = followPosts.get(key);
+  if (current !== undefined && current.phase === "sending") return;
+  const text = chatWords();
+  if (text.trim() === "" || thread.follow_up !== true || followOutstanding(key, thread).length > 0) return;
+  const state = { phase: "sending", reason: "", text, at: new Date(Date.now()).toISOString(), choice: false, deep: false, chat: true };
+  const sent = followSent.get(key);
+  if (sent === undefined || sent.list.length === 0) followSent.set(key, { base: new Set(thread.questions.map((question) => question.id)), list: [] });
+  followPosts.set(key, state);
+  redrawNotices();
+  const reason = await postQuestion(projectId, text, thread.id);
+  if (followPosts.get(key) !== state) return;
+  if (reason === null) {
+    if (chatWords() === text) chatDrafts.delete(CHAT_KEY);
+    followPosts.delete(key);
+    const held = followSent.get(key);
+    if (held !== undefined) {
+      held.list.push({ text, at: state.at, phase: "sent" });
+      followReconcile(key, followLatest.get(key));
+    }
+  } else {
+    if (reason === CREDENTIAL_REFUSAL) {
+      dropRefusedPaste(chatDrafts, CHAT_KEY, text);
+      state.text = "";
+    }
+    state.phase = "failed";
+    state.reason = reason;
+  }
+  redrawNotices();
+}
+function openChatThread(projectId, thread) {
+  chatOpen = { project: projectId, thread: thread.id };
+  redrawNotices();
+  if (chatUi !== null) chatUi.field.focus({ preventScroll: true });
+}
+function closeChatThread() {
+  chatOpen = null;
+  redrawNotices();
+  if (chatUi !== null) chatUi.field.focus({ preventScroll: true });
+}
+// Open wide: the thread in the reading panel of the main column, which keeps Delete.
+function openWide(projectId, thread) {
+  reading = { project: projectId, thread: thread.id };
+  redrawNotices();
+  const heading = document.querySelector("h2.reading-question");
+  if (heading !== null) heading.focus();
+}
+// Every listed project's threads, newest first by their last question.
+function chatThreads() {
+  const found = [];
+  for (const project of chatList) {
+    for (const thread of askThreads(project)) found.push({ project: project.project_id, thread, last: thread.questions[thread.questions.length - 1].asked_at });
+  }
+  return found.map((entry, order) => ({ ...entry, order, at: Date.parse(entry.last) }))
+    .sort((a, b) => (Number.isNaN(b.at) ? 0 : b.at) - (Number.isNaN(a.at) ? 0 : a.at) || a.order - b.order);
+}
+function chatThreadItem(projectId, thread, open) {
+  const item = el("li", "chat-thread-item");
+  const button = el("button", "chat-thread btn-quiet btn-bare");
+  button.type = "button";
+  button.setAttribute("aria-expanded", open !== null && open.project === projectId && open.thread.id === thread.id ? "true" : "false");
+  const first = thread.questions[0].question;
+  const head = el("span", "chat-thread-first", first);
+  head.setAttribute("title", first);
+  button.appendChild(head);
+  button.appendChild(el("span", "chat-thread-project", projectId));
+  button.appendChild(timeEl("ago", thread.questions[thread.questions.length - 1].asked_at, "chat-thread-age"));
+  button.addEventListener("click", () => openChatThread(projectId, thread));
+  item.appendChild(button);
+  return item;
+}
+// The conversation of the open thread: its questions drawn by askRow (formatting, choices, Dig deeper, Make it a goal), then the follow-ups still outstanding.
+function drawChatConversation(open) {
+  const box = chatUi.conversation;
+  if (open === null) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const { project, thread } = open;
+  const key = followKey(project, thread.id);
+  const head = el("div", "chat-head");
+  head.appendChild(el("span", "chat-head-project", project));
+  head.appendChild(actionButton("chat-wide btn-quiet", "Open wide", () => openWide(project, thread)));
+  head.appendChild(actionButton("chat-new btn-quiet", "New question", closeChatThread));
+  const list = el("ol", "ask-list");
+  thread.questions.forEach((question, index) => {
+    list.appendChild(askRow(project, question, index === 0, index === thread.questions.length - 1, thread));
+  });
+  for (const post of followOutstanding(key, thread)) list.appendChild(pendingRow(post));
+  box.hidden = false;
+  box.replaceChildren(head, el("p", "chat-question", thread.questions[0].question), list);
+}
 function buildChat(section) {
   const picker = el("select", "chat-project field-line");
   picker.setAttribute("aria-label", "Project to ask about");
@@ -3032,6 +3166,10 @@ function buildChat(section) {
   const send = actionButton("chat-send btn-quiet", "Send", () => postChat());
   const reason = el("span", "chat-reason");
   const about = el("p", "chat-for");
+  const threads = el("ul", "chat-threads");
+  threads.setAttribute("aria-label", "Past questions");
+  const conversation = el("div", "chat-conversation");
+  conversation.hidden = true;
   picker.addEventListener("input", () => {
     chatPick = picker.value === "" ? null : picker.value;
     syncChat();
@@ -3039,15 +3177,21 @@ function buildChat(section) {
   field.addEventListener("input", () => {
     chatDrafts.set(CHAT_KEY, { value: field.value, start: field.selectionStart, end: field.selectionEnd });
     if (chatPost !== null && chatPost.phase === "failed") chatPost = null;
+    const open = chatOpenThread();
+    if (open !== null) {
+      const key = followKey(open.project, open.thread.id);
+      const shown = followPosts.get(key);
+      if (shown !== undefined && shown.chat === true && shown.phase === "failed") followPosts.delete(key);
+    }
     syncChat();
   });
   const acts = el("div", "chat-acts");
   acts.appendChild(send);
   acts.appendChild(reason);
-  section.replaceChildren(el("p", "chat-title", "Ask a question"), picker, about, field, acts);
-  return { picker, field, send, reason, about, listed: null };
+  section.replaceChildren(el("p", "chat-title", "Ask a question"), picker, about, threads, conversation, field, acts);
+  return { picker, field, send, reason, about, threads, conversation, listed: null };
 }
-// The chat box, drawn once from the projects the view carries (a guest's view carries only theirs) and kept in place by later frames.
+// The chat box, drawn from the projects the view carries (a guest's view carries only theirs): its controls once and kept in place by later frames, its past threads and open conversation redrawn.
 function renderChat(view) {
   const section = document.getElementById("chat");
   if (section === null) return;
@@ -3069,6 +3213,9 @@ function renderChat(view) {
       return option;
     }));
   }
+  const open = chatOpenThread();
+  chatUi.threads.replaceChildren(...chatThreads().map((entry) => chatThreadItem(entry.project, entry.thread, open)));
+  drawChatConversation(open);
   syncChat();
 }
 function answerBlocks(text) {
@@ -3353,7 +3500,7 @@ function followBox(projectId, thread) {
   const draft = followDrafts.get(key);
   if (draft !== undefined) field.value = draft.value;
   const send = actionButton("follow-send btn-quiet", "Send", () => postFollowUp(projectId, thread));
-  const reason = el("span", "follow-reason", state !== undefined && state.phase === "failed" && state.choice !== true && state.deep !== true ? state.reason : "");
+  const reason = el("span", "follow-reason", state !== undefined && state.phase === "failed" && state.choice !== true && state.deep !== true && state.chat !== true ? state.reason : "");
   send.disabled = sending || field.value.trim() === "";
   markBusy(send, sending);
   field.addEventListener("input", () => {
