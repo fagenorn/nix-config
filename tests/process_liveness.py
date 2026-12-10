@@ -18,6 +18,7 @@ import time
 
 SANDBOXED = "this shell cannot see or signal processes (sandboxed): not measured"
 PROBE_LIMIT_SECONDS = 30
+REAP_LIMIT_SECONDS = 2  # how long the probe waits for its child after its own kill, which a sandbox may refuse
 
 
 def process_alive(pid: int) -> bool:
@@ -66,7 +67,10 @@ def processes_visible() -> bool:
                 child.kill()
             except OSError:
                 pass
-            child.wait()
+            try:
+                child.wait(timeout=REAP_LIMIT_SECONDS)  # a refused kill leaves the child to end itself, not to hold the test
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def require_process_visibility(test) -> None:

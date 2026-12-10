@@ -65,17 +65,19 @@ class ProcessProbeTest(unittest.TestCase):
         process_liveness.processes_visible.cache_clear()
         self.addCleanup(process_liveness.processes_visible.cache_clear)
 
-    def probe(self, ps_stdout, killpg, limit=None):
+    def probe(self, ps_stdout, killpg, limit=None, kill_refused=False):
         """Run the probe with `ps` and `os.killpg` stubbed; return (answer, recorded child, seconds)."""
         real_popen = subprocess.Popen
         children = []
 
         def recording_popen(*args, **kwargs):
             child = real_popen(*args, **kwargs)
+            if kill_refused:
+                child.kill = mock.Mock(side_effect=PermissionError("not permitted"))
             children.append(child)
             return child
 
-        self.addCleanup(lambda: [(c.kill(), c.wait()) for c in children])
+        self.addCleanup(lambda: [(subprocess.Popen.kill(c), c.wait()) for c in children])
         process_liveness.processes_visible.cache_clear()
         ps = subprocess.CompletedProcess(["ps"], 0, stdout=ps_stdout, stderr="")
         started = time.monotonic()
@@ -126,6 +128,13 @@ class ProcessProbeTest(unittest.TestCase):
             answer, child, _ = self.probe("S\n", refuse)
             self.assertFalse(answer)
             self.assertReaped(child)
+
+        with self.subTest("every kill is refused, so the probe does not wait out the child's own life"):
+            def refuse(pgid, sig):
+                raise PermissionError("not permitted")
+            answer, child, seconds = self.probe("S\n", refuse, kill_refused=True)
+            self.assertFalse(answer)
+            self.assertLess(seconds, 10)  # the child sleeps 30 s
 
         with self.subTest("the group kill does nothing and the limit runs out"):
             answer, child, seconds = self.probe("S\n", lambda pgid, sig: None, limit=2)
