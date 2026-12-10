@@ -523,19 +523,20 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
 @contextlib.contextmanager
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
-         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[None]:
+         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[Slot | None]:
     """`take` a slot for the block and export `AGENT_BUILD_SLOT=<file>:<descriptor>` to the process's descendants while
     it is held (the value it found is put back as the block ends). Yields at once when `count` is None or the
-    environment already names a slot. The arguments, the waiting and the exceptions are `take`'s."""
+    environment already names a slot. It yields `take`'s `Slot`: the one it took, the inherited one, or None when
+    there is no bound or an ancestor holds a slot. The arguments, the waiting and the exceptions are `take`'s."""
     with take(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, stop=stop, live=live, key=key,
               exit_on_sigterm=exit_on_sigterm) as slot:
         if slot is None or slot.inherited:
-            yield
+            yield slot
             return
         previous = os.environ.get(ENV)
         os.environ[ENV] = f"{slot.path}:{slot.descriptor}"
         try:
-            yield
+            yield slot
         finally:
             if previous is None:
                 os.environ.pop(ENV, None)
