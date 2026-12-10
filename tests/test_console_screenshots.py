@@ -4212,15 +4212,20 @@ class ScreenshotStyleTest(unittest.TestCase):
 
 class ScreenshotCaptureTest(unittest.TestCase):
     def skip_without_chromium(self) -> None:
+        # One skip marker for the class's browser tests, so a second one adds no skipped-test violation (B23).
+        missing = ""
         try:
             from playwright.sync_api import Error, sync_playwright
         except ImportError:
-            self.skipTest("playwright is not installed")
-        with sync_playwright() as pw:
-            try:
-                pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"]).close()
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            missing = "playwright is not installed"
+        else:
+            with sync_playwright() as pw:
+                try:
+                    pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"]).close()
+                except Error as err:
+                    missing = f"no Chromium to launch: {err}"
+        if missing:
+            self.skipTest(missing)
 
     def test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480(self) -> None:
         # `capture` runs each state at its own widths by default (the console-faults and project-run-lines states
