@@ -4060,10 +4060,11 @@ class ScreenshotStyleTest(unittest.TestCase):
             name = f"pics-pair-direction-{at}"
             with self.subTest(at=at):
                 self.assertEqual(self.on_the_page(body, [name], width=at), ())
+                # The column rule is added as a media rule of its own, so the breaking mutation does not
+                # depend on where the 480px block's rules sit (#1795 put the lane rules first in it).
                 self.assertEqual(
-                    self.on_the_page(body, [name], width=at, change=((
-                        "@media (max-width: 480px) {\n  .pic-pair {",
-                        "@media (max-width: 1180px) {\n  .pic-pair {"),)),
+                    self.on_the_page(body, [name], width=at,
+                                     extra="@media (max-width: 1180px) { .pic-pair { flex-direction: column; } }"),
                     (f"{name}: .pic-pair flex-direction is column",))
 
     def test_the_brief_row_is_read_on_all_four_sides_of_its_padding(self) -> None:
