@@ -387,7 +387,7 @@ class DotnetSolutionJobTest(unittest.TestCase):
     def test_the_job_is_a_required_context(self):
         self.assertIn(DOTNET_CONTEXT, required_contexts())
         self.assertEqual(DOTNET_CONTEXT, REQUIRED_CONTEXTS[3])  # the fourth; the .NET-driven suite's is the fifth
-        self.assertEqual(5, len(REQUIRED_CONTEXTS))
+        self.assertEqual(6, len(REQUIRED_CONTEXTS))  # the sixth is the console browser gate
 
     def test_the_job_runs_on_pull_requests_and_pushes_but_not_the_schedule(self):
         self.assertEqual("github.event_name != 'schedule'",

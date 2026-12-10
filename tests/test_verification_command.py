@@ -627,6 +627,35 @@ BASE_PLATFORM_READ = "\n".join([
     "jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ])
 CHECKOUT, INSTALL = "actions/checkout@v4", "DeterminateSystems/nix-installer-action@v4"
+CONSOLE_BROWSER_PATHS = "\n".join([
+    'if [ "$EVENT" != pull_request ]; then',
+    '  echo "run=true" >> "$GITHUB_OUTPUT"',
+    '  exit 0',
+    'fi',
+    'files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")',
+    "if printf '%s\\n' \"$files\" | grep -Eq '^(python/agent_tools/(claims|console|delivery|guard|hosts|project_contract|release|system|verification)/"
+    "|python/agent_tools/canonical\\.py$|tests/test_console_[^/]*\\.py$|tests/console_[^/]*\\.py$"
+    "|tests/(accounts_sandbox|forge_world|test_forge_owner_action)\\.py$|flake\\.(lock|nix)$|justfile$"
+    "|\\.github/workflows/console-browser\\.yaml$)'; then",
+    '  echo "run=true" >> "$GITHUB_OUTPUT"',
+    'else',
+    '  echo "run=false" >> "$GITHUB_OUTPUT"',
+    'fi',
+])
+CONSOLE_BROWSER_GATE = "\n".join([
+    'if [ "$CHANGES" != success ]; then',
+    '  echo "the console path check ended $CHANGES"',
+    '  exit 1',
+    'fi',
+    'if [ "$RUN" = false ] && [ "$TESTS" = skipped ]; then',
+    '  echo "no console path changed; the browser tests were not due"',
+    '  exit 0',
+    'fi',
+    'if [ "$TESTS" != success ]; then',
+    '  echo "the console browser tests ended $TESTS"',
+    '  exit 1',
+    'fi',
+])
 QUICK_INSTALL, NIX_CACHE = "nixbuild/nix-quick-install-action@v36", "nix-community/cache-nix-action@v7"
 DOTNET_FORMAT_PROOF = "\n".join([
     "PYTHONPATH=python python3 -m agent_tools.delivery.dotnet_format_lint "
@@ -874,6 +903,36 @@ CI_STEP_CLASSES = {
         ("not-lint", "runs the conformance engine against the checkout"),
     ("conformance.yaml", "conformance", BASE_PLATFORM_READ):
         ("not-lint", "reads the head contract with the base platform"),
+    ("console-browser.yaml", "console-browser-changes", CHECKOUT): SETUP,
+    ("console-browser.yaml", "console-browser-changes", CONSOLE_BROWSER_PATHS):
+        ("not-lint", "decides from the pull request's diff whether it touches what the console browser tests run on"),
+    ("console-browser.yaml", "console-browser-tests", CHECKOUT): SETUP,
+    ("console-browser.yaml", "console-browser-tests", INSTALL): SETUP,
+    ("console-browser.yaml", "console-browser-tests", "actions/cache/restore@v4"):
+        ("not-lint", "restores the newest console browser retry history on a push to main"),
+    ("console-browser.yaml", "console-browser-tests",
+     "nix shell --inputs-from . nixpkgs#just --command just console-browser-tests console-browser/report.json"):
+        ("not-lint", "runs every console browser test file with a Chromium required"),
+    ("console-browser.yaml", "console-browser-tests", "actions/upload-artifact@v4"):
+        ("not-lint", "uploads the console browser tier report"),
+    ("console-browser.yaml", "console-browser-tests",
+     "PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier history "
+     "--report console-browser/report.json --history console-browser-retries/history.json"):
+        ("not-lint", "adds this run's retried files to the retry history"),
+    ("console-browser.yaml", "console-browser-tests", "actions/cache/save@v4"):
+        ("not-lint", "keeps the console browser retry history in the Actions cache"),
+    ("console-browser.yaml", "console-browser-gate", CONSOLE_BROWSER_GATE):
+        ("not-lint", "requires the console browser tests unless the change touched no console path"),
+    ("console-browser.yaml", "console-browser-flaky", CHECKOUT): SETUP,
+    ("console-browser.yaml", "console-browser-flaky", "actions/cache/restore@v4"):
+        ("not-lint", "restores this run's console browser retry history"),
+    ("console-browser.yaml", "console-browser-flaky",
+     "printf '%s\\n' \"$TOKEN\" | gh auth login --with-token --insecure-storage"):
+        ("not-lint", "stores the workflow token as gh's credential"),
+    ("console-browser.yaml", "console-browser-flaky",
+     "PYTHONPATH=python python3 -m agent_tools.delivery.browser_tier flaky "
+     "--repo \"$GITHUB_REPOSITORY\" --history console-browser-retries/history.json"):
+        ("not-lint", "files one flaky-test issue for each file retried on three runs"),
 }
 
 
