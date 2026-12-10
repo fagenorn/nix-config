@@ -11,13 +11,14 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import size_caps
-from agent_tools.hosts import build_slot
-from tests.process_liveness import require_process_visibility
+from agent_tools.hosts import build_slot, slot_ancestry
+from tests.process_liveness import require_process_tables, require_process_visibility
 
 TIER = "fast"  # standard library only; the holders are small child processes
 
@@ -74,6 +75,16 @@ class BuildSlotTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(message)
 
+    def test_a_process_carrying_a_holders_value_with_no_marker_is_refused_where_the_process_tables_answer(self) -> None:
+        require_process_tables(self)  # a sandboxed shell's tables answer nothing, and the name route then admits it (#2561)
+        _, first_value = self.start_holder("a", 2)
+        _, second_value = self.start_holder("b", 2)
+        for value in (first_value, second_value):
+            with mock.patch.dict(os.environ, {build_slot.ENV: value}):
+                with self.assertRaises(build_slot.NoBuildSlot):
+                    with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
+                        self.fail("a process that carries a holder's value, with tables that answer, skipped admission")
+
     def test_holders_of_two_homes_share_the_host_slots_and_a_sigkilled_holder_frees_its_own(self) -> None:
         first, first_value = self.start_holder("a", 2)
         second, second_value = self.start_holder("b", 2)
@@ -90,8 +101,7 @@ class BuildSlotTest(unittest.TestCase):
 
         # This process is no descendant of either holder: their exported values name no descriptor of its own, so
         # `inherited` is false. A build that carries one and is marked handed (the 2493 engine marks what it starts) still
-        # waits, and gives up, while both slots are held. So does one with no marker: where the process tables answer, a name no
-        # ancestor holds open is no holder (the name route needs tables that answer nothing, #2561, ADR-delivery-042).
+        # waits, and gives up, while both slots are held.
         self.assertFalse(build_slot.inherited({}))
         for value in (first_value, second_value):
             self.assertFalse(build_slot.inherited({build_slot.ENV: value}))
@@ -99,10 +109,6 @@ class BuildSlotTest(unittest.TestCase):
                 with self.assertRaises(build_slot.NoBuildSlot):
                     with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
                         self.fail("a process that carries a holder's value and the handed marker skipped admission")
-            with mock.patch.dict(os.environ, {build_slot.ENV: value}):
-                with self.assertRaises(build_slot.NoBuildSlot):
-                    with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
-                        self.fail("a process that carries a holder's value, with tables that answer, skipped admission")
 
         # A third build waits, once, and gets a slot only after one holder is SIGKILLed.
         events: list[str] = []
@@ -623,6 +629,68 @@ slot_ancestry._linux_ancestors = slot_ancestry._macos_ancestors = lambda: []
 slot_ancestry._linux_holding = slot_ancestry._macos_holding = lambda files: None  # unreadable, not "nobody holds"
 slot_ancestry._run = lambda argv: None
 """ + PROBE_TAKE
+
+
+class ProcessTablesUnreadableTest(unittest.TestCase):
+    """The readers answer None, not "nobody holds", when the process tables cannot be read, and the name route then decides
+    (#2561, ADR-delivery-042). The real readers run; only what ps, lsof and /proc would print is stubbed."""
+
+    ANCESTOR = 4242
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.slots = Path(scratch.name)
+        self.path = self.slots / "slot-0.lock"
+        self.path.touch()
+
+    def lsof(self, own: str, ancestors: str):
+        """A `_run` whose lsof prints `own` when asked about this process alone and `ancestors` when asked about the ancestors."""
+        def run(argv: list[str]) -> str:
+            return own if argv[argv.index("-p") + 1] == str(os.getpid()) else ancestors
+        return run
+
+    def test_the_macos_reader_is_unreadable_when_lsof_does_not_show_this_process_its_own_open_file(self) -> None:
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]):
+            with mock.patch.object(slot_ancestry, "_run", self.lsof("", f"p{self.ANCESTOR}\n")):
+                self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+            with mock.patch.object(slot_ancestry, "_run", self.lsof(f"p{os.getpid()}\n", "")):
+                self.assertEqual(slot_ancestry._macos_holding([self.path]), [])
+            with mock.patch.object(slot_ancestry, "_run", self.lsof(f"p{os.getpid()}\n", f"p{self.ANCESTOR}\n")):
+                self.assertEqual(slot_ancestry._macos_holding([self.path]), [self.path])
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[]):
+            self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+
+    def test_the_linux_reader_is_unreadable_when_no_ancestors_descriptors_can_be_listed(self) -> None:
+        with mock.patch.object(slot_ancestry, "_linux_ancestors", return_value=[self.ANCESTOR]):
+            with mock.patch.object(os, "listdir", side_effect=OSError("sandboxed")):
+                self.assertIsNone(slot_ancestry._linux_holding([self.path]))
+            with mock.patch.object(os, "listdir", lambda path: []):
+                self.assertEqual(slot_ancestry._linux_holding([self.path]), [])
+        with mock.patch.object(slot_ancestry, "_linux_ancestors", return_value=[]):
+            self.assertIsNone(slot_ancestry._linux_holding([self.path]))
+
+    def test_with_unreadable_tables_the_name_decides_and_with_readable_ones_no_ancestor_holding_means_no_holder(self) -> None:
+        named = {slot_ancestry.ENV: f"{self.path}:5"}
+        blind = self.lsof("", f"p{self.ANCESTOR}\n")
+        sees = self.lsof(f"p{os.getpid()}\n", "")
+        fake_darwin = types.SimpleNamespace(platform="darwin")
+        with open(self.path, "rb") as holder, mock.patch.object(slot_ancestry, "sys", fake_darwin), \
+                mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]):
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            with mock.patch.object(slot_ancestry, "_run", blind):
+                with mock.patch.dict(os.environ, named):
+                    os.environ.pop(slot_ancestry.HANDED_ENV, None)
+                    self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
+                with mock.patch.dict(os.environ, {**named, slot_ancestry.HANDED_ENV: "1"}):
+                    self.assertFalse(slot_ancestry.held_by_ancestor(self.slots))
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop(slot_ancestry.ENV, None)
+                    os.environ.pop(slot_ancestry.HANDED_ENV, None)
+                    self.assertFalse(slot_ancestry.held_by_ancestor(self.slots))
+            with mock.patch.object(slot_ancestry, "_run", sees), mock.patch.dict(os.environ, named):
+                os.environ.pop(slot_ancestry.HANDED_ENV, None)
+                self.assertFalse(slot_ancestry.held_by_ancestor(self.slots))
 
 
 class AncestorHolderTest(unittest.TestCase):

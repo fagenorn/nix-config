@@ -186,6 +186,15 @@ def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:
     return locked(path)
 
 
+def holding(files: list[Path]) -> list[Path] | None:
+    """The files of `files` that an ancestor has open on this platform; None when its process tables cannot be read."""
+    if sys.platform == "darwin":
+        return _macos_holding(files)
+    if sys.platform.startswith("linux"):
+        return _linux_holding(files)
+    return None
+
+
 def held_by_ancestor(directory: Path) -> bool:
     """True when a process above the caller has a slot file of `directory` open and that very file is locked. Only when
     the tables cannot be read (a sandboxed shell) does the environment's name decide: it then must name a locked slot
@@ -194,12 +203,7 @@ def held_by_ancestor(directory: Path) -> bool:
     files = _slot_files(directory)
     if not files:
         return False
-    if sys.platform == "darwin":
-        held = _macos_holding(files)
-    elif sys.platform.startswith("linux"):
-        held = _linux_holding(files)
-    else:
-        held = None
+    held = holding(files)
     if held is None:
         return _named_and_locked(directory, os.environ)
     return any(locked(path) for path in held)

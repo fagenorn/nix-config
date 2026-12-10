@@ -23,6 +23,7 @@ from agent_tools.delivery import fail_proof
 from agent_tools.hosts import build_slot
 from agent_tools.delivery import stacked_branch
 from agent_tools.verification import suite_record
+from tests.process_liveness import require_process_tables
 
 TIER = "integration"  # every case builds a git repository and runs a shell adapter as a child
 
@@ -162,7 +163,8 @@ class ProveTest(unittest.TestCase):
         git(self.root, "commit", "-q", "-m", "x")
         return git(self.root, "rev-parse", "HEAD")
 
-    def test_a_fail_proof_outside_an_engine_run_is_refused_while_the_host_build_slots_are_full(self):
+    def hold_the_only_host_slot(self):
+        """Declare one host build slot and start a holder of it; the holder's `AGENT_BUILD_SLOT` value."""
         target = self.home / ".agents/share/host-declaration.json"
         target.parent.mkdir(parents=True)
         target.write_text(json.dumps({**json.loads(COMMITTED_DECLARATION.read_text()), "build_slots": 1}),
@@ -175,7 +177,17 @@ class ProveTest(unittest.TestCase):
         deadline = time.monotonic() + 30
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        token = ready.read_text(encoding="utf-8")
+        return holder, ready.read_text(encoding="utf-8")
+
+    def test_a_fail_proof_that_carries_a_holders_value_is_refused_while_the_slot_is_full_where_the_process_tables_answer(self):
+        require_process_tables(self)  # a sandboxed shell's tables answer nothing, and the name route then admits it (#2561)
+        _, token = self.hold_the_only_host_slot()
+        with mock.patch.dict(os.environ, {build_slot.ENV: token}), contextlib.redirect_stderr(io.StringIO()):
+            self.prove(self.declared(), expect=75)
+        self.assertFalse(self.log.exists())
+
+    def test_a_fail_proof_outside_an_engine_run_is_refused_while_the_host_build_slots_are_full(self):
+        holder, _ = self.hold_the_only_host_slot()
         self.move_main("src/other.txt", "other\n")  # the integration branch is ahead, so a call for the branch would merge it
         leftover = self.run_dir / "fail-proof" / "checkout-leftover"  # what a killed call left, or another call's checkout
         leftover.mkdir(parents=True)
@@ -190,11 +202,6 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(list(self.run_dir.rglob("checkout-*")), [leftover])  # nothing was cleared
         self.assertEqual(git(self.root, "rev-parse", "issue"), self.head)  # nothing was merged
         self.assertEqual(git(self.root, "worktree", "list", "--porcelain").count("worktree "), 1)
-
-        # Another process that carries the holder's value names no descriptor that holds the lock, so it is refused too.
-        with mock.patch.dict(os.environ, {build_slot.ENV: token}), contextlib.redirect_stderr(io.StringIO()):
-            self.prove(self.declared(), expect=75)
-        self.assertFalse(self.log.exists())
 
         # A process that holds the slot itself, as a descendant of the holder does, is admitted.
         holder.kill()
