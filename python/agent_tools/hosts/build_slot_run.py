@@ -24,7 +24,8 @@ the declaration that fixes it.
 History. A run that took a slot of its own appends one line to `history.jsonl` of the verify slot directory
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
 from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words and the
-tree peak `verify_tree.TreePeak` read of the command's process tree (a null `place`, `head` and `tree`). A run that
+tree peak `verify_tree.TreePeak` read of the command's process tree (a null `place`, `head` and `tree`). A wait that
+ended with no slot (exit 75, or a signal's 128 plus its number) writes its wait, a null hold and a null peak. A run that
 inherited a slot, or ran with no bound or inside an ancestor's slot, writes nothing. The queue ticket and arrival files
 exist only during the wait.
 """
@@ -81,6 +82,17 @@ def _start(argv: list[str], measured: bool) -> tuple[int, tuple[int | None, str 
     return code, peak
 
 
+def _record(argv: list[str], started: datetime, waited: float, held: float | None, code: int,
+            peak: tuple[int | None, str | None]) -> None:
+    """Append this run's line to the verify slot directory's history; `held` is None for a wait that ended with no slot."""
+    directory = verify_slot.slot_dir()
+    verify_slot.prepare_dir(directory)
+    verify_history.append(verify_history.history_path(directory), verify_history.entry(
+        verify_slot.repository_group(Path.cwd()), argv, started, waited, held, code, None,
+        owner=os.environ.get(verify_slot.OWNER_ENV) or None, lane=verify_history.BUILD_LANE,
+        tree_peak_bytes=peak[0], tree_peak_at=peak[1]))
+
+
 def run_command(argv: list[str], wait_limit: int | None) -> int:
     """Run `argv` inside a build slot and return its exit code (75 and nothing run when no slot came free)."""
     try:
@@ -105,12 +117,14 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
     started = datetime.now(timezone.utc)
     begin = time.monotonic()
     took, taken, waited, code = False, begin, 0.0, CANNOT_START_EXIT
+    waiting = True
     peak: tuple[int | None, str | None] = (None, None)
     try:
         # `hold` unlocks a slot it took as the block ends, whatever a detached child kept open; a slot the caller handed in stays its own
         with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True) as slot:
             taken = time.monotonic()
             waited = taken - begin
+            waiting = False
             took = slot is not None and not slot.inherited
             try:
                 code, peak = _start(argv, took)
@@ -118,15 +132,14 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
                 _say(f"build-slot: cannot start {argv[0]}: {error}")
     except build_slot.NoBuildSlot:
         _say(NO_SLOT_LINE.format(limit=wait_limit))
+        _record(argv, started, time.monotonic() - begin, None, NO_SLOT_EXIT, (None, None))
         return NO_SLOT_EXIT
+    except SystemExit as leaving:
+        if waiting and isinstance(leaving.code, int):  # a signal ended the wait, so the command never ran
+            _record(argv, started, time.monotonic() - begin, None, leaving.code, (None, None))
+        raise
     if took:
-        held = time.monotonic() - taken
-        directory = verify_slot.slot_dir()
-        verify_slot.prepare_dir(directory)
-        verify_history.append(verify_history.history_path(directory), verify_history.entry(
-            verify_slot.repository_group(Path.cwd()), argv, started, waited, held, code, None,
-            owner=os.environ.get(verify_slot.OWNER_ENV) or None, lane=verify_history.BUILD_LANE,
-            tree_peak_bytes=peak[0], tree_peak_at=peak[1]))
+        _record(argv, started, waited, time.monotonic() - taken, code, peak)
     return 128 - code if code < 0 else code
 
 

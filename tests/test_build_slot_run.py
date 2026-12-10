@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -246,6 +247,42 @@ class BuildSlotRunTest(unittest.TestCase):
         started = parse_rfc3339_utc(record["started"])
         peak_at = parse_rfc3339_utc(record["tree_peak_at"])
         self.assertLessEqual(started, peak_at)
+
+    def test_a_run_that_gives_up_waiting_appends_its_wait_and_no_hold(self) -> None:
+        ready = self.tmp / "ready"
+        holder = subprocess.Popen([sys.executable, str(HOLDER), "1", str(ready)], env=self.env(self.home("holder")))
+        self.procs.append(holder)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "the holder never held the slot")
+        marker = self.tmp / "marker"
+        command = [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--wait-limit", "1", "--",
+                   sys.executable, "-c", PROBE, str(marker)]
+        env = self.env(self.home("agent", build_slots=1))
+
+        def only_record(code: int) -> dict:
+            self.assertFalse(marker.exists(), "the command ran without a slot")
+            records, skipped = verify_history.read(self.history)
+            self.assertEqual((len(records), skipped), (1, 0))
+            record = records[0]
+            self.assertEqual((record["lane"], record["exit"], record["held_seconds"], record["tree_peak_bytes"]),
+                             ("build-slot", code, None, None))
+            return record
+
+        with self.subTest(ending="wait limit"):
+            completed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(completed.returncode, 75, completed.stderr)
+            self.assertGreaterEqual(only_record(75)["waited_seconds"], 1)
+        self.history.unlink()
+        with self.subTest(ending="SIGTERM"):
+            wrapped = subprocess.Popen(command[:5] + ["60"] + command[6:], env=env, stderr=subprocess.PIPE, text=True)
+            self.procs.append(wrapped)
+            self.assertEqual(wrapped.stderr.readline().rstrip("\n"), build_slot_run.WAITING_LINE.format(count=1))
+            time.sleep(1.1)
+            wrapped.send_signal(signal.SIGTERM)
+            self.assertEqual(wrapped.wait(30), 143)
+            self.assertGreaterEqual(only_record(143)["waited_seconds"], 1)
 
 
 if __name__ == "__main__":
