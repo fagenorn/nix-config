@@ -38,9 +38,12 @@ ago on `monotonic`, else it waits out the rest through `rebuild_wait` (default `
 the pass on the releasing thread, the thread skips the wait and drains every stale mark, and `close` joins it before the log
 closes. The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
-to the writes it covers; no derive runs inside `_ingest` unless the key cannot be pickled. A pass is skipped when the arguments of its
-`derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the skip derives,
-encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
+to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
+`copy.deepcopy` of the derive arguments taken under the lock, and a derive runs under the lock only when both fail. The key is pickled
+without `fast`, whose C pickler fails with a `KeyError` at the live sprints' frozensets (ADR-console-126). A pass is skipped when the
+arguments of its `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the
+service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
+digests; it derives, encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
 clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write.
 
 Caller check once per command (#2473): a 200 answer to a manager route (`MANAGER_ROUTES`) or to `GET /api/sprint-status`
@@ -2129,10 +2132,12 @@ and starts nothing, the session's own transcript outside the log, and the sessio
 """
 
 import contextlib
+import copy
 import dataclasses
 import errno
 import fcntl
 import glob
+import hashlib
 import hmac
 import io
 import http.server
@@ -4865,10 +4870,14 @@ def _read_only(members: dict) -> types.MappingProxyType:
 
 
 def _input_key(arguments: object) -> bytes:
-    """The pickled bytes of a rebuild's arguments: equal bytes mean equal values, unequal bytes may still mean equal ones."""
+    """The pickled bytes of a rebuild's arguments: equal bytes mean equal values, unequal bytes may still mean equal ones.
+
+    The pickler keeps its memo: `fast` unbalances the C pickler's nesting count at each frozenset (the live sprints'
+    `pictures` and `delivered`), and a later container then deletes a memo key it never added, a `KeyError` (ADR-console-126).
+    With the memo, equal bytes still mean equal values, and values shared differently can only differ in bytes, a missed skip.
+    """
     stream = io.BytesIO()
     pickler = pickle.Pickler(stream, protocol=pickle.HIGHEST_PROTOCOL)
-    pickler.fast = True  # no memo: whether two equal values are one object must not change the bytes
     pickler.dispatch_table = {types.MappingProxyType: lambda proxy: (_read_only, (dict(proxy),))}
     pickler.dump(arguments)
     return stream.getvalue()
@@ -5277,7 +5286,7 @@ class ConsoleService(ActionPermit):
         self._real_clock = clock
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
-        self._last_rebuild: tuple[bytes, float] | None = None  # the last rebuild's input key and clock; in memory only
+        self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
@@ -5841,7 +5850,8 @@ class ConsoleService(ActionPermit):
         (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls, read at
         the last rebuild's clock, equal the last rebuild's. A pass counts under the cause that first marked it
         (`clock` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
-        `console: slow_rebuild <cause> <seconds>`.
+        `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
+        from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
         """
         started = covered = None
         try:
@@ -5853,7 +5863,7 @@ class ConsoleService(ActionPermit):
                 last = self._last_rebuild
                 if not forced and last is not None:
                     key = self._plan(guests, last[1]).key
-                    if key is not None and key == last[0]:
+                    if key is not None and hashlib.sha256(key).digest() == last[0]:
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -5862,11 +5872,18 @@ class ConsoleService(ActionPermit):
                 plan = self._plan(guests, self._real_clock())
                 self._keep_numbers(plan)
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
-                derived = None
-                if plan.key is None:  # unpicklable: derive from the live inputs, under the lock
-                    derived = self._derive(plan.owner, plan.guests, guests)
+                derived = snapshot = None
+                if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
+                    try:
+                        snapshot = copy.deepcopy((plan.owner, plan.guests))
+                    except Exception as error:
+                        self._warn_once("rebuild_copy", f"console: rebuild_copy_unavailable {type(error).__name__}: {error}")
+                        derived = self._derive(plan.owner, plan.guests, guests)  # neither works: derive under the lock
             if derived is None:
-                _, owner, members = pickle.loads(plan.key)
+                if snapshot is None:
+                    _, owner, members = pickle.loads(plan.key)
+                else:
+                    owner, members = snapshot
                 derived = self._derive(owner, members, guests)
             self._publish_derived(plan, derived, tailnet, epoch, guests, covered)
         except BaseException:
@@ -5979,7 +5996,7 @@ class ConsoleService(ActionPermit):
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
-        self._last_rebuild = (plan.key, plan.at) if plan.key is not None else None
+        self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
 
     def _narrow_guest_snapshot(self) -> None:
         """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.
