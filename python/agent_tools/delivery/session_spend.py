@@ -1,7 +1,7 @@
 """The tokens and spend a session's Claude Code transcript holds (issue 2154).
 
 A launch killed at the wall bound prints no result document, so its use is read from the transcript instead. The
-transcript is the first `<projects root>/*/<session>.jsonl` that exists, the roots being `planner_reads.projects_roots`.
+transcript is the first `<projects root>/*/<session>.jsonl` that exists, the roots being `projects_roots`.
 An assistant line (`type` `assistant`) carries `message.id`, `message.model` and `message.usage`. A streamed message repeats
 its id with a growing usage, so each id counts once, with its largest usage (the one with the most tokens). The counts of
 those usages sum into `TOKEN_COUNTS` and each is priced by `hosts.model_pricing.usage_cost` for its own model. A line of any
@@ -23,7 +23,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from agent_tools.delivery import planner_reads
 from agent_tools.delivery.engine_ledger import TOKEN_COUNTS
 from agent_tools.delivery.engine_session import Reading
 from agent_tools.hosts import model_pricing
@@ -142,9 +141,21 @@ def last_tool_call(session: str, roots: Sequence[Path]) -> str | None:
     return " ".join(text.split())[:DOING_CHARS]
 
 
+def projects_roots(environ: Mapping[str, str], home: Path) -> tuple[Path, ...]:
+    candidates = []
+    if environ.get("CLAUDE_CONFIG_DIR"):
+        candidates.append(Path(environ["CLAUDE_CONFIG_DIR"]) / "projects")
+    candidates.append(Path(home) / ".claude" / "projects")
+    roots: list[Path] = []
+    for candidate in candidates:
+        if all(candidate.resolve() != root.resolve() for root in roots):
+            roots.append(candidate)
+    return tuple(roots)
+
+
 def doing(session: str) -> dict[str, str]:
     """`{"doing": <last tool call>}` of the session's transcript, `{}` when it records none."""
-    call = last_tool_call(session, planner_reads.projects_roots(os.environ, Path.home()))
+    call = last_tool_call(session, projects_roots(os.environ, Path.home()))
     return {} if call is None else {"doing": call}
 
 
@@ -155,5 +166,5 @@ def applied(session: str, reading: Reading) -> Reading:
     no usage leaves the reading as it is."""
     if reading.is_result:
         return reading
-    spent = read(session, planner_reads.projects_roots(os.environ, Path.home()))
+    spent = read(session, projects_roots(os.environ, Path.home()))
     return reading if spent is None else replace(reading, tokens=spent.tokens, spend_usd=spent.spend_usd)

@@ -30,8 +30,8 @@ member `engine_session.reaping` ended, from the member's own visit.
 A step that ends by itself (its leader exits, as when the memory floor or another outside signal ends it: exit -15) still
 leaves its tree ended: `engine_session.launch` and `engine_commands.run` run `engine_stop.end_tree` over the dead
 leader's group and descendants, and a step that names a worktree also ends, through `engine_stop.end_tree`, every process
-`engine_strays.in_worktrees` matches for it (the engine, its ancestors and its live descendants are never among them, so no
-other step is touched), bar a process that, or whose tree, works in a worktree another live run recorded (the run asks
+`engine_strays.in_worktrees` matches for it (the engine, its ancestors and its live descendants are never among them,
+so no other step is touched), bar a process that, or whose tree, works in a worktree another live run recorded (the run asks
 with its `run_dir`): a session of another engine that shares the worktree is never ended by this one. `process_stopped` with cause `exit` names every pid ended, and is appended only when there is at
 least one (an agent step before its result is read, a command step before it is graded).
 """
@@ -53,7 +53,8 @@ def started(run_dir: Path, step: str, visit: int, pid: int, now: Callable[[], st
         **({"answered": True} if answered else {}), **({"cwd": cwd} if cwd is not None else {})})
 
 
-def record(run_dir: Path, step: str, visit: int, cause: str, ended: Iterable[int], now: Callable[[], str]) -> None:
+def record(run_dir: Path, step: str, visit: int, cause: str, ended: Iterable[int],
+           now: Callable[[], str]) -> None:
     """Append `process_stopped`, naming `ended` in the order given."""
     engine_ledger.append_event(run_dir, {"event": "process_stopped", "at": now(), "step": step, "visit": visit,
                                          "cause": cause, "ended": list(ended)})
@@ -72,9 +73,11 @@ def recording(run_dir: Path, step: str, visit: int, now: Callable[[], str]) -> I
         raise
 
 
-def command_ended(run_dir: Path, step: str, visit: int, ran: engine_commands.Ran, now: Callable[[], str]) -> None:
+def command_ended(run_dir: Path, step: str, visit: int, ran: engine_commands.Ran,
+                  now: Callable[[], str]) -> None:
     if ran.ended or ran.timed_out:  # a timeout (the command's or the guard's) is a bound, else the leader ended by itself
-        record(run_dir, step, visit, "bound" if ran.timed_out or ran.outcome == "refused" else "exit", ran.ended, now)
+        record(run_dir, step, visit, "bound" if ran.timed_out or ran.outcome == "refused" else "exit",
+               ran.ended, now)
 
 
 def session_ended(run_dir: Path, step: str, visit: int, launched: engine_session.Launched, root: str,

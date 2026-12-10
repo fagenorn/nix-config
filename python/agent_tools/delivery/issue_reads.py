@@ -16,7 +16,8 @@ def issue(slug: str, number: int) -> dict:
 
 
 def comments(slug: str, number: int) -> list[dict]:
-    payload = [c for page in forge_api.api_pages(f"repos/{slug}/issues/{number}/comments?per_page=100") for c in page]
+    payload = [c for page in forge_api.api_pages(f"repos/{slug}/issues/{number}/comments?per_page=100")
+               for c in page]
     if not all(isinstance(c, dict) for c in payload):
         raise forge_api.ForgeError("payload_invalid", "comment is not an object")
     return payload
