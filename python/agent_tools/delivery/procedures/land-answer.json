@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
+  "inputs": ["holder", "issue", "repo", "repo_root"],
+  "stops": {
+    "claim-lost": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},
+    "pull-stopped": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},
+    "unreleased-lock": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},
+    "fix-stopped": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false},
+    "review-stopped": {"need": "owner-decision", "reenter": "answer-placed", "answerable": false}
+  },
+  "steps": [
+    {"id": "answer-placed", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "answer-place", "holds": "live",
+     "in": ["run.repo_root", "run.issue", "run.holder"],
+     "on": {"placed": "pull", "error": "fix-stopped", "refused": "fix-stopped"}},
+    {"id": "pull", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "pull", "holds": "live",
+     "in": ["run.repo", "answer-placed.branch", "answer-placed.integration_branch", "run.holder"],
+     "on": {"open": "free", "closed": "pull-stopped", "absent": "pull-stopped", "error": "pull-stopped", "refused": "pull-stopped"}},
+    {"id": "free", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "free", "holds": "live",
+     "in": ["run.repo", "answer-placed.integration_branch", "run.holder"],
+     "on": {"released": "answer-fix", "unreleased": "unreleased-lock", "refused": "unreleased-lock"}},
+    {"id": "answer-fix", "stage": "landing", "kind": "agent", "role": "implementer", "prompt": "land-answer-fix.md", "reply": "direct-fix.reply.json",
+     "outcome_from": "status", "holds": "run", "mutates": true, "max_visits": 1,
+     "in": ["run.issue", "run.repo", "answer-placed.worktree_path", "answer-placed.branch", "answer-placed.integration_branch", "answer-placed.head"],
+     "on": {"done": "answer-fixed", "blocked": "answer-fixed", "no-reply": "answer-fixed", "out-of-bounds": "answer-fixed", "exhausted": "fix-stopped"}},
+    {"id": "answer-fixed", "stage": "landing", "kind": "command", "command": "landing", "subcommand": "fixed", "holds": "live", "max_visits": 1,
+     "in": ["run.holder", "answer-placed.worktree_path", "answer-placed.head", "answer-placed.base"],
+     "on": {"committed": "answer-review", "unchanged": "done", "silent": "fix-stopped", "untested": "fix-stopped", "not-done": "fix-stopped",
+            "error": "fix-stopped", "refused": "fix-stopped", "exhausted": "fix-stopped"}},
+    {"id": "answer-review", "stage": "landing", "kind": "agent", "role": "reviewer", "prompt": "land-answer-review.md", "reply": "direct-rereview.reply.json",
+     "outcome_from": "verdict", "holds": "run", "max_visits": 1,
+     "in": ["answer-placed.worktree_path", "answer-placed.base", "answer-fixed.commit", "answer-fixed.notes"],
+     "on": {"pass": "answer-graded", "findings": "review-stopped", "no-reply": "review-stopped", "out-of-bounds": "review-stopped", "exhausted": "review-stopped"}},
+    {"id": "answer-graded", "stage": "landing", "kind": "decide", "grader": "look-reviewed", "holds": "run", "max_visits": 1,
+     "in": ["answer-review.verdict", "answer-review.findings"],
+     "on": {"clear": "done", "findings": "review-stopped", "exhausted": "review-stopped"}}
+  ]
+}

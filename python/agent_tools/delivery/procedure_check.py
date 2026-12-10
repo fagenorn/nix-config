@@ -14,7 +14,7 @@ a run, the engine continues it itself (`engine_rounds`), so a parent call's outc
 optional (a procedure with none runs no keep-alive): an object with `command`, a command id, optional `subcommand`, and `in`, a list of distinct `run.<input>` paths, the
 one keep-alive command and where its arguments come from. A procedure naming a `keep_alive` declares a stop `claim-lost`. `grant`, optional, an object of exactly `step`, `stage` and `stops` (issue 2573): `step` names a `call` step
 of the procedure whose stage is `stage`, one of `STAGES`, and `stops` is a non-empty list of distinct declared stops, none of them `pinned`: the stops at which a granted continue
-(`engine deliver --answer --grant`) enters that step with no visit, so `flow_graph` goes from `START` to it too and a step only a granted continue enters is not `unreachable_step`
+(`engine deliver --answer --grant`) enters that step with no visit, so `flow_graph` goes from each of those stops to it, never from `START`, and a step only a granted continue enters is not `unreachable_step`
 (a `grant` step absent or a stop undeclared is `unknown_target`; a step that is no `call` step or of another stage, or a pinned stop, is `invalid_field`; a stage outside `STAGES` is `unknown_stage`). A stop is never named `done`, `exhausted`,
 `out-of-bounds`, `quota-wait`, `tool-denied`, `procedure-moved`, `engine-updated`, `unread-answer`, `superseded` or like a step. `exhausted` and `out-of-bounds` are reserved: no stop, declared verdict or
 reply enum value carries either. `quota-wait` is the engine's own stop, taken when every account is out of usage (`engine_shell`); `tool-denied` is the engine's own stop,
@@ -1005,24 +1005,26 @@ def _changing_steps(procedure: dict) -> set[str]:
 
 
 def flow_graph(procedure: dict) -> dict[str, tuple[str, ...]]:
-    """Steps and stops -> where control can go (`START` to the first step and to the step a `grant` names), `done` and dead `exhausted` left out.
+    """Steps and stops -> where control can go (`START` to the first step), `done` and dead `exhausted` left out.
 
+    A stop a `grant` names also goes to the grant's step, since a granted continue enters it from that stop, so the
+    step's dominators are what every route to those stops produced and no route reaches it from `START` alone.
     A node entering a `mutates` step of a procedure with a `keep_alive` and a `claim-lost` stop also goes to that stop.
     """
     members = _members_of(procedure)
     cyclic = exhaustible(procedure)
     renews = "keep_alive" in procedure and CLAIM_LOST in procedure["stops"]
     changing = _changing_steps(procedure)
-    entries = (procedure["steps"][0]["id"], *((procedure["grant"]["step"],) if "grant" in procedure else ()))
-    graph: dict[str, tuple[str, ...]] = {START: tuple(dict.fromkeys(entries))}
+    graph: dict[str, tuple[str, ...]] = {START: (procedure["steps"][0]["id"],)}
     for item in procedure["steps"]:
         if item["id"] in members:
             continue
         graph[item["id"]] = tuple(
             target for outcome, target in item["on"].items()
             if target != "done" and (outcome != EXHAUSTED or item["id"] in cyclic))
+    granted = procedure.get("grant", {})
     for name, stop in procedure["stops"].items():
-        graph[name] = (stop["reenter"],)
+        graph[name] = tuple(dict.fromkeys((stop["reenter"], *((granted["step"],) if name in granted.get("stops", ()) else ()))))
     for node, targets in graph.items():
         if renews and changing.intersection(targets):
             graph[node] = targets + (CLAIM_LOST,)

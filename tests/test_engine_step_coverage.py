@@ -75,7 +75,8 @@ class ProcedureScopeTest(unittest.TestCase):
         self.assertIsNone(check_scopes(PROCEDURES, given))
         self.assertEqual(
             reachable(PROCEDURES),
-            ("close-out", "deliver", "direct", "land", "land-attempt", "look", "publish", "restack", "setup", "verify"))
+            ("close-out", "deliver", "direct", "land", "land-answer", "land-attempt", "look", "publish", "restack", "setup",
+             "verify"))
         self.assertEqual(
             reachable(PROCEDURES, "outline"),
             ("close-out", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice",

@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-answer", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -945,6 +945,19 @@ class ProcedureCheckTest(unittest.TestCase):
             toy["grant"] = {"step": "granted", "stage": "landing", "stops": ["needs-owner"], **grant}
         return editing("toy", change)
 
+    @classmethod
+    def granting_before_a_reader(cls, stop: str) -> Callable[[Path], None]:
+        """`granting` at `stop`, its step followed by `after`, which reads `draft.summary`; the new stop `late` is entered
+        only by `children`, after the draft ran, and `needs-owner` is entered by `scope` before it."""
+        def change(toy: dict) -> None:
+            toy["stops"]["late"] = {"need": "owner-decision", "reenter": "draft"}
+            step(toy, "children")["on"]["child-stop"] = "late"
+            step(toy, "granted")["on"]["done"] = "after"
+            toy["steps"].append({"id": "after", "stage": "landing", "kind": "command", "command": "diff-scope",
+                                 "holds": "run", "in": ["draft.summary"],
+                                 "on": {"ok": "done", "failed": "needs-owner", "refused": "needs-owner"}})
+        return lambda directory: (cls.granting(stops=[stop])(directory), editing("toy", change)(directory))
+
     def refusals(self, mutate: Callable[[Path], None]) -> list[tuple[str, str | None, str]]:
         code, out = check(str(broken_copy(mutate)))
         document = json.loads(out)
@@ -976,6 +989,12 @@ class ProcedureCheckTest(unittest.TestCase):
         self.assertEqual(self.refusals(lambda directory: (
             self.granting()(directory), editing("toy", lambda toy: toy.update(grant="x"))(directory))),
             [("toy", None, "invalid_field")])
+
+    def test_a_grant_step_dominates_only_what_runs_before_its_granting_stops(self):
+        # `late` is entered only after `draft` produced `summary`; `needs-owner` is also entered by `scope`, before it.
+        self.assertEqual(self.refusals(self.granting_before_a_reader("late")), [])
+        self.assertEqual(self.refusals(self.granting_before_a_reader("needs-owner")),
+                         [("toy", "after", "unproduced_input")])
 
 
 class NoReplyOutcomeTest(unittest.TestCase):
@@ -1474,13 +1493,17 @@ CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverifie
                     *(("continue-sync", outcome)
                       for outcome in ("stacked", "current", "merged", "behind", "unreviewed", "error", "refused",
                                     "exhausted")))
+# `answer-round` is entered only by a granted continue (`grant`, issue 2573) from a landing stop, which no walk from the start
+# is; `tests/test_engine_land_answer.py` replays it from a granted continue to each of its outcomes.
+GRANT_ENTERED = tuple(("answer-round", outcome) for outcome in (
+    "done", "claim-lost", "pull-stopped", "unreleased-lock", "fix-stopped", "review-stopped"))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
     "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
