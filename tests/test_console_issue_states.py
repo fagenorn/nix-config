@@ -155,7 +155,7 @@ class IssueStatesServiceTest(unittest.TestCase):
         def drawn():
             return [run["text"] for run in lines_of(self, svc, project)]
 
-        line = ["stopped at claim lost, with its manager"]
+        line = ["its manager is working on it"]
         self.assertEqual(drawn(), line, "before any read")
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):

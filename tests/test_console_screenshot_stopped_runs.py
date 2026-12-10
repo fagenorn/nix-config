@@ -29,7 +29,7 @@ class StoppedRunsShotTest(unittest.TestCase):
         (web,) = [e for e in derived["entries"] if e["project_id"] == shots.PROJECTS[0]]
         self.assertEqual(sorted(run["issue"] for run in web["engine_runs"]),
                          [stand_ins.OPEN_ISSUE, stand_ins.UNKNOWN_ISSUE])
-        self.assertEqual({run["text"] for run in web["engine_runs"]}, {"stopped at claim lost, with its manager"})
+        self.assertEqual({run["text"] for run in web["engine_runs"]}, {"its manager is working on it"})
         self.assertEqual([i for i in derived["inbox"]["open"] if i["reason"] == "stopped_run"], [])
 
 

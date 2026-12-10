@@ -1,5 +1,5 @@
 """Stand-ins for the console screenshots (tests/console_screenshots.py): an issue tracker that answers the
-titles of the `live-several` issues, the states of the `stopped-runs` issues, and the HTTP client of a guest door.
+titles of the `live-several` issues, the states of the `stopped-runs` and `project-run-lines` issues, and the HTTP client of a guest door.
 
 This module imports nothing from `agent_tools`, so the screenshots can run it beside the base commit's
 `python/` and draw the before picture: `title_kwargs`, `poll_titles`, `state_kwargs` and `poll_issue_states` do nothing when the console they are
@@ -14,6 +14,8 @@ import struct
 import zlib
 from pathlib import Path
 
+from .console_screenshot_run_lines import ISSUES as RUN_LINE_ISSUES
+
 TITLES = {21: "Keep the theme after a reload", 22: "Save the settings in one click",
           23: "Show which settings changed", 24: "Undo a settings change",
           31: "Import a large file in parts", 32: "Skip rows already imported",
@@ -21,7 +23,8 @@ TITLES = {21: "Keep the theme after a reload", 22: "Save the settings in one cli
 SCREENSHOT_HOST = "eleven-m5"
 # The `stopped-runs` state's runs: the tracker reads the first closed, the second open.
 CLOSED_ISSUE, OPEN_ISSUE, UNKNOWN_ISSUE = 21, 22, 23
-STATES = {CLOSED_ISSUE: True, OPEN_ISSUE: False}
+# The `project-run-lines` state's runs (#2453): the tracker reads every one of their issues open.
+STATES = {CLOSED_ISSUE: True, OPEN_ISSUE: False, **{issue: False for issue in RUN_LINE_ISSUES}}
 
 
 def title_reader(slug: str, numbers, *, cancelled) -> dict[int, str]:
