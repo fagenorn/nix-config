@@ -26,7 +26,7 @@ stored result holds when a stopped run continues; `read` is `live` for a command
 continue that would resume an interrupted session runs again first, and the session is resumed when it answers as before), `in` (distinct paths,
 `<step id>.<member>` or `run.<input>`), `on` (outcome -> target; required on every step except a group
 member, forbidden on one), `max_visits` (integer >= 1; its presence makes the
-step bounded) and `mutates` (bool). Kind members: `command`: `command`,
+step bounded) and `mutates` (bool). A command step also has `heavy` (bool): the engine holds a build slot around its processes and no other time; a step that runs a `HEAVY_COMMANDS` command carries `heavy: true`, and no other kind carries `heavy`. Kind members: `command`: `command`,
 optional `subcommand`, optional `wait` (one of `WAITS`), its arguments being its `in` paths, and optional `check`
 (an object with `command` and optional `subcommand`: the command that reads
 whether the step's effect already happened; a command step with `mutates` true
@@ -147,7 +147,7 @@ from agent_tools.delivery import engine_graders, size_caps
 from agent_tools.delivery.engine_graders import GRADERS
 from agent_tools.delivery.engine_reply import schema_problem
 from agent_tools.delivery.procedure_terms import (
-    CLAIM_LOST, ENGINE_FAULT, ENGINE_UPDATED, EXHAUSTED, FORMAT, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
+    CLAIM_LOST, ENGINE_FAULT, ENGINE_UPDATED, EXHAUSTED, FORMAT, HEAVY_COMMANDS, INPUT_RE, NAME_RE, NEEDS, NO_REPLY, OUT_OF_BOUNDS, PLACEHOLDER_RE, PROCEDURE_MOVED,
     QUOTA_WAIT, REFUSAL_MEMBERS, ROLES, STAGES, SUPERSEDED, TOOL_DENIED, UNREAD_ANSWER, WAITS, WHOLE_SHELL_ROLES, CommandDeclaration, DeclarationError, _inside, _strict_load, load_commands,
     readable_format)
 
@@ -195,7 +195,7 @@ SUBCOMMAND_LISTS: Mapping[tuple[str, str], frozenset[str]] = {
 
 HOLDS = ("run", "head", "live", "read")
 COMMON_REQUIRED = ("id", "stage", "kind", "holds")
-COMMON_OPTIONAL = ("in", "on", "max_visits", "mutates")
+COMMON_OPTIONAL = ("in", "on", "max_visits", "mutates", "heavy")
 KIND_MEMBERS = {
     "command": (("command",), ("subcommand", "check", "wait")),
     "agent": (("role", "prompt", "reply", "outcome_from"), ("worktree", "nonblank")),
@@ -554,6 +554,8 @@ def _step(item: dict, index: int, layout: _Layout, found: _Findings) -> None:
         found.add("invalid_field", f"holds must be one of {', '.join(HOLDS)}.", label)
     if "mutates" in item and not isinstance(item["mutates"], bool):
         found.add("invalid_field", "mutates must be a boolean.", label)
+    if "heavy" in item and (kind != "command" or not isinstance(item["heavy"], bool)) or (item.get("command"), item.get("subcommand")) in HEAVY_COMMANDS and item.get("heavy") is not True:
+        found.add("invalid_field", "heavy is a boolean of a command step only, and true on a step that runs a HEAVY_COMMANDS command.", label)
     if item.get("holds") == "read" and (kind != "command" or item.get("mutates") is True or "wait" in item):
         found.add("invalid_field", "holds read is for a command step that neither mutates nor waits.", label)
     if "on" in item:
