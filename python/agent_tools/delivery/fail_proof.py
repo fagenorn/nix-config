@@ -28,7 +28,7 @@ model text, so it rides standard input like `--documents`) against the proof's t
 `--reason` are `prove.measured` and `prove.reason`) and prints one review-shaped result,
 `{verdict: pass, findings: [], acceptance: [{id, met, evidence}], escalate: false}`, so the unchanged `direct-lite-tally`
 grader reads it as it reads a review. A `code` criterion is met only when its `result` names a row whose `fails_without_change`
-is true; a name matches as the row's full name, in pytest form (`file::Class::method`) too, or as a name with the file
+is true; a name matches as the row's full name, in its `file::Class::method` form too, or as a name with the file
 left off (`Class.method`, `Class::method`, `method`), as a whole word (no ASCII letter, digit or underscore beside it); a
 name with the file left off does not match where a `::` or a `.` stands right before it, as that is another file's or class's test of
 the same name. The evidence says that test fails without the change and passes with it. Every other code criterion,

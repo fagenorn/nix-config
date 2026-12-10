@@ -252,7 +252,8 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             source, _, member = path.partition(".")
             skipped = reentered and member == "began_from" and source in marks - results.keys()
             gap = member == "head" and step.get("subcommand") == "rereview-brief" and member not in results.get(source, {})
-            return "" if quiet and (skipped or gap) else value(path)
+            unsupplied = path == "run.root_dir" and member not in inputs  # a replay no engine started (`review-arm` reads it, issue 2485)
+            return "" if quiet and (skipped or gap or unsupplied) else value(path)
         return tuple((path, read(path)) for path in step.get("in", []))
 
     def grade_decide(step: Mapping) -> tuple[str, tuple[dict, ...], tuple[dict, ...]]:
