@@ -23,7 +23,7 @@ The buckets follow the row turn of `turns.sprint_turn` (ADR-console-110), so a l
 - `IDLE`: a `host-slot` wait, a `stop_reached` with any need but `nothing` (a retry included), from the stop to the next
   event that moves the run (`RESUMING`), and the time after a dead engine's last event. Each cuts the step stage.
 
-Where layers overlap the lowest `LAYERS` rank wins: owner, lead, step stage, stated hold, usage-limit pause, merge line,
+Where layers overlap the lowest `LAYERS` rank wins: owner, colleague, lead, step stage, stated hold, usage-limit pause, merge line,
 checks, activity, idle; every open wait and a stop cut the step stage, so they win where they did. The last stage entered (the root's or a child's) is the step stage. A task is placed from its first event
 to the end of its run (a `run_done`, or a `stop_reached` with need `nothing`, as the last decisive event) or to the window's end;
 the minutes before the first event and after the end are unplaced, and so is any minute no layer covers: nothing is guessed.
@@ -44,11 +44,14 @@ The activity layer (`L_ACTIVE`, #2399) belongs to the sprint, not to a task: `sp
 recorded session and delivery rows (`console/activity.py`), never from sampling. It ranks just above idle and is drawn as working time
 (`WORKING_BUILD`), so a stopped run with no card reads working while its manager session works or a delivery moves, and it also
 fills minutes no task places; it never beats owner, lead, a step stage, a stated hold, the usage-limit pause, the merge line or
-checks. `lane_unknown` gives the minutes inside the tasks' spans (`TaskTime.span`) that the lane places nowhere, each once, so the spend page's
+checks. The colleague layer (`L_COLLEAGUE`) also belongs to the sprint: `sprint_lane(tasks, active, window, colleague)` resolves `(start, end)` intervals, clipped
+to the window, drawn as `COLLEAGUE` (waiting on the person who started the sprint) right after the owner's rank, so the lane follows the row turn (ADR-console-110,
+ADR-console-118). `colleague_intervals(waits, now)` turns each wait's `(since, end)` (end None while open) into such an interval, cut at the earliest of its end,
+`since + held_checks.TO_OWNER_AFTER_MS` (the handover to the owner) and `now`; the minutes after that keep whatever bucket they have. `lane_unknown` gives the minutes inside the tasks' spans (`TaskTime.span`) that the lane places nowhere, each once, so the spend page's
 not-known figure never overlaps its placed minutes. `lane_minutes` gives a lane's minutes per bucket, each minute once: a sprint's idle hours count the lane, not its tasks'
 sum, so two runs idle together are idle once (this replaces ADR-console-110's "a sprint sums its tasks" for the sentences).
 """
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Iterable, Mapping, NamedTuple, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc
@@ -56,14 +59,15 @@ from agent_tools.delivery.engine_ledger import last_decisive
 
 WORKING_BUILD, WORKING_REVIEW, WORKING_CHECKS = "working-build", "working-review", "working-checks"
 MERGE_LINE, OWNER, LEAD, IDLE, PAUSE = "merge-line", "owner", "lead", "idle", "pause"
-BUCKETS = (WORKING_BUILD, WORKING_REVIEW, WORKING_CHECKS, MERGE_LINE, OWNER, LEAD, IDLE, PAUSE)
+COLLEAGUE = "colleague"
+BUCKETS = (WORKING_BUILD, WORKING_REVIEW, WORKING_CHECKS, MERGE_LINE, OWNER, LEAD, IDLE, PAUSE, COLLEAGUE)
 
 PAUSED, REFUSED = "paused", "refused"  # the kinds of a `Hold`
 
-# The layers, best rank first: owner, lead, step stage, stated hold, usage-limit pause, merge line, checks, activity, idle. The step
+# The layers, best rank first: owner, colleague, lead, step stage, stated hold, usage-limit pause, merge line, checks, activity, idle. The step
 # stage is cut by every open wait and by a stop, so those still win where they did (#2303, ADR-console-110).
-L_OWNER, L_LEAD, L_STEP, L_STATED, L_USAGE, L_MERGE, L_CHECKS, L_ACTIVE, L_IDLE = range(9)
-LAYERS = ("owner", "lead", "step", "stated", "usage-limit", "merge-line", "checks", "active", "idle")
+L_OWNER, L_COLLEAGUE, L_LEAD, L_STEP, L_STATED, L_USAGE, L_MERGE, L_CHECKS, L_ACTIVE, L_IDLE = range(10)
+LAYERS = ("owner", "colleague", "lead", "step", "stated", "usage-limit", "merge-line", "checks", "active", "idle")
 
 STAGE_BUCKET = {"setup": WORKING_BUILD, "planning": WORKING_BUILD, "building": WORKING_BUILD,
                 "closing out": WORKING_BUILD, "plan review": WORKING_REVIEW, "final review": WORKING_REVIEW,
@@ -295,17 +299,28 @@ def sprint_minutes(tasks: Sequence[TaskTime]) -> tuple[dict[str, float], float, 
             sum(task.unplaced for task in tasks), sum(task.unknown for task in tasks))
 
 
+def colleague_intervals(waits: Iterable[tuple[datetime, datetime | None]], now: datetime) -> list[tuple[datetime, datetime]]:
+    """The `(start, end)` intervals a colleague was waited on: each wait's `since` to the earliest of its end (None while open),
+    the handover `TO_OWNER_AFTER_MS` after `since`, and `now`; a wait that leaves no minute is dropped."""
+    from agent_tools.console.held_checks import TO_OWNER_AFTER_MS  # held_checks reaches sprints, which imports this module
+    handover = timedelta(milliseconds=TO_OWNER_AFTER_MS)
+    cut = [(since, min(end, since + handover, now) if end is not None else min(since + handover, now)) for since, end in waits]
+    return [(start, end) for start, end in cut if start < end]
+
+
 def sprint_lane(tasks: Sequence[TaskTime], active: Iterable[tuple[datetime, datetime]] = (),
-                window: tuple[datetime, datetime] | None = None) -> list[Stretch]:
+                window: tuple[datetime, datetime] | None = None,
+                colleague: Iterable[tuple[datetime, datetime]] = ()) -> list[Stretch]:
     """The sprint's lane: each minute takes the best-ranked bucket among its tasks (the earlier task on a tie) and the `active`
     `(start, end)` intervals (clipped to `window` when given), which draw `WORKING_BUILD` at the activity rank, above idle only;
-    a minute nothing places has no stretch."""
+    the `colleague` intervals (clipped the same way) draw `COLLEAGUE` at the colleague rank; a minute nothing places has no stretch."""
     segments = [segment for task in tasks for segment in task.segments]
-    for start, end in active:
-        if window is not None:
-            start, end = max(start, window[0]), min(end, window[1])
-        if start < end:
-            segments.append(Segment(L_ACTIVE, WORKING_BUILD, start, end))
+    for rank, bucket, intervals in ((L_ACTIVE, WORKING_BUILD, active), (L_COLLEAGUE, COLLEAGUE, colleague)):
+        for start, end in intervals:
+            if window is not None:
+                start, end = max(start, window[0]), min(end, window[1])
+            if start < end:
+                segments.append(Segment(rank, bucket, start, end))
     return _stretches(_resolve(segments))
 
 

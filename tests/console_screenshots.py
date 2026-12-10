@@ -2188,9 +2188,10 @@ class _Seed:
                look: bool = False, report_extra: Mapping | None = None,
                issues: Sequence[Mapping] | None = None,
                then: tuple[float, Sequence[Mapping]] | None = None,
-               goal_picture: bytes | None = None, short_id: str | None = None) -> tuple[str, str]:
+               goal_picture: bytes | None = None, short_id: str | None = None, by: str | None = None) -> tuple[str, str]:
         """One approved sprint with a started manager; returns `(sprint_id, goal)`. `short_id` is the launched short id its
-        `manager.started` row names, which ties the manager's session rows to the sprint.
+        `manager.started` row names, which ties the manager's session rows to the sprint. `by` is the colleague who stated the
+        goal: its `goal.stated` row carries `"by"`, so the sprint reads as that colleague's (`SprintState.started_by`, #2458).
 
         `report_extra` is merged into the `sprint.reported` row's `report`; `issues` replaces its default issue
         rows, and `then` is a second `sprint.reported` row, that many seconds ago, with those issue rows."""
@@ -2200,7 +2201,7 @@ class _Seed:
         base = {"sprint_id": sid, "goal": goal}
         listed = ({"pictures": [pictures.store(self.pictures_dir, goal_picture)[0]]}
                   if goal_picture is not None else {})
-        self.put(started, "goal.stated", project, {**base, **listed})
+        self.put(started, "goal.stated", project, {**base, **listed, **({} if by is None else {"by": by})})
         self.put(started - 10, "manager.started", project, {
             "sprint_id": sid, "profile": "work-main",
             "session_name": manager.session_name(project, sid), **({} if short_id is None else {"short_id": short_id})})
