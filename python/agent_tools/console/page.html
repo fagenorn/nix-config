@@ -395,6 +395,7 @@ summary { min-height: 24px; }
 .side h2 span { font-weight: 400; font-size: .8125rem; color: var(--ov2); }
 .chat { position: sticky; top: 64px; z-index: 5; display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; padding: 12px; max-height: calc(100vh - 80px); overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
 .chat-title { margin: 0; font-weight: 600; }
+.chat-ask, .chat-close { display: none; }
 .chat-for { margin: 0; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; }
 .chat-project { width: 100%; }
 .chat-threads { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; max-height: 12rem; overflow: auto; list-style: none; }
@@ -612,6 +613,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   .side { margin-top: 48px; }
+  /* Folded under the page the box sits in the flow, not stuck over the projects below it. */
+  .chat { position: static; max-height: none; }
   .statement h1 { font-size: 2.375rem; letter-spacing: -.022em; }
   .statement .sub { font-size: 1rem; }
 }
@@ -648,6 +651,14 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .sprint-checks .live-fault { min-height: 44px; }
   .sprint-acts .tell-open, #inbox :is(.card, .row) :is(button, a, summary):is(.btn-primary, .btn-quiet, .btn-danger, .btn-option):not(.btn-bare) { min-height: 44px; }
 }
+@media (max-width: 479.98px) {
+  /* A phone keeps the chat box closed behind a fixed Ask button and opens it as a full-page overlay (#2625); Close hands the page's scroll position back. */
+  .chat:not([data-open]) { display: none; }
+  .chat[data-open] { position: fixed; inset: 0; z-index: 40; max-height: none; margin: 0; padding: 16px; border: 0; border-radius: 0; }
+  html:has(.chat[data-open]) { overflow: hidden; }
+  .chat-ask { position: fixed; right: 16px; bottom: 16px; z-index: 35; display: inline-flex; justify-content: center; min-width: 44px; min-height: 44px; }
+  .chat-close { display: inline-flex; align-self: flex-end; justify-content: center; min-width: 44px; min-height: 44px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
 }
@@ -673,6 +684,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <section class="register" id="register" aria-label="Register project"></section>
 </aside>
 </div>
+<button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button>
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Picture" tabindex="-1" hidden></div>
 <template id="quiet-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M12.5 9.5A5 5 0 0 1 6.5 3.5a5 5 0 1 0 6 6z"/></svg></template>
 <template id="decision-icon"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 13.5V9.5M8 9.5c0-3-3.6-2.6-3.6-6M8 9.5c0-3 3.6-2.6 3.6-6"/></svg></template>
@@ -3030,10 +3042,41 @@ async function postChatFollowUp(projectId, thread) {
   }
   redrawNotices();
 }
+// Below 480 px the box is closed behind the Ask button and opens as a full-page overlay. The page's scroll position before opening is kept here while the overlay is open and dropped on close.
+let chatScroll = null;
+function chatOverlaid() {
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 479.98px)").matches;
+}
+function openChatOverlay() {
+  const section = document.getElementById("chat");
+  if (section === null || chatScroll !== null || !chatOverlaid()) return;
+  chatScroll = window.scrollY;
+  section.dataset.open = "true";
+  const ask = document.getElementById("chat-ask");
+  if (ask !== null) ask.setAttribute("aria-expanded", "true");
+}
+function closeChatOverlay() {
+  const section = document.getElementById("chat");
+  if (section === null || chatScroll === null) return;
+  const top = chatScroll;
+  chatScroll = null;
+  delete section.dataset.open;
+  const ask = document.getElementById("chat-ask");
+  if (ask !== null) ask.setAttribute("aria-expanded", "false");
+  window.scrollTo(0, top);
+}
+const chatAsk = document.getElementById("chat-ask");
+if (chatAsk !== null) {
+  chatAsk.addEventListener("click", () => {
+    openChatOverlay();
+    if (chatUi !== null) chatUi.field.focus();
+  });
+}
 // A row's Ask a question: the chat box with that project chosen and its field focused, which a browser also scrolls into view when the box sits below the page.
 function openChatFor(projectId) {
   chatOpen = null;
   chatPick = projectId;
+  openChatOverlay();
   redrawNotices();
   if (chatUi !== null) chatUi.field.focus();
 }
@@ -3142,7 +3185,7 @@ function buildChat(section) {
   const acts = el("div", "chat-acts");
   acts.appendChild(send);
   acts.appendChild(reason);
-  section.replaceChildren(el("p", "chat-title", "Ask a question"), picker, about, threads, conversation, field, acts);
+  section.replaceChildren(actionButton("chat-close btn-quiet", "Close", closeChatOverlay), el("p", "chat-title", "Ask a question"), picker, about, threads, conversation, field, acts);
   return { picker, field, send, reason, about, threads, conversation, listed: null };
 }
 // The chat box, drawn from the projects the view carries (a guest's view carries only theirs): its controls once and kept in place by later frames, its past threads and open conversation redrawn.
