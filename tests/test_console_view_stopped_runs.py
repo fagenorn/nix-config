@@ -2,7 +2,7 @@
 
 import unittest
 
-from agent_tools.console import view
+from agent_tools.console import engine_runs, view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_engine_runs import LAST_AT, LAST_MS, bare_state
@@ -46,6 +46,18 @@ class StoppedRunViewTest(unittest.TestCase):
                                          closed_issues=closed)["entries"][0]
                 self.assertEqual([run["text"] for run in entry["engine_runs"]],
                                  ["its manager is working on it"] if shown else [])
+
+    def test_a_run_stopped_with_its_manager_past_a_day_says_since_when(self):
+        state = bare_state(project="acme/app", issue=41, stage="landing", last_event=LAST_AT,
+                           stop={"name": "claim-lost", "need": "owner-decision"})
+        for name, age, text, since in (
+                ("past", engine_runs.STOPPED_SINCE_MS + 1, "stopped, with its manager, since", LAST_AT),
+                ("under", engine_runs.STOPPED_SINCE_MS - 1, "its manager is working on it", None)):
+            with self.subTest(name):
+                derived = view.derive_view(states=PROJECTS, now_ms=LAST_MS + age, engine_runs=[state])
+                (run_line,) = derived["entries"][0]["engine_runs"]
+                self.assertEqual((run_line["text"], run_line["since"], run_line["who"]), (text, since, "manager"))
+                self.assertEqual(derived["statement"]["inbox_items"], 0)
 
 
 if __name__ == "__main__":

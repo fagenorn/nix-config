@@ -448,8 +448,8 @@ class AnswerStopsTest(Scenario):
         first = project.deliver(procedures)
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
         (run,) = project.runs()
-        shown = console_runs.line_text(engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False))
-        self.assertNotIn("your instruction was not read by any step", shown)
+        shown = console_runs.engine_entry(engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False), None)
+        self.assertIsNone(shown["unread"])
         path = project.tmp / "answer.txt"
         path.write_text(ANSWER, encoding="utf-8")
         argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
@@ -465,7 +465,8 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(state.answer_unread, "checks")
         self.assertEqual(state.as_json()["answer_unread"], "checks")
         entry = console_runs.engine_entry(state, None)
-        self.assertIn("your instruction was not read by any step", entry["text"])
+        self.assertEqual(entry["unread"], "an answer given to it was not taken up")
+        self.assertNotIn("an answer given to it was not taken up", entry["text"])
         self.assertTrue(entry["text"].startswith("its manager is working on it"), entry["text"])
 
 
