@@ -119,7 +119,11 @@ list order for ties. The file is written by each delivery's checks run (`agent_t
 merges the run's per-test report into it, one sorted row per line, in the delivery's own commit), so adding a
 test file adds no line by hand. A member the file does not name is unrecorded: it starts first
 and weighs `default_estimate` in a shard until a checks run records it. A stale file only costs wall
-time.
+time. `SUITE_RUNNER_TIMINGS` (issue 2549) names a timings file, resolved against the working directory, that
+replaces the committed one for the run: CI's `suite-schedule` job writes one schedule file per run (the committed
+rows overlaid with the newest main refresh, `suite_refresh`) so every shard computes the same partition. A file
+that is unreadable or is not a JSON object of finite numbers is a usage error (exit 2), and members do not inherit
+the variable.
 
 Alone. `python/agent_tools/delivery/suite_alone.json` is a committed, strict JSON list of member
 paths (`load_alone`; a file that is missing or is not such a list is a usage error), edited by hand and
@@ -280,6 +284,7 @@ REPORT_ENV = "SUITE_RUNNER_REPORT"
 REPORT_VERSION = 1
 # `<index>/<count>`: run only that shard of the members, so CI jobs split the suite between them.
 SHARD_ENV = "SUITE_RUNNER_SHARD"
+TIMINGS_ENV = "SUITE_RUNNER_TIMINGS"
 SHARD_PATTERN = re.compile(r"[1-9][0-9]*/[1-9][0-9]*")
 TIMINGS_FILE = Path(__file__).with_name("suite_timings.json")
 ALONE_FILE = Path(__file__).with_name("suite_alone.json")
@@ -427,6 +432,26 @@ def load_timings(path: Path = TIMINGS_FILE) -> dict[str, float]:
         if math.isfinite(seconds):
             timings[key] = seconds
     return timings
+
+
+def named_timings(environment: Mapping[str, str], cwd: Path) -> dict[str, float] | None:
+    """The timings of the file `TIMINGS_ENV` names (resolved against `cwd`), or None when it is unset or empty. The
+    file replaces the committed one, so an unreadable file, or one that is not a JSON object of finite numbers, is a
+    `UsageError`: a shard that silently fell back to the committed file would partition differently from its
+    siblings and run a member twice or never."""
+    value = environment.get(TIMINGS_ENV, "")
+    if not value:
+        return None
+    path = cwd / value
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise UsageError(f"{TIMINGS_ENV}: cannot read {path}: {error}") from error
+    if not isinstance(data, dict) or any(
+            isinstance(row, bool) or not isinstance(row, (int, float)) or not math.isfinite(row)
+            for row in data.values()):
+        raise UsageError(f"{TIMINGS_ENV}: {path} is not a JSON object of member to finite seconds")
+    return {str(member): float(seconds) for member, seconds in data.items()}
 
 
 def load_alone(path: Path = ALONE_FILE) -> list[str]:
@@ -685,8 +710,8 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
     one wrote there. An inherited `AGENT_PLATFORM_ROOT` is dropped: the suite
     runs from source, so a member never inherits a platform package's root
     (ADR-system-005). An inherited `REPORT_ENV` is dropped too, so a runner nested in a
-    member never writes to the outer run's report path (issue 1385), and so is `SHARD_ENV`, so
-    a runner nested in a member runs its whole list. `parent` is not modified, and every other variable is
+    member never writes to the outer run's report path (issue 1385), and so are `SHARD_ENV`, so
+    a runner nested in a member runs its whole list, and `TIMINGS_ENV`, so it schedules from the committed file. `parent` is not modified, and every other variable is
     copied unchanged.
 
     An inherited `build_slot.ENV` (`AGENT_BUILD_SLOT`) is dropped, so a member never counts as holding the
@@ -706,6 +731,7 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
     environment.pop("AGENT_PLATFORM_ROOT", None)
     environment.pop(REPORT_ENV, None)
     environment.pop(SHARD_ENV, None)
+    environment.pop(TIMINGS_ENV, None)
     environment.pop(suite_member_env.ENV, None)
     environment.pop(build_slot.ENV, None)
     for name in (PART_ENV, PART_DIR_ENV, PART_MEMBER_ENV):
@@ -1515,6 +1541,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(error))
     timings = load_timings()
     try:
+        named = named_timings(os.environ, Path.cwd())
+        if named is not None:
+            timings = named
         alone = load_alone()
     except UsageError as error:
         parser.error(str(error))

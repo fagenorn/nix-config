@@ -95,16 +95,33 @@ SHARD_JOB = "agent-workflow-tests-shard"
 SHARD_JOB_NAME = "Agent Workflow Tests Shard ${{ matrix.shard }}"
 SHARD_ARTIFACT = "suite-timing-shard-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ job.status }}"
 FINAL_JOB_IF = "${{ always() && github.event_name != 'schedule' }}"
-FINAL_JOB_NEEDS = "    needs: agent-workflow-tests-shard"
+SCHEDULE_JOB = "suite-schedule"
+FINAL_JOB_NEEDS = f"    needs: [agent-workflow-tests-shard, {SCHEDULE_JOB}]"
+SHARD_NEEDS = f"    needs: {SCHEDULE_JOB}"
 JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
         "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard "
         "--shards-dir suite-timing/shards --out suite-timing/suite-timing.json "
         '--needs-result "$SHARDS_RESULT"')
 SHARD_ENV = ['SUITE_RUNNER_JOBS: "4"', "SUITE_RUNNER_REPORT: suite-timing/suite-timing.json",
-             "SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}"]
+             "SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}",
+             "SUITE_RUNNER_TIMINGS: suite-schedule/timings.json"]
 SHARD_MATRIX_RE = re.compile(r"^        shard: \[(\d+(?:, \d+)*)\]$")
-FINAL_STEPS = ["Checkout", "Download shard timings", "Join the shards", "Upload suite timing"]
-SHARD_STEPS = ["Checkout", "Install Nix", "Run agent workflow tests", "Upload shard timing"]
+# Each required join runs the drift check after its join (issue 2549): no `if:`, so it runs only after a successful join,
+# and no `continue-on-error:`, so a broken refresh fails the context. The output also goes to the step summary.
+CHECK_STEP = "Check the refresh records every member main measured"
+SCHEDULE_DOWNLOAD = "Download the suite schedule"
+FINAL_STEPS = ["Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards", CHECK_STEP,
+               "Upload suite timing"]
+SHARD_STEPS = ["Checkout", SCHEDULE_DOWNLOAD, "Install Nix", "Run agent workflow tests", "Upload shard timing"]
+
+
+def check_step_code(joined):
+    return [f"      - name: {CHECK_STEP}", "        run: |", "          set -o pipefail",
+            "          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift "
+            f"--main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report {joined} --fail "
+            '| tee -a "$GITHUB_STEP_SUMMARY"']
+
+
 
 # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`, run as the shards of a second matrix job on the built
 # `agent-tools` executable, and the required job `Agent Workflow Tests .NET` joins their reports as the one above does.
@@ -115,7 +132,7 @@ DOTNET_FINAL_JOB = "agent-workflow-tests-dotnet"
 DOTNET_FINAL_JOB_NAME = "Agent Workflow Tests .NET"
 DOTNET_SHARD_ARTIFACT_PREFIX = "suite-timing-dotnet-shard-"
 DOTNET_SHARD_ARTIFACT = DOTNET_SHARD_ARTIFACT_PREFIX + "${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ job.status }}"
-DOTNET_FINAL_NEEDS = f"    needs: {DOTNET_SHARD_JOB}"
+DOTNET_FINAL_NEEDS = f"    needs: [{DOTNET_SHARD_JOB}, {SCHEDULE_JOB}]"
 DOTNET_JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
                f"--workflow .github/workflows/ci.yaml --shard-job {DOTNET_SHARD_JOB} "
                "--shards-dir suite-timing/dotnet-shards "
@@ -123,8 +140,9 @@ DOTNET_JOIN = ("PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing j
                '--needs-result "$SHARDS_RESULT"')
 DOTNET_SUITE_INVOCATION = ("WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just "
                            "nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet")
-DOTNET_FINAL_STEPS = ["Checkout", "Download shard timings", "Join the shards"]
-DOTNET_SHARD_STEPS = ["Checkout", "Install Nix", "Restore the .NET job's Nix store", "Build the .NET executable",
+DOTNET_FINAL_STEPS = ["Checkout", "Download shard timings", SCHEDULE_DOWNLOAD, "Join the shards", CHECK_STEP,
+                      "Upload the joined report"]
+DOTNET_SHARD_STEPS = ["Checkout", SCHEDULE_DOWNLOAD, "Install Nix", "Restore the .NET job's Nix store", "Build the .NET executable",
                       "Print the executable's commands", "Run the .NET-driven agent workflow tests",
                       "Upload shard timing"]
 EVALUATION_RUNS = {"Agent Workflow Tests": JOIN, DOTNET_FINAL_JOB_NAME: DOTNET_JOIN}
@@ -480,7 +498,8 @@ def final_job_problems(path=WORKFLOW):
     steps = step_blocks("agent-workflow-tests", path)
     if list(steps) != FINAL_STEPS:
         return [*problems, f"steps are {list(steps)}"]
-    download, join, upload = (steps[name] for name in FINAL_STEPS[1:])
+    download, join, check, upload = (steps[name] for name in ("Download shard timings", "Join the shards",
+                                                               CHECK_STEP, "Upload suite timing"))
     shards_dir = with_value(download, "path")
     report = with_value(upload, "path")
     if with_value(download, "pattern") != "suite-timing-shard-*":
@@ -489,6 +508,8 @@ def final_job_problems(path=WORKFLOW):
                        "          SHARDS_RESULT: ${{ needs.agent-workflow-tests-shard.result }}",
                        f"        run: {JOIN}"]:
         problems.append(f"the join step is {_code(join)}")
+    if _code(check) != check_step_code(report):
+        problems.append(f"the check step is {_code(check)}")
     for flag, value in (("--workflow", ".github/workflows/ci.yaml"), ("--shard-job", SHARD_JOB),
                         ("--shards-dir", shards_dir), ("--out", report)):
         if f"{flag} {value} " not in JOIN:
@@ -564,7 +585,7 @@ def shard_job_problems(path=WORKFLOW):
         problems.append("the upload is not an upload after the suite")
     if "          if-no-files-found: error" not in upload:
         problems.append("the upload tolerates a missing report")
-    offenders = green_without_work(job, SUITE_INVOCATION)
+    offenders = green_without_work(job, SUITE_INVOCATION, (SHARD_NEEDS,))
     if offenders:
         problems.append(f"green without work: {offenders}")
     return problems
@@ -589,7 +610,8 @@ def dotnet_final_job_problems(path=WORKFLOW):
     steps = step_blocks(DOTNET_FINAL_JOB, path)
     if list(steps) != DOTNET_FINAL_STEPS:
         return [*problems, f"steps are {list(steps)}"]
-    download, join = steps["Download shard timings"], steps["Join the shards"]
+    download, join, check = steps["Download shard timings"], steps["Join the shards"], steps[CHECK_STEP]
+    upload = steps["Upload the joined report"]
     if with_value(download, "pattern") != DOTNET_SHARD_ARTIFACT_PREFIX + "*":
         problems.append("the download pattern is not the .NET shard artifacts")
     if with_value(download, "path") != "suite-timing/dotnet-shards":
@@ -598,6 +620,10 @@ def dotnet_final_job_problems(path=WORKFLOW):
                        f"          SHARDS_RESULT: ${{{{ needs.{DOTNET_SHARD_JOB}.result }}}}",
                        f"        run: {DOTNET_JOIN}"]:
         problems.append(f"the join step is {_code(join)}")
+    if _code(check) != check_step_code(with_value(upload, "path")):
+        problems.append(f"the check step is {_code(check)}")
+    if with_value(upload, "path") != "suite-timing/dotnet-joined.json" or UPLOAD_AFTER_EVALUATION_IF not in upload:
+        problems.append("the joined report is not uploaded after the join")
     offenders = green_without_work(job, DOTNET_JOIN, ALLOWED_GREEN_LINES[DOTNET_FINAL_JOB_NAME])
     if offenders:
         problems.append(f"green without work: {offenders}")
@@ -662,7 +688,7 @@ def dotnet_shard_job_problems(path=WORKFLOW):
         problems.append("the upload is not an upload after the suite")
     if "          if-no-files-found: error" not in upload:
         problems.append("the upload tolerates a missing report")
-    offenders = green_without_work(job, DOTNET_SUITE_INVOCATION)
+    offenders = green_without_work(job, DOTNET_SUITE_INVOCATION, (SHARD_NEEDS,))
     if offenders:
         problems.append(f"green without work: {offenders}")
     return problems
@@ -746,6 +772,12 @@ class WorkflowShape(unittest.TestCase):
                 "          SHARDS_RESULT: ${{ needs.agent-workflow-tests-shard.result }}", []),
             "join failure ignored": (join_run, [join_run, "        continue-on-error: true"]),
             "join skipped": (join_step, [join_step, "        if: always()"]),
+            "check skipped": (f"      - name: {CHECK_STEP}", [f"      - name: {CHECK_STEP}", "        if: always()"]),
+            "check failure ignored": (check_step_code("suite-timing/suite-timing.json")[1],
+                                      [check_step_code("suite-timing/suite-timing.json")[1],
+                                       "        continue-on-error: true"]),
+            "check without fail": (check_step_code("suite-timing/suite-timing.json")[3],
+                                   [check_step_code("suite-timing/suite-timing.json")[3].replace(" --fail", "")]),
             "job strategy": (name, [name, "    strategy:", "      fail-fast: false"]),
             "download pattern": ("          pattern: suite-timing-shard-*",
                                  ["          pattern: suite-timing-*"]),
@@ -782,6 +814,9 @@ class WorkflowShape(unittest.TestCase):
                 f"          SHARDS_RESULT: ${{{{ needs.{DOTNET_SHARD_JOB}.result }}}}", []),
             "join failure ignored": (join_run, [join_run, "        continue-on-error: true"]),
             "join skipped": (join_step, [join_step, "        if: always()"]),
+            "check skipped": (f"      - name: {CHECK_STEP}", [f"      - name: {CHECK_STEP}", "        if: always()"]),
+            "check without fail": (check_step_code("suite-timing/dotnet-joined.json")[3],
+                                   [check_step_code("suite-timing/dotnet-joined.json")[3].replace(" --fail", "")]),
             "job strategy": (name, [name, "    strategy:", "      fail-fast: false"]),
             "download pattern": ("          pattern: " + DOTNET_SHARD_ARTIFACT_PREFIX + "*",
                                  ["          pattern: suite-timing-*"]),

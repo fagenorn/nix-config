@@ -169,6 +169,40 @@ jobs:
           test "$code" = 1
           grep -qx 'dotnet-format-lint: dotnet format would change files' "$RUNNER_TEMP/format.err"
 
+  # The one timings file every shard of a run schedules from (issue 2549, ADR-delivery-044). It restores the newest
+  # `suite-refresh-` cache a green main push saved, overlays that refresh on the committed timings (or copies the
+  # committed file when no cache exists), and uploads the file with the restored main record, so every shard of the
+  # run, and both required joins, read the same files. The restore `path` is the one the main push's save uses.
+  suite-schedule:
+    name: Suite Schedule
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Restore the newest main refresh
+        uses: actions/cache/restore@v4
+        with:
+          path: suite-refresh
+          key: suite-refresh-${{ github.sha }}
+          restore-keys: suite-refresh-
+      - name: Write the schedule
+        run: |
+          mkdir suite-schedule
+          if [ -f suite-refresh/timings.json ]; then
+            PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh overlay --base python/agent_tools/delivery/suite_timings.json --over suite-refresh/timings.json --out suite-schedule/timings.json
+            cp -R suite-refresh suite-schedule/suite-refresh
+          else
+            cp python/agent_tools/delivery/suite_timings.json suite-schedule/timings.json
+          fi
+      - name: Upload the schedule
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-timings
+          path: suite-schedule
+          if-no-files-found: error
+
   # The suite's .NET-driven members, `tests/test_*_on_dotnet.py`, run here as shards, against the built `agent-tools`
   # executable; the eight plain shards below exclude them and set no executable. Each shard restores the `.NET Solution`
   # job's Nix store (same key and prefix) and never saves it, builds or reuses agent-tools-dotnet, puts the executable in
@@ -178,6 +212,7 @@ jobs:
   # that the plain shards' slowest takes on main; a growth of the members' times revisits the count and the timeout.
   agent-workflow-tests-dotnet-shard:
     name: Agent Workflow Tests .NET Shard ${{ matrix.shard }}
+    needs: suite-schedule
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -191,6 +226,11 @@ jobs:
         # Full history, as in the plain shards: suite modules build fixtures from pinned ancestor commits.
         with:
           fetch-depth: 0
+      - name: Download the suite schedule
+        uses: actions/download-artifact@v4
+        with:
+          name: suite-timings
+          path: suite-schedule
       - name: Install Nix
         uses: nixbuild/nix-quick-install-action@v36
       - name: Restore the .NET job's Nix store
@@ -222,6 +262,7 @@ jobs:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
           SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SUITE_RUNNER_TIMINGS: suite-schedule/timings.json
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet
       # The one step if: a suite job may carry (ADR-delivery-015 D8). The artifact's prefix is the .NET shards' own, so the
       # plain join (`suite-timing-shard-*`) never reads it and this job's join reads no plain shard's.
@@ -235,11 +276,11 @@ jobs:
 
   # The required context `Agent Workflow Tests .NET`; everything the Nix Eval comment says applies here. It runs whatever
   # its shards concluded, because a job skipped after a failed need reports success to branch protection, and it fails
-  # naming each shard that failed or wrote no report. Its joined report is for the log only: the timing comparison reads
-  # the plain shards' report.
+  # naming each shard that failed or wrote no report. The timing comparison reads the plain shards' report; this joined
+  # report is uploaded for the main push's refresh and checked against the main record (issue 2549).
   agent-workflow-tests-dotnet:
     name: Agent Workflow Tests .NET
-    needs: agent-workflow-tests-dotnet-shard
+    needs: [agent-workflow-tests-dotnet-shard, suite-schedule]
     if: ${{ always() && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -251,16 +292,33 @@ jobs:
         with:
           pattern: suite-timing-dotnet-shard-*
           path: suite-timing/dotnet-shards
+      - name: Download the suite schedule
+        uses: actions/download-artifact@v4
+        with:
+          name: suite-timings
+          path: suite-schedule
       - name: Join the shards
         env:
           SHARDS_RESULT: ${{ needs.agent-workflow-tests-dotnet-shard.result }}
         run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard --shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- --out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT"
+      - name: Check the refresh records every member main measured
+        run: |
+          set -o pipefail
+          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift --main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report suite-timing/dotnet-joined.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload the joined report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: suite-timing-dotnet-joined
+          path: suite-timing/dotnet-joined.json
+          if-no-files-found: error
 
   # The suite's shards: each runs the members SUITE_RUNNER_SHARD assigns it from the committed timings.
   # The matrix list is the one place the shard count is declared, and the join reads it from here.
   # fail-fast is off so that every shard finishes and reports its times and failures.
   agent-workflow-tests-shard:
     name: Agent Workflow Tests Shard ${{ matrix.shard }}
+    needs: suite-schedule
     # Hosted Ubuntu checks out sources but does not activate the managed local
     # skill surfaces, so the suite runs against the source surface.
     if: github.event_name != 'schedule'
@@ -277,6 +335,11 @@ jobs:
         # commits and refuse to skip when one is missing.
         with:
           fetch-depth: 0
+      - name: Download the suite schedule
+        uses: actions/download-artifact@v4
+        with:
+          name: suite-timings
+          path: suite-schedule
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@v4
       - name: Run agent workflow tests
@@ -286,6 +349,7 @@ jobs:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
           SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SUITE_RUNNER_TIMINGS: suite-schedule/timings.json
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests '!tests/test_*_on_dotnet.py'
       # The one step if: a suite job may carry (ADR-delivery-015 D8): a completed red suite still uploads its times.
       # The name carries the attempt, so a rerun's report supersedes the earlier one, and the job's status here.
@@ -302,7 +366,7 @@ jobs:
   # that failed or wrote no report. It joins the shards' reports into the suite-timing artifact the jobs below read.
   agent-workflow-tests:
     name: Agent Workflow Tests
-    needs: agent-workflow-tests-shard
+    needs: [agent-workflow-tests-shard, suite-schedule]
     if: ${{ always() && github.event_name != 'schedule' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -314,10 +378,19 @@ jobs:
         with:
           pattern: suite-timing-shard-*
           path: suite-timing/shards
+      - name: Download the suite schedule
+        uses: actions/download-artifact@v4
+        with:
+          name: suite-timings
+          path: suite-schedule
       - name: Join the shards
         env:
           SHARDS_RESULT: ${{ needs.agent-workflow-tests-shard.result }}
         run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard --shards-dir suite-timing/shards --out suite-timing/suite-timing.json --needs-result "$SHARDS_RESULT"
+      - name: Check the refresh records every member main measured
+        run: |
+          set -o pipefail
+          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift --main suite-schedule/suite-refresh --timings suite-schedule/timings.json --report suite-timing/suite-timing.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload suite timing
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
@@ -325,6 +398,56 @@ jobs:
           name: suite-timing
           path: suite-timing/suite-timing.json
           if-no-files-found: error
+
+  # The refresh (issue 2549, ADR-delivery-044): a green push to main turns both joined reports into the timings the next
+  # runs schedule from. It restores the newest `suite-refresh-` cache, refreshes its timings (else the committed file)
+  # from the two joined reports, records the main record and saves it as `suite-refresh-<sha>`, never rewritten, at the
+  # `path` the `suite-schedule` job restores. It then checks the result with `--fail`: a refresh broken on main turns
+  # this job red, and the committed file's staleness is printed. It is not a required context.
+  suite-timings-refresh:
+    name: Suite Timings Refresh
+    needs: [agent-workflow-tests, agent-workflow-tests-dotnet]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Restore the newest main refresh
+        uses: actions/cache/restore@v4
+        with:
+          path: suite-refresh
+          key: suite-refresh-${{ github.sha }}
+          restore-keys: suite-refresh-
+      - name: Download the joined plain report
+        uses: actions/download-artifact@v4
+        with:
+          name: suite-timing
+          path: suite-timing/plain
+      - name: Download the joined .NET report
+        uses: actions/download-artifact@v4
+        with:
+          name: suite-timing-dotnet-joined
+          path: suite-timing/dotnet
+      - name: Refresh the timings and record the run
+        run: |
+          if [ -f suite-refresh/timings.json ]; then
+            cp suite-refresh/timings.json "$RUNNER_TEMP/base.json"
+          else
+            cp python/agent_tools/delivery/suite_timings.json "$RUNNER_TEMP/base.json"
+          fi
+          export PYTHONPATH=python
+          python3 -m agent_tools.delivery.suite_refresh refresh --timings "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --out "$RUNNER_TEMP/refreshed.json"
+          python3 -m agent_tools.delivery.suite_refresh record --base "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --timings "$RUNNER_TEMP/refreshed.json" --out suite-refresh
+      - name: Keep the record
+        uses: actions/cache/save@v4
+        with:
+          path: suite-refresh
+          key: suite-refresh-${{ github.sha }}
+      - name: Check the refresh and print what the committed file lacks
+        run: |
+          set -o pipefail
+          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh drift --main suite-refresh --timings python/agent_tools/delivery/suite_timings.json --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --fail | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Not required contexts (issue 1385, ADR-delivery-015). They read the report the
   # Agent Workflow Tests job uploaded. A green push to main keeps it in the Actions

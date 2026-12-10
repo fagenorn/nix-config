@@ -802,6 +802,29 @@ class ShardRunTest(RunnerCase):
         self.assertEqual({row["member"] for row in report["timings"]},
                          {"test_s1.py", "test_s2.py"})
 
+    def test_a_named_timings_file_replaces_the_committed_one_and_a_damaged_one_is_a_usage_error(self):
+        names = [self.member(f"test_t{n}.py", self.PASSING) for n in range(4)]
+        named = self.work / "schedule.json"
+        named.write_text(json.dumps(
+            {"test_t0.py": 10.0, "test_t1.py": 9.0, "test_t2.py": 1.0, "test_t3.py": 1.0}), encoding="utf-8")
+        result = self.run_suite("--jobs", "2", *names, env={
+            "SUITE_RUNNER_SHARD": "2/2", "SUITE_RUNNER_TIMINGS": str(named)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        started = {START.match(line).group(1) for line in result.stdout.splitlines() if START.match(line)}
+        self.assertEqual(started, {"test_t1.py", "test_t2.py"})
+        for label, text in (("malformed", "[1"), ("not a map", "[1]"), ("a non-number row", '{"test_t0.py": "x"}')):
+            with self.subTest(label):
+                named.write_text(text, encoding="utf-8")
+                result = self.run_suite("--jobs", "2", *names, env={
+                    "SUITE_RUNNER_SHARD": "2/2", "SUITE_RUNNER_TIMINGS": str(named)})
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("SUITE_RUNNER_TIMINGS", result.stderr)
+        with self.subTest("an unreadable file"):
+            result = self.run_suite("--jobs", "2", *names, env={
+                "SUITE_RUNNER_SHARD": "2/2", "SUITE_RUNNER_TIMINGS": str(self.work / "absent.json")})
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("SUITE_RUNNER_TIMINGS", result.stderr)
+
     def test_a_bad_shard_variable_or_an_empty_shard_is_a_usage_error(self):
         cases = (
             ("5/4", "SUITE_RUNNER_SHARD: '5/4'"),
@@ -1016,6 +1039,12 @@ class ReportFileTest(RunnerCase):
         self.assertEqual(environment["KEEP"], "1")
         self.assertIn("SUITE_RUNNER_REPORT", parent)
         self.assertIn("SUITE_RUNNER_SHARD", parent)
+
+    def test_members_do_not_inherit_the_timings_variable(self):
+        parent = {"SUITE_RUNNER_TIMINGS": "t.json", "KEEP": "1"}
+        environment = suite_runner.member_environment(parent, "/tmp/c")
+        self.assertNotIn("SUITE_RUNNER_TIMINGS", environment)
+        self.assertEqual(environment["KEEP"], "1")
 
 
 class CpuTimeTest(RunnerCase):

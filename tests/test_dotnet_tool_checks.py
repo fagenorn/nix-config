@@ -358,6 +358,7 @@ DOTNET_CHECK_NAME = "Agent Workflow Tests .NET"
 EXCLUSION = "'!tests/test_*_on_dotnet.py'"
 CHECK_STEPS = [
     "Checkout",
+    "Download the suite schedule",
     "Install Nix",
     "Restore the .NET job's Nix store",
     "Build the .NET executable",
@@ -520,6 +521,7 @@ class DotnetCheck(unittest.TestCase):
         self.assertEqual(
             [
                 f"    name: {DOTNET_SHARD_JOB_NAME}",
+                "    needs: suite-schedule",
                 "    if: github.event_name != 'schedule'",
                 "    runs-on: ubuntu-24.04",
                 "    timeout-minutes: 30",
