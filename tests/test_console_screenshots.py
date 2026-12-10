@@ -4211,7 +4211,7 @@ class ScreenshotStyleTest(unittest.TestCase):
 
 
 class ScreenshotCaptureTest(unittest.TestCase):
-    def test_the_command_writes_a_png_per_state_and_width_and_nothing_scrolls_sideways(self) -> None:
+    def skip_without_chromium(self) -> None:
         try:
             from playwright.sync_api import Error, sync_playwright
         except ImportError:
@@ -4221,6 +4221,19 @@ class ScreenshotCaptureTest(unittest.TestCase):
                 pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"]).close()
             except Error as err:
                 self.skipTest(f"no Chromium to launch: {err}")
+
+    def test_no_seeded_state_scrolls_sideways_at_the_phone_width_390(self) -> None:
+        # `capture` runs at `WIDTHS` (1440 and 480) by default, so the 390 px phone width of the issue's
+        # "no sideways scroll at 1440, 480 or 390" is pinned here, each state shot at it alone.
+        self.skip_without_chromium()
+        with tempfile.TemporaryDirectory() as tmp:
+            taken = shots.capture(Path(tmp) / "out", widths=(390,), home=Path(tmp) / "home")
+            self.assertEqual({s.width for s in taken}, {390})
+            self.assertEqual({s.state for s in taken}, set(shots.STATES))
+            self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
+
+    def test_the_command_writes_a_png_per_state_and_width_and_nothing_scrolls_sideways(self) -> None:
+        self.skip_without_chromium()
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             taken = shots.capture(out, home=Path(tmp) / "home")
