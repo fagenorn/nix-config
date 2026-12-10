@@ -3155,6 +3155,26 @@ class ScreenshotFixtureTest(unittest.TestCase):
             finally:
                 svc.close()
 
+    def test_the_fixture_service_leaves_every_spend_read_to_the_fixture(self) -> None:
+        """The service's own spend thread would read at once and race the fixture's passes; the fixture marks spend itself (#2606)."""
+        read_on = threading.Event()  # the service's own spend thread began a read
+        real = service.ConsoleService._poll_spend
+
+        def poll_spend(svc):
+            if threading.current_thread().name == service.SPEND_THREAD:
+                read_on.set()
+            return real(svc)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(service.ConsoleService, "_poll_spend", poll_spend):
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), "live-several", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                self.assertFalse(read_on.wait(1.0), "the service's spend thread read on its own at start")
+                self.assertEqual(support.published_view(svc)["spend_state"], "read")
+            finally:
+                svc.close()
+
     def test_start_service_hands_back_a_drawn_view(self) -> None:
         """A pass in flight on another thread leaves the spend mark to its own next loop; the fixture waits for the draw (#2594)."""
         main = threading.current_thread()

@@ -337,7 +337,7 @@ ACCOUNTS_READS_STATE = "accounts-reads"
 ACCOUNTS_READS_PROFILES = ("work-failed", "work-held", "work-idle")
 SPEND_READING_STATE = "spend-reading"
 SPEND_READING_PAGE_STATE = "spend-reading-page"
-# The far-off first read of the two spend-reading states: it never lands while the console is shot (#2606).
+# The far-off first read of the fixture console's own spend thread: it never lands while the console is shot, so the two spend-reading states stay unread and every other state's spend is the fixture's own mark (#2606).
 SPEND_READING_FIRST_SECONDS = 10 ** 9
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
@@ -3149,9 +3149,10 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         **(fault_shot.service_kwargs(ConsoleService) if fixture.faulting else {}),
         **({"engine_runs_root": fixture.engine_runs} if fixture.engine_runs is not None
            and "engine_runs_root" in inspect.signature(ConsoleService).parameters else {}),
-        # A console that has the parameter never reads spend in this state; a base console, which lacks it, draws the old blank.
-        **({"spend_first_seconds": SPEND_READING_FIRST_SECONDS} if fixture.spend_unread
-           and "spend_first_seconds" in inspect.signature(ConsoleService).parameters else {}),
+        # A console that has the parameter never reads spend on its own thread: a state marks spend through `poll_spend` below,
+        # and `spend_unread` never marks it; a base console, which lacks the parameter, draws the old blank.
+        **({"spend_first_seconds": SPEND_READING_FIRST_SECONDS}
+           if "spend_first_seconds" in inspect.signature(ConsoleService).parameters else {}),
         **forge, **reading, **clock)
     bound.append(service)
     service.open_reader()  # a standing reader, so each poll draws the view the shot reads (ADR-console-126)
