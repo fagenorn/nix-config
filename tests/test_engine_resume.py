@@ -168,6 +168,22 @@ class SupersededTest(unittest.TestCase):
         self.assertEqual((old / "events.jsonl").read_bytes(), b"")
         self.assertEqual(project.runs(), [old])
 
+    def test_a_copy_that_does_not_parse_is_refused_the_same_way_when_a_grant_is_given(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-record", "done")])
+        old = seed(project, procedures, "aaaa")
+        (old / "procedure/deliver.json").write_bytes(b"not json")
+        answer = project.tmp / "answer.md"
+        answer.write_text("fix it", encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(answer), "--grant", "lead")
+        done = subprocess.run(argv, capture_output=True, timeout=PROCESS_WAIT_SECONDS, **options)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)  # a refusal, not a crash (exit 1)
+        self.assertIn(("unreadable_procedure", "deliver"),
+                      [(r["defect"], r["procedure"]) for r in json.loads(done.stdout)["refusals"]])
+        self.assertEqual((old / "events.jsonl").read_bytes(), b"")
+        self.assertEqual(project.runs(), [old])
+
 
 class LeftoverTest(unittest.TestCase):
     def hung_run(self):

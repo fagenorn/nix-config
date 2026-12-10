@@ -1544,7 +1544,7 @@ class ShapeTest(unittest.TestCase):
         action = next(a for a in parser._actions
                       if isinstance(a, argparse._SubParsersAction))
         self.assertEqual({a.dest for a in action.choices["deliver"]._actions},
-                         {"help", "issue", "procedures", "plan", "answer", "batch"})
+                         {"help", "issue", "procedures", "plan", "answer", "batch", "grant"})
 
     def test_the_platform_revision_is_the_package_directory_or_source(self):
         self.assertEqual(platform_revision({}), "source")
