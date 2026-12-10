@@ -122,8 +122,9 @@ class IssueStatesServiceTest(unittest.TestCase):
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=self.runs, slug_of=lambda path: slug,
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
-            clock=lambda: AFTER_STOP)
+            clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(self.svc.close)
+        support.settle_writes(self.svc)
         return self.svc
 
     def shown(self):
@@ -146,8 +147,9 @@ class IssueStatesServiceTest(unittest.TestCase):
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
             state_reader=states, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
-            clock=lambda: AFTER_STOP)
+            clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
 
         def drawn():
@@ -194,8 +196,9 @@ class IssueStatesServiceTest(unittest.TestCase):
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
-            clock=lambda: AFTER_STOP)
+            clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
 
         def shown():
@@ -238,8 +241,9 @@ class IssueStatesServiceTest(unittest.TestCase):
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "owner/p00",
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
-            clock=lambda: AFTER_STOP)
+            clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
 
         def shown():
@@ -280,8 +284,9 @@ class IssueStatesServiceTest(unittest.TestCase):
             profile_dirs=lambda: [], repo_of=lambda cwd: cwd, branch_pattern_of=lambda repo: "issue-<num>-<slug>",
             dispatch=lambda job: job(), engine_runs_root=runs, slug_of=lambda path: "fork/app",
             state_reader=reader, write_sleep=lambda seconds: None, monotonic=lambda: 0.0,
-            clock=lambda: AFTER_STOP)
+            clock=lambda: AFTER_STOP, **support.SYNC_REBUILD)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         svc.poll_engine_runs()
         svc.poll_issue_states()
         self.assertEqual(asked, ["upstream/app"])
