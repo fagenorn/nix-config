@@ -5,13 +5,13 @@ The state seeds the same held issue and check as `owner-check`, with the four li
 bare, so the two shots set a bare card beside one that carries its context.
 Run: just agent-workflow-tests
 """
-import json
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from . import console_screenshots as shots
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "integration"  # a fixture console started over a seeded event log
@@ -30,7 +30,7 @@ def open_cards(state: str) -> list[dict]:
         now_s = time.time()
         svc = shots.start_service(shots.build_fixture(Path(tmp), state, now_s), now_s, [])
         try:
-            return json.loads(svc.view_bytes)["inbox"]["open"]
+            return support.published_view(svc)["inbox"]["open"]
         finally:
             svc.close()
 
