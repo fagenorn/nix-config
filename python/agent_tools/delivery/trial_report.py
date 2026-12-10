@@ -1,10 +1,16 @@
 """`trial-report`: the arms of a trial compared over the engine's run history (#2525).
 
 `report(history, arms, faults, diffs, project, runs)` reads the history file (`engine_housekeeping`) and the runs root
-(`engine_ledger.runs_root()` unless `runs` names one) and answers one entry per arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
-that did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the runs that ended on a UTC
-date from FROM to TO inclusive, whatever their switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
+(`engine_ledger.runs_root()` unless `runs` names one) and answers one entry per arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the issues whose last run recorded the switch on), `NAME=off:SWITCH` (the issues whose last run
+did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the issues whose last run ended on a
+UTC date from FROM to TO inclusive, whatever its switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
 `engine_trials.SWITCHES`.
+
+Placement (`PLACEMENT_RULE`, printed as the document's `placement_rule`). An issue is placed whole by its last run, the
+delivery's end: its latest history line (the root run's end, the instant the report takes as the merge for after-merge faults).
+A switch arm holds the issue by that line's `trials` reading of the switch, a window arm by whether that line's date is in
+the window; then every line of the issue counts in that arm, so an issue is in exactly one of any set of windows that do not
+overlap, and in exactly one of a switch's on and off arms.
 
 Which lines count. The faults and the diffs name an issue by its number alone, so the report is of one project: `project`
 keeps the lines of that project, and a history of several projects with none named is refused (`ReportError`). A run that
@@ -14,7 +20,8 @@ of the same issue), so an issue's spend and turns are the sums over its steps.
 
 Per arm (`as_json`):
 
-- `issues`: the issues with a line in the arm;
+- `issues`: the issues placed in the arm;
+- `placed`: the issues of the arm with a run outside it (a run the arm would not hold alone), which the rule counted here whole;
 - `spend_usd`, `turns`: `{median, mean}` over the issues of each issue's total (a step with no spend or no turns counts 0;
   `null` members when the arm holds no issue; means are rounded to 2 decimals);
 - `cut_sessions`: the agent steps (a step with a role) whose outcome is `out-of-bounds`: a session cut at a cap;
@@ -58,6 +65,9 @@ from agent_tools.delivery import engine_housekeeping, engine_ledger, engine_tria
 from agent_tools.delivery.procedure_terms import OUT_OF_BOUNDS
 
 FAULT_DAYS = 7
+PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its latest history line: a switch arm reads the "
+                  "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
+                  "run of the issue then counts there.")
 FAULT_KINDS = ("revert", "follow-up")
 # The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the
 # engine's size ceilings and the agnostic lint's exemptions.
@@ -253,7 +263,14 @@ def _loosened(path: Path) -> bool:
 
 def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] | None,
                 diffs: Path | None, stops: Mapping[str, int]) -> dict:
-    held = [line for line in lines if arm.holds(line)]
+    issues: dict[int, list[dict]] = defaultdict(list)
+    for line in lines:
+        issues[line["issue"]].append(line)
+    held, placed = [], 0
+    for group in issues.values():
+        if arm.holds(max(reversed(group), key=lambda line: parse_rfc3339_utc(line["ended"]))):  # the last run
+            held += group
+            placed += any(not arm.holds(line) for line in group)
     totals = _issue_totals(held, stops)
     after_merge = None
     if faults is not None:
@@ -263,7 +280,7 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
     loosened = None
     if diffs is not None:
         loosened = sum(1 for issue in totals if _loosened(diffs / f"{issue}.diff"))
-    return {"arm": arm.name, "issues": len(totals),
+    return {"arm": arm.name, "issues": len(totals), "placed": placed,
             "spend_usd": _statistics([each["spend"] for each in totals.values()]),
             "turns": _statistics([each["turns"] for each in totals.values()]),
             "cut_sessions": sum(each["cut"] for each in totals.values()),
@@ -288,12 +305,12 @@ def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Pa
         raise ReportError(f"the diffs directory {diffs} is not a directory")
     stops, _ = owner_stops.per_run(runs or engine_ledger.runs_root())
     return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs), stops)
-                     for arm in arms]}
+                     for arm in arms], "placement_rule": PLACEMENT_RULE}
 
 
 def main(argv: list[str] | None = None) -> int:
     """`trial-report [--history <file>] [--runs <runs root>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one
-    line of compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and
+    line of compact sorted-key JSON, `{"arms": [...], "placement_rule": "..."}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and
     one stderr line for a malformed `--arm` or an unreadable input. It writes nothing."""
     parser = argparse.ArgumentParser(prog="trial-report", description=__doc__)
     parser.add_argument("--history", type=Path, help="the history file (default: the engine's own)")

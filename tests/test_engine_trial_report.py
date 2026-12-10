@@ -111,13 +111,39 @@ def write_inputs(root: Path) -> tuple[Path, Path, Path]:
     return history, faults, diffs
 
 
+class Ledgers:
+    """Run ledgers written with `engine_ledger.create_run` under `root/runs`, for the cases that read owner stops."""
+
+    def __init__(self, root: Path):
+        self.procedures = root / "procedures"
+        self.procedures.mkdir()
+        for name in ("deliver", "build"):
+            (self.procedures / f"{name}.json").write_text(
+                json.dumps({"steps": [], "inputs": [], "stops": {}}), encoding="utf-8")
+        self.runs = root / "runs"
+        self.runs.mkdir()
+        self.made = 0
+
+    def run_dir(self, issue: int, procedure: str, parent: Path | None = None) -> Path:
+        self.made += 1
+        return engine_ledger.create_run(
+            project="example/engine", issue=issue, procedure=procedure, procedures_dir=self.procedures,
+            platform_revision="0" * 40, host="host-a", inputs={}, root=self.runs,
+            now=datetime(2026, 12, 1, 0, 0, self.made, tzinfo=timezone.utc), token="abcd",
+            parent=None if parent is None else parent.name)
+
+    def stop(self, run: Path, step: str, **more: str) -> None:
+        engine_ledger.append_event(run, {"event": "stop_reached", "at": "2026-12-09T10:00:00Z", "step": step,
+                                         "stop": "test-passes", "need": "owner-decision", **more})
+
+
 class ReportTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.history, self.faults, self.diffs = write_inputs(Path(directory.name))
-        self.runs = Path(directory.name) / "runs"  # no case reads the host's runs root
-        self.runs.mkdir()
+        self.ledgers = Ledgers(Path(directory.name))
+        self.runs = self.ledgers.runs  # no case reads the host's runs root
 
     def arms(self, *specs: str, evidence: bool = True) -> dict[str, dict]:
         argv = ["--history", str(self.history), "--runs", str(self.runs)]
@@ -194,6 +220,36 @@ class ReportTest(unittest.TestCase):
     def write_history(self, *lines: dict) -> None:
         self.history.write_text("".join(json.dumps(each) + "\n" for each in lines), encoding="utf-8")
 
+    def test_an_issue_with_runs_in_both_arms_or_across_a_window_edge_is_counted_once_by_its_last_run(self):
+        # issue 301: a child with the switch on, then a root with it off; both reach an owner stop
+        root = self.ledgers.run_dir(301, "deliver")
+        child = self.ledgers.run_dir(301, "build", root)
+        self.ledgers.stop(child, "build-step")
+        self.ledgers.stop(root, "verify")
+        # issue 302: its two runs end either side of the window edge 8 / 9 December
+        early, late = self.ledgers.run_dir(302, "deliver"), self.ledgers.run_dir(302, "deliver")
+        self.write_history(
+            line(child.name, 301, "2026-12-02T10:00:00Z", [step("build", "implementer", 3.0, 5)], ON),
+            line(root.name, 301, "2026-12-03T10:00:00Z", [step("review", "reviewer", 2.0, 3)], OFF),
+            line(early.name, 302, "2026-12-08T22:00:00Z", [step("implement", "implementer", 1.0, 1)], OFF),
+            line(late.name, 302, "2026-12-09T09:00:00Z", [step("implement", "implementer", 2.0, 2)], OFF))
+
+        code, out, err = self.main("--history", str(self.history), "--arm", f"on=on:{SWITCH}",
+                                   "--arm", f"off=off:{SWITCH}", "--arm", "base=2026-12-01..2026-12-08",
+                                   "--arm", "trial=2026-12-09..2026-12-10")
+        document = json.loads(out)
+        found = {each["arm"]: each for each in document["arms"]}
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((found["on"]["issues"], found["on"]["placed"]), (0, 0))
+        self.assertEqual((found["off"]["issues"], found["off"]["placed"]), (2, 1))  # 301 whole, 302 whole
+        self.assertEqual(found["off"]["spend_usd"], {"median": 4.0, "mean": 4.0})  # 301: 3 + 2, 302: 1 + 2
+        self.assertEqual(found["off"]["owner_stops"], {"median": 1.0, "mean": 1.0, "total": 2})  # 301's two
+        self.assertEqual((found["base"]["issues"], found["base"]["placed"]), (1, 0))  # 301 only, its runs all inside
+        self.assertEqual((found["trial"]["issues"], found["trial"]["placed"]), (1, 1))  # 302 with both its runs
+        self.assertEqual(found["trial"]["spend_usd"], {"median": 3.0, "mean": 3.0})
+        self.assertIn("last run", document["placement_rule"])
+
     def test_a_history_of_several_projects_is_refused_until_one_is_named(self):
         other = {**line("5-x", 5, "2026-12-09T10:00:00Z", [step("implement", "implementer", 9.0, 9)], ON),
                  "project": "example/other"}
@@ -262,26 +318,8 @@ class OwnerStopsTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.procedures = self.root / "procedures"
-        self.procedures.mkdir()
-        for name in ("deliver", "build"):
-            (self.procedures / f"{name}.json").write_text(
-                json.dumps({"steps": [], "inputs": [], "stops": {}}), encoding="utf-8")
-        self.runs = self.root / "runs"
-        self.runs.mkdir()
-        self.made = 0
-
-    def run_dir(self, issue: int, procedure: str, parent: Path | None = None) -> Path:
-        self.made += 1
-        return engine_ledger.create_run(
-            project="example/engine", issue=issue, procedure=procedure, procedures_dir=self.procedures,
-            platform_revision="0" * 40, host="host-a", inputs={}, root=self.runs,
-            now=datetime(2026, 12, 1, 0, 0, self.made, tzinfo=timezone.utc), token="abcd",
-            parent=None if parent is None else parent.name)
-
-    def stop(self, run: Path, step: str, **more: str) -> None:
-        engine_ledger.append_event(run, {"event": "stop_reached", "at": "2026-12-09T10:00:00Z", "step": step,
-                                         "stop": "test-passes", "need": "owner-decision", **more})
+        ledgers = Ledgers(self.root)
+        self.runs, self.run_dir, self.stop = ledgers.runs, ledgers.run_dir, ledgers.stop
 
     def test_an_arm_counts_a_child_stop_and_its_parents_echo_once(self):
         parent, child = self.run_dir(1, "deliver"), None
