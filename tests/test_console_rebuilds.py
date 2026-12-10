@@ -2,6 +2,7 @@
 
 Run: just agent-workflow-tests
 """
+import http.client
 import json
 import os
 import time
@@ -12,6 +13,7 @@ from agent_tools.console import service
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT
+from .test_console_sprints import HEADS_UP, PARTS
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -121,6 +123,62 @@ class IdleRebuildTest(Case):
         self.assertEqual(svc._drawn, svc._marked)
         self.assertGreater(svc.version, version)
         self.assertEqual(support.published_view(svc)["capacity"]["profiles"][0]["week_left"], 57)
+
+    def test_with_no_reader_stored_changes_cause_no_pass_and_the_first_reader_gets_one_rebuilt_for_it(self):
+        support.write_registry(self.registry, support.entries(2))
+        work = self.store.parents[2] / "accounts/profiles/work"
+        support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
+                              cwd=str(self.store.parents[2]), status="busy")
+        (work / ".credentials.json").write_text("cred-secret")
+        svc = self.start(standing_reader=False, session_dirs=[work / "sessions"], profile_dirs=[work],
+                         session_poll_seconds=3600)
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+        svc.send_brief(sid, secret, PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        passes = lambda: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
+        before, version, marked = passes(), svc.version, svc._marked
+        svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note nobody has looked at"})
+        svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
+        svc.ingest_reading(reading(0.42))
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        svc.poll_clock()  # the clock mark is forced, and still waits for a reader
+        self.assertGreater(svc._marked, marked)
+        self.assertEqual((passes(), svc.version), (before, version))
+        self.assertLess(svc._drawn, svc._marked)
+        status, _, body = support.get_page(svc.address, "/api/state")  # the first reader gets one pass, with every change
+        self.assertEqual(status, 200)
+        self.assertEqual(passes(), before + 1)
+        self.assertEqual(svc._drawn, svc._marked)
+        view = json.loads(body)
+        self.assertIn("a note nobody has looked at", json.dumps(view))
+        self.assertEqual(view["capacity"]["profiles"][0]["week_left"], 58)
+        marked = svc._marked
+        svc.post_notice(sid, secret, {**HEADS_UP, "text": "a second note nobody has looked at"})
+        self.assertEqual((passes(), svc._drawn < svc._marked), (before + 1, True))  # a read does not stay a reader
+        connection = http.client.HTTPConnection(*svc.address, timeout=5)
+        connection.request("GET", "/api/stream")
+        response = connection.getresponse()
+        self.assertEqual(passes(), before + 2)  # the stream's first frame is drawn from every stored change
+        self.assertIn("a second note nobody has looked at", response.fp.readline().decode() + response.fp.readline().decode())
+        self.assertEqual(svc._readers, 1)
+        for number in range(3):  # with a stream open, each change causes a pass again
+            svc.ingest_hook(support.hook_body("session start", session_id=f"open-{number}"), received_ms=HOOK_MS)
+            support.wait_drawn(svc)
+            self.assertEqual(passes(), before + 3 + number)
+        response.close()
+        connection.close()
+        for number in range(10):  # the stream's count is released once a write to the closed connection fails
+            if svc._readers == 0:
+                break
+            svc.ingest_hook(support.hook_body("session start", session_id=f"closed-{number}"), received_ms=HOOK_MS)
+            support.wait_until(lambda: svc._drawn >= svc._marked or svc._readers == 0)  # the stream may leave before the pass
+        self.assertEqual(svc._readers, 0)
+        settled = passes()
+        svc.ingest_hook(support.hook_body("session start", session_id="after"), received_ms=HOOK_MS)
+        self.assertEqual(passes(), settled)
+        self.assertLess(svc._drawn, svc._marked)
 
 
 def rebuilt_writes(svc):
