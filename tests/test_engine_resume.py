@@ -177,7 +177,7 @@ class SupersededTest(unittest.TestCase):
         answer.write_text("fix it", encoding="utf-8")
         argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
                                         "--answer", str(answer), "--grant", "lead")
-        done = subprocess.run(argv, capture_output=True, timeout=120, **options)
+        done = subprocess.run(argv, capture_output=True, timeout=PROCESS_WAIT_SECONDS, **options)
         self.assertEqual(done.returncode, 2, done.stdout + done.stderr)  # a refusal, not a crash (exit 1)
         self.assertIn(("unreadable_procedure", "deliver"),
                       [(r["defect"], r["procedure"]) for r in json.loads(done.stdout)["refusals"]])
