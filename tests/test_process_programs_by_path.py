@@ -3,6 +3,12 @@
 The claude-code package puts a procps `ps` first on PATH that misreads the state column, so every process reader runs the
 constants of `agent_tools.system.process_programs`. The scan reads each module with ast and refuses a list or tuple argv
 whose first element is one of the names, and a `which` of one of them; it checks itself against a planted module.
+
+Proof. `test_no_module_under_python_runs_ps_lsof_or_pgrep_by_name` is the case that fails without the change: on `main`
+it names the bare ps calls of `engine_stop.py`, `engine_strays.py`, `manager_check.py` and `host_readiness.py`. The other
+two cases, `test_the_scan_refuses_a_planted_module_with_each_form` and
+`test_the_scan_leaves_an_absolute_path_and_a_constant_alone`, are the scanner's own guards: the scanner lives in this file,
+so they pass on `main` by design, and they keep the scan from going blind or from refusing a path.
 """
 
 from __future__ import annotations

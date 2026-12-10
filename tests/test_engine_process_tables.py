@@ -20,11 +20,12 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_stop, engine_strays
-from agent_tools.system.process_programs import PS
 
 TIER = "integration"  # the case starts real children and reads the system ps
 
 STATE_SECONDS = 15
+# The test's own spelling of the system ps, not the engine's constant, so it also runs on a tree without that constant.
+PS = next((path for path in ("/bin/ps", "/usr/bin/ps", "/run/current-system/sw/bin/ps") if os.path.exists(path)), "/bin/ps")
 
 FAKE_PS = """#!{python}
 import sys
