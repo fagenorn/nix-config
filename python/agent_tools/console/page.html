@@ -799,6 +799,11 @@ function spendLine(kind, id) {
 function engineUntil(run) {
   return typeof run.wait_until === "string" ? [" until ", timeEl("weekday", run.wait_until, "now-until")] : [];
 }
+// What follows an engine run's statement: its optional `since` day (the page's own day form), then any until time, then its optional `unread` words.
+function engineTail(run) {
+  const day = typeof run.since === "string" ? [" ", timeEl("day", run.since)] : [];
+  return [...day, ...engineUntil(run), ...(typeof run.unread === "string" ? ["; " + run.unread] : [])];
+}
 function testsNote(run) {
   return run.tests_measured === false ? [el("span", "tests-note", "tests not measured: " + (run.tests_reason || ""))] : [];
 }
@@ -816,12 +821,12 @@ function lineFold(key, nameNode, words, outside, root, engineRuns) {
   const doneRuns = engineRuns.filter((run) => run.who === "done");
   const openRuns = engineRuns.filter((run) => run.who !== "done");
   const doneCount = doneRuns.length + " done";
-  for (const run of openRuns) summary.appendChild(phrase("span", "run-sum" + whoClass(run), "#" + run.issue + " " + run.text, ...engineUntil(run)));
+  for (const run of openRuns) summary.appendChild(phrase("span", "run-sum" + whoClass(run), "#" + run.issue + " " + run.text, ...engineTail(run)));
   if (doneRuns.length > 0) summary.appendChild(el("span", "run-sum who-done", doneCount));
   fold.appendChild(summary);
   fold.appendChild(el("span", "root", root));
   if (engineRuns.length > 0) {
-    const engineItem = (run) => phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage" + whoClass(run), run.text, ...engineUntil(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null));
+    const engineItem = (run) => phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage" + whoClass(run), run.text, ...engineTail(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null));
     const engineList = el("ul");
     for (const run of openRuns) engineList.appendChild(engineItem(run));
     const outsideBox = phrase("div", "outside", el("h3", "", "Work running outside a sprint"), engineList);

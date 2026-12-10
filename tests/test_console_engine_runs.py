@@ -821,6 +821,29 @@ class EnginePageTest(unittest.TestCase):
         self.assertEqual([(c["cls"], page.full(c)) for c in item["children"]],
                          [("issue", "#42"), ("stage", "stopped at claim lost, with its manager")])
 
+    def test_a_stopped_runs_day_and_its_unread_words_follow_its_statement(self):
+        since = "2026-11-18T09:30:00Z"
+        until = "2026-11-24T22:04:00Z"
+        unread = "an answer given to it was not taken up"
+        run = {"issue": 42, "text": "stopped, with its manager, since", "wait_until": None, "who": "manager",
+               "since": since, "unread": unread}
+
+        def stage_of(drawn):
+            (stage,) = [c for c in drawn["children"] if page.has_class(c, "stage")]
+            return stage, [n for n in page.nodes(stage) if n["tag"] == "time"]
+
+        stage, times = stage_of(self.drawn(run))
+        (day,) = times
+        self.assertRegex(day["text"], r"^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}$")
+        self.assertRegex(day["title"], r"^2026-11-1[89] \d\d:\d\d$")
+        self.assertEqual(page.full(stage), f"stopped, with its manager, since {day['text']}; {unread}")
+        stage, times = stage_of(self.drawn({**run, "wait_until": until}))
+        self.assertEqual(len(times), 2)
+        self.assertTrue(page.full(stage).startswith(f"stopped, with its manager, since {times[0]['text']} until {times[1]['text']}"))
+        self.assertTrue(page.full(stage).endswith(f"; {unread}"))
+        stage, times = stage_of(self.drawn({k: v for k, v in run.items() if k not in ("since", "unread")}))
+        self.assertEqual((page.full(stage), times), ("stopped, with its manager, since", []))
+
     def test_an_engine_runs_spend_figure_links_to_its_spend_item(self):
         run = {"issue": 42, "run_id": RUN_ID, "text": "building, moving", "wait_until": None,
                "spend": {"tokens": 12345, "dollars": 1.5, "approximate": False}}
