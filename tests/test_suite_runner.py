@@ -32,7 +32,7 @@ from unittest import mock
 from collections.abc import Mapping
 from pathlib import Path
 
-from agent_tools.delivery import engine_stop, suite_member_env, suite_runner
+from agent_tools.delivery import allowed_skips, engine_stop, suite_member_env, suite_runner
 from agent_tools.delivery.suite_runner import MemberResult
 from agent_tools.hosts import build_slot
 from tests.process_liveness import process_alive
@@ -1028,6 +1028,166 @@ class ReportTest(RunnerCase):
         ])
 
 
+class SkipCountTest(RunnerCase):
+    """The runner counts the `... skipped '<reason>'` lines of its `.py` members per reason (issue 2586)."""
+
+    @staticmethod
+    def skipping(*reasons: str) -> str:
+        tests = "".join(f"    def test_{index}(self):\n        self.skipTest({reason!r})\n"
+                        for index, reason in enumerate(reasons))
+        return f"import unittest\n\n\nclass T(unittest.TestCase):\n{tests}"
+
+    def test_skips_are_counted_per_reason_across_members_and_a_reasonless_skip_is_counted_apart(self):
+        members = [self.member("test_a.py", self.skipping("A", "B")),
+                   self.member("test_b.py", self.skipping("A", "")),
+                   self.member("test_c.py", "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                                            "    def test_ok(self):\n        pass\n")]
+        for jobs in ("1", "2"):
+            with self.subTest(jobs=jobs):
+                result = self.run_suite("--jobs", jobs, *members,
+                                        env={"SUITE_RUNNER_REPORT": f"out/{jobs}.json"})
+                # the committed allowance list names none of the fixture's reasons, so the gate fails the run
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                lines = result.stdout.splitlines()
+                self.assertEqual(
+                    [line for line in lines if line.startswith("suite-runner: skipped ")],
+                    ["suite-runner: skipped 2 A", "suite-runner: skipped 1 <no reason printed>",
+                     "suite-runner: skipped 1 B"])
+                self.assertLess(lines.index("suite-runner: skipped 2 A"),
+                                max(i for i, line in enumerate(lines) if line.startswith("suite-runner: summary")))
+                report = json.loads((self.work / f"out/{jobs}.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["skips"], [
+                    {"reason": "A", "count": 2, "members": ["test_a.py", "test_b.py"]},
+                    {"reason": "<no reason printed>", "count": 1, "members": ["test_b.py"]},
+                    {"reason": "B", "count": 1, "members": ["test_a.py"]}])
+
+    def test_a_skip_the_summary_counts_but_no_line_names_is_counted_as_reasonless(self):
+        counted = suite_runner.count_skips
+        member = MemberResult(0, "test_a.py", 0, 0.0, 0.0)
+        for case, output, skips in (
+                ("no skip line printed", "Ran 2 tests in 0.0s\n\nOK (skipped=2)\n", ((suite_runner.NO_REASON, 2),)),
+                ("one of two lines printed", "test_a (t.T.test_a) ... skipped 'A'\nRan 2 tests\n\nOK (skipped=2)\n",
+                 (("A", 1), (suite_runner.NO_REASON, 1))),
+                ("every line printed", "test_a (t.T.test_a) ... skipped 'A'\nRan 1 test\n\nOK (skipped=1)\n",
+                 (("A", 1),))):
+            with self.subTest(case):
+                self.assertEqual(counted(member, output.encode()).skips, skips)
+
+    def test_a_run_with_no_skip_prints_no_skipped_line_and_reports_an_empty_table(self):
+        member = self.member("test_ok.py", "import unittest\n\n\nclass T(unittest.TestCase):\n"
+                                           "    def test_ok(self):\n        pass\n")
+        result = self.run_suite("--jobs", "1", member, env={"SUITE_RUNNER_REPORT": "out/r.json"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("suite-runner: skipped", result.stdout)
+        self.assertEqual(json.loads((self.work / "out/r.json").read_text(encoding="utf-8"))["skips"], [])
+
+
+class AllowedSkipsTest(RunnerCase):
+    """The runner fails a run whose skips are not all on the allowance list for its place (issue 2586)."""
+
+    ALLOWED = [allowed_skips.Allowance("A", "both", 2), allowed_skips.Allowance("B *", "local", 1)]
+
+    def judged(self, sources: list[str], allowed, place: str = "local", jobs: int = 1) -> tuple[int, str]:
+        members = [self.member(f"test_{index}.py", source) for index, source in enumerate(sources)]
+        out = io.BytesIO()
+        member_stderr = io.TextIOWrapper(io.BytesIO())  # a serial run copies each member's stderr to ours
+        with contextlib.chdir(self.work), contextlib.redirect_stderr(member_stderr):
+            code = suite_runner.run_suite(members, jobs=jobs, out=out, allowed_skips=allowed, skip_place=place)
+        return code, out.getvalue().decode()
+
+    def test_a_run_fails_for_an_unlisted_reason_a_count_over_its_allowance_and_a_reasonless_skip(self):
+        skipping = SkipCountTest.skipping
+        for jobs in (1, 2):
+            with self.subTest(jobs=jobs, case="every skip fits"):
+                code, out = self.judged([skipping("A", "B 1"), skipping("A")], self.ALLOWED, jobs=jobs)
+                self.assertEqual(code, 0, out)
+                self.assertNotIn("suite-runner: skip refused", out)
+            for case, sources, place, named in (
+                    ("an unlisted reason", [skipping("A"), skipping("Z")], "local", "Z"),
+                    ("a count over its allowance", [skipping("A", "A"), skipping("A")], "local", "A"),
+                    ("a reason allowed only at the other place", [skipping("B 1")], "online", "B 1"),
+                    ("an empty reason", [skipping("A", "")], "local", suite_runner.NO_REASON)):
+                with self.subTest(jobs=jobs, case=case):
+                    code, out = self.judged(sources, self.ALLOWED, place, jobs)
+                    self.assertEqual(code, 1, out)
+                    refused = [line for line in out.splitlines() if line.startswith("suite-runner: skip refused")]
+                    self.assertEqual(len(refused), 1, out)
+                    self.assertIn(named, refused[0])
+        code, out = self.judged([skipping("Z")], None)
+        self.assertEqual(code, 0, out)  # no list given: nothing is judged
+
+    def test_main_judges_with_the_committed_list_for_the_place_in_the_environment_and_a_proof_base_run_judges_nothing(self):
+        member = self.member("test_a.py", "import unittest\n")
+        place = {"SUITE_RUNNER_SKIP_PLACE": "online"}
+        with contextlib.chdir(self.work), mock.patch.object(suite_runner, "run_suite", return_value=0) as run, \
+                mock.patch.object(suite_runner, "proof_targets", return_value=([member], frozenset(), {})):
+            with mock.patch.dict(os.environ, place):
+                suite_runner.main(["--jobs", "1", member])
+                self.assertEqual(run.call_args.kwargs["allowed_skips"], allowed_skips.load())
+                self.assertEqual(run.call_args.kwargs["skip_place"], "online")
+                suite_runner.main(["--jobs", "1", "--proof-base", "HEAD", member])
+                self.assertIsNone(run.call_args.kwargs["allowed_skips"])
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_SKIP_PLACE": ""}):
+                suite_runner.main(["--jobs", "1", member])
+                self.assertEqual(run.call_args.kwargs["skip_place"], "local")
+            with mock.patch.dict(os.environ, {"SUITE_RUNNER_SKIP_PLACE": "cloud"}), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+                suite_runner.main(["--jobs", "1", member])
+            self.assertEqual(refused.exception.code, 2)
+
+    def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):
+        committed = allowed_skips.load()
+        self.assertTrue(committed)
+        self.assertNotIn(suite_runner.NO_REASON, [entry.reason for entry in committed])
+        for text in ("{}", "[1]", '[{"reason": "", "where": "both", "count": 1}]',
+                     '[{"reason": "x", "where": "elsewhere", "count": 1}]',
+                     '[{"reason": "x", "where": "both", "count": 0}]',
+                     '[{"reason": "x", "where": "both", "count": true}]',
+                     '[{"reason": "x", "where": "both", "count": 1, "extra": 1}]',
+                     '[{"reason": "<no reason printed>", "where": "both", "count": 1}]',
+                     '[{"reason": "x", "where": "both", "count": 1}, {"reason": "x", "where": "both", "count": 2}]'):
+            with self.subTest(text=text), self.assertRaises(allowed_skips.AllowedSkipsError):
+                allowed_skips.parse(text)
+
+
+class EmittedReasonsTest(RunnerCase):
+    """The allowance holds only reasons a test file can emit (issue 2598)."""
+
+    def tree(self, files: Mapping[str, str]) -> Path:
+        for name, text in files.items():
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        return self.work
+
+    def test_an_entry_whose_reason_no_test_file_emits_is_refused_by_name(self):
+        root = self.tree({
+            "tests/test_a.py": 'import unittest\nclass A(unittest.TestCase):\n'
+                               '    def test_x(self):\n        self.skipTest("the disk is full")\n',
+            "tests/helper.py": 'def go(err):\n    raise Unavailable(f"no widget: {err}")\n',
+            "home/x/tests/test_b.py": 'import unittest\n@unittest.skipUnless(False, "only on a " "big host")\n'
+                                      'def test_y(self): pass\n',
+            "tests/fixtures/stub/tests/test_c.py": 'skip("a fixture reason")\n',
+            "lib/notes.py": 'REASON = "a reason outside the tests"\n',
+        })
+        allowed = [allowed_skips.Allowance("the disk is full", "both", 1),
+                   allowed_skips.Allowance("no widget: *", "local", 2),
+                   allowed_skips.Allowance("* is full", "local", 1),
+                   allowed_skips.Allowance("only on a big host", "local", 1),
+                   allowed_skips.Allowance("a fixture reason", "local", 1),
+                   allowed_skips.Allowance("a reason outside the tests", "local", 1),
+                   allowed_skips.Allowance("the disk is not full", "online", 1)]
+        self.assertEqual(["a fixture reason: no test file emits this reason",
+                          "a reason outside the tests: no test file emits this reason",
+                          "the disk is not full: no test file emits this reason"],
+                         allowed_skips.unemitted(allowed, root))
+
+    def test_the_committed_list_holds_no_reason_the_tests_stopped_emitting(self):
+        committed = allowed_skips.load()
+        self.assertEqual([], allowed_skips.unemitted(committed, REPO_ROOT))
+        self.assertEqual([], [entry.reason for entry in committed if "cannot see or signal" in entry.reason])
+
+
 class ReportFileTest(RunnerCase):
     def test_timing_report_lists_every_member_slowest_first_with_the_summary_figures(self):
         results = [
@@ -1045,11 +1205,11 @@ class ReportFileTest(RunnerCase):
         # (g.sh at 3.24 s before f.py at 3.21 s) and the member total is 20.49 s.
         self.assertEqual(list(report), [
             "version", "members", "passed", "failed", "jobs", "wall_seconds",
-            "member_seconds", "cpu_seconds", "timings"])
+            "member_seconds", "cpu_seconds", "timings", "skips"])
         self.assertAlmostEqual(report.pop("member_seconds"), 20.49, places=9)
         self.assertEqual(report, {
             "version": 1, "members": 7, "passed": 4, "failed": 3, "jobs": 3,
-            "wall_seconds": 12.3, "cpu_seconds": 8.5,
+            "wall_seconds": 12.3, "cpu_seconds": 8.5, "skips": [],
             "timings": [
                 {"member": "b.py", "seconds": 5.0, "cpu_seconds": 2.0, "passed": True},
                 {"member": "e.py", "seconds": 5.0, "cpu_seconds": 4.9, "passed": True},

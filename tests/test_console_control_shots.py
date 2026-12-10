@@ -14,7 +14,7 @@ from . import console_screenshot_controls as targets
 from . import console_screenshots as shots
 from . import test_console_screenshots as screenshot_tests
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_screenshot_clock import LAUNCH_ARGS, chromium_or_skip
+from .console_browser import LAUNCH_ARGS, chromium_or_skip
 
 TIER = "integration"  # the real picture-run capture serves a console per state
 

@@ -20,7 +20,7 @@ from agent_tools.console import pictures
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshots as shots
 from . import console_screenshot_desk_moments as moments
-from .test_console_screenshot_clock import chromium_or_skip
+from .console_browser import chromium_or_skip
 
 TIER = "fast"
 

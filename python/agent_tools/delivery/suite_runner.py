@@ -152,9 +152,9 @@ list of member paths (`load_by_class`; a file that is missing or is not such a l
 and read on every sharded run, like the run-alone list, so a change takes effect on the next run. In a sharded run,
 before the partition, each listed member that is among the run's members is replaced, in place, by one
 `<file>::<Class>` case per class `test_classes` lists (`split_by_class`), so the classes of a slow file spread over
-the shards and each runs through `suite_part --only`, with no part variables. A listing that fails or is empty is a
-usage error (exit 2): every shard lists alone, so one that ran the file whole would partition differently from its
-siblings. The member runs whole when the listing lists fewer than two classes, or names a class imported from another module (`<module>:Class`). A case
+the shards and each runs through `suite_part --only`, with no part variables. A listing that fails or is empty, or that names a nested
+class (a dotted name with no `:`, which a case cannot select on its own), is a usage error (exit 2): every shard lists
+alone, so one that ran the file whole would partition differently from its siblings. The member runs whole when the listing lists fewer than two classes, or names a class imported from another module (`<module>:Class`). A case
 weighs its own recorded row, else its file's row times the case's share of the file's tests, else the default
 estimate. An unsharded run is unchanged, and an entry must never be a module that joins its parts through
 `SUITE_RUNNER_PART_DIR` (the engine step-coverage modules), because a case gets no part directory and the shards
@@ -195,7 +195,9 @@ it, and every member still runs after a failure.
 Timing table. Every completed run ends with one
 `suite-runner: <wall>s wall <cpu>s cpu passed|failed <member>` row per member, slowest first
 with ties in list order, then one `suite-runner: failed <member>` line per failure, each followed by one
-`suite-runner: failed part <label>` line per failed part of a split member, and
+`suite-runner: failed part <label>` line per failed part of a split member, then one
+`suite-runner: skipped <n> <reason>` line per reason a `.py` member skipped tests for, the most skipped first
+(issue 2586; below), and
 `suite-runner: summary members=<n> passed=<p> failed=<f> jobs=<N> wall=<seconds>s cpu=<seconds>s`.
 A row's CPU figure is the member's child CPU time: the user plus system seconds in the
 resource usage that `os.wait4` returns when the runner reaps the member. That covers the
@@ -212,10 +214,24 @@ the members were waiting on something else. A module whose CPU grows from a `--j
 a parallel one ran on slower, shared CPUs.
 A split member's row sums the wall and CPU seconds of its parts.
 
+Skips (issue 2586). For each `.py` member, whole, part or case, the runner reads the member's `python -m unittest -v`
+output (a serial `--jobs 1` run copies the member's stderr through and reads it too). Each `... skipped '<repr>'` line
+counts for its reason, read with `ast.literal_eval`; an empty reason, and any shortfall of those lines against the
+`skipped=N` of unittest's summary (a reason whose line a test's own output split), counts as `<no reason printed>`.
+The report's `skips` key holds `[{reason, count, members}]`, the most skipped reason first, a tie by reason, and
+`suite_timing.join_reports` sums it over the shards.
+
+Allowed skips (issue 2586, ADR-delivery-045). Every invocation reads the committed `allowed_skips.json` (`allowed_skips`
+holds the list's format and the judge) for the place in `SUITE_RUNNER_SKIP_PLACE`, `online` or `local` (local when it is
+unset or empty; any other value is a usage error), and after the report prints one `suite-runner: skip refused: <breach>`
+line for each reason not allowed at that place, count above its allowance, empty reason and skip whose reason was not
+printed, and exits 1 for them. CI's shard steps set the place to `online`. A `--proof-base` run reports its skips and
+never fails for them. `run_suite` takes the list as its `allowed_skips` parameter (none judges nothing), for tests.
+
 Timing report (issue 1385, ADR-delivery-015). When `SUITE_RUNNER_REPORT` names a path,
 relative to the working directory, every completed run also writes the report there as JSON
 after the timing table, whether it passed or failed. The keys are `version` (1), `members`,
-`passed`, `failed`, `jobs`, `wall_seconds`, `member_seconds`, `cpu_seconds` and `timings`, one
+`passed`, `failed`, `jobs`, `wall_seconds`, `member_seconds`, `cpu_seconds`, `skips` and `timings`, the last one
 `{member, seconds, cpu_seconds, passed}` per member, slowest first by unrounded `seconds`,
 which a tie leaves in list order. The `wall_seconds` and `cpu_seconds` figures are the
 summary's, rounded to 0.1 s; `member_seconds` and each member's `seconds` keep full precision,
@@ -254,6 +270,7 @@ running members`, waits for those members and prints no report.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import json
 import math
@@ -271,6 +288,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, Sequence
 
+from agent_tools.delivery import allowed_skips as skip_list
 from agent_tools.delivery import engine_stop, host_admission, suite_member_env
 from agent_tools.hosts import build_slot
 from agent_tools.delivery.local_suite import load_online_only
@@ -326,6 +344,10 @@ CASE_NAME = re.compile(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)*")
 LISTED_CLASS = re.compile(r"^(\S+) ([1-9][0-9]*)$")
 FAILED_LINE = re.compile("^" + re.escape(FAILED_CLASSES) + r"(\S+)$", re.MULTILINE)
 SKIPPED_LINE = re.compile("^" + re.escape(SKIPPED) + r"(.+)$", re.MULTILINE)
+NO_REASON = skip_list.NO_REASON
+SKIP_PRINTED = re.compile(r"(?:\.\.\. |^)skipped ('.*'|\".*\")\s*$", re.MULTILINE)
+SKIP_TOTAL = re.compile(r"^(?:OK|FAILED) \(.*\bskipped=(\d+)", re.MULTILINE)
+SKIP_LINE_KEPT = re.compile(rb"skipped|^(?:OK|FAILED) \(")
 
 
 class UsageError(ValueError):
@@ -340,6 +362,7 @@ class MemberResult:
     seconds: float
     cpu_seconds: float
     reasons: tuple[str, ...] = ()  # the `suite-part: skipped` line of each part that exited 5 (issue 2544)
+    skips: tuple[tuple[str, int], ...] = ()  # (reason, count) of the tests the member skipped (issue 2586)
 
     @property
     def passed(self) -> bool:
@@ -606,8 +629,10 @@ def split_by_class(members: Sequence[str], by_class: Collection[str], timings: M
     """`members` with each member whose file is an entry of `by_class` (resolved against `cwd`) replaced, in
     place, by one `<file>::<Class>` case per class `classes` lists for it, and `timings` with each case's weight.
     A case weighs its own row when `timings` has one, else its file's row times the case's share of the file's
-    tests, else it has none (the default estimate). A member stays whole when the listing is empty or has fewer
-    than two classes, or names a class that is imported (`module:Class`) or is not a case name."""
+    tests, else it has none (the default estimate). A held member whose listing is empty, or names a nested class
+    (a `.` and no `:`, which cannot be selected as a case on its own), is a `UsageError`, checked before the
+    whole-or-split decision so every shard refuses alike. A member stays whole when the listing has fewer than two
+    classes, or names a class that is imported (`module:Class`) or is not a case name."""
     held = {(cwd / entry).resolve() for entry in by_class}
     planned: list[str] = []
     weights = dict(timings)
@@ -616,6 +641,11 @@ def split_by_class(members: Sequence[str], by_class: Collection[str], timings: M
         if not listed and (cwd / member).resolve() in held:
             raise UsageError(f"{member}: the class listing failed or was empty, so this shard cannot plan "
                              f"the by-class split its siblings plan; run the listing: suite_part {member} --list")
+        nested = next((name for name, _ in listed if "." in name and ":" not in name), None)
+        if nested is not None:
+            raise UsageError(f"{member}: the class {nested} is nested, and a nested class cannot be selected as a case "
+                             f"on its own, so a by-class file cannot list it; unlist {member} from suite_by_class.json "
+                             f"or move {nested} to the top level")
         if len(listed) < 2 or any(CASE_NAME.fullmatch(name) is None for name, _ in listed):
             planned.append(member)
             continue
@@ -1004,6 +1034,48 @@ def skip_reasons(result: MemberResult, output: bytes) -> MemberResult:
     return replace(result, reasons=(named[-1].strip(),)) if named else result
 
 
+def count_skips(result: MemberResult, output: bytes) -> MemberResult:
+    """`result` with the skips of a `.py` member counted per reason from its `-v` output (issue 2586).
+
+    Each `... skipped '<repr>'` line counts for its reason, read with `ast.literal_eval`. A skip whose reason is empty
+    or never printed (the unittest summary's `skipped=N` is above the lines read, as when a test's own output split
+    its line) counts as `NO_REASON`."""
+    if not result.member.partition(PART_SEPARATOR)[0].endswith(".py"):
+        return result
+    text = output.decode(errors="replace")
+    counts: dict[str, int] = {}
+    printed = 0
+    for literal in SKIP_PRINTED.findall(text):
+        try:
+            reason = ast.literal_eval(literal)
+        except (ValueError, SyntaxError):
+            continue
+        if not isinstance(reason, str):
+            continue
+        printed += 1
+        reason = " ".join(reason.split()) or NO_REASON
+        counts[reason] = counts.get(reason, 0) + 1
+    totals = SKIP_TOTAL.findall(text)
+    if totals:
+        unprinted = int(totals[-1]) - printed
+        if unprinted > 0:
+            counts[NO_REASON] = counts.get(NO_REASON, 0) + unprinted
+    return replace(result, skips=tuple(counts.items())) if counts else result
+
+
+def skip_table(results: Sequence[MemberResult]) -> list[dict]:
+    """The skips of `results` as `{reason, count, members}` rows, the most skipped reason first, a tie by reason."""
+    counts: dict[str, int] = {}
+    members: dict[str, list[str]] = {}
+    for result in sorted(results, key=lambda result: result.index):
+        for reason, count in result.skips:
+            counts[reason] = counts.get(reason, 0) + count
+            if result.member not in members.setdefault(reason, []):
+                members[reason].append(result.member)
+    return [{"reason": reason, "count": counts[reason], "members": members[reason]}
+            for reason in sorted(counts, key=lambda reason: (-counts[reason], reason))]
+
+
 def join_results(members: Sequence[str], units: Sequence[Unit],
                  results: Sequence[MemberResult]) -> list[MemberResult]:
     """One result per member, in member order: the seconds and CPU of its units summed, the exit
@@ -1016,12 +1088,21 @@ def join_results(members: Sequence[str], units: Sequence[Unit],
         next((result.returncode for result in group if result.returncode != 0), 0),
         sum(result.seconds for result in group),
         sum(result.cpu_seconds for result in group),
-        tuple(dict.fromkeys(reason for result in group for reason in result.reasons)))
+        tuple(dict.fromkeys(reason for result in group for reason in result.reasons)),
+        tuple(_summed(skip for result in group for skip in result.skips).items()))
         for index, (member, group) in enumerate(zip(members, grouped))]
+
+
+def _summed(pairs: Iterable[tuple[str, int]]) -> dict[str, int]:
+    summed: dict[str, int] = {}
+    for reason, count in pairs:
+        summed[reason] = summed.get(reason, 0) + count
+    return summed
 
 
 def report_lines(results: Sequence[MemberResult], *, jobs: int, wall_seconds: float,
                  failed_parts: Mapping[str, Sequence[str]] | None = None) -> list[str]:
+    """The timing table, a `suite-runner: skipped <n> <reason>` line per skipped reason (issue 2586), the failed members and the summary."""
     ordered = sorted(results, key=lambda result: result.index)
     lines = [f"{PREFIX} timings, slowest first"]
     for result in sorted(ordered, key=lambda r: (-round(r.seconds, 1), r.index)):
@@ -1033,6 +1114,7 @@ def report_lines(results: Sequence[MemberResult], *, jobs: int, wall_seconds: fl
         lines.append(f"{PREFIX} failed {result.member}")
         lines.extend(f"{PREFIX} failed part {label}"
                      for label in (failed_parts or {}).get(result.member, ()))
+    lines.extend(f"{PREFIX} skipped {row['count']} {row['reason']}" for row in skip_table(ordered))
     lines.append(f"{PREFIX} summary members={len(ordered)} "
                  f"passed={len(ordered) - len(failed)} failed={len(failed)} "
                  f"jobs={jobs} wall={wall_seconds:.1f}s "
@@ -1104,7 +1186,7 @@ def _reap(index: int, member: str, process: subprocess.Popen | None,
 
 class _StderrForwarder:
     """Copies a member's piped stderr to this process's stderr line by line on a thread, and keeps its
-    `suite-part: skipped` lines: a measured serial run reads the reason a part skipped as a parallel one does
+    `suite-part: skipped` lines and the skip lines the member's `-v` run prints (issue 2586): a serial run reads the reason a part skipped as a parallel one does
     (issue 2544). The thread, not the run, waits for the pipe to close, so a leftover process of the member that
     holds the pipe cannot hold the run: `finish` waits `DRAIN_SECONDS` after the member exits, then lets go."""
 
@@ -1121,7 +1203,7 @@ class _StderrForwarder:
             for line in self._stream:
                 sys.stderr.buffer.write(line)
                 sys.stderr.buffer.flush()
-                if line.startswith(SKIPPED.encode()):
+                if SKIP_LINE_KEPT.search(line):
                     self._skipped.append(line)
 
     def finish(self) -> bytes:
@@ -1133,7 +1215,6 @@ class _StderrForwarder:
 def _run_serial(members: Sequence[str], environment: Mapping[str, str],
                 out: _Output, member_env: Mapping[str, Mapping[str, str]] = {}) -> list[MemberResult]:
     results = []
-    measured = environment.get(MEASURED_ENV) == "1"
     for index, member in enumerate(members):
         skipped = b""
         forwarder = None
@@ -1147,14 +1228,13 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
             try:
                 process = subprocess.Popen(member_command(member),
                                            env={**environment, **member_env.get(member, {})},
-                                           stderr=subprocess.PIPE if measured else None)
+                                           stderr=subprocess.PIPE)
             except OSError as error:
                 out.write(_line(str(error)))
             finally:
                 hold.release()
             if process is not None:
-                if measured:
-                    forwarder = _StderrForwarder(process)
+                forwarder = _StderrForwarder(process)
                 _wait_exited(process)
                 if forwarder is not None:
                     skipped = forwarder.finish()
@@ -1162,7 +1242,7 @@ def _run_serial(members: Sequence[str], environment: Mapping[str, str],
             # its result is bound (issue 497 D2).
             hold = _HeldSigint()
             try:
-                result = skip_reasons(_reap(index, member, process, started), skipped)
+                result = count_skips(skip_reasons(_reap(index, member, process, started), skipped), skipped)
             finally:
                 hold.release()
         except KeyboardInterrupt:
@@ -1247,7 +1327,7 @@ def _run_parallel(units: Sequence[Unit], order: Sequence[int], jobs: int,
                         removal_error = error
             if output and not output.endswith(b"\n"):
                 output += b"\n"
-            result = skip_reasons(result, output)
+            result = count_skips(skip_reasons(result, output), output)
             if removal_error is not None:
                 output += _line(f"{PREFIX} {label}: {member_tmp.name} was not removed: "
                                 f"{removal_error}")
@@ -1325,6 +1405,7 @@ def timing_report(results: Sequence[MemberResult], *, jobs: int,
         "timings": [{"member": result.member, "seconds": result.seconds,
                      "cpu_seconds": round(result.cpu_seconds, 1), "passed": result.passed}
                     for result in rows],
+        "skips": skip_table(ordered),
     }
     if shard is not None:
         report["shard"], report["shard_count"] = shard
@@ -1371,7 +1452,9 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
               texts: Mapping[str, str] | None = None,
               alone: Collection[str] | None = None,
               member_env: Mapping[str, Mapping[str, str]] = {},
-              skipped: Mapping[str, str] | None = None) -> int:
+              skipped: Mapping[str, str] | None = None,
+              allowed_skips: Sequence[skip_list.Allowance] | None = None,
+              skip_place: str = skip_list.DEFAULT_PLACE) -> int:
     """Run every member and write the report; 0 when all passed, else 1.
     `member_env` maps a member (as in `members`) to variables only that member gets, over the common environment.
     Parallel runs start the units of `plan_units` (a long member's parts, else the member) in
@@ -1395,6 +1478,8 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     after the report (issue 2139). A parallel run holds the units of every member named in `alone` (the
     committed `load_alone()` when it is not given) back until every other unit has ended, then runs them
     one at a time; an entry that is not among `members` is ignored, and a serial run is unchanged.
+    With `allowed_skips` (a list; `main` passes the committed one), the run's skips are judged for `skip_place` after the
+    report: each breach prints a `suite-runner: skip refused: <breach>` line and the run returns 1 (issue 2586).
     """
     output = _Output(out)
     report_value = os.environ.get(REPORT_ENV, "")
@@ -1462,7 +1547,10 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
                 results, jobs=jobs, wall_seconds=wall, shard=shard))
         if results_path is not None:
             write_report(results_path, results_form(results, untouched, texts, skipped))
-        return 0 if all(result.passed for result in results) else 1
+        breaches = [] if allowed_skips is None else skip_list.judge(
+            skip_table(results), allowed_skips, skip_place)
+        output.write(b"".join(_line(f"{PREFIX} skip refused: {breach}") for breach in breaches))
+        return 0 if all(result.passed for result in results) and not breaches else 1
 
 
 def _jobs(text: str) -> int:
@@ -1596,6 +1684,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         shard = shard_from(os.environ)
     except UsageError as error:
         parser.error(str(error))
+    try:
+        # Issue 2586: every invocation reads the committed list for its place; a `--proof-base` run reports its skips
+        # and never fails for them.
+        skip_place = skip_list.place_from(os.environ)
+        allowances = None if args.proof_base is not None else skip_list.load()
+    except skip_list.AllowedSkipsError as error:
+        parser.error(str(error))
     timings = load_timings()
     try:
         named = named_timings(os.environ, Path.cwd())
@@ -1645,7 +1740,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run_suite(members, jobs=args.jobs, out=sys.stdout.buffer,
                          timings=timings, shard=shard, results_path=results_path,
-                         untouched=untouched, texts=texts, alone=alone, member_env=member_env, skipped=skipped)
+                         untouched=untouched, texts=texts, alone=alone, member_env=member_env, skipped=skipped,
+                         allowed_skips=allowances, skip_place=skip_place)
     except KeyboardInterrupt:
         return INTERRUPT_EXIT
 

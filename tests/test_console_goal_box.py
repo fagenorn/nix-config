@@ -14,6 +14,7 @@ from . import console_test_support as support
 from . import test_console_pictures as pics
 from .test_console_questions import JSON
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .console_browser import chromium_or_skip
 from .test_console_controls import CONSOLE_URL, PAGE, PAGE_STUBS, SETTLE, served
 from .test_console_page import (
     A, ANSWERABLE, B, BRIEF, F3, FILLED, GOAL_ASK_FRAME, GOAL_FRAME, NOW_MS, SPRINT, START, box_open, full,
@@ -231,16 +232,11 @@ class GoalPlaceTest(unittest.TestCase):
 class GoalRefusalChromiumTest(unittest.TestCase):
     def chromium(self):
         """A launched Chromium; the test is skipped when playwright or Chromium is missing."""
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
-        try:
-            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-        except Error as err:
-            self.skipTest(f"no Chromium to launch: {err}")
+        browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
         self.addCleanup(browser.close)
         return browser
 

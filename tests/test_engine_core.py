@@ -14,7 +14,6 @@ import shutil
 import tempfile
 import threading
 import unittest
-from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -39,9 +38,9 @@ from agent_tools.delivery.engine_graders import Grader
 from tests.engine_walks import (
     describe,
     edges,
+    exhaustive_edges,
     reply_errors,
     reply_schemas,
-    result_for,
     step_outcomes,
     walk_edges,
 )
@@ -1129,41 +1128,6 @@ def loop_toy() -> dict:
     return doc
 
 
-def exhaustive_walk(doc: dict, outcomes: dict, schemas: dict):
-    """The breadth-first search of `walk_edges` before it merged prefixes, for command and agent steps only: every
-    prefix is replayed and extended, so its replay count is the exhaustive one."""
-    wanted = edges(doc)
-    found: dict = {}
-    after_bound: dict = {}
-    queue: deque = deque([()])
-    while queue and len(found) < len(wanted):
-        events = queue.popleft()
-        replayed = engine_core.replay(doc, INPUTS, list(events))
-        action = replayed.action
-        if isinstance(action, (RunCommand, StartSession)):
-            for outcome in outcomes[action.step]:
-                result = result_for(doc, action.step, outcome, schemas)
-                queue.append(events + (
-                    {"type": "entered", "step": action.step},
-                    {"type": "outcome", "step": action.step, "outcome": outcome, "result": result},
-                ))
-            continue
-        fired = any(event.get("outcome") == "out-of-bounds" for event in events)
-        for taken in replayed.transitions:
-            key = (taken.step, taken.outcome)
-            if key not in wanted or key in found:
-                continue
-            if fired and taken.outcome != "out-of-bounds":
-                after_bound.setdefault(key, (taken, events, replayed.transitions, getattr(action, "name", "done")))
-            else:
-                found[key] = (taken, events, replayed.transitions, getattr(action, "name", "done"))
-    credited = {**after_bound, **found}
-    return (
-        tuple(credited[key] for key in wanted if key in credited),
-        tuple(key for key in wanted if key not in credited),
-    )
-
-
 class WalkTest(unittest.TestCase):
     def test_the_walks_take_every_edge_of_the_toy(self) -> None:
         doc = toy()
@@ -1301,13 +1265,13 @@ class WalkTest(unittest.TestCase):
         ):
             with self.subTest(label):
                 doc = loop_toy()
-                (reference, missing), exhaustive_count = self.counted(exhaustive_walk, doc, outcomes, schemas)
+                reference, exhaustive_count = self.counted(exhaustive_edges, doc, INPUTS, outcomes, schemas)
                 coverage, merged_count = self.counted(lambda: walk_edges(doc, INPUTS, outcomes, schemas))
-                self.assertEqual(missing, unwalked)
+                self.assertEqual(reference.unwalked, unwalked)
                 self.assertEqual(coverage.unwalked, unwalked)
                 self.assertEqual(
                     [(w.edge, w.events, w.transitions, w.end) for w in coverage.walks],
-                    [(edge, events, transitions, end) for edge, events, transitions, end in reference],
+                    [(w.edge, w.events, w.transitions, w.end) for w in reference.walks],
                 )
                 self.assertLess(merged_count, exhaustive_count)
         late = next(w for w in coverage.walks if (w.edge.step, w.edge.outcome) == ("late", "error"))
