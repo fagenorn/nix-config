@@ -111,7 +111,7 @@ class Walk(LedgerMaker, unittest.TestCase):
         """The `landing` arguments of a step: the engine's own resolver turns each path of the step's `in` list into its
         `--flag value`, so a path the step drops (or adds) changes the arguments the command is run with."""
         values = {"run.repo": SLUG, "run.issue": ISSUE, "run.holder": self.holder, "run.repo_root": "unused",
-                  "prepare.integration_branch": "main", "expect.head": self.head, "opened.pr": 7,
+                  "prepare.integration_branch": "main", "answer-placed.integration_branch": "main", "expect.head": self.head, "opened.pr": 7,
                   "attempt.items": json.loads(extra.get("items", "[]"))}
         table = CommandTable(PLATFORM_MODULES, {}, "unused")
         invocation = table.invocation(spec["command"], spec["subcommand"],

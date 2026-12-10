@@ -7,7 +7,11 @@ a count that spans attempts), so each is read here from the ledger, as `deliver-
 The delivery's runs: the root run is `<runs root>/<the text after the last "/" of the holder>`; its runs are
 the root, then every run its `call` events name, each followed by its own descendants, in `call` event order.
 The attempt runs are those whose procedure is `ATTEMPT`; the counting runs are those whose procedure is in
-`COUNTING` (a look run or a land attempt); the current run is the last counting run.
+`COUNTING` (a look run, a land attempt or a land-answer round, `ROUND`); the current run is the last counting run.
+A round stops counting (`live`) once a later `ATTEMPT` run of the same delivery exists, in `delivery_runs` order: `current`,
+`counting`, `unreviewed`, `answer_unreviewed` and `answer_fix_pending` then ignore it, so `landing prepare` and `landing looked`
+owe no review of a round commit that a later attempt superseded. Nothing is written: the later attempt's run directory is the
+whole invalidation, read back on every call.
 
 Rules, each with the program line it ports:
 
@@ -95,7 +99,8 @@ from agent_tools.delivery import engine_ledger
 
 ATTEMPT = "land-attempt"
 LOOK = "look"
-COUNTING = (ATTEMPT, LOOK)
+ROUND = "land-answer"
+COUNTING = (ATTEMPT, LOOK, ROUND)
 GATE = "gate"
 REQUIRED = "required"
 CHECK_STEPS = (GATE, "retake", "policy", REQUIRED)
@@ -207,9 +212,15 @@ def attempts(holder: str, root: Path | None = None) -> list[Path]:
     return [run for run in delivery_runs(holder, root) if _procedure(run) == ATTEMPT]
 
 
+def live(runs: Sequence[Path]) -> list[Path]:
+    """`runs` without the `ROUND` runs that a later `ATTEMPT` run of `runs` follows: a stale round counts for nothing."""
+    last = max((at for at, run in enumerate(runs) if _procedure(run) == ATTEMPT), default=-1)
+    return [run for at, run in enumerate(runs) if not (at < last and _procedure(run) == ROUND)]
+
+
 def counting(holder: str, root: Path | None = None) -> list[Path]:
-    """The delivery's `COUNTING` runs (look runs and land attempts), in `delivery_runs` order."""
-    return [run for run in delivery_runs(holder, root) if _procedure(run) in COUNTING]
+    """The delivery's live `COUNTING` runs (look runs, land attempts and land-answer rounds), in `delivery_runs` order."""
+    return [run for run in live(delivery_runs(holder, root)) if _procedure(run) in COUNTING]
 
 
 def looked(holder: str, root: Path | None = None) -> bool:
@@ -218,7 +229,7 @@ def looked(holder: str, root: Path | None = None) -> bool:
 
 
 def current(holder: str, root: Path | None = None) -> Path:
-    """The last look or attempt run of the delivery, whichever it entered last."""
+    """The last live look, attempt or round run of the delivery, whichever it entered last."""
     found = counting(holder, root)
     if not found:
         raise TallyError("no_attempt", f"the delivery has no {LOOK} run and no {ATTEMPT} run")
@@ -433,7 +444,7 @@ def unreviewed(holder: str, root: Path | None = None) -> bool:
     a merge main moved past (`MOVES`, settled by `MOVES_SETTLED`) are three kinds, so a passing verify never clears a
     CI fix its review rejected, nor a clean re-sync a fix no review has passed."""
     flags: dict[str, bool] = {"review": False, "verify": False, "move": False}
-    for run in delivery_runs(holder, root):
+    for run in live(delivery_runs(holder, root)):
         procedure = _procedure(run)
         for step, outcome in transitions(run):
             for kind, table in (("review", COMMITS), ("verify", VERIFY_COMMITS), ("move", MOVES)):
@@ -479,7 +490,7 @@ def answer_apply_pending(holder: str, root: Path | None = None) -> bool:
 def _answer_state(holder: str, root: Path | None) -> tuple[bool, bool]:
     """`(answer_unreviewed, answer_fix_pending)`, read from the delivery's events in order."""
     flag = pending = empty = False
-    for run in delivery_runs(holder, root):
+    for run in live(delivery_runs(holder, root)):
         procedure = _procedure(run)
         for event in _events(run):
             step, kind = event.get("step"), event["event"]

@@ -274,7 +274,9 @@ def _record(run_dir: Path, kind: str, **members: object) -> None:
 def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = frozenset()) -> list[dict]:
     """The core's events for a run's ledger events; every other ledger event is skipped.
     An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped. A `procedure_reentered` is a
-    `reentered` carrying the highest visit each step has in the events before it."""
+    `reentered` carrying the highest visit each step has in the events before it. A `run_continued` with a `grant` is a
+    `continued` with `granted`, the only way the core is given one (issue 2573); the grant is `{"by": "lead" | "owner"}`
+    and the event has no visit, or `CoreError` is raised, since the core reads `granted` as given and checks no shape."""
     heads = {(e["step"], e["visit"]): e for e in ledger if e["event"] == "result_stored"}
     stored = {key: e["result"] for key, e in heads.items()}
     events: list[dict] = []
@@ -282,7 +284,12 @@ def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = fr
         if event["event"] == "step_entered":
             events.append({"type": "entered", "step": event["step"]})
         elif event["event"] == "run_continued":
-            events.append({"type": "continued", "step": event.get("step"), "visit": event.get("visit")})
+            grant = event.get("grant")
+            if "grant" in event and (event.get("visit") is not None or not isinstance(grant, dict)
+                                     or grant.get("by") not in engine_ledger.GRANTERS):
+                raise engine_core.CoreError(f"run_continued carries the grant {grant!r} with visit {event.get('visit')!r}")
+            events.append({"type": "continued", "step": event.get("step"), "visit": event.get("visit"),
+                           **({"granted": True} if "grant" in event else {})})
         elif event["event"] == "procedure_reentered":
             visits: dict[str, int] = {}
             for earlier in ledger[:position]:  # the highest visit any event recorded for each step, decides included
@@ -420,7 +427,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             clock: Callable[[], datetime] | None = None,
             tracker: engine_housekeeping.Tracker | None = None,
             answer: str | None = None, reader: Callable[[int], engine_housekeeping.IssueReading] | None = None,
-            batch: Path | None = None) -> tuple[int, dict]:
+            batch: Path | None = None, grant: str | None = None) -> tuple[int, dict]:
     procedures_dir = Path(procedures_dir)
     for name in verified_tree.SELECTION_ENVIRONMENT:
         if os.environ.get(name):  # the test `verified_tree` applies: an empty one narrows nothing
@@ -508,14 +515,15 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 engine_migrate.finish(open_runs[0])  # a swap cut by a kill: `procedure/` may be absent or old
             replaced, edited = engine_runs.replacement(open_runs, reading, identity)
             engine_rounds.refuse_repeated(open_runs, replaced, answer)  # before any write: the run's files keep their bytes
-            if answer is not None and not (open_runs and replaced is None):
+            engine_rounds.refuse_grant(open_runs, replaced, answer, grant)  # likewise: a grant, or a plain continue of a spent round
+            if answer is not None and grant is None and not (open_runs and replaced is None):
                 engine_rounds.refuse_answer(open_runs, replaced)
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
                 _adopt_started(run_dir, holder)
                 held.append(_take_run_lock(run_dir, holder["started"]))
-                if answer is not None:  # after the swap is finished: the run's last event is the stop it answers
+                if answer is not None and grant is None:  # after the swap is finished: the run's last event is the stop it answers
                     engine_rounds.refuse_answer(open_runs, replaced)
                 try:
                     _validate(run_dir / "procedure", table, entry=recorded["procedure"])
@@ -562,7 +570,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             origin = engine_resume.reload_origin(run_dir)
             parked = _parked_stop(run_dir)
             try:
-                _continue(run_dir, table, inputs, answer)
+                _continue(run_dir, table, inputs, answer, grant)
             except (engine_session.EngineStop, engine_stop.Stopped):
                 raise
             except Exception as error:  # a recovery grading that raises ends the run at the stop, as a walk's error does
@@ -637,20 +645,26 @@ def _end_leftover(run_dir: Path) -> None:
         engine_stop.end_leftover(state.process["pid"])
 
 
-def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None = None) -> None:
+def _continue(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None = None,
+              grant: str | None = None) -> None:
     """Record where the run's next walk re-enters; a stored but ungraded visit is graded first.
-    An `answer` rides on the `run_continued` appended, so both are recorded or neither; no append is a `Fault`."""
+    An `answer` rides on the `run_continued` appended, and so does a `grant` (issue 2573), so each is recorded with it or
+    not at all; no append is a `Fault`."""
     before = len(engine_ledger.replay(run_dir / "events.jsonl")) if answer is not None else 0
-    _continue_at(run_dir, table, inputs, answer)
+    _continue_at(run_dir, table, inputs, answer, grant)
     if answer is not None and not any(
-            e["event"] == "run_continued" and e.get("answer") == answer
+            e["event"] == "run_continued" and e.get("answer") == answer and e.get("grant", {}).get("by") == grant
             for e in engine_ledger.replay(run_dir / "events.jsonl")[before:]):
-        raise Fault("the answer was not recorded, because the run did not continue at its stop")
+        raise Fault("the answer was not recorded, because the run did not continue at its stop"
+                    if grant is None else "the grant was not recorded, because the run did not continue at its stop")
 
 
-def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None) -> None:
+def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str | None, grant: str | None = None) -> None:
     _end_leftover(run_dir)
     procedure = _load(run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json")
+    if grant is not None:  # issue 2573: a granted continue enters the procedure's grant step with no visit and nothing resumed
+        _record(run_dir, "run_continued", step=procedure["grant"]["step"], answer=answer, grant={"by": grant})
+        return
     inputs = engine_rounds.run_inputs(run_dir, procedure, inputs)
     steps = {item["id"]: item for item in procedure["steps"]}
     computed = engine_core.group_ids(procedure)

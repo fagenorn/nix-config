@@ -76,7 +76,7 @@ is the merge commit, so the close-out's `main-run` reads the next of the sequenc
 default): the fake forge's rules read answers them and its check-run and status reads answer the
 rollup of the head asked about, so `verify_checks.pr_green_state` runs against the world. Compare and
 contents reads are 404s. Between runs, `post_comment(body)` adds a trusted owner comment (its id),
-`set_body(body)` makes the issue read answer a new body, `close_pull(n)` closes pull request `n` and
+`set_body(body)` makes the issue read answer a new body, `close_pull(n)` closes pull request `n`, `reopen_pull(n)` opens it again and
 `commit_to_main(path, text)` commits to the bare's `main` and returns the new tip. The event
 `close-pull` closes a pull request after its first `statusCheckRollup` read.
 
@@ -460,13 +460,15 @@ class StubbedRun:
 
     def deliver(self, procedures: Path | None = None, *, plan: str | None = "blueprint",
                 validator_unimportable: bool = False, answer: Path | None = None,
-                engine: Path | None = None) -> subprocess.CompletedProcess:
+                engine: Path | None = None, grant: str | None = None) -> subprocess.CompletedProcess:
         """`engine deliver <issue>` in the fixture checkout, with the procedures in `procedures` when given,
-        `--plan <plan>` when `plan` is (`None`: the default entry) and `--answer <answer>` when `answer` is. `engine` is
+        `--plan <plan>` when `plan` is (`None`: the default entry), `--answer <answer>` when `answer` is and `--grant <grant>`
+        when `grant` is. `engine` is
         the tree of an engine (`tests/engine_older.py`) the call runs on, its `python/` on `PYTHONPATH`;
         `validator_unimportable` runs the engine in a process that cannot import the check or the cap checker."""
         env = self._engine_env(engine)
-        return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan, answer=answer),
+        return subprocess.run(self._engine_argv(procedures, validator_unimportable, plan=plan, answer=answer,
+                                                 grant=grant),
                               cwd=self.fixture.root, env=env, capture_output=True, text=True, timeout=600)
 
     def _engine_env(self, engine: Path | None) -> dict[str, str]:
@@ -479,10 +481,11 @@ class StubbedRun:
             entry for entry in paths if not (Path(entry) / "engine").exists())}
 
     def _engine_argv(self, procedures: Path | None, validator_unimportable: bool = False, *,
-                     plan: str | None = "blueprint", answer: Path | None = None) -> list[str]:
+                     plan: str | None = "blueprint", answer: Path | None = None, grant: str | None = None) -> list[str]:
         extra = ["--procedures", str(procedures)] if procedures is not None else []
         extra += ["--plan", plan] if plan is not None else []
         extra += ["--answer", str(answer)] if answer is not None else []
+        extra += ["--grant", grant] if grant is not None else []
         extra += ["--batch", str(self.batch)] if self.batch is not None else []
         entry = ["-c", VALIDATOR_UNIMPORTABLE_ENGINE] if validator_unimportable else ["-m", "agent_tools.delivery.engine"]
         return [sys.executable, *entry, "deliver", str(self.issue), *extra]
@@ -636,12 +639,19 @@ class StubbedRun:
 
     def close_pull(self, number: int) -> None:
         """Set pull request `number` to `CLOSED` in the fake forge's state, under the lock it takes."""
+        self._set_pull_state(number, "CLOSED")
+
+    def reopen_pull(self, number: int) -> None:
+        """Set pull request `number` back to `OPEN`, as `close_pull` does the other way."""
+        self._set_pull_state(number, "OPEN")
+
+    def _set_pull_state(self, number: int, pull_state: str) -> None:
         with open(f"{self.pulls_state}.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             state = json.loads(self.pulls_state.read_text(encoding="utf-8"))
             found = [pull for pull in state["pulls"] if pull["number"] == number]
             self.test.assertEqual(len(found), 1, f"no pull request {number}")
-            found[0]["state"] = "CLOSED"
+            found[0]["state"] = pull_state
             scratch_file = Path(f"{self.pulls_state}.tmp")
             scratch_file.write_text(json.dumps(state), encoding="utf-8")
             os.replace(scratch_file, self.pulls_state)

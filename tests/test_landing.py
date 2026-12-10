@@ -1689,6 +1689,28 @@ class LookedTest(SharedLandingWorld, LedgerMaker, unittest.TestCase):
                 status, answer = land.call("fixed", "--holder", self.delivery(*runs), *args, *extra)
                 self.assertEqual((status, answer["verdict"], answer["commit"]), (0, want, local), answer)
 
+    def test_an_unchanged_second_land_answer_round_over_a_commit_the_first_round_review_rejected_is_committed(self):
+        """A granted round whose review rejected its commit leaves it on the worktree; the next grant's fixer changes
+        nothing, and the range still goes to the round's review, never straight to `done` and a landing (issue 2573)."""
+        (self.procedures / "land-answer.json").write_text("{}", encoding="utf-8")
+        land, worktree, head = self.world()
+        local = land.commit(worktree, "round.txt")
+        reply = {"status": "done", "start_head": local, "commit": local, "tests": [], "notes": "already done"}
+        args = ("--worktree-path", str(worktree), "--head", local, "--base", head)
+        for name, first_review, want in (("rejected", ("answer-review", "findings", {}), "committed"),
+                                         ("passed", ("answer-graded", "clear", {}), "unchanged")):
+            with self.subTest(name):
+                root = self.run_of("deliver")
+                for round_visits in ([self.placed(land, worktree, head, head), ("answer-fix", "done", {}),
+                                      ("answer-fixed", "committed", {"commit": local}), first_review],
+                                     [self.placed(land, worktree, head, local), ("answer-fix", "done", reply)]):
+                    child = self.run_of("land-answer", parent=root)
+                    self.call(root, child, 1)
+                    for step, outcome, result in round_visits:
+                        self.visit(child, step, 1, outcome, result)
+                status, answer = land.call("fixed", "--holder", f"host-a/{root.name}", *args)
+                self.assertEqual((status, answer["verdict"], answer["commit"]), (0, want, local), answer)
+
     def test_looked_without_a_commit_stays_moved_for_a_worktree_past_the_commit_a_moved_relook_covered(self):
         """The reviewed commit stays held after `relooked` stopped `moved`: a continue's plain `looked` cannot take a
         later commit no review passed, and takes the reviewed commit again once the worktree is back at it."""

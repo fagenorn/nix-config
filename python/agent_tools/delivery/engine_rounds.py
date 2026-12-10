@@ -42,6 +42,7 @@ Answer. `engine deliver --answer` continues a run whose last event is a `stop_re
 no open run, a run this call replaces, and a run not at such a stop (a `retry` or `nothing` stop included, and a stop
 recorded `answerable: false`, which a continue without an answer takes). The answer rides on the `run_continued` the
 continue appends; a procedure that declares no `answers` input, or a step that never reads it, does not refuse it.
+`refuse_grant` (issue 2573) is the gate of `--grant` and of a plain continue of a spent landing round, read from the run copy's `grant` member (its docstring).
 
 Standing answer. The answer of the root run's last answered `run_continued` stands until the root run's next
 `stop_reached` (an `engine-updated` stop, which a run continues by reload, excepted) or its `run_done`:
@@ -75,10 +76,11 @@ A stop declared not answerable is never marked repeated."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from agent_tools.delivery import engine_core, engine_ledger, engine_runs
+from agent_tools.delivery import engine_core, engine_ledger, engine_runs, engine_stop
 from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
@@ -324,6 +326,67 @@ def refuse_answer(open_runs: Sequence[Path], replaced: Path | None) -> None:
         raise engine_runs.Refused(f"--answer cannot continue {run_dir.name}: its stop {last['stop']} takes no answer, "
                                   "continue it without one")
 
+
+def _spent(ledger: Sequence[Mapping]) -> str:
+    """The grants the run's granted continues spent, as `owner at checks, lead at land`, or `none`."""
+    stop, found = None, []
+    for event in ledger:
+        if event["event"] == "stop_reached":
+            stop = event["stop"]
+        elif event["event"] == "run_continued" and "grant" in event:
+            found.append(f"{event['grant']['by']} at {stop}")
+    return ", ".join(found) or "none"
+
+
+def refuse_grant(open_runs: Sequence[Path], replaced: Path | None, answer: str | None, grant: str | None) -> None:
+    """Raise `Refused`, before anything is written, when the continue `answer` and `grant` (issue 2573) may not continue the open run.
+
+    The run copy's `grant` member (`procedure_check`) decides, and a copy that declares none continues as today. A `grant`
+    (`lead` or `owner`, with an `answer`) is accepted when the open run, not replaced, last stopped at a stop in `grant.stops`
+    or at a `stopped-by-request` stop whose step is in `grant.stage`; any other stop is refused, naming it. Without a
+    `grant`, an `answer` is refused where no answer is taken today and a grant buys one (a stop in `grant.stops` recorded
+    `answerable: false`, a request stop of the stage), naming the grants already spent and `--grant lead|owner`; a continue
+    of the stop that re-enters `grant.step` (a spent round's stop) is refused with or without an `answer`, since only a
+    new grant may follow a failed round. Every other continue is left to `refuse_answer`."""
+    if not open_runs or replaced is not None:
+        if grant is not None:
+            raise engine_runs.Refused("--grant has no open run of the issue to continue, or this call replaces it")
+        return
+    run_dir = open_runs[0]
+    ledger = engine_ledger.replay(run_dir / "events.jsonl")
+    last = engine_ledger.last_decisive(ledger)
+    stopped = last is not None and last["event"] == "stop_reached"
+    try:
+        copy = json.loads((run_dir / "procedure" / f"{engine_ledger.read_run(run_dir)['procedure']}.json").read_text("utf-8"))
+    except (ValueError, OSError, KeyError, engine_ledger.LedgerError):
+        return  # a copy that cannot be read declares no grant: the caller's own checks end the run (superseded or refused)
+    if not isinstance(copy, dict):
+        return
+    declared = copy.get("grant")
+    if grant is not None and not stopped:
+        raise engine_runs.Refused(f"--grant needs a run stopped at a stop, and {run_dir.name} is not")
+    if not stopped:
+        return
+    name = last["stop"]
+    requested = name == engine_stop.STOPPED_BY_REQUEST and bool(declared) and any(
+        step["id"] == last["step"] and step["stage"] == declared["stage"] for step in copy["steps"])
+    covered = bool(declared) and (name in declared["stops"] or requested)
+    if grant is not None:
+        if not covered:
+            raise engine_runs.Refused(
+                f"--grant cannot continue {run_dir.name}: its stop {name} takes no grant"
+                + ("" if declared else ", its procedure copy declares none, so it continues as before"))
+        return
+    if not declared:
+        return
+    if answer is not None and covered and (requested or last.get("answerable") is False):
+        raise engine_runs.Refused(
+            f"--answer cannot continue {run_dir.name}: its stop {name} takes no answer; the grants already spent are "
+            f"{_spent(ledger)}, and --grant lead|owner buys one more round")
+    if copy["stops"].get(name, {}).get("reenter") == declared["step"] and name in declared["stops"]:
+        raise engine_runs.Refused(
+            f"{run_dir.name} stopped at {name}: its grant is spent ({_spent(ledger)}), so a plain continue would leave the round's "
+            "commit unreviewed; continue it only with --answer <file> --grant lead|owner")
 
 def repeated_stop(ledger: Sequence[Mapping], stop: str, need: str, named: Sequence[Mapping], step: str,
                   answerable: bool = True) -> bool:
