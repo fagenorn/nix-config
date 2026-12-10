@@ -4222,14 +4222,16 @@ class ScreenshotCaptureTest(unittest.TestCase):
             except Error as err:
                 self.skipTest(f"no Chromium to launch: {err}")
 
-    def test_no_seeded_state_scrolls_sideways_at_the_phone_width_390(self) -> None:
-        # `capture` runs at `WIDTHS` (1440 and 480) by default, so the 390 px phone width of the issue's
-        # "no sideways scroll at 1440, 480 or 390" is pinned here, each state shot at it alone.
+    def test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480(self) -> None:
+        # `capture` runs each state at its own widths by default (the console-faults and project-run-lines states
+        # keep 1440 and 390, #2528 and #2453), so the issue's "no sideways scroll at 1440, 480 or 390" is pinned
+        # here: given widths override every state's own, so each state, those two included, is shot at 390 and 480.
         self.skip_without_chromium()
         with tempfile.TemporaryDirectory() as tmp:
-            taken = shots.capture(Path(tmp) / "out", widths=(390,), home=Path(tmp) / "home")
-            self.assertEqual({s.width for s in taken}, {390})
-            self.assertEqual({s.state for s in taken}, set(shots.STATES))
+            taken = shots.capture(Path(tmp) / "out", widths=(390, 480), home=Path(tmp) / "home")
+            self.assertEqual({s.width for s in taken}, {390, 480})
+            self.assertEqual({(s.state, s.width) for s in taken},
+                             {(state, width) for state in shots.STATES for width in (390, 480)})
             self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
 
     def test_the_command_writes_a_png_per_state_and_width_and_nothing_scrolls_sideways(self) -> None:
