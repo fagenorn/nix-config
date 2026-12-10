@@ -1,0 +1,6 @@
+#!/bin/sh
+# Verify check: the median verify-slot hold of the `just test-touched` runs since --since whose head changes the
+# justfile or lib/agent-tools.nix against its merge base with origin/main; --min-runs N runs are needed (75 before),
+# and the median must be below --median-below SECONDS. verify-pending runs it from the repository root at the commit
+# the block names. Exit 0 met, 1 not met, 75 not yet, 2 unreadable.
+PYTHONPATH=python exec python3 -B -m agent_tools.delivery.touched_hold "$@"
