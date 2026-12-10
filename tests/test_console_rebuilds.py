@@ -121,6 +121,31 @@ class IdleRebuildTest(Case):
             self.assertIn("goal set 2 min ago", json.dumps(support.published_view(svc)))
             self.assertEqual(svc._drawn, svc._marked)
 
+    def test_with_equal_inputs_a_full_pass_runs_once_the_floor_has_passed_and_not_before(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [1_800_000_000.0]  # no sprint: the view names no instant of its own within the floor
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._host_name = "renamed-host"  # an input the compare misses (set once at construction, no member of VIEW_INPUTS): the floor draws it
+        planned = svc._last_rebuild[1]  # the clock of the last pass that planned
+        floor = planned + service.FULL_PASS_FLOOR_SECONDS
+        version = svc.version
+        with mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            for at in (planned + 1, floor - 1, floor - 0.001):  # rounds just before the floor
+                now[0] = at
+                for step in (*IDLE_STEPS, "poll_due"):
+                    getattr(svc, step)()
+                self.assertEqual((derives.call_count, svc.version), (0, version), f"at {at - planned} s")
+            now[0] = floor  # the round at the floor
+            for step in (*IDLE_STEPS, "poll_due"):
+                getattr(svc, step)()
+            self.assertGreater(derives.call_count, 0)
+            self.assertEqual((svc.version, svc._rebuild_tally["due"][0]), (version + 1, 1))
+            self.assertEqual(svc._drawn, svc._marked)
+
     def test_repeated_passes_over_equal_inputs_read_and_derive_nothing(self):
         support.write_registry(self.registry, support.entries(2))
         now = [time.time() + 5]

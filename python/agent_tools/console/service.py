@@ -55,7 +55,9 @@ each by identity and then by equality against the last pass's, pinned beside `_l
 pass (ADR-console-129): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
 `clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
 bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
-alone. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
+alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the plan's clock, so a pass the signature compare would
+skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
+misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
 instant. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
@@ -2479,6 +2481,9 @@ REBUILD_THREAD = "console-rebuild"
 # of 1.2 to 1.72 s a change shows within 1.72 + 1.5 + 1.72 = 4.9 s, inside the 5 s bound, and under continuous change the console
 # is idle about 47 percent of each cycle (1.5 of 3.22 s).
 REBUILD_INTERVAL_SECONDS = 1.5
+# The longest a view goes without a full pass (a forced `due` mark, no compare) after the last pass that planned: a backstop for an input the
+# signature compare misses, drawn within this plus one poll round, at most 60 passes an hour (ADR-console-129).
+FULL_PASS_FLOOR_SECONDS = 60
 # A state read waits at most this long for the pass it asked for, then answers from the published view (ADR-console-126): the
 # callers of `/api/state` time out at 5 s, and the rest of a running pass, the interval and one more pass can pass 4.9 s.
 STATE_WAIT_SECONDS = 3.0
@@ -6072,7 +6077,8 @@ class ConsoleService(ActionPermit):
                 else:
                     owner, members = snapshot
                 derived = self._derive(owner, members, guests)
-            plan = dataclasses.replace(plan, due_ms=_earliest(plan.due_ms, derived[3], self._numbers_retry_ms))  # the plan's and the views' earliest flip, and a numbers write's retry
+            plan = dataclasses.replace(plan, due_ms=_earliest(  # the plan's and the views' earliest flip, a numbers write's retry and the floor
+                plan.due_ms, derived[3], self._numbers_retry_ms, int(plan.at * 1000) + FULL_PASS_FLOOR_SECONDS * 1000))
             self._publish_derived(plan, derived[:3], tailnet, epoch, guests, covered, pinned)
         except BaseException:
             if covered is not None:
@@ -12487,9 +12493,10 @@ class ConsoleService(ActionPermit):
     def poll_due(self) -> None:
         """Mark the view `due`, ending each poll round, once the clock has reached the instant the last pass named (ADR-console-129).
 
-        That instant is the earliest at which a clock comparison of the plan or the derive flips, or a retry one
-        `session_poll_seconds` after a failed pass or an unwritten numbers write. Before it the round marks nothing: the
-        clock alone forces no pass. The mark is forced, so the pass plans and derives, and it clears the instant, which the
+        That instant is the earliest at which a clock comparison of the plan or the derive flips, a retry one
+        `session_poll_seconds` after a failed pass or an unwritten numbers write, or the floor, `FULL_PASS_FLOOR_SECONDS`
+        after the last pass that planned. Before it the round marks nothing: the clock alone forces no pass, and the floor
+        forces one at most a floor plus one poll round on. The mark is forced, so the pass plans and derives, and it clears the instant, which the
         pass it runs replaces.
         """
         with self._ingest:
