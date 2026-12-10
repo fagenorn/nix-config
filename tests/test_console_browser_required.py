@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from agent_tools.delivery import browser_tier
+
 TIER = "integration"  # it runs a console test file in a child process
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -101,6 +103,8 @@ class BrowserRequiredTest(unittest.TestCase):
             if any(_is_playwright(n) for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))):
                 browser.append((path, tree))
         self.assertGreaterEqual(len(browser), 10)
+        self.assertLessEqual({f"tests/{path.name}" for path, _ in browser}, set(browser_tier.files(REPO_ROOT)),
+                             "the browser tier must run every console file that imports playwright")
         for path, tree in browser:
             with self.subTest(path.name):
                 self.assertEqual(unguarded_playwright_functions(tree), [])

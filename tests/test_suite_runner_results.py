@@ -150,6 +150,8 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         # (the fixture's reason is on no allowance list, so the run's exit is 1 for the skip, though no member failed)
         plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
         self.assertIn("suite-runner: summary members=1 passed=1 failed=0", plain.stdout)
+        self.assertEqual(plain.returncode, 1, plain.stdout + plain.stderr)
+        self.assertIn("suite-runner: skip refused: no fixture", plain.stdout)
 
     def test_a_case_skipped_with_a_reason_of_its_own_is_unmeasured_with_that_reason(self):
         (self.directory / "skipping.py").write_text(
