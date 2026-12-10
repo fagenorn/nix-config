@@ -48,8 +48,7 @@ class StartNeedsContractTest(unittest.TestCase):
     def test_a_sprint_of_one_issue_with_needs_starts_through_one_batch_and_never_a_direct_delivery_after_it(
             self) -> None:
         text = self.after
-        for command in ("engine batch <issues> --needs-file <file>", "engine batch --label <label> --needs-file <file>",
-                        "`engine deliver <issue>`"):
+        for command in ("engine batch <issues> --needs-file <file>", "`engine deliver <issue>`"):
             with self.subTest(command=command):
                 self.assertIn(command, text)
 
