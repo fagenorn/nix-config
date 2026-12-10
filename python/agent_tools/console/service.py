@@ -5355,7 +5355,7 @@ class ConsoleService(ActionPermit):
         self._starting = True  # `__init__` has not built the first view: no pass is handed to the dispatch seam until it has
         self._failed_guests: bool | None = None  # a pass failed after its plan: the guests it was to derive, carried into the next mark
         self._readers = 0  # the owner and guest streams open now (ADR-console-126); set under `_ingest`
-        self._asked = False  # a call needs the page drawn: a pass is due though no reader is connected; cleared by the plan
+        self._page_asked = False  # a call needs the page drawn: a pass is due though no reader is connected; cleared by the plan
         self._marked = 0  # the writes that marked the view stale so far
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
@@ -5797,7 +5797,7 @@ class ConsoleService(ActionPermit):
 
     def _wanted(self) -> bool:
         """True when the view is stale and a reader is connected or a call asked for a pass (ADR-console-126); `_ingest` held."""
-        return self._stale is not None and (self._readers > 0 or self._asked)
+        return self._stale is not None and (self._readers > 0 or self._page_asked)
 
     def open_reader(self) -> None:
         """Count one connected reader (an owner or guest stream); passes run for the stale view while one is."""
@@ -5817,9 +5817,11 @@ class ConsoleService(ActionPermit):
         With `wait` seconds it gives up then and returns False, and the pass goes on: a state read is answered from
         the published view rather than outlast its caller's timeout.
         """
+        if self._stale is None and self._drawn >= self._marked:
+            return True  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
         with self._ingest:
             if self._stale is not None:
-                self._asked = True
+                self._page_asked = True
             target = self._marked
         with self._published:
             return self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
@@ -5919,7 +5921,7 @@ class ConsoleService(ActionPermit):
             with self._ingest:
                 first, guests, forced = self._stale
                 self._stale = None
-                self._asked = False
+                self._page_asked = False
                 covered = self._marked
                 cause = "clock" if forced else first
                 last = self._last_rebuild

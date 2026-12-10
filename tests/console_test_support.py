@@ -388,10 +388,11 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
     svc = console_service.ConsoleService(
         store, registry, port=0, session_dirs=lambda: list(session_dirs),
         profile_dirs=lambda: list(profile_dirs), repo_of=repo_of, **kwargs)
-    if not own_seam and standing_reader:  # without a reader a write waits for no pass
-        settle_writes(svc)
-    if standing_reader:
-        svc.open_reader()  # the suite reads the view right after a write, so every write draws (ADR-console-126)
+    if standing_reader:  # the suite reads the view right after a write, so every write draws (ADR-console-126)
+        if own_seam:
+            svc.open_reader()
+        else:
+            settle_writes(svc)  # opens the reader; without one a write waits for no pass
     svc.start()
     test.addCleanup(svc.close)
     return svc
@@ -406,8 +407,10 @@ def settle_writes(svc, bound=30):
     races that pass. The release of `_ingest` is given a wait on the `_drawn` mark its own write was counted in
     (`_marked`, read under the lock): no sleep and no polling, the wait ends when the pass sets the mark. A pass
     thread never waits for itself, and a test that replaced the seam after the service was built is left to wait
-    for its own pass.
+    for its own pass. It also opens a standing reader (ADR-console-126): with none connected a write causes no pass,
+    and the wait would run out its bound.
     """
+    svc.open_reader()
     lock = svc._ingest_lock
     claim = lock._claim
     seam = svc._rebuild_dispatch
