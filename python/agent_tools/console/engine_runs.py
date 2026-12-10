@@ -30,7 +30,7 @@ needs a reading of the process table that a console poll does not take. The rule
 - P6. The newest root run of each (project, issue) is shown once it entered a step or stopped; a done run or one stopped
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
-- P8. A run's line is one statement of who acts on it (`who`, `WHO_TEXT`, ADR-console-126): `done` for a done run or a stop whose need is
+- P8. A run's line is one statement of who acts on it (`who`, `WHO_TEXT`, ADR-console-127): `done` for a done run or a stop whose need is
   `nothing`, `needs you` for need `owner-look`, `held by the lead` for the engine's `stopped-by-request`, `waiting for its turn` for a
   stop in `TURN_STOPS` and for a waiting run, `its manager is working on it` for every other stop (answerable or not, issue 2331, which
   the page's heading never counts as the owner's) and for a moving run. A stopped or done run reads that statement alone, never its stop's
@@ -105,7 +105,7 @@ WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "host-slot": "waiting for a free session slot on this host",
              "host-build": "waiting for a free build slot on this host",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
-# Who acts on a run, in the words its line reads (ADR-console-126): the reader is never asked to continue or retry.
+# Who acts on a run, in the words its line reads (ADR-console-127): the reader is never asked to continue or retry.
 WHO = ("lead", "turn", "you", "manager", "done")
 # The engine's stop at the lead's request (the delivery area's STOPPED_BY_REQUEST); the layout rule bars the console from importing it.
 STOPPED_BY_REQUEST = "stopped-by-request"
@@ -154,7 +154,7 @@ def line_text(state: RunState) -> str:
 
 
 def who(state: RunState) -> str:
-    """One of `WHO`: who acts on the run, from what it records (ADR-console-126).
+    """One of `WHO`: who acts on the run, from what it records (ADR-console-127).
 
     A done run, or one stopped with need `nothing`, is `done`; need `owner-look` is `you`; the engine's request stop is
     `lead`; a stop in `TURN_STOPS` and a waiting run are `turn`; every other stop and a moving run are `manager`.

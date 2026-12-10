@@ -790,7 +790,7 @@ function engineUntil(run) {
 function testsNote(run) {
   return run.tests_measured === false ? [el("span", "tests-note", "tests not measured: " + (run.tests_reason || ""))] : [];
 }
-// Who acts on an engine run (ADR-console-126), as a class on its phrase: only `who-you` is drawn in the waiting-on-you colour.
+// Who acts on an engine run (ADR-console-127), as a class on its phrase: only `who-you` is drawn in the waiting-on-you colour.
 function whoClass(run) {
   return typeof run.who === "string" ? " who-" + run.who : "";
 }
