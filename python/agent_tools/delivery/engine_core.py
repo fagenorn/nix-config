@@ -72,7 +72,7 @@ Continuing
     granted=True)` is also valid while a step is pending: it discards the pending arrival as a rewind to it does (the
     visit counts, results, heads and transitions return to their values at that arrival, and its entered steps are owed
     a recheck) and settles at X, so the discarded step has `recheck` set when the walk reaches it again. The
-    shell's `core_events` gives `granted` only with no visit; the core reads nothing else as a grant. A rewind owes a check for every entered arrival it discards: `owed[step, args]` grows by those arrivals (keyed by the step and the arguments
+    shell's `core_events` gives `granted` only with no visit; the core reads nothing else as a grant. A granted continue, pending step or not, clears every visit count (the numbers of later visits go on), so each grant's round has its own `max_visits` bounds, as after a re-entry. A rewind owes a check for every entered arrival it discards: `owed[step, args]` grows by those arrivals (keyed by the step and the arguments
     resolved at the arrival), shrinks by one at each later `entered` event of the same step and arguments and is never
     restored by a snapshot; `RunCommand.recheck` is true exactly for a pending `command` step, or a waiting `command`
     member of a pending group, with `mutates` true whose `owed` for its step is above zero; a group member entered in a
@@ -381,7 +381,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
                 owed[key] = owed.get(key, 0) + 1
         seen, kept, made, length = arrival.snapshot
         visits.clear()
-        visits.update(seen)
+        visits.update(seen if then is None else {arrival.step: 1})  # a granted continue renews every visit bound
         visits[arrival.step] -= 1
         results.clear()
         results.update(kept)
@@ -397,8 +397,10 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
         step_id, visit = event.get("step"), event.get("visit")
         if not isinstance(step_id, str) or step_id not in steps:
             raise CoreError(f"continued names {step_id!r}, which is no step of the procedure")
-        if event.get("granted") is True and pending is not None:
-            return rewind(arrivals[-1], step_id)
+        if event.get("granted") is True:
+            visits.clear()  # each grant is a round of its own: the visit bounds count again, as after a re-entry
+            if pending is not None:
+                return rewind(arrivals[-1], step_id)
         if visit is None:
             if pending is not None:
                 raise CoreError(f"continued without a visit while {pending.step['id']!r} is pending")

@@ -815,6 +815,27 @@ class ContinueTest(unittest.TestCase):
         with self.assertRaisesRegex(engine_core.CoreError, "continued without a visit while 'fan' is pending"):
             next_action(fan(), INPUTS, pending + [plain])
 
+    def test_each_granted_continue_renews_the_visit_bounds_so_a_second_grant_runs_a_second_round(self) -> None:
+        doc = inline(
+            [
+                {"id": "a", "stage": "landing", "kind": "command", "command": "diff-scope", "holds": "live",
+                 "in": ["run.range"], "on": {"ok": "m", "failed": "needs-owner"}},
+                {"id": "m", "stage": "landing", "kind": "command", "command": "diff-scope", "holds": "live",
+                 "in": ["run.range"], "on": {"ok": "done", "failed": "needs-owner"}},
+            ],
+            "a",
+        )
+        granted = {"type": "continued", "step": "a", "visit": None, "granted": True}
+        stopped = pair("a", "ok") + pair("m", "failed")
+        self.assertEqual(next_action(doc, INPUTS, stopped), Stop("needs-owner", "owner-decision", "a"))
+        first = next_action(doc, INPUTS, stopped + [granted])
+        self.assertEqual((first.step, first.visit), ("a", 2))
+        second = next_action(doc, INPUTS, stopped + [granted] + stopped + [granted])
+        self.assertEqual((second.step, second.visit), ("a", 3))
+        plain = {"type": "continued", "step": "a", "visit": None}
+        with self.assertRaisesRegex(engine_core.CoreError, "'a' does not map outcome 'exhausted'"):
+            next_action(doc, INPUTS, stopped + [plain])
+
     def test_a_done_run_has_no_reentry(self) -> None:
         with self.assertRaises(engine_core.CoreError):
             reentry(toy(), INPUTS, DONE_EVENTS, "h1")
