@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from unittest import mock
 
-from agent_tools.delivery import suite_runner, suite_timing
+from agent_tools.delivery import browser_tier, suite_runner, suite_timing
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -29,6 +29,7 @@ WORKFLOW = WORKFLOWS / "ci.yaml"
 CONFORMANCE_WORKFLOW = WORKFLOWS / "conformance.yaml"
 CLEANUP_WORKFLOW = WORKFLOWS / "cleanup-issue.yaml"
 LINT_TIME_WORKFLOW = WORKFLOWS / "lint-time.yaml"
+CONSOLE_BROWSER_WORKFLOW = WORKFLOWS / "console-browser.yaml"
 PROTECTION = REPO_ROOT / ".github" / "branch-protection.json"
 
 # The indentation convention that ci.yaml and conformance.yaml share:
@@ -1573,6 +1574,86 @@ class LintTimeWorkflowTest(unittest.TestCase):
     def test_the_job_is_not_a_required_context(self):
         self.assertNotIn("Lint Time", required_contexts())
         self.assertEqual(LINT_TIME_WORKFLOW, required_jobs()["Lint Time"][0])
+
+
+def trigger_paths(name, path):
+    """The `paths:` list of a trigger, or None if the trigger or the key is absent."""
+    block = trigger_block(name, path)
+    if block is None or "    paths:" not in block:
+        return None
+    out = []
+    for line in block[block.index("    paths:") + 1:]:
+        if not re.match(r"^      - ", line):
+            break
+        out.append(line.strip()[2:].strip().strip("'\""))
+    return out
+
+
+def path_filter_matches(patterns, changed):
+    """Whether GitHub's `paths:` filter runs a workflow for the changed path: `**` crosses `/`, `*` does not."""
+    def regex(pattern):
+        return "".join(".*" if part == "**" else "[^/]*" if part == "*" else re.escape(part)
+                       for part in re.split(r"(\*\*|\*)", pattern))
+    return any(re.fullmatch(regex(pattern), changed) for pattern in patterns)
+
+
+class ConsoleBrowserWorkflowTest(unittest.TestCase):
+    """The report-only job that runs the console browser test files with a Chromium (issue 2586)."""
+
+    def test_the_job_runs_the_browser_files_for_a_console_change_and_not_for_an_unrelated_one(self):
+        self.assertEqual(["main"], trigger_branches("push", CONSOLE_BROWSER_WORKFLOW))
+        self.assertNotIn("    paths:", trigger_block("push", CONSOLE_BROWSER_WORKFLOW))
+        self.assertEqual(["main"], trigger_branches("pull_request", CONSOLE_BROWSER_WORKFLOW))
+        filters = trigger_paths("pull_request", CONSOLE_BROWSER_WORKFLOW)
+        self.assertEqual(
+            ["python/agent_tools/console/**", "tests/test_console_*.py", "tests/console_*.py",
+             "python/agent_tools/delivery/browser_tier.py", "justfile",
+             ".github/workflows/console-browser.yaml"],
+            filters,
+        )
+        for changed in ("python/agent_tools/console/page.html", "tests/test_console_page.py"):
+            self.assertTrue(path_filter_matches(filters, changed), changed)
+        self.assertFalse(path_filter_matches(filters, "python/agent_tools/delivery/engine.py"))
+
+        self.assertEqual({"Console Browser Tests": "console-browser-tests"},
+                         job_names(CONSOLE_BROWSER_WORKFLOW))
+        steps = step_blocks("console-browser-tests", CONSOLE_BROWSER_WORKFLOW)
+        self.assertEqual(["Checkout", "Install Nix", "Run the console browser tests", "Upload the tier report"],
+                         list(steps))
+        run_step = [line for line in steps["Run the console browser tests"] if line.strip()]
+        self.assertEqual(
+            ["      - name: Run the console browser tests",
+             "        run: nix shell --inputs-from . nixpkgs#just --command just console-browser-tests"
+             " console-browser/report.json"],
+            run_step,
+        )
+        upload = [line for line in steps["Upload the tier report"] if line.strip()]
+        self.assertIn("        if: ${{ !cancelled() }}", upload)
+        self.assertIn("        uses: actions/upload-artifact@v4", upload)
+        self.assertIn("          path: console-browser/report.json", upload)
+
+        recipe = re.search(r"^console-browser-tests report=\"\":\n((?:  .*\n|\n)+)",
+                           (REPO_ROOT / "justfile").read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(recipe)
+        body = recipe.group(1)
+        self.assertIn("python3.withPackages (ps: [ ps.playwright ])", body)
+        self.assertIn("playwright-driver.browsers", body)
+        self.assertIn('PLAYWRIGHT_BROWSERS_PATH="$browsers"', body)
+        self.assertIn("-m agent_tools.delivery.browser_tier run", body)
+
+        playwright_files = sorted(
+            str(path.relative_to(REPO_ROOT)) for path in (REPO_ROOT / "tests").glob("test_console_*.py")
+            if re.search(r"^\s*(?:from|import) playwright\b", path.read_text(encoding="utf-8"), re.M))
+        self.assertGreaterEqual(len(playwright_files), 10)
+        # A file that reaches Chromium only through the helper (desk moments) is also in the list.
+        self.assertLessEqual(set(playwright_files), set(browser_tier.files(REPO_ROOT)))
+        with mock.patch.object(browser_tier.subprocess, "run") as launched:
+            launched.return_value = mock.Mock(returncode=0, stdout="")
+            browser_tier.execute(REPO_ROOT, playwright_files[0])
+        self.assertEqual("1", launched.call_args.kwargs["env"]["CONSOLE_REQUIRE_CHROMIUM"])
+
+        self.assertNotIn("Console Browser Tests", required_contexts())
+        self.assertEqual(CONSOLE_BROWSER_WORKFLOW, required_jobs()["Console Browser Tests"][0])
 
 
 def tracked_files_naming(root, needle):

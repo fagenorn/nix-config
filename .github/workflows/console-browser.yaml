@@ -1,0 +1,46 @@
+# Runs every console browser test file, each in its own process, with a Chromium required (issue 2586).
+# `just console-browser-tests` builds the playwright Python and Chromium and runs agent_tools.delivery.browser_tier,
+# which sets CONSOLE_REQUIRE_CHROMIUM=1 so a missing browser fails a test rather than skipping it. It runs on every
+# push to main, and on a pull request only when the change touches the console page, a console test, the runner,
+# the recipe or this file. The job is report-only: it is no required context (a path-filtered job reports nothing
+# on a pull request outside its paths, so making it required needs an always-reporting gate first), and the
+# console's red browser tests keep it red until they are fixed. tests/test_branch_protection.py pins this file's shape.
+name: Console Browser Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'python/agent_tools/console/**'
+      - 'tests/test_console_*.py'
+      - 'tests/console_*.py'
+      - 'python/agent_tools/delivery/browser_tier.py'
+      - 'justfile'
+      - '.github/workflows/console-browser.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  console-browser-tests:
+    name: Console Browser Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v4
+      - name: Run the console browser tests
+        run: nix shell --inputs-from . nixpkgs#just --command just console-browser-tests console-browser/report.json
+      - name: Upload the tier report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-browser-report-attempt-${{ github.run_attempt }}
+          path: console-browser/report.json
+          if-no-files-found: error
