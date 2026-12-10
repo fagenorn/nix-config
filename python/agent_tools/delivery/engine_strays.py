@@ -15,8 +15,7 @@ timed out is read as none.
 
 `in_worktrees(paths)` matches every worktree of `paths` against that one reading and returns `{path: [{pid, cwd}, ...]}`,
 each list sorted by pid, of the processes whose cwd is the path as recorded or below it, and only while the path is
-still its own real path and a directory (a link at it or a parent, or a path gone, matches none); `in_worktree(path)` is
-that for one path. `end_in_worktree(path, run_dir)` ends each of them through `engine_stop.end_tree` (a process an
+still its own real path and a directory (a link at it or a parent, or a path gone, matches none). `end_in_worktree(path, run_dir)` ends each of them through `engine_stop.end_tree` (a process an
 earlier tree took is not signalled again, and one whose cwd is no longer the one read, as when its pid was reused while
 an earlier tree ended, is not signalled at all) and returns the sorted pids signalled. Given the `run_dir` of the run
 that asks, it ends none that, or whose tree, has its cwd in a worktree another live run recorded (`_spared`), so a
@@ -208,18 +207,13 @@ def in_worktrees(paths: Iterable[str | Path], read: dict[int, str] | None = None
     return {path: _within(read, path) for path in paths}
 
 
-def in_worktree(path: str | Path) -> list[dict]:
-    """The live processes with no controlling tty whose cwd is at or under `path`, as `{pid, cwd}` by pid."""
-    return in_worktrees([path])[path]
-
-
 def _unchanged(pid: int, cwd: str) -> bool:
     """Whether `pid` still has the cwd it was read with: one that exited and whose pid was reused does not."""
     return cwds([pid]).get(pid) == cwd
 
 
 def end_in_worktree(path: str | Path, run_dir: Path | None = None) -> tuple[int, ...]:
-    """End the tree (`engine_stop.end_tree`) of every `in_worktree(path)` process; the sorted pids signalled.
+    """End the tree (`engine_stop.end_tree`) of every process `in_worktrees([path])` matches; the sorted pids signalled.
 
     With the `run_dir` of the run that asks, a process that (or whose tree) works in a worktree another live run
     recorded is left alone, bar the runs of its own call family (`_own_family`: the run, its ancestors and every run

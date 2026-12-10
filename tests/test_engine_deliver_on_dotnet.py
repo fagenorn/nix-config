@@ -352,7 +352,7 @@ class DeliverTest(unittest.TestCase):
         ANY_SENTENCE(self, line.pop("detail"))
         self.assertEqual(line, {"end": "done", "need": None, "run": run.name})
         self.assertEqual(RUN_ID_RE.match(run.name).group(1), "1512")
-        expected = []
+        expected = [("run_started", None, None)]  # the trial record is every run's first event
         for name in "abc":
             expected += [("step_entered", name, 1), ("process_started", name, 1),
                          ("result_stored", name, 1), ("outcome_graded", name, 1),
@@ -784,7 +784,7 @@ ALLOW_ON = {"ok": "done", "failed": "needs-owner", "refused": "needs-owner"}
 
 
 class WaitDeliverTest(unittest.TestCase):
-    KINDS = ["step_entered", "wait_started", "process_started", "wait_ended", "result_stored",
+    KINDS = ["run_started", "step_entered", "wait_started", "process_started", "wait_ended", "result_stored",
              "outcome_graded", "transition_taken", "run_done"]
 
     def test_a_command_step_that_declares_a_wait_records_it_around_its_process(self):
@@ -810,7 +810,7 @@ class WaitDeliverTest(unittest.TestCase):
         stopped = project.deliver(project.procedures([waiting]))
         self.assertEqual(stopped.returncode, 3, stopped.stdout + stopped.stderr)
         self.assertEqual([e["event"] for e in project.events(project.runs()[0])],
-                         ["step_entered", "wait_started", "wait_ended", "result_stored",
+                         ["run_started", "step_entered", "wait_started", "wait_ended", "result_stored",
                           "outcome_graded", "transition_taken", "stop_reached"])
 
 
@@ -843,7 +843,7 @@ class GuardDeliverTest(unittest.TestCase):
                 run = project.runs()[0]
                 self.assertEqual(
                     [e["event"] for e in project.events(run)],
-                    ["step_entered", "result_stored", "outcome_graded", "transition_taken",
+                    ["run_started", "step_entered", "result_stored", "outcome_graded", "transition_taken",
                      "stop_reached"])
                 graded = [e for e in project.events(run) if e["event"] == "outcome_graded"]
                 self.assertEqual([e["outcome"] for e in graded], ["refused"])

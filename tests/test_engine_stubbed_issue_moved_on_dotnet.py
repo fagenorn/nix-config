@@ -66,7 +66,7 @@ class IssueMovedTest(Scenario):
         self.assertEqual(len(run.runs()), 2)
         self.superseded_once(run)
         self.assertIn(("lane", "standard"), run.transitions(run.runs()[1]))
-        first, second = (run.events(path)[0] for path in run.runs())
+        first, second = (run.events(path)[1] for path in run.runs())  # behind `run_started`
         self.assertEqual([(e["event"], e["state"]) for e in (first, second)], [("issue_read", "open")] * 2)
         self.assertNotEqual(first["digest"], second["digest"])
 
@@ -78,7 +78,7 @@ class IssueMovedTest(Scenario):
 
         self.assertEqual(len(run.runs()), 2)
         self.superseded_once(run)
-        self.assertEqual(run.events(run.runs()[1])[0]["state"], "closed")
+        self.assertEqual(run.events(run.runs()[1])[1]["state"], "closed")
 
     def test_an_issue_edited_after_its_claim_ends_the_claim_and_the_new_run_delivers_under_its_own_holder(self):
         run = self.stubbed(body=OVER_THE_RULE, replies=REFUSED_REPLIES)

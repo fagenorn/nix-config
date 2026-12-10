@@ -78,14 +78,19 @@ def _transcript(session: str, roots: Sequence[Path]) -> Path | None:
     return None
 
 
+def _lines(session: str, roots: Sequence[Path]) -> list[bytes] | None:
+    """The records of the session's transcript (one ends at a newline only); None when it is absent or unreadable."""
+    path = _transcript(session, roots)
+    try:
+        return None if path is None else path.read_bytes().split(b"\n")
+    except OSError:
+        return None
+
+
 def read(session: str, roots: Sequence[Path]) -> Spent | None:
     """The deduplicated tokens and price of the session's transcript; None when it is absent or holds no usage."""
-    path = _transcript(session, roots)
-    if path is None:
-        return None
-    try:
-        lines = path.read_bytes().split(b"\n")  # a record ends at a newline only
-    except OSError:
+    lines = _lines(session, roots)
+    if lines is None:
         return None
     largest: dict[str, tuple[object, Mapping]] = {}
     for line in lines:  # each line decodes on its own, so a kill inside a character spoils only that line
@@ -113,12 +118,8 @@ def read(session: str, roots: Sequence[Path]) -> Spent | None:
 def last_tool_call(session: str, roots: Sequence[Path]) -> str | None:
     """The last tool call of the session's transcript as `<name>: <detail>` (`<name>` when its input holds none of
     `DOING_KEYS` as a non-empty string), whitespace collapsed and cut to `DOING_CHARS`; None when there is none."""
-    path = _transcript(session, roots)
-    if path is None:
-        return None
-    try:
-        lines = path.read_bytes().split(b"\n")
-    except OSError:
+    lines = _lines(session, roots)
+    if lines is None:
         return None
     last: tuple[str, dict] | None = None
     for line in lines:

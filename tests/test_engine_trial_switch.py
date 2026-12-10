@@ -1,0 +1,139 @@
+"""Contract tests for the trial-switch record of an engine run (#2525).
+
+Every run records which trial switches were on, on its first event (`run_started`) and in its history line
+(`trials`); the host sets at most one switch through `ENGINE_TRIAL_SWITCH`, and with none set every switch reads off.
+The ledger and the history line are measured here; the runs of the whole engine on the fixture project, which need the
+.NET claim tool, are in `tests/test_engine_trial_switch_on_dotnet.py`.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, engine_runs, engine_shell, engine_trials
+from tests.engine_fixture import AdoptedFixtures
+from tests.engine_stubbed_world import StubbedRun
+from tests.guard_policy_world import install_platform_manifest_in_environ
+
+TIER = "integration"  # one case runs the engine on the fixture project; the full runs are in the `_on_dotnet` sibling
+
+FIXTURES = AdoptedFixtures()
+ALL_OFF = {name: False for name in engine_trials.SWITCHES}
+
+
+def setUpModule() -> None:
+    install_platform_manifest_in_environ()
+    unittest.addModuleCleanup(FIXTURES.close)
+
+
+NOW = datetime(2026, 12, 9, 10, tzinfo=timezone.utc)
+
+
+class ReadTest(unittest.TestCase):
+    def test_with_none_set_every_switch_reads_off(self):
+        self.assertEqual(engine_trials.read({}), ALL_OFF)
+        self.assertEqual(engine_trials.read({engine_trials.ENV: ""}), ALL_OFF)
+        self.assertEqual(set(ALL_OFF), set(engine_trials.SWITCHES))
+        self.assertGreaterEqual(len(ALL_OFF), 1)
+
+    def test_a_named_switch_reads_on_and_the_others_stay_off(self):
+        name = engine_trials.SWITCHES[0]
+
+        self.assertEqual(engine_trials.read({engine_trials.ENV: name}), {**ALL_OFF, name: True})
+
+    def test_a_name_no_trial_declares_is_refused_not_read_as_off(self):
+        with self.assertRaises(engine_trials.TrialError):
+            engine_trials.read({engine_trials.ENV: "no-such-trial"})
+
+    def test_a_list_of_switches_is_refused_because_only_one_is_on_at_a_time(self):
+        with self.assertRaises(engine_trials.TrialError):
+            engine_trials.read({engine_trials.ENV: ",".join(engine_trials.SWITCHES * 2)})
+
+
+class RefusalTest(unittest.TestCase):
+    def test_a_host_switch_no_trial_declares_refuses_the_run_before_it_creates_one(self):
+        run = StubbedRun(self, fixtures=FIXTURES)
+        run.env[engine_trials.ENV] = "no-such-trial"
+
+        done = run.deliver()
+
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn(engine_trials.ENV, done.stderr)
+        self.assertEqual(run.run_dirs(), [])
+
+
+def create(root: Path, **given):
+    return engine_ledger.create_run(
+        project="example/engine", issue=41, procedure="direct", procedures_dir=engine.PROCEDURES_DIR,
+        platform_revision="rev", host="host", inputs={}, now=NOW, root=root, **given)
+
+
+class CreateTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "runs"
+
+    def test_a_run_created_with_the_trial_record_has_it_as_its_first_event_and_in_its_history_line(self):
+        run = create(self.root, trials={**ALL_OFF, "one-builder": True})
+
+        events = engine_ledger.replay(run / "events.jsonl")
+        self.assertEqual(events, [{"event": "run_started", "at": "2026-12-09T10:00:00Z",
+                                   "trials": {**ALL_OFF, "one-builder": True}}])
+        engine_ledger.append_event(run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
+        state = engine_ledger.fold(engine_ledger.read_run(run), engine_ledger.replay(run / "events.jsonl"),
+                                   lambda pid, started: False)
+        line = engine_housekeeping.history_line(state, NOW)
+        self.assertEqual(line["trials"], {**ALL_OFF, "one-builder": True})
+        self.assertTrue(set(engine_housekeeping.HISTORY_MEMBERS) <= set(line))
+
+    def test_a_run_created_without_the_record_has_no_first_event_and_a_line_without_trials(self):
+        run = create(self.root)
+
+        self.assertEqual(engine_ledger.replay(run / "events.jsonl"), [])
+        engine_ledger.append_event(run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
+        state = engine_ledger.fold(engine_ledger.read_run(run), engine_ledger.replay(run / "events.jsonl"),
+                                   lambda pid, started: False)
+        self.assertNotIn("trials", engine_housekeeping.history_line(state, NOW))
+
+    def test_a_child_of_a_run_made_before_the_record_records_every_switch_off_whatever_the_host_has_now(self):
+        run = create(self.root)
+
+        for named in ("one-builder", "no-such-switch"):
+            with self.subTest(named), mock.patch.dict(os.environ, {engine_trials.ENV: named}):
+                self.assertEqual(engine_shell._trials_of(run), ALL_OFF)
+
+    def test_a_child_of_a_run_with_the_record_records_its_switches(self):
+        run = create(self.root, trials={**ALL_OFF, "one-builder": True})
+
+        with mock.patch.dict(os.environ, {engine_trials.ENV: ""}):
+            self.assertEqual(engine_shell._trials_of(run), {**ALL_OFF, "one-builder": True})
+
+    def test_the_issue_read_baseline_is_still_found_behind_the_trial_record(self):
+        run = create(self.root, trials=ALL_OFF)
+        engine_ledger.append_event(run, {"event": "issue_read", "at": "2026-12-09T10:00:00Z",
+                                         "state": "open", "digest": "0123456789abcdef"})
+
+        same = engine_housekeeping.IssueReading("open", "0123456789abcdef")
+        edited = engine_housekeeping.IssueReading("open", "fedcba9876543210")
+        self.assertFalse(engine_runs.moved(run, same))
+        self.assertTrue(engine_runs.moved(run, edited))
+
+
+class LedgerTest(unittest.TestCase):
+    def test_run_started_is_a_valid_event_that_is_not_decisive_for_a_resume(self):
+        event = {"event": "run_started", "at": "2026-12-09T10:00:00Z", "trials": ALL_OFF}
+
+        self.assertEqual(engine_ledger.validate_event(event), event)
+        self.assertIn("run_started", engine_ledger.NOT_DECISIVE)
+        with self.assertRaises(engine_ledger.LedgerError):
+            engine_ledger.validate_event({**event, "trials": {"one-builder": "yes"}})
+
+
+if __name__ == "__main__":
+    unittest.main()

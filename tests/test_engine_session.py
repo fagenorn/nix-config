@@ -841,6 +841,7 @@ class DeliverSessionTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         run = self.run_dir()
         self.assertEqual(shape(self.project.events(run)), [
+            ("run_started", None, None),
             ("step_entered", "draft", 1), ("session_starting", "draft", 1),
             ("process_started", "draft", 1), ("session_answered", "draft", 1),
             ("result_stored", "draft", 1), ("outcome_graded", "draft", 1),
@@ -1231,6 +1232,7 @@ class DeliverSessionTest(unittest.TestCase):
         self.assertNotEqual(second["stdin"], first["stdin"])
         events = self.project.events(run)
         self.assertEqual(shape(events), [
+            ("run_started", None, None),
             ("step_entered", "draft", 1), ("session_starting", "draft", 1),
             ("process_started", "draft", 1), ("session_answered", "draft", 1),
             ("session_resuming", "draft", 1), ("process_started", "draft", 1),
@@ -1433,7 +1435,8 @@ class DeliverSessionTest(unittest.TestCase):
         self.assertEqual(len(launches), 1)
         self.assertIn("second", str(caught.exception))
         self.assertNotIn("process_started", [
-            e["event"] for e in self.project.events(self.run_dir()) if e["step"] == "second"])
+            e["event"] for e in self.project.events(self.run_dir())
+            if e["event"] != "run_started" and e["step"] == "second"])
 
     def test_an_object_that_is_not_a_result_is_a_fault_with_no_resume(self):
         log = install_stub(self.project, canned_result(type="assistant", structured_output=...))

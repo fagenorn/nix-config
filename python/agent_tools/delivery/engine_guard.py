@@ -140,8 +140,7 @@ def _project_defect(directory: str) -> Unavailable | None:
             return Unavailable(f"The project settings {path} are not a JSON object.")
         for name in HOOK_SWITCHES:
             if name in document and document[name] is not False:
-                return Unavailable(f"The project settings {path} turn the hooks off: "
-                                   f"their {name} switch is on.")
+                return Unavailable(f"The project settings {path} turn the hooks off: " f"their {name} switch is on.")
     return None
 
 
@@ -183,8 +182,7 @@ def _terminate(signum: int, frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
-def judge(guard: Hook | Unavailable, text: str, directory: str,
-          stop: Callable[[], bool] | None = None) -> Verdict:
+def judge(guard: Hook | Unavailable, text: str, directory: str, stop: Callable[[], bool] | None = None) -> Verdict:
     if isinstance(guard, Unavailable):
         return Verdict(False, guard.reason)
     try:
@@ -199,8 +197,7 @@ def judge(guard: Hook | Unavailable, text: str, directory: str,
         except (OSError, ValueError) as error:
             return Verdict(False, f"The lifecycle guard {guard.command} cannot be run: {error}.")
         try:
-            _, stderr = engine_stop.communicate(process, payload(text, directory), stop=stop,
-                                                timeout=guard.timeout)
+            _, stderr = engine_stop.communicate(process, payload(text, directory), stop=stop, timeout=guard.timeout)
         except subprocess.TimeoutExpired:
             ended = _reap(process)
             return Verdict(False, f"The lifecycle guard {guard.command} did not answer within "
