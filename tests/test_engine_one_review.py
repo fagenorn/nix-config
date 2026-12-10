@@ -7,11 +7,12 @@ import io
 import json
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import (engine, engine_graders, engine_housekeeping, engine_ledger, engine_shell, engine_trials,
-                                  fail_proof)
+                                  fail_proof, issue_setup)
 
 TIER = "fast"  # ledgers are written to a temporary directory; no repository is built and no child runs
 
@@ -147,6 +148,55 @@ class GradeTest(unittest.TestCase):
             code, graded = grade(criteria, tests)
             self.assertEqual((code, graded["verdict"]), (1, "error"))
             self.assertTrue(graded["reason"])
+
+
+def snapshot(code: str = "available", tests: object = None) -> dict:
+    """The part of a resolved contract `review-arm` reads: the review.code capability and the declared workflow.tests."""
+    declared = {"paths": ["tests/"], "run": "tests"} if tests is None else tests
+    workflow = {"tests": declared} if declared else {}
+    return {"capabilities": {"review.code": {"state": code}}, "bindings": {"workflow": workflow}}
+
+
+class ReviewArmTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "runs"
+
+    def answer(self, run: Path, contract: dict) -> tuple[int, dict]:
+        out = io.StringIO()
+        with mock.patch.object(issue_setup, "_resolve", return_value=contract), contextlib.redirect_stdout(out):
+            code = issue_setup.main(["review-arm", "--root-dir", str(run), "--repo-root", "/stand-in"])
+        return code, json.loads(out.getvalue())
+
+    def run_of(self, issue: int, trials: dict | None) -> Path:
+        record = {} if trials is None else engine_trials.record(trials, PROJECT, issue)
+        return create(self.root, issue, **({} if trials is None else {"trials": trials}), **record)
+
+    def test_review_arm_answers_one_or_both_by_the_arm_only_for_an_eligible_run_and_outside_in_either_arm_otherwise(self):
+        for issue, arm, verdict in ((TRIAL_ISSUE, "trial", "one"), (CONTROL_ISSUE, "control", "both")):
+            run = self.run_of(issue, ON)
+            code, answer = self.answer(run, snapshot())
+            self.assertEqual((code, answer["verdict"], answer["arm"]), (0, verdict, arm))
+            self.assertTrue(answer["reason"])
+            for label, contract in (("unsupported", snapshot("unsupported")), ("blocked", snapshot("blocked")),
+                                    ("no tests", snapshot(tests=False))):
+                with self.subTest(f"{arm} {label}"):
+                    code, answer = self.answer(run, contract)
+                    self.assertEqual((code, answer["verdict"], answer["arm"]), (0, "outside", arm))
+                    self.assertTrue(answer["reason"])
+
+    def test_a_switch_off_run_or_one_made_before_the_record_answers_off(self):
+        for label, trials in (("switch off", OFF), ("before the record", None)):
+            with self.subTest(label):
+                code, answer = self.answer(self.run_of(TRIAL_ISSUE, trials), snapshot())
+                self.assertEqual((code, answer["verdict"], answer["arm"]), (0, "off", None))
+                self.assertTrue(answer["reason"])
+
+    def test_a_run_record_it_cannot_read_answers_error_with_the_reason(self):
+        code, answer = self.answer(self.root / "missing", snapshot())
+        self.assertEqual((code, answer["verdict"], answer["arm"]), (1, "error", None))
+        self.assertTrue(answer["reason"])
 
 
 if __name__ == "__main__":

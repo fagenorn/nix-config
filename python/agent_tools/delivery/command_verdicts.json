@@ -116,6 +116,13 @@
         "posted",
         "error"
       ],
+      "review-arm": [
+        "one",
+        "both",
+        "outside",
+        "off",
+        "error"
+      ],
       "open-findings": [
         "read",
         "error"
