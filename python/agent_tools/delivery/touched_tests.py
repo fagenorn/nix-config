@@ -66,8 +66,14 @@ the selection is the rules above. `--build-when` without `--build-command` is a 
 Online-only members: `--online-only GLOB` (`fnmatch`, repeatable) and the entries of each `--online-only-file PATH`
 (repeatable; a JSON list of globs read by `local_suite.load_online_only`, `PATH` resolved against the root, a
 usage error (exit 2) naming the option and path for a file that is missing or not one; the recipe passes `python/agent_tools/delivery/online_only.json`) name suite
-members that `test-touched` leaves to the full suite (`just test`, CI's `Agent Workflow Tests`): a member it matches is dropped from every selection, a
-full one, a retry's and one changed under its own name included. `rules` does not carry the globs: `compare` keeps
+members that run only within a time budget (the rest runs in the full suite, `just test`, and CI's `Agent Workflow Tests`). A
+selected online-only member runs when the change edits it (a changed path that is a suite member, or a member a retry
+carries in `VERIFIED_TREE_MEMBERS`), its seconds counting first against `ONLINE_ONLY_BUDGET_SECONDS`; the other selected
+online-only members are taken fastest first (ties by path) while the total stays within the budget, from the
+timings in `--timings PATH` (default `suite_runner.TIMINGS_FILE`, read by `suite_runner.load_timings`; `PATH` resolved against the
+root, a usage error, exit 2, when it is missing or not a JSON object); a member with no row counts 0 s. A full selection (a build
+input or the whole tier) keeps leaving every online-only member out but the ones the change edits. The budget is applied once, after every
+merge, a retry's too, and the selection file's `selected` lists what runs. `rules` does not carry the globs: `compare` keeps
 an online-only member in what each side picks, because the landing freshness decision needs the combination of a
 branch and a moved base that meet only in that member to be seen as overlapping (CI runs it).
 
@@ -239,7 +245,7 @@ from agent_tools.delivery.local_suite import load_online_only
 from agent_tools.delivery.new_test_judges import added_files, judges, nightly_files
 from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import (
-    REPORT_ENV, REPORT_VERSION, SUITE_RECIPE, suite_members, write_report)
+    REPORT_ENV, REPORT_VERSION, SUITE_RECIPE, TIMINGS_FILE, load_timings, suite_members, write_report)
 from agent_tools.delivery.suite_patterns import expand, path_listing
 from agent_tools.hosts import build_slot
 
@@ -897,16 +903,6 @@ def selection(changed: Sequence[str], members: Sequence[str], read: Callable[[st
     return result
 
 
-def without_online_only(selected: Sequence[str], online_only: Sequence[str], members: Sequence[str]) -> list[str]:
-    """`selected` without the suite `members` an `--online-only` glob (`fnmatch`) names: they run in CI alone.
-
-    A path outside the suite (a `--pair` target) stays: no CI suite run excludes it.
-    """
-    suite = set(members)
-    return [m for m in selected
-            if m not in suite or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
-
-
 def online_only_budget(selected: Sequence[str], members: Sequence[str], online_only: Sequence[str],
                        edited: Collection[str], timings: Mapping[str, float],
                        budget: float = ONLINE_ONLY_BUDGET_SECONDS) -> tuple[list[str], list[tuple[str, float]]]:
@@ -933,6 +929,20 @@ def online_only_budget(selected: Sequence[str], members: Sequence[str], online_o
     run = [m for m in selected if m not in online_set or m in kept]
     left_out = [(m, timings.get(m, 0.0)) for m in online if m not in kept]
     return run, left_out
+
+
+def budgeted_selection(chosen: Mapping[str, object], members: Sequence[str], online_only: Sequence[str],
+                       edited: Collection[str], timings: Mapping[str, float]) -> list[str]:
+    """The members of the `selection` result `chosen` that run: `online_only_budget` over its `selected`.
+
+    A full selection keeps leaving every online-only member out but the `edited` ones, which the budget alone decides.
+    """
+    selected = list(chosen["selected"])  # type: ignore[arg-type]
+    if chosen["full"]:
+        suite, edited_set = set(members), set(edited)
+        selected = [m for m in selected if m in edited_set or m not in suite
+                    or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
+    return online_only_budget(selected, members, online_only, edited, timings)[0]
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
@@ -1308,6 +1318,7 @@ def main(argv: Sequence[str] | None = None, *,
     parser.add_argument("--build-when", action="append", default=[])
     parser.add_argument("--online-only", action="append", default=[])
     parser.add_argument("--online-only-file", action="append", default=[])
+    parser.add_argument("--timings", default=None)
     parser.add_argument("--build-command", default=None)
     parser.add_argument("--env-from", action="append", default=[])
     parser.add_argument("--env-after-build", action="append", default=[])
@@ -1351,6 +1362,13 @@ def main(argv: Sequence[str] | None = None, *,
             online_only += load_online_only(root / file)
         except (OSError, UnicodeDecodeError, ValueError) as error:
             parser.error(f"--online-only-file {file!r}: {error}")
+    timings_path = root / (args.timings or TIMINGS_FILE)
+    try:
+        if not isinstance(json.loads(timings_path.read_text(encoding="utf-8")), dict):
+            raise ValueError("not a JSON object")
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        parser.error(f"--timings {str(timings_path)!r}: {error}")
+    timings = load_timings(timings_path)
     base = os.environ.get(BASE_ENV) or args.base
     added: list[str] | None = None
     if os.environ.get(MEMBERS_ENV):
@@ -1399,7 +1417,8 @@ def main(argv: Sequence[str] | None = None, *,
         wanted = {m for m in added if m in members or m in targets} | set(chosen["selected"])
         chosen["selected"] = [m for m in members if m in wanted] + [
             t for t in dict.fromkeys([*chosen["selected"], *added]) if t not in members and t in wanted]
-    chosen["selected"] = without_online_only(chosen["selected"], online_only, members)  # once, after every merge: a retry too
+    edited = (set(exact) & set(members)) | set(added or [])  # a retry's carried members are its failures
+    chosen["selected"] = budgeted_selection(chosen, members, online_only, edited, timings)  # once, after every merge
     dotnet_targets: list[str] = []
     if args.dotnet_tests:
         try:

@@ -26,10 +26,10 @@ from agent_tools.delivery import comment_lint
 from agent_tools.delivery import touched_tests as touched_tests_module
 from agent_tools.delivery.local_suite import load_online_only, local_members
 from agent_tools.delivery.never_rise import Snapshot
-from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
+from agent_tools.delivery.suite_runner import REPORT_ENV, TIMINGS_FILE, load_timings, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    online_only_budget, parse_assignments, compare, select, selection, unmatched_globs, without_online_only)
+    budgeted_selection, online_only_budget, parse_assignments, compare, select, selection, unmatched_globs)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
@@ -757,57 +757,75 @@ class OnlineOnlyBudgetTest(unittest.TestCase):
 
 
 class OnlineOnlyTest(FixtureRepoCase):
-    def test_an_online_only_member_is_left_out_of_a_selection_and_a_full_run_but_not_of_the_suite(self):
+    def test_an_online_only_member_a_full_run_selects_is_left_out_unless_edited_but_not_of_the_suite(self):
         members = ["tests/test_alpha.py", "tests/test_beta.py"]
         read = reader({})
-        for changed, build in ((["tests/test_beta.py"], []), (["hosts/m.nix"], ["*.nix"])):
+        for changed, build, expected in ((["tests/test_beta.py"], [], ["tests/test_beta.py"]),
+                                         (["hosts/m.nix"], ["*.nix"], ["tests/test_alpha.py"]),
+                                         (["hosts/m.nix", "tests/test_beta.py"], ["*.nix"],
+                                          ["tests/test_alpha.py", "tests/test_beta.py"])):
             with self.subTest(changed=changed):
                 chosen = selection(changed, members, read, build_globs=build)
-                self.assertEqual(without_online_only(chosen["selected"], ["tests/test_b*.py"], members),
-                                 ["tests/test_alpha.py"] if build else [])
-                self.assertEqual(selection(changed, members, read, build_globs=build)["selected"],
-                                 members if build else ["tests/test_beta.py"])
+                self.assertEqual(budgeted_selection(chosen, members, ["tests/test_b*.py"], set(changed) & set(members), {}),
+                                 expected)
+                self.assertEqual(chosen["selected"], members if build else ["tests/test_beta.py"])
 
     def test_an_online_only_glob_leaves_a_pair_target_outside_the_suite_selected(self):
         members = ["tests/test_alpha.py"]
         chosen = selection(["guard.py"], members, reader({}), pairs={"guard.py": ["tests/test_guard.py"]})
-        self.assertEqual(without_online_only(chosen["selected"], ["tests/test_*.py"], members),
+        self.assertEqual(budgeted_selection(chosen, members, ["tests/test_*.py"], set(), {}),
                          ["tests/test_guard.py"])
         full = selection(["hosts/m.nix"], members, reader({}), build_globs=["*.nix"],
                          pairs={"hosts/m.nix": ["tests/test_guard.py"]})
-        self.assertEqual(without_online_only(full["selected"], ["tests/test_*.py"], members),
+        self.assertEqual(budgeted_selection(full, members, ["tests/test_*.py"], set(), {}),
                          ["tests/test_guard.py"])
 
-    def test_main_runs_no_online_only_member_a_change_selects(self):
-        code, out, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
-                                     "--online-only", "tests/test_alpha.py")
-        self.assertEqual((code, self.calls), (0, []))
-        self.assertIn("no suite member is touched", out)
+    def test_main_runs_an_online_only_member_that_imports_a_changed_module_and_no_unselected_one(self):
+        listed = ["--online-only", "tests/test_alpha.py", "--online-only", "tests/test_beta.py"]
+        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", *listed)
+        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [[*RUNNER, "tests/test_alpha.py"]]))
+        self.calls.clear()
+        code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python", "--build-command", "just build",
+                                   "--build-when", "*.nix", *listed)
+        self.assertEqual((code, [argv for argv, _ in self.calls]), (0, [["just", "build"]]))
+        members = ["tests/test_alpha.py", "tests/test_beta.py"]
+        self.assertEqual(local_members(members, ["tests/test_alpha.py", "tests/test_beta.py"]), [])
 
-    def test_a_retry_carrying_an_online_only_member_runs_only_its_eligible_members(self):
+    def test_a_retry_carrying_an_online_only_member_reruns_it(self):
         out = self.root / "selection.json"
         retry = ["tests/test_alpha.py", "tests/test_beta.py"]
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}):
             code, _, _ = self.run_main("--base", "HEAD~1", "--source-root", "python",
                                        "--online-only", "tests/test_beta.py")
         self.assertEqual(code, 0)
-        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py"]])
-        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py"])
+        self.assertEqual([argv for argv, _ in self.calls], [[*RUNNER, "tests/test_alpha.py", "tests/test_beta.py"]])
+        self.assertEqual(json.loads(out.read_text())["selected"], ["tests/test_alpha.py", "tests/test_beta.py"])
 
-    def test_main_filters_the_selection_once_after_every_merge(self):
+    def test_main_budgets_the_selection_once_after_every_merge(self):
         out = self.root / "selection.json"
         retry = ["tests/test_alpha.py", "tests/test_beta.py"]
-        filtered = []
-        real = touched_tests_module.without_online_only
+        budgeted = []
+        real = touched_tests_module.online_only_budget
 
-        def counting(selected, online_only, members):
-            filtered.append(list(selected))
-            return real(selected, online_only, members)
+        def counting(selected, *rest, **named):
+            budgeted.append(list(selected))
+            return real(selected, *rest, **named)
 
         with mock.patch.dict(os.environ, {SELECTION_ENV: str(out), MEMBERS_ENV: json.dumps(retry)}), \
-                mock.patch.object(touched_tests_module, "without_online_only", counting):
+                mock.patch.object(touched_tests_module, "online_only_budget", counting):
             self.run_main("--base", "HEAD~1", "--source-root", "python", "--online-only", "tests/test_beta.py")
-        self.assertEqual([["tests/test_alpha.py", "tests/test_beta.py"]], filtered)
+        self.assertEqual([["tests/test_alpha.py", "tests/test_beta.py"]], budgeted)
+
+    def test_an_unreadable_timings_file_is_a_usage_error(self):
+        self.write("list.json", "[]")
+        self.write("broken.json", "{")
+        for name in ("absent.json", "list.json", "broken.json"):
+            with self.subTest(file=name), contextlib.redirect_stderr(io.StringIO()) as err, \
+                    self.assertRaises(SystemExit) as raised:
+                main(["--base", "HEAD~1", "--root", str(self.root), "--timings", name])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("--timings", err.getvalue())
+            self.assertIn(name, err.getvalue())
 
 
 class TouchedTestsTest(FixtureRepoCase):
@@ -2193,7 +2211,8 @@ class RecipeTest(unittest.TestCase):
             cover_table=cover_table, build_globs=self.recipe_values("--build-when"))
         if online_only:
             return chosen["selected"]
-        return without_online_only(chosen["selected"], self.recipe_online_only(), members)
+        return budgeted_selection(chosen, members, self.recipe_online_only(), set(changed) & set(members),
+                                  load_timings(TIMINGS_FILE))
 
     def recipe_online_only(self) -> list[str]:
         return [*self.recipe_values("--online-only"),
@@ -2303,7 +2322,7 @@ class RecipeTest(unittest.TestCase):
         self.assertIn("tests/test_stubbed_run_guard.py",
                       self.selected_by_the_recipe(["tests/engine_stubbed_scenario.py"]))
 
-    def test_a_change_under_the_dotnet_solution_leaves_out_the_online_only_tools_path_test(self):
+    def test_a_change_under_the_dotnet_solution_runs_the_online_only_tools_path_test_within_the_budget_and_a_build_input_leaves_it_out(self):
         member = "tests/test_dotnet_tools_path.py"
         changed = [f"{SOLUTION_ROOT}/AgentTools.slnx"]
         members = suite_members(self.justfile, REPO_ROOT)
@@ -2311,7 +2330,7 @@ class RecipeTest(unittest.TestCase):
             return (REPO_ROOT / path).read_text(encoding="utf-8")
         self.assertIn(member, members)
         self.assertIn(member, selection(changed, members, read, source_roots=["python"])["selected"])
-        self.assertNotIn(member, self.selected_by_the_recipe(changed))
+        self.assertIn(member, self.selected_by_the_recipe(changed))
         self.assertNotIn(member, self.selected_by_the_recipe(["flake.lock"]))
 
     def test_a_change_to_the_solution_copy_helper_selects_the_fast_copy_tests(self):
