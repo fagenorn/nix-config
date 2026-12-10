@@ -3165,18 +3165,64 @@ class SpendServiceTest(Case):
                 self.assertTrue(wait_until(lambda: self.spend_of(svc) is not None))
         self.assertEqual(captured.getvalue().count("console: spend_poll_failed OSError: boom\n"), 1)
 
-    def test_close_joins_the_spend_thread(self):
-        entered = threading.Event()
+    def held_service(self):
+        """A started service whose spend thread reads at once; the caller fixes the reader before `start`."""
+        svc = service.ConsoleService(
+            self.store, self.registry, port=0, session_dirs=lambda: [self.sessions],
+            repo_of=lambda cwd: cwd, peer_reader=support.OWNER_PEER,
+            guest_socket=support.guest_socket_path(self), ping_log=lambda: None,
+            clock=lambda: self.NOW, session_poll_seconds=3600)
+        self.addCleanup(svc.close)
+        return svc
 
-        def slow_log():
+    def test_close_is_bounded_and_a_held_read_stops_between_files(self):
+        # First case: the real reader is held inside its first file; the stop reaches it before the second.
+        first = self.write_transcript()
+        second = first.with_name("00000000-0000-4000-8000-0000000000bb.jsonl")
+        second.write_bytes(first.read_bytes())
+        entered, opened = threading.Event(), []
+        svc = self.held_service()
+
+        def opener(path):
+            opened.append(path)
             entered.set()
-            time.sleep(1.5)
+            svc._stop.wait(30)
+            return open(path, "rb")
 
-        svc = self.start(spend_seconds=0.01, ping_log=slow_log)
-        self.assertIn(service.SPEND_THREAD, {t.name for t in threading.enumerate()})
-        self.assertTrue(entered.wait(5))
-        svc.close()
+        svc._spend = spend.SpendReader(opener=opener, repo_of=lambda cwd: cwd)
+        captured = io.StringIO()
+        with contextlib.redirect_stderr(captured):
+            svc.start()
+            self.assertTrue(entered.wait(5))
+            svc.close()
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(svc._spend.stopped)
+        self.assertIsNone(svc._spend_view)
+        self.assertNotIn("spend_read_unstopped", captured.getvalue())
         self.assertNotIn(service.SPEND_THREAD, {t.name for t in threading.enumerate()})
+
+        # Second case: a read that never sees the stop; close gives up at its bound and says so once.
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def stuck(reader, *args, **kwargs):
+            entered.set()
+            release.wait(30)
+
+        with mock.patch.object(service, "SPEND_CLOSE_SECONDS", 0.2), \
+                mock.patch.object(spend.SpendReader, "read", autospec=True, side_effect=stuck):
+            svc = self.held_service()
+            captured = io.StringIO()
+            with contextlib.redirect_stderr(captured):
+                svc.start()
+                self.assertTrue(entered.wait(5))
+                began = time.monotonic()
+                svc.close()
+                took = time.monotonic() - began
+        self.assertLess(took, 0.2 + 3.0)
+        self.assertEqual(captured.getvalue().count("console: spend_read_unstopped 0.2\n"), 1)
+        release.set()
+        svc._spend_thread.join(5)
 
 
 class ConsoleServiceTest(Case):

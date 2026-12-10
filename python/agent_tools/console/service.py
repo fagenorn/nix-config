@@ -2053,7 +2053,10 @@ Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `pol
 first read starts at once and not a minute later, #2606); construction never
 reads a transcript, so the view's `spend` is null until that poll; a question job that finds no view runs
 one spend read itself (#1357), the spend loop, that read and a direct `poll_spend()` hold one lock so they
-never read at once, and a job that finds a view once it holds the lock reads nothing. `poll_spend()` reads the session,
+never read at once, and a job that finds a view once it holds the lock reads nothing. `close()` joins that thread for at
+most `SPEND_CLOSE_SECONDS` (2.0): the read is given `self._stop.is_set` and stops between files, a stopped read publishes
+nothing, `_poll_spend` checks the stop under the ingest lock before it sets the view or publishes, and a thread still alive
+after the bound is left behind with `console: spend_read_unstopped <seconds>` on stderr (#2606). `poll_spend()` reads the session,
 session-subagent and workflow agent transcripts under the `projects` directory beside each of
 `session_dirs()` and the run ledgers under `engine_runs_root` that attribute an engine session (see `spend.py`), and on darwin the keepalive ping log (`ping_log()`), outside the
 ingest lock, then builds the spend view and publishes it under that lock; it appends nothing to the
@@ -2448,6 +2451,7 @@ RETENTION_THREAD = "console-retention"
 DIGEST_SECONDS = 60.0
 DIGEST_THREAD = "console-digest"
 SPEND_SECONDS = 60.0
+SPEND_CLOSE_SECONDS = 2.0  # how long `close()` waits for the spend thread before it goes on (#2606)
 SPEND_THREAD = "console-spend"
 SERVE_SECONDS = 60.0
 SERVE_THREAD = "console-serve-poll"
@@ -12528,13 +12532,18 @@ class ConsoleService(ActionPermit):
                 projects_dirs.append(projects)
         today = datetime.fromtimestamp(self._clock(), timezone.utc).date()
         since = (today - timedelta(days=spend.WINDOW_DAYS - 1)).isoformat()
-        self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root)
+        self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root,
+                         stop=self._stop.is_set)
+        if self._spend.stopped:
+            return  # a stopped read publishes nothing
         if self._spend.roots_unreadable and self._spend_view is None:
             # A cold start whose only transcript roots cannot be listed knows no spend: publishing the empty totals
             # would show 30 zero days, so the view stays absent and the records' spend stays null.
             raise OSError("the transcript directories cannot be listed")
         snapshot = self._spend.snapshot()
         with self._ingest:
+            if self._stop.is_set():
+                return  # a read that outlives close never publishes into a closed service
             self._spend_view = spend.spend_view(
                 snapshot, today=today.isoformat(),
                 project_of=lambda repo: project_for(repo, self._states),
@@ -13607,10 +13616,14 @@ class ConsoleService(ActionPermit):
             self._published.notify_all()
         with self._ingest:  # a worker registers under this lock and not once the stop is set
             activate = self._activate_thread
+        if self._spend_thread is not None:
+            self._spend_thread.join(SPEND_CLOSE_SECONDS)  # a read in a file may outlive the stop; close goes on without it
+            if self._spend_thread.is_alive():
+                print(f"console: spend_read_unstopped {SPEND_CLOSE_SECONDS}", file=sys.stderr)
         for thread in (
             self._watcher, self._session_poller, self._presence_poller, self._tracker_thread, self._activation_thread, activate,
             self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
-            self._spend_thread, self._serve_thread, self._probe_thread, self._signin_thread,
+            self._serve_thread, self._probe_thread, self._signin_thread,
             self._trust_start_thread,
         ):
             if thread is not None:
