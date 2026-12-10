@@ -3,12 +3,12 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the eighty screens the sprint block, the finished list, the message life, the
+- `STATES` names the eighty-two screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
   sprint opens beside Tell the manager, the before picture; `owner-check` is the sprint block with a held
-  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `card-parts` is one approved sprint with three open question cards: one carrying its what, why you, steps and after in a round of its own, one carrying none (the console says no steps were given) and a look card with its before and after pair, shot at 1440 and 480 px (`console_screenshot_card_parts`, #1798; a base console drops the first card's round and draws the other two, the before picture); `coming-up` is a ready check beside a check and a decision that are not ready (`console_screenshot_coming_up`), the decision's line opened and its second option clicked after the style reads, and the run fails (as a page style) when the focus is not on that option after the redraw, or the page draws no such line on a console that lists Coming up (#2260); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `stopped-runs` (#2357) is the first project with three runs stopped for the owner's decision under `fixture.engine_runs` (`STOPPED_RUNS`), each recording the tracker identity of `owner/web`, which is where the console reads its issue: the stand-in tracker reads one issue closed, one open and does not know the third (`console_screenshot_stand_ins`), so the console draws run lines for the open and the unknown issue only and no stop card, and a base console, which has no issue states read, draws a card for each, the before picture; `desk-busy-idle` (#2399) is a busy sprint (three runs stopped with no card, a manager session read working, a delivery that moved ten minutes ago, an open question card) beside a truly idle one (one stopped run, no session row), shot on the desk page (`console_screenshot_desk_rows`; a base console draws both lanes idle, the before picture); `desk-lane-pauses` (#2430) is two sprints whose lanes are usage-limit pauses: one cut at the window's start that fills its lane and carries its deadline, one with two narrow ended pauses and a wide one, shot on the desk page with the first row opened (`console_screenshot_desk_rows`); `desk-paused-delivery` (#2452) is one sprint whose manager session reads working and whose report states a pause for one delivery while a second issue's engine run moves, so its row reads "moving on its own" and draws the play icon (a base console draws the pause icon there, the before picture), shot on the desk page at 1440 and 390 px with the row closed (`console_screenshot_desk_rows`); `spend-page` is the `/spend` page over seeded transcripts: a
+  issue's owner check beside it, `owner-check-steps` the same card carrying its steps (tests/console_screenshot_held_check.py); `card-parts` is one approved sprint with three open question cards: one carrying its what, why you, steps and after in a round of its own, one carrying none (the console says no steps were given) and a look card with its before and after pair, shot at 1440 and 480 px (`console_screenshot_card_parts`, #1798; a base console drops the first card's round and draws the other two, the before picture); `coming-up` is a ready check beside a check and a decision that are not ready (`console_screenshot_coming_up`), the decision's line opened and its second option clicked after the style reads, and the run fails (as a page style) when the focus is not on that option after the redraw, or the page draws no such line on a console that lists Coming up (#2260); `desk-rows` is one project with seven running sprints, one of each turn the desk tells apart (the owner's a failed start, a card short enough for a row to fit under it at 390), seeded only with rows a base console reads too (`console_screenshot_desk_rows`); `desk-row-open` is one running sprint with its row opened (`SPRINT_FOLD`) and its Messages and Evidence folds left closed: five titled tasks (two in work, one queued, one landed and just finished, one held), a thread with a manager reply and one live fault; after its picture the run reads the report links (`ROW_OPEN_LINKS`) and fails the shot when one of the five is missing or under 24 by 24 px, an untitled task's included, then opens End the sprint, asks a stop, taps the report fold twice and the row's head twice, and fails it when a stopping control sits above the row's last part before the End fold or beside or under Tell, the fold's rule has under 12 px of clear space, or the second tap on either does not close the row and hide Tell; the links and stopping controls are read again at 390 px whatever width the shot is, so a phone-only fault fails the run (#1794); `stopped-runs` (#2357) is the first project with three runs stopped for the owner's decision under `fixture.engine_runs` (`STOPPED_RUNS`), each recording the tracker identity of `owner/web`, which is where the console reads its issue: the stand-in tracker reads one issue closed, one open and does not know the third (`console_screenshot_stand_ins`), so the console draws run lines for the open and the unknown issue only and no stop card, and a base console, which has no issue states read, draws a card for each, the before picture; `desk-busy-idle` (#2399) is a busy sprint (three runs stopped with no card, a manager session read working, a delivery that moved ten minutes ago, an open question card) beside a truly idle one (one stopped run, no session row), shot on the desk page (`console_screenshot_desk_rows`; a base console draws both lanes idle, the before picture); `desk-lane-pauses` (#2430) is two sprints whose lanes are usage-limit pauses: one cut at the window's start that fills its lane and carries its deadline, one with two narrow ended pauses and a wide one, shot on the desk page with the first row opened (`console_screenshot_desk_rows`); `desk-paused-delivery` (#2452) is one sprint whose manager session reads working and whose report states a pause for one delivery while a second issue's engine run moves, so its row reads "moving on its own" and draws the play icon (a base console draws the pause icon there, the before picture), shot on the desk page at 1440 and 390 px with the row closed (`console_screenshot_desk_rows`); `spend-reading` and `spend-reading-page` (#2606) are one seeded running sprint with spend still being read, shot on the desk page and on the `/spend` page: the console is built with a first spend read put off for good (`spend_first_seconds`, `SPEND_READING_FIRST_SECONDS`) and `poll_spend` is not called, so the view's `spend` is null and its `spend_state` reading; the desk draws "Spend is being read" by its spend link and the page the reading sentence, and a base console, which lacks the parameter and the state, draws the old blank, the before picture; `spend-page` is the `/spend` page over seeded transcripts: a
   running sprint's manager session, an outside-sprint session and one workflow run, with spend on
   at least four of the last seven days, and a second sprint, each sprint's one engine run with a ledger under `fixture.engine_runs` (`SPEND_RUNS`, #1796), so the page's Time section has a sentence and two rows (a base console draws the page without the section: the before picture); `notices-fold` is `owner/web`'s open Notices fold
   over two sprints whose live-fault claims name one file: on the branch's console the sprint blocks
@@ -335,11 +335,15 @@ ACTIVATION_REVISION = "1258125812581258125812581258125812581258"
 ACCOUNTS_READS_STATE = "accounts-reads"
 # The three profiles of that state, in the order they sort: the one whose prober raises, the one whose probe is held in flight and the one listed after the round, never probed.
 ACCOUNTS_READS_PROFILES = ("work-failed", "work-held", "work-idle")
+SPEND_READING_STATE = "spend-reading"
+SPEND_READING_PAGE_STATE = "spend-reading-page"
+# The far-off first read of the fixture console's own spend thread: it never lands while the console is shot, so the two spend-reading states stay unread and every other state's spend is the fixture's own mark (#2606).
+SPEND_READING_FIRST_SECONDS = 10 ** 9
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
           "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
-          "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, "spend-page", "notices-fold",
+          "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, "spend-page", SPEND_READING_STATE, SPEND_READING_PAGE_STATE, "notices-fold",
           "notice-post-open", "live-fault", STOPPED_RUNS_STATE, FAULTS_STATE, RUN_LINES_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", ACCOUNTS_READS_STATE, "ask-box", "questions-closed", "questions-open",
@@ -707,6 +711,7 @@ class Fixture:
     faulting: bool = False  # the stand-in listing and stopper that give the console its two faults (#2528)
     engine_runs: Path | None = None  # the engine runs root the service reads, where a state writes run ledgers
     reading: bool = False  # the service gets a stand-in prober and probe dispatch, and one probe round runs (`read_accounts`)
+    spend_unread: bool = False  # the first spend read is put off for good and `poll_spend` is not called, so spend stays `reading` (#2606)
 
 
 @dataclass(frozen=True)
@@ -889,7 +894,7 @@ STYLE_CHECKS: tuple[StyleCheck, ...] = (
     StyleCheck("nav-min-width", ("nothing-running",), _BOTH, ".nav", "min-width", "equals", "auto",
                ".nav { min-width: 0 !important }"),
 )
-_DESK_STATES = tuple(state for state in _EVERY_STATE if state != "spend-page")
+_DESK_STATES = tuple(state for state in _EVERY_STATE if state not in ("spend-page", SPEND_READING_PAGE_STATE))
 _RGB = "rgb(1, 2, 3)"
 
 
@@ -2740,6 +2745,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state == SPEND_PAGE_STATE:
         return (seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE)[0],
                 *seed_spend_page_sprint(seed, web))
+    elif state in (SPEND_READING_STATE, SPEND_READING_PAGE_STATE):
+        return (seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE)[0],)
     elif state == "desk-spend":
         running = seed.sprint(web, "Add resumable uploads", started=20 * MINUTE,
                               report=2 * MINUTE)[0]
@@ -2901,6 +2908,7 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE),
         stopping=state in (STOPPED_RUNS_STATE, RUN_LINES_STATE), faulting=state == FAULTS_STATE, reading=state == ACCOUNTS_READS_STATE,
+        spend_unread=state in (SPEND_READING_STATE, SPEND_READING_PAGE_STATE),
         engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE, RUN_LINES_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
@@ -3141,6 +3149,10 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         **(fault_shot.service_kwargs(ConsoleService) if fixture.faulting else {}),
         **({"engine_runs_root": fixture.engine_runs} if fixture.engine_runs is not None
            and "engine_runs_root" in inspect.signature(ConsoleService).parameters else {}),
+        # A console that has the parameter never reads spend on its own thread: a state marks spend through `poll_spend` below,
+        # and `spend_unread` never marks it; a base console, which lacks the parameter, draws the old blank.
+        **({"spend_first_seconds": SPEND_READING_FIRST_SECONDS}
+           if "spend_first_seconds" in inspect.signature(ConsoleService).parameters else {}),
         **forge, **reading, **clock)
     bound.append(service)
     service.open_reader()  # a standing reader, so each poll draws the view the shot reads (ADR-console-126)
@@ -3149,7 +3161,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         read_accounts(service, fixture, jobs, ticks, now_s)
     if guest_dir is not None and "status_reader" in inspect.signature(ConsoleService).parameters:
         service.poll_serve()
-    service.poll_spend()
+    if not fixture.spend_unread:
+        service.poll_spend()
     if fixture.titled:
         stand_ins.poll_titles(service)
     if fixture.engine_runs is not None:
@@ -3304,7 +3317,7 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
                             for width in group:
                                 if state in HELD_PROMPTS:
                                     keep_permission(service, fixture, held)
-                                path = "spend" if state == "spend-page" else ""
+                                path = "spend" if state in ("spend-page", SPEND_READING_PAGE_STATE) else ""
                                 taken.append(
                                     _shoot(browser, f"http://{host}:{port}/{path}", state, width, out,
                                            question=read[0],
@@ -3506,7 +3519,8 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
     page = shot_clock.open_page(browser, width, HEIGHT, now_s)
     try:
         page.goto(url)
-        page.wait_for_selector("#breakdowns h2" if state == "spend-page" else "#projects h2")
+        page.wait_for_selector(
+            "#breakdowns h2" if state == "spend-page" else "#summary .empty" if state == SPEND_READING_PAGE_STATE else "#projects h2")
         if state in ("guest-page", "guest-steer") and page.query_selector("#console-door") is not None:
             page.wait_for_selector("#top-who:not([hidden])")
             if page.query_selector("#capacity") is not None:

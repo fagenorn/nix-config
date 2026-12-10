@@ -440,6 +440,13 @@ class SpendViewWireTest(unittest.TestCase):
     def test_view_without_spend_is_null(self):
         self.assertIsNone(derive_view([state("p00", 1)])["spend"])
 
+    def test_view_carries_the_spend_state_beside_spend(self):
+        for word in ("reading", "read", "unreadable"):
+            shown = derive_view([state("p00", 1)], spend_state=word)
+            self.assertEqual(shown["spend_state"], word)
+            self.assertIsNone(shown["spend"])
+        self.assertIsNone(derive_view([state("p00", 1)])["spend_state"])
+
 
 def run(sid, run_id, moved_ms, *issues):
     return {(sid, run_id): DeliveryState(sid, run_id, moved_ms, tuple(issues))}
