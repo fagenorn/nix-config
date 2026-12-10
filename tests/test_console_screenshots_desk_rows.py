@@ -5,7 +5,8 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 from . import console_screenshot_clock as shot_clock
 from . import console_screenshots as shots
 from .console_screenshot_desk_rows import DESK_ROWS_STATE, FIT_READING, SPRINT_COUNT, whole_rows
-from .test_console_screenshot_clock import LAUNCH_ARGS, chromium_or_skip, own_tempdir
+from .console_browser import LAUNCH_ARGS, chromium_or_skip
+from .test_console_screenshot_clock import own_tempdir
 
 TIER = "integration"  # it serves the seeded console and drives Chromium
 
