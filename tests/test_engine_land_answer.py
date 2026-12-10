@@ -15,10 +15,11 @@ import sys
 import unittest
 
 from agent_tools.delivery import engine_core
-from agent_tools.delivery.engine_core import Done, RunCall, Stop
+from agent_tools.delivery.engine_core import Done, RunCall, StartSession, Stop
 from tests.engine_look_support import HEAD, edges_of, ended, events_of
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
+from tests.test_land_attempt_lock_steps import Walk, steps
 
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
@@ -54,12 +55,34 @@ class Replaying(unittest.TestCase):
         return super().run(result)
 
 
-class LandAnswerReplayTest(Replaying):
+class LandAnswerReplayTest(Replaying, Walk):
+    """The round replayed in this process; the `Walk` world holds the land lock the round's `free` step is run against."""
+
+
     def replay(self, *steps: tuple) -> engine_core.Replay:
         result = engine_core.replay(ROUND, ROUND_INPUTS, events_of(steps))
         reached = {step for step, _ in edges_of(result)}
         self.addCleanup(lambda: STEPS.record({("land-answer", step) for step in reached}))
         return result
+
+    def test_the_round_frees_the_held_land_lock_before_its_fix_and_its_done_re_enters_verification(self):
+        self.stub("opened", "open", result={"verdict": "open", "pr": 7})
+        self.lock_held_at_head()  # the delivery's `land-attempt` child holds the lock at its head
+        held = self.lock
+        self.assertEqual(held, self.head)
+
+        freed = self.run_command(steps("land-answer")["free"])  # the round's own `free` step, through `landing.main`
+
+        self.assertEqual(freed["verdict"], "released")
+        self.assertEqual([self.sha_of(argv) for argv in self.releases()], [held])
+        self.assertIsNone(self.lock)
+        before_fix = self.replay(PLACED, PULLED, ("free", freed["verdict"], freed)).action
+        self.assertIsInstance(before_fix, StartSession)
+        self.assertEqual((before_fix.step, before_fix.role), ("answer-fix", "implementer"))
+        self.assertIsInstance(self.replay(PLACED, PULLED, FREED, FIXED, COMMITTED, PASS).action, Done)
+        entered = engine_core.replay(DELIVER, DELIVERED, [GRANTED, *events_of(
+            (("answer-round", "done", ended("done")),))]).action
+        self.assertEqual((entered.step, entered.procedure), ("verification", "verify"))
 
     def test_the_round_walks_every_step_to_done_in_order(self):
         result = self.replay(PLACED, PULLED, FREED, FIXED, COMMITTED, PASS)
