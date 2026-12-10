@@ -30,7 +30,7 @@ path that exists and is not a stack record file (only an absent one means unstac
 whichever entry continues it, and a run created without the file is unstacked. A stop at `blocker-dropped` ends its detail
 with a sentence naming the run's blocker.
 
-A heavy command step (`heavy: true`) holds one of the host's build slots around its processes only, waiting in the root run's ledger as the `host-build` wait, which a stop request ends; an agent session holds none (`agent_tools.hosts.build_slot`, ADR-delivery-042).
+A heavy command step (`heavy: true`) holds one of the host's build slots around its processes only, waiting in the root run's ledger as the `host-build` wait, which a stop request ends; an agent session holds one for its whole session unless its repository is in `build_slot_wrapped_repositories` (`agent_tools.hosts.build_slot`, ADR-delivery-042).
 
 An agent step runs as one headless session (`engine_session`) in the project root: its role body, rendered prompt and a
 session record are stored under the run's `sessions/`, the session holds one of the engine route's agent slots
