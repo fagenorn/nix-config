@@ -5,8 +5,9 @@
 The justfile's recipes that build or test run through it, so an agent step's build waits in line for a slot as an
 engine heavy step's does. `run` takes one of the host's declared `build_slots` through `build_slot.hold` (in arrival
 order), runs `ARGV` with this process's stdin, stdout, stderr, working directory and environment plus the exported
-`AGENT_BUILD_SLOT`, passes the slot's descriptor on (`pass_fds`), and returns the command's exit code. The slot frees when
-the command and every descendant that kept the descriptor have ended. A command that runs in a held slot gets the .NET
+`AGENT_BUILD_SLOT`, passes the slot's descriptor on (`pass_fds`), and returns the command's exit code. The slot is
+freed (unlocked, for every process that shares the lock) the moment the command returns, whatever a detached child of it kept
+open; a slot the caller handed in stays the caller's. A command that runs in a held slot gets the .NET
 compiler server and MSBuild node reuse off (`build_slot.DOTNET_ENV`, through `build_slot.dotnet_off`; a command that holds
 no slot gets none of it), so a .NET build leaves no server holding the slot's descriptor once it returns (leftover
 VBCSCompiler servers held slots four times on 9 Dec). The command's stdout is never written to here:
@@ -25,6 +26,7 @@ Nothing is kept between runs: the queue ticket and arrival files exist only duri
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import signal
 import subprocess
@@ -72,6 +74,7 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
             signal.signal(number, handler)
         previous.clear()
 
+    handed_in = bool(build_slot.fds())  # a slot the caller holds is the caller's to free
     try:
         with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True):
             try:
@@ -79,6 +82,10 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
             except OSError as error:
                 _say(f"build-slot: cannot start {argv[0]}: {error}")
                 return CANNOT_START_EXIT
+            finally:
+                if not handed_in:
+                    for descriptor in build_slot.fds():  # a detached child that kept the descriptor shares this lock
+                        fcntl.flock(descriptor, fcntl.LOCK_UN)
     except build_slot.NoBuildSlot:
         _say(NO_SLOT_LINE.format(limit=wait_limit))
         return NO_SLOT_EXIT

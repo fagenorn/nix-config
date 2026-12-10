@@ -36,6 +36,30 @@ if (os.environ.get("UseSharedCompilation"), os.environ.get("MSBUILDDISABLENODERE
                               stderr=subprocess.DEVNULL)
     open(sys.argv[1], "w").write(str(server.pid))
 """
+# What a command inside a held slot inherits: the slot, its hand-down marker and the .NET switches.
+SLOT_AND_DOTNET_ENV = (build_slot.ENV, build_slot.HANDED_ENV, *build_slot.DOTNET_ENV)
+# A command that starts a server of its own that keeps the slot's descriptor and outlives it, whatever the .NET switches.
+DETACHING = """
+import subprocess, sys
+from agent_tools.hosts import build_slot
+server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], pass_fds=build_slot.fds(),
+                          start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL)
+open(sys.argv[1], "w").write(str(server.pid))
+"""
+# Run inside a holder's slot: a `build-slot run` of its own, then whether the slot file is still locked by someone else.
+NESTED_RUN = """
+import fcntl, subprocess, sys
+from agent_tools.hosts import build_slot
+subprocess.run([sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c", "pass"],
+               pass_fds=build_slot.fds(), check=True)
+path = open(sys.argv[1]).read().rsplit(":", 1)[0]
+try:
+    fcntl.flock(open(path), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("freed")
+except BlockingIOError:
+    print("held")
+"""
 
 
 class BuildSlotRunTest(unittest.TestCase):
@@ -49,7 +73,8 @@ class BuildSlotRunTest(unittest.TestCase):
         patched = mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.slots)})
         patched.start()
         self.addCleanup(patched.stop)
-        os.environ.pop(build_slot.ENV, None)
+        for name in SLOT_AND_DOTNET_ENV:  # the proof itself may run inside a held slot, which sets these for its children
+            os.environ.pop(name, None)
 
     def kill_all(self) -> None:
         for process in self.procs:
@@ -69,7 +94,8 @@ class BuildSlotRunTest(unittest.TestCase):
         return home
 
     def env(self, home: Path) -> dict[str, str]:
-        return {**os.environ, "HOME": str(home), "PYTHONPATH": str(REPO_ROOT / "python")}
+        inherited = {name: value for name, value in os.environ.items() if name not in SLOT_AND_DOTNET_ENV}
+        return {**inherited, "HOME": str(home), "PYTHONPATH": str(REPO_ROOT / "python")}
 
     def test_with_every_slot_held_the_command_waits_and_starts_only_once_a_slot_frees_then_frees_it(self) -> None:
         ready = self.tmp / "ready"
@@ -130,6 +156,31 @@ class BuildSlotRunTest(unittest.TestCase):
         except build_slot.NoBuildSlot:
             self.fail("a process the build left behind still holds the slot")
         self.assertFalse(server_pid.exists(), "the build started a compiler server")
+
+    def test_the_slot_is_free_the_moment_the_command_returns_whatever_a_detached_child_kept_open(self) -> None:
+        server_pid = self.tmp / "server-pid"
+        self.addCleanup(lambda: server_pid.exists() and os.kill(int(server_pid.read_text()), 9))
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
+             sys.executable, "-c", DETACHING, str(server_pid)],
+            env=self.env(self.home("agent", build_slots=1)), capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        os.kill(int(server_pid.read_text()), 0)  # the child is alive, with the slot's descriptor open
+        try:
+            with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                pass
+        except build_slot.NoBuildSlot:
+            self.fail("the slot stayed held after the command returned")
+
+    def test_a_run_inside_a_slot_its_caller_holds_leaves_that_slot_held_when_it_returns(self) -> None:
+        ready = self.tmp / "ready"
+        home = self.home("agent", build_slots=1)
+        outer = subprocess.Popen(
+            [sys.executable, str(HOLDER), "1", str(ready), sys.executable, "-c", NESTED_RUN, str(ready)],
+            env=self.env(home), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.procs.append(outer)
+        stdout, stderr = outer.communicate(timeout=60)
+        self.assertEqual((outer.returncode, stdout), (0, "held\n"), stderr)
 
     def test_a_declaration_the_validator_refuses_runs_the_command_with_no_bound_and_a_warning(self) -> None:
         home = self.home("agent", build_slots=1)
