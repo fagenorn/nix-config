@@ -1061,6 +1061,18 @@ class SkipCountTest(RunnerCase):
                     {"reason": "<no reason printed>", "count": 1, "members": ["test_b.py"]},
                     {"reason": "B", "count": 1, "members": ["test_a.py"]}])
 
+    def test_a_skip_the_summary_counts_but_no_line_names_is_counted_as_reasonless(self):
+        counted = suite_runner.count_skips
+        member = MemberResult(0, "test_a.py", 0, 0.0, 0.0)
+        for case, output, skips in (
+                ("no skip line printed", "Ran 2 tests in 0.0s\n\nOK (skipped=2)\n", ((suite_runner.NO_REASON, 2),)),
+                ("one of two lines printed", "test_a (t.T.test_a) ... skipped 'A'\nRan 2 tests\n\nOK (skipped=2)\n",
+                 (("A", 1), (suite_runner.NO_REASON, 1))),
+                ("every line printed", "test_a (t.T.test_a) ... skipped 'A'\nRan 1 test\n\nOK (skipped=1)\n",
+                 (("A", 1),))):
+            with self.subTest(case):
+                self.assertEqual(counted(member, output.encode()).skips, skips)
+
     def test_a_run_with_no_skip_prints_no_skipped_line_and_reports_an_empty_table(self):
         member = self.member("test_ok.py", "import unittest\n\n\nclass T(unittest.TestCase):\n"
                                            "    def test_ok(self):\n        pass\n")
