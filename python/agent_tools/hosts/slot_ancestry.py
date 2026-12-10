@@ -1,0 +1,155 @@
+"""Whether a process above the caller holds a build slot it did not hand down (#2511, ADR-delivery-042).
+
+An engine installed before 2493 holds one slot for its whole run and passes its checks neither the descriptor nor
+`AGENT_BUILD_SLOT`, so a wrapped recipe below it would wait for a second slot and exit 75. `held_by_ancestor(directory)` is
+true when an ancestor of this process has a `slot-<i>.lock` of `directory` open (the same device and inode) and that file
+is locked (a fresh `LOCK_SH|LOCK_NB` probe is refused). The ancestry is read from the kernel's tables on each call and
+nothing is written or cached: on Linux `/proc/<pid>/stat` for the parent pid and `/proc/<pid>/fd`; on macOS the absolute
+`/bin/ps` and `/usr/sbin/lsof`, limited to the ancestor pids and the slot files. When the tables cannot be read the answer
+is false, so the caller waits in line as before. An ancestor that merely probes a slot file while another holds it counts
+as holding; the whole-run engine waits before it starts anything, and the 2493 engine marks what it starts
+(`build_slot.HANDED_ENV`, which `build_slot.take` checks first), so neither case arises. The check is by path, not by the
+ancestor's own descriptor (not possible across processes, unlike `build_slot.inherited`), so a long-lived leftover of a
+wrapped command that kept a slot file open after `build-slot run` unlocked it (a daemon, a tmux server) counts as holding
+while anyone else holds that slot; a descendant of such a leftover that carries no `HANDED_ENV` runs without a slot then.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import re
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+PS = "/bin/ps"
+LSOF = "/usr/sbin/lsof"
+TABLE_SECONDS = 10
+MAX_DEPTH = 64
+SLOT_FILE = "slot-{index}.lock"  # the one definition of a slot file's name; `build_slot` takes it from here
+SLOT_NAME = re.compile(r"slot-\d+\.lock")
+
+
+def _slot_files(directory: Path) -> list[Path]:
+    """The regular `slot-<i>.lock` files of `directory` (never a link); none when it cannot be read."""
+    found: list[Path] = []
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return found
+    for name in names:
+        if not SLOT_NAME.fullmatch(name):
+            continue
+        try:
+            if stat.S_ISREG(os.lstat(directory / name).st_mode):
+                found.append(directory / name)
+        except OSError:
+            continue
+    return found
+
+
+def locked(path: Path) -> bool:
+    """True when some open file description holds a lock on `path`: a fresh shared probe is refused."""
+    try:
+        probe = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(probe)
+
+
+def _linux_ancestors() -> list[int]:
+    pids: list[int] = []
+    pid = os.getppid()
+    while pid > 1 and len(pids) < MAX_DEPTH:
+        pids.append(pid)
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+            pid = int(text[text.rindex(")") + 1:].split()[1])  # after the command name: state, then the parent pid
+        except (OSError, ValueError, IndexError):
+            break
+    return pids
+
+
+def _linux_holding(files: list[Path]) -> list[Path]:
+    """The files of `files` that an ancestor has open."""
+    wanted: dict[tuple[int, int], Path] = {}
+    for path in files:
+        try:
+            status = os.stat(path)
+        except OSError:
+            continue
+        wanted[(status.st_dev, status.st_ino)] = path
+    held: list[Path] = []
+    for pid in _linux_ancestors():
+        try:
+            descriptors = os.listdir(f"/proc/{pid}/fd")
+        except OSError:
+            continue
+        for number in descriptors:
+            try:
+                status = os.stat(f"/proc/{pid}/fd/{number}")
+            except OSError:
+                continue
+            path = wanted.get((status.st_dev, status.st_ino))
+            if path is not None and path not in held:
+                held.append(path)
+    return held
+
+
+def _run(argv: list[str]) -> str | None:
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TABLE_SECONDS,
+                              check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout
+
+
+def _macos_ancestors() -> list[int]:
+    pids: list[int] = []
+    pid = os.getppid()
+    while pid > 1 and len(pids) < MAX_DEPTH:
+        pids.append(pid)
+        text = _run([PS, "-o", "ppid=", "-p", str(pid)])
+        if text is None or not text.strip().isdigit():
+            break
+        pid = int(text.strip())
+    return pids
+
+
+def _macos_holding(files: list[Path]) -> list[Path]:
+    """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids)."""
+    pids = _macos_ancestors()
+    if not pids:
+        return []
+    held: list[Path] = []
+    for path in files:
+        text = _run([LSOF, "-n", "-P", "-a", "-Fp", "-p", ",".join(str(pid) for pid in pids), "--", str(path)])
+        if text is not None and any(line.startswith("p") and line[1:].isdigit() for line in text.splitlines()):
+            held.append(path)
+    return held
+
+
+def held_by_ancestor(directory: Path) -> bool:
+    """True when a process above the caller has a slot file of `directory` open and that very file is locked."""
+    files = _slot_files(directory)
+    if not files:
+        return False
+    if sys.platform == "darwin":
+        held = _macos_holding(files)
+    elif sys.platform.startswith("linux"):
+        held = _linux_holding(files)
+    else:
+        held = []
+    return any(locked(path) for path in held)

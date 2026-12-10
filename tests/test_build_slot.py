@@ -184,6 +184,26 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=30):
             pass
 
+    def test_a_slot_is_free_when_the_block_that_took_it_ends_whatever_a_detached_child_kept_open(self) -> None:
+        # The owner's answer (#2511): a slot is released when the run or command that took it ends, for `take` (the
+        # engine's heavy steps, `verify-slot run --build`) and `hold` (`fail-proof`) alike.
+        for taker in (build_slot.take, build_slot.hold):
+            with self.subTest(taker=taker.__name__):
+                with taker(1, on_wait=lambda: None, on_waited=lambda: None) as slot:
+                    descriptors = (slot.descriptor,) if slot is not None else build_slot.fds()  # `hold` yields None
+                    self.assertEqual(len(descriptors), 1)
+                    server = subprocess.Popen(
+                        [sys.executable, "-c", "import time; time.sleep(120)"], pass_fds=descriptors,
+                        start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                    self.holders.append(server)
+                try:
+                    with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                        pass
+                except build_slot.NoBuildSlot:
+                    self.fail("the slot stayed held after the block that took it ended")
+                self.assertIsNone(server.poll())  # the child outlived the block, holding the descriptor
+
     @staticmethod
     def alive(pid: int) -> bool:
         try:
@@ -534,6 +554,125 @@ class BuildSlotTest(unittest.TestCase):
         taken = build_slot.try_admit(directory, 1, line)
         self.assertIsNotNone(taken)
         os.close(taken[1])
+
+    def test_take_hands_each_thread_its_own_slot_and_leaves_the_environment_alone(self) -> None:
+        first_has, second_has = threading.Event(), threading.Event()
+        release_first, release_second = threading.Event(), threading.Event()
+        slots: dict[str, object] = {}
+        environment: dict[str, object] = {}
+
+        def work(name: str, has: threading.Event, release: threading.Event) -> None:
+            with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None) as slot:
+                slots[name] = slot
+                environment[name] = os.environ.get(build_slot.ENV)
+                has.set()
+                release.wait(30)
+
+        threads = [threading.Thread(target=work, args=("first", first_has, release_first)),
+                   threading.Thread(target=work, args=("second", second_has, release_second))]
+        for thread in threads:
+            thread.start()
+            self.addCleanup(thread.join, 30)
+            self.addCleanup(release_first.set)
+            self.addCleanup(release_second.set)
+        self.assertTrue(first_has.wait(30) and second_has.wait(30))
+        self.assertEqual({slot.path.name for slot in slots.values()}, {"slot-0.lock", "slot-1.lock"})
+        self.assertFalse(any(slot.inherited for slot in slots.values()))
+        self.assertEqual(environment, {"first": None, "second": None})
+        self.assertNotIn(build_slot.ENV, os.environ)
+
+        # A third take waits while both are held, and gets a slot once one of the two ends.
+        waiting, got = threading.Event(), threading.Event()
+
+        def third() -> None:
+            with build_slot.take(2, on_wait=waiting.set, on_waited=lambda: None):
+                got.set()
+
+        last = threading.Thread(target=third)
+        last.start()
+        self.addCleanup(last.join, 30)
+        self.assertTrue(waiting.wait(30))
+        time.sleep(0.5)
+        self.assertFalse(got.is_set())
+        release_first.set()
+        self.assertTrue(got.wait(30))
+        release_second.set()
+
+
+PROBE_TAKE = """
+import sys
+from agent_tools.hosts import build_slot
+try:
+    with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0) as slot:
+        print("none" if slot is None else "slot")
+except build_slot.NoBuildSlot:
+    print("no-slot")
+"""
+
+
+class AncestorHolderTest(unittest.TestCase):
+    """A holder that hands nothing down (the engine installed before 2493) is an ancestor's slot (#2511, ADR-delivery-042)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.procs: list[subprocess.Popen] = []
+        self.addCleanup(self.kill_all)
+        self.env = {**os.environ, "HOME": str(self.tmp), "BUILD_SLOT_DIR": str(self.tmp / "slots"),
+                    "PYTHONPATH": str(REPO_ROOT / "python")}
+        self.env.pop(build_slot.ENV, None)
+        self.env.pop(build_slot.HANDED_ENV, None)
+
+    def kill_all(self) -> None:
+        for process in self.procs:
+            process.kill()
+            process.wait()
+            if process.stdout is not None:
+                process.stdout.close()
+
+    def wait_for(self, condition, message: str) -> None:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not condition():
+            time.sleep(0.05)
+        self.assertTrue(condition(), message)
+
+    def test_a_take_under_an_ancestor_holder_that_hands_nothing_down_takes_none_and_one_marked_handed_or_unrelated_waits(self) -> None:
+        unrelated = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(unrelated)], env=self.env))
+        self.wait_for(unrelated.exists, "the unrelated holder never held a slot")
+        probe = [sys.executable, "-c", PROBE_TAKE]
+
+        def under_holder(name: str, env: dict[str, str]) -> str:
+            ready = self.tmp / f"ready-{name}"
+            holder = subprocess.Popen([sys.executable, str(HOLDER), "--hand-nothing", "2", str(ready), *probe],
+                                      env=env, stdout=subprocess.PIPE, text=True)
+            self.procs.append(holder)
+            output, _ = holder.communicate(timeout=60)
+            return output.strip()
+
+        self.assertEqual(under_holder("plain", self.env), "none")
+        self.assertEqual(under_holder("handed", {**self.env, build_slot.HANDED_ENV: "1"}), "no-slot")
+        # Both slots held again, the second by a holder that has no child: no holder started this probe, so it waits.
+        second = self.tmp / "ready-second"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(second)], env=self.env))
+        self.wait_for(second.exists, "the second holder never held a slot")
+        alone = subprocess.run(probe, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(alone.stdout.strip(), "no-slot")
+
+    def test_an_ancestor_with_a_free_slot_file_open_is_no_holder_while_an_unrelated_run_holds_another_slot(self) -> None:
+        ready = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(ready)], env=self.env))  # holds slot-0
+        self.wait_for(ready.exists, "the unrelated holder never held a slot")
+        (self.tmp / "slots/slot-1.lock").touch()  # the second slot's file, which no one has taken yet
+        # The ancestor has slot-1.lock open and takes no lock on it (what a queue probe does): it holds nothing, though
+        # slot-0 is locked by someone else, so the probe below is admitted to the free slot-1 and gets a slot of its own.
+        ancestor = ("import subprocess, sys\n"
+                    "handle = open(sys.argv[1] + '/slot-1.lock', 'rb')\n"
+                    "sys.stdout.write(subprocess.run([sys.executable, '-c', sys.argv[2]], capture_output=True, text=True).stdout)\n")
+        done = subprocess.run([sys.executable, "-c", ancestor, str(self.tmp / "slots"), PROBE_TAKE],
+                              env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.strip(), "slot")
 
 
 class EnginePackageTest(unittest.TestCase):
