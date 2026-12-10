@@ -475,6 +475,26 @@ def credential_shaped(text: str) -> bool:
     """True when `text` looks like a password, token or key (#1272); the text is never repeated."""
     return any(pattern.search(text) for _, pattern in CREDENTIAL_SHAPES)
 
+
+_EMAIL = re.compile(r"[^\s@<>\"']+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.ASCII)
+WITHHELD_TEXT = "Some lines were withheld because they held a key, token or email address."
+
+
+def withhold(text: str) -> tuple[str, int]:
+    """`text` without each line that holds a credential shape or an email address, and how many went.
+
+    When any line was dropped, `WITHHELD_TEXT` ends the kept text. The dropped lines are never repeated.
+    """
+    kept, count = [], 0
+    for line in text.split("\n"):
+        if credential_shaped(line) or _EMAIL.search(line):
+            count += 1
+        else:
+            kept.append(line)
+    if count:
+        kept.append(WITHHELD_TEXT)
+    return "\n".join(kept), count
+
 HEADINGS: tuple[tuple[str, str], ...] = (
     ("answer", "Answer"), ("read", "Read"), ("ran", "Ran"),
     ("unknown", "Could not find out"), ("back", "Question for you"),

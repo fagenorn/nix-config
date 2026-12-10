@@ -6926,7 +6926,7 @@ class ConsoleService(ActionPermit):
                       file=sys.stderr)
             payload = {"question_id": question_id, "outcome": outcome.outcome}
             if outcome.outcome == project_question.ANSWERED:
-                payload["answer"] = outcome.answer
+                payload["answer"] = project_question.withhold(outcome.answer)[0]
             else:
                 payload["reason"] = outcome.reason
             try:

@@ -2694,6 +2694,29 @@ class QuestionServiceTest(QuestionCase):
         for path in self.store.parent.glob(self.store.name + "*"):
             self.assertNotIn(token.encode(), path.read_bytes())
 
+    def test_an_answer_line_holding_a_credential_or_an_email_is_withheld_before_it_is_stored(self):
+        token = FAKE_CREDENTIALS["github"]
+        email = "someone@example.org"
+        token_line = f"The deploy key is {token} in the file."
+        email_line = f"Ask {email} about the build."
+        self.outcome = project_question.Outcome(
+            "answered",
+            answer=f"Answer: it builds.\n{token_line}\nIt runs on Linux.\n{email_line}")
+        svc = self.start()
+        svc.ask_project_question(WHY, "why?")
+        (_, _, _), (_, _, stored) = self.question_rows()
+        (question,) = [q for t in self.shown(svc)["questions"]["threads"] for q in t["questions"]]
+        for answer in (stored["answer"], question["answer"]):
+            with self.subTest(answer=answer):
+                for secret in (token, email, token_line, email_line):
+                    self.assertNotIn(secret, answer)
+                self.assertIn("it builds.", answer)
+                self.assertIn("It runs on Linux.", answer)
+                self.assertTrue(answer.endswith(project_question.WITHHELD_TEXT))
+        for path in self.store.parent.glob(self.store.name + "*"):
+            self.assertNotIn(token.encode(), path.read_bytes())
+            self.assertNotIn(email.encode(), path.read_bytes())
+
     def test_a_credential_is_refused_before_every_other_refusal(self):
         token = FAKE_CREDENTIALS["github"]
         svc = self.start()
