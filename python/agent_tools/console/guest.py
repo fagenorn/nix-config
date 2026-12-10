@@ -273,7 +273,7 @@ from agent_tools.console.view import project_for, tracker_sprint  # noqa: F401 -
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
     "owner_view": False,
-    "capacity": None, "digest": None, "spend": None, "activation": None,
+    "capacity": None, "digest": None, "spend": None, "spend_state": None, "activation": None,
     "activation_run": None, "signin_runs": None, "accounts_added": (), "pin": None,
     "pin_launches": (), "registration": None, "adoption_items": (), "release_items": (), "prompt_items": (), "retry_items": (),
     "apply_items": (), "confirm_items": (), "trust_items": (), "failure_items": (),
@@ -961,7 +961,7 @@ def scrub(view: Mapping, pool: Mapping | None = None,
     shown = EMPTY_POOL if pool is None else pool
     scrubbed.update({"unmanaged": [], "profile_sessions": {}, "signin_runs": {},
                      "accounts_added": [], "pin": None, "pin_launches": [],
-                     "registration": None, "digest": None, "activation": None, "spend": None, "host_time": None,
+                     "registration": None, "digest": None, "activation": None, "spend": None, "spend_state": None, "host_time": None,
                      "host_alerts": None, "console_faults": [], "capacity": dict(EMPTY),
                      "own_signin": None if own_signin is None else dict(own_signin),
                      "pool": {**shown, "accounts": [dict(row) for row in shown["accounts"]]}})

@@ -25,6 +25,13 @@ kept and only bytes appended since are read once it lists again. `roots_unreadab
 about spend, and a caller with no view yet must not publish them as zero. `read` never raises for a missing
 or unreadable directory or file.
 
+A `read` takes an optional `stop` callable, checked before each transcript, journal and agent file it
+would read: between files, never in the middle of one. Once it is true the read returns early and
+`stopped` is True; the engine and ping reads are skipped too. A stopped read skips the forget-unlisted
+and `_prune` step, so a file the walk never reached keeps its in-memory cursor (the `JournalReader`
+offsets and `_known`), and the next full read's forget-and-prune step clears what is stale. Nothing
+goes to disk.
+
 The key: `Key(day, session, run, agent, source)`, `day` the UTC date of the message `timestamp`,
 `session` the line's `sessionId` (None when absent or empty). `totals` sums `Tokens` per key.
 
@@ -356,9 +363,17 @@ def _difference(after: Tokens, before: Tokens) -> Tokens:
 class _Walk:
     """What one `read` listed, and which directories it could not list."""
 
-    def __init__(self) -> None:
+    def __init__(self, stop: Callable[[], bool] | None = None) -> None:
         self.listed: set[Path] = set()
         self.failed: list[Path] = []
+        self.stop = stop
+        self.stopped = False
+
+    def halted(self) -> bool:
+        """True once the caller's stop is set; remembered, so the read can say it stopped."""
+        if not self.stopped and self.stop is not None and self.stop():
+            self.stopped = True
+        return self.stopped
 
 
 class SpendReader:
@@ -385,6 +400,7 @@ class SpendReader:
         self._named: dict[str, dict[str, tuple[str, str]]] = {}
         self._events_seen: dict[str, str] = {}
         self.roots_unreadable = False
+        self.stopped = False
 
     def snapshot(self) -> Snapshot:
         engine: dict[str, EngineSession] = {}
@@ -415,8 +431,9 @@ class SpendReader:
             name = parent
 
     def read(self, projects_dirs: Iterable[Path], since: str, ping_log: Path | None = None,
-             engine_root: Path | None = None) -> None:
-        walk = _Walk()
+             engine_root: Path | None = None, stop: Callable[[], bool] | None = None) -> None:
+        walk = _Walk(stop)
+        self.stopped = False
         walked: set[str] = set()
         for projects in projects_dirs:
             real = os.path.realpath(projects)
@@ -425,6 +442,9 @@ class SpendReader:
             walked.add(real)
             self._walk_projects(Path(real), since, walk)
         self.roots_unreadable = bool(walked) and all(Path(real) in walk.failed for real in walked)
+        if walk.halted():
+            self.stopped = True
+            return
         if engine_root is not None:
             self._read_engine(Path(os.path.realpath(engine_root)), since, walk)
         if ping_log is not None:
@@ -487,6 +507,8 @@ class SpendReader:
 
     def _read_file(self, path: Path, since: str, walk: _Walk, source: str | None,
                    run: tuple[str, str] | None, agent: str | None) -> None:
+        if walk.halted():
+            return
         try:
             moved = os.stat(path)
         except _ABSENT:

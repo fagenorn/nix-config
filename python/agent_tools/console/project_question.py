@@ -52,7 +52,7 @@ thread text, only with records. With records it also gives each part of `questio
 that the document holds as `<name> offset <n> limit <m>` (`SECTIONS_TEXT`, from `section_lines`), so
 the session reads one part alone, and it asks the session to cite the file with the parts it read in
 parentheses right after the file name, as `<path> (spend)`; a cost question is answered with figures
-from the spend part, and spend is null only when the console could not read its spend (ADR-console-089).
+from the spend part, and spend is null while the console has no read of it, which the records' `spend_state` says (ADR-console-089, ADR-console-128).
 No permission rule is added: Read is already admitted. A write that
 fails is a failed outcome (`RECORDS_UNWRITABLE`) and no session starts.
 
@@ -266,7 +266,8 @@ RECORDS_TEXT = (
     "or dollars, and quote each figure exactly as the records print it: a token count as its "
     "whole number (commas between thousands are fine) and a dollar amount as $ with two "
     "decimals, never rounded, converted or reworded. {sections}The console wrote it for this project when this question started; "
-    "its spend is null only when the console could not read its spend. The console's other "
+    "its spend is null while the console has no read of it, and spend_state says why, "
+    "never that nothing was spent. The console's other "
     "files are not readable from this session.\n\n")
 DEEP_TEXT = (
     "This question asks for a deeper look, so analyse before you answer. The records file also "
