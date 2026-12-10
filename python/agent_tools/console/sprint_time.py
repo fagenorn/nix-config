@@ -89,12 +89,14 @@ class Hold(NamedTuple):
 
 class Stretch(NamedTuple):
     """One bucket over `[start, end)`; `until` is the deadline a pause states (a stated wait's time, a usage limit's), kept
-    whole when it lies past `end` (a window's end or now clips the stretch, never the deadline)."""
+    whole when it lies past `end` (a window's end or now clips the stretch, never the deadline). `open` marks the stretch that
+    runs to the window's end, now: the view then gives no end and no length for it, and the page draws both from its own clock."""
 
     bucket: str
     start: datetime
     end: datetime
     until: datetime | None = None
+    open: bool = False
 
 
 class Segment(NamedTuple):
@@ -321,7 +323,10 @@ def sprint_lane(tasks: Sequence[TaskTime], active: Iterable[tuple[datetime, date
                 start, end = max(start, window[0]), min(end, window[1])
             if start < end:
                 segments.append(Segment(rank, bucket, start, end))
-    return _stretches(_resolve(segments))
+    found = _stretches(_resolve(segments))
+    if window is not None:
+        found = [stretch._replace(open=True) if stretch.end == window[1] else stretch for stretch in found]
+    return found
 
 
 def lane_unknown(tasks: Sequence[TaskTime], stretches: Iterable[Stretch]) -> float:

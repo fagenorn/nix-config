@@ -899,12 +899,16 @@ run, which reads "moving on its own", signs `moving`; the page draws the play ic
 paused and one has a time, else "<n> paused"), `until` the earliest pause time the line names (the page writes it in weekday form)
 and `order` the running sprints' ids by rank owner, lead, moving, paused, in the view's order within a rank (`turns.order`).
 `faults_text` is "1 problem users are hitting" or "<n> problems users are hitting" for the sprint's open live faults, null with none.
-`lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "words", "label", "until"}, ...]}` for a running sprint with a placed minute in the
+`lane` (#1795) is `{"stretches": [{"bucket", "from", "to", "open", "words", "label", "until"}, ...]}` for a running sprint with a placed minute in the
 last 24 hours, else null (an ended sprint, no ledger kept for its issues, a guest's view, or no `now_ms`). Its stretches come from
 `sprint_time.sprint_lane` over the sprint's tasks and its activity (`derive_view`'s `activity`: the working and delivery-moving intervals of the sessions `sprint_session` ties to the sprint (its current manager and any earlier manager the log named for it) and of the deliveries naming its issues, whichever session runs them, drawn as working time just above idle, so a sprint with activity and no engine run has a lane too, #2399) (each shown engine run of its issues, with the events `derive_view`'s `engine_events`
 holds for the run id (its child runs' included; only `engine_roots`' own events, when it has the run, end the task), the issue's owner inbox records outside the sprint's check lines, and the sprint's hold history (`SprintState.holds`: each pause, stated wait and merge refusal its reports stated, from the report that first stated it, a repeat never moving it), and, for a sprint a colleague started (`started_by`), its waits on that person (`colleague_waits`, #2458: each open sprint card but a held sprint's, from its `waiting_since`, each answered or withdrawn question, the decided brief and each person check the sprint names, an ended one to its end, each cut at the three days after it began: `sprint_time.colleague_intervals`) drawn as `colleague` just below the owner's rank, in time order, clipped to the 24 hours before `now_ms`: `bucket` is one of `sprint_time.BUCKETS`, `from` and `to` ISO times,
 `words` the bucket's words for hover (`LANE_WORDS`; a `colleague` stretch reads "waiting on <login>", the sprint's `started_by`) and `label` the words with the length ("waiting on you 9 h 50") for a stretch of at
-least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause stretch states (a stated wait's time or a usage limit's) when it lies past `to`, else null. A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
+least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause stretch states (a stated wait's time or a usage limit's) when it lies past `to`, else null.
+The stretch that runs to now is `open` (#2590): its `to` and `label` are null and its `until` is the stated deadline whole (or null), because each of those would change with `now_ms` alone;
+the page draws its end, width, title and "<words> <h> h <mm>" length (from `LABEL_MINUTES` minutes on) from its own clock in `tick`, with the same words, and places every stretch and the axis again then.
+Every other stretch ends before now and keeps `to`, `label` and `until` as stated. The inventory of the view's texts computed from `now_ms` for the page (#2590): the open stretch (`to`, width, `label`, `until`'s test) now moves on the page;
+what stays server-computed, and so changes with `now_ms` (a due instant of its own, ADR-console-129): the `from` of a stretch begun before the window (the window's start, `LANE_HOURS` back from now) and the lanes' minutes and the `time` sentence that sum the window's stretches (rounded to the hour or minute). A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
 `turn`: `owner` to owner, `lead` to lead, `paused` to pause, `moving` to a working, merge-line or idle bucket.
 `time` (#1795) is null when no sprint has a lane; else `legend` lists every bucket with its words (`LANE_WORDS`, in `sprint_time.BUCKETS`
 order) and `text` is the biggest-wait sentence: the minutes of the last 24 hours that the lanes' sprints spent in owner, lead, merge-line
@@ -2387,8 +2391,11 @@ def _amount(minutes: float) -> str:
 
 def _stretch_entry(stretch: sprint_time.Stretch, colleague: str | None = None) -> dict:
     words = f"waiting on {colleague}" if stretch.bucket == sprint_time.COLLEAGUE and colleague else LANE_WORDS[stretch.bucket]
+    if stretch.open:  # runs to now: no end, no length and no deadline test, which the page makes from its clock (#2590)
+        return {"bucket": stretch.bucket, "from": stretch.start.isoformat(), "to": None, "open": True, "words": words, "label": None,
+                "until": stretch.until.isoformat() if stretch.until is not None else None}
     minutes = int((stretch.end - stretch.start).total_seconds() // 60)
-    return {"bucket": stretch.bucket, "from": stretch.start.isoformat(), "to": stretch.end.isoformat(), "words": words,
+    return {"bucket": stretch.bucket, "from": stretch.start.isoformat(), "to": stretch.end.isoformat(), "open": False, "words": words,
             "label": f"{words} {minutes // 60} h {minutes % 60:02d}" if minutes >= LABEL_MINUTES else None,
             "until": stretch.until.isoformat() if stretch.until is not None and stretch.until > stretch.end else None}
 

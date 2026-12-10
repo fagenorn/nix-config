@@ -3204,7 +3204,7 @@ class ConsoleServiceTest(Case):
         (sprint,) = [s for entry in json.loads(svc.view_bytes)["entries"] for project in entry.get("projects", [entry])
                      for s in project.get("sprints", ())]
         return [(s["bucket"], datetime.fromisoformat(s["from"]).timestamp() - now_s,
-                 datetime.fromisoformat(s["to"]).timestamp() - now_s) for s in sprint["lane"]["stretches"]]
+                 0.0 if s["open"] else datetime.fromisoformat(s["to"]).timestamp() - now_s) for s in sprint["lane"]["stretches"]]
 
     def test_a_manager_sessions_working_readings_reach_the_sprint_lane_as_working_time(self):
         now_s = float(int(time.time()))  # the engine ledger's stamps are whole seconds, so a fractional clock would offset them
