@@ -1068,7 +1068,7 @@ Success is 200 `application/json` (sorted keys, compact): `{"notice":<id>}` for 
 sprint's project root (a stat per part of a claim's `what`, so a claim naming a directory is refused; a project not
 registered has no folder); it appends exactly one `notice.posted` row (project the sprint's project) `{"sprint_id",
 "goal", "notice": <checked>}`, folds, publishes and returns the row's `seq`; a checked notice identical to an open notice of the sprint (`sprints.repeated_notice`, no time window) appends nothing and answers 200 `{"notice": <that id>, "repeat": true}` (ADR-console-122, #2473). `withdraw_notice` is `_manager_sprint`
-then `sprints.withdrawable_notice`; it appends exactly one `notice.withdrawn` row `{"sprint_id", "goal", "notice":
+then `sprints.withdrawable_notice` (first against one `_reads` snapshot without `_ingest`: a refusal `NOTICE_ENDED` answers at once, final because `withdrawn_at` and `ended_at` are never cleared, ADR-console-126; any other outcome takes the locked path); it appends exactly one `notice.withdrawn` row `{"sprint_id", "goal", "notice":
 <id>}` and returns the id. `list_notices` is `_manager_sprint` then `sprints.project_notices` over every folded sprint
 of the project, and appends and publishes nothing. None of the three nudges anybody, and none calls `tick`,
 `owner_path` or any other tracker writer; a refusal appends and publishes nothing.
@@ -11387,7 +11387,18 @@ class ConsoleService(ActionPermit):
             return self._permit_allows.pop(key) is not None
 
     def withdraw_notice(self, sprint_id: str, secret: str, notice_id: int) -> int:
-        """Append one `notice.withdrawn` event for an open notice of the sprint; the notice's id."""
+        """Append one `notice.withdrawn` event for an open notice of the sprint; the notice's id.
+
+        A notice that has ended or been withdrawn is refused from one `_reads` snapshot without `_ingest`: `withdrawn_at` and
+        `ended_at` are never cleared, so the refusal is final (ADR-console-126). Any other outcome takes the locked path.
+        """
+        try:
+            sprints.withdrawable_notice(self._manager_sprint(sprint_id, secret, self._reads.sprints), notice_id, ())
+        except sprints.SecretRefused:
+            pass
+        except sprints.Refused as error:
+            if str(error) == sprints.NOTICE_ENDED:
+                raise
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             others = [other for key, other in self._sprints.items() if key != sprint_id]
