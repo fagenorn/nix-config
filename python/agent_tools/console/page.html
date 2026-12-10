@@ -447,8 +447,6 @@ summary { min-height: 24px; }
 .line.notices summary::-webkit-details-marker { display: revert; }
 .notice .notice-long, .notice code { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .asks .asks-project { display: block; min-width: 0; margin-bottom: 4px; font-weight: 600; color: var(--sub0); overflow-wrap: anywhere; }
-.ask-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: .8125rem; color: var(--sub0); }
-.ask-text { width: 100%; box-sizing: border-box; min-height: 3.5rem; resize: vertical; }
 .ask-spend { margin-top: 4px; font-size: .8125rem; color: var(--sub0); }
 .ask-deep-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: .8125rem; color: var(--sub0); }
 .ask-deep-estimate { width: 100%; margin: 0; overflow-wrap: anywhere; }
@@ -503,7 +501,7 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .ask-callout .ask-choice { max-width: 100%; }
 .ask-callout .callout-reason { font-size: .8125rem; color: var(--sub0); }
 .ask-callout .callout-reason:empty { display: none; }
-.ask-back, .ask-state, .ask-reason, .follow-reason { color: var(--sub0); }
+.ask-back, .ask-state, .follow-reason { color: var(--sub0); }
 .ask-read, .ask-ran, .ask-unknown, .ask-production { color: var(--ov2); }
 #list > li.line + li.line.after-line { margin-top: 0; padding-top: 0; border-top: 0; }
 .quietfold { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--hair); }
@@ -988,11 +986,8 @@ const noticeDrafts = new Map();
 const noticeOpen = new Set();
 const noticePosts = new Map();
 const noticeWithdrawals = new Map();
-const askDrafts = new Map();
-const askOpen = new Set();
-const askPosts = new Map();
 const askSent = new Map();
-// The chat box (#2625): its one draft under CHAT_KEY, the project the owner picked (null: the words choose), its post, and its controls once drawn.
+// The chat box (#2625): its one draft under CHAT_KEY, the project the owner picked (null: the words choose), its new question's post ({project, phase, reason, text, at}), and its controls once drawn.
 const CHAT_KEY = "chat";
 const chatDrafts = new Map();
 let chatPick = null;
@@ -2587,10 +2582,8 @@ function projectLine(entry) {
     acts.appendChild(actionButton("give-goal btn-quiet", "Give it a goal", () => openGoalFor(entry.project_id)));
     buttons += 1;
   }
-  if (!askOpen.has(entry.project_id)) {
-    acts.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openAsk(entry.project_id)));
-    buttons += 1;
-  }
+  acts.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openChatFor(entry.project_id)));
+  buttons += 1;
   const suite = suiteTime(entry.suite_time);
   if (suite !== null) line.appendChild(suite);
   if (buttons > 0) line.appendChild(acts);
@@ -2837,23 +2830,6 @@ function noticeFold(entry, afterLine) {
   item.appendChild(fold);
   return item;
 }
-function askField(projectId) {
-  return Array.from(document.querySelectorAll("textarea.ask-text")).find((area) => area.dataset.askDraft === projectId);
-}
-function openAsk(projectId) {
-  askOpen.add(projectId);
-  redrawNotices();
-  const field = askField(projectId);
-  if (field !== undefined) field.focus();
-}
-function cancelAsk(projectId) {
-  askOpen.delete(projectId);
-  askDrafts.delete(projectId);
-  // A question already sent stays outstanding, in flight or accepted, until the view carries its row; only a refusal is dropped.
-  const post = askPosts.get(projectId);
-  if (post !== undefined && post.phase !== "sending") askPosts.delete(projectId);
-  redrawNotices();
-}
 function askThreads(entry) {
   const folded = entry !== undefined && entry.questions !== null && typeof entry.questions === "object" ? entry.questions : null;
   return folded !== null && Array.isArray(folded.threads) ? folded.threads.filter((thread) => Array.isArray(thread.questions) && thread.questions.length > 0) : [];
@@ -2884,7 +2860,7 @@ function askMatches(projectId, entry) {
   const sent = askSent.get(projectId);
   const fresh = sent === undefined || entry === undefined ? []
     : askThreads(entry).map((thread) => thread.questions[0]).filter((question) => !sent.base.has(question.id)).reverse();
-  return matchSent(sent, askPosts.get(projectId), fresh);
+  return matchSent(sent, chatPost !== null && chatPost.project === projectId ? chatPost : undefined, fresh);
 }
 function askOutstanding(projectId, entry) {
   const { submissions, taken } = askMatches(projectId, entry);
@@ -2917,70 +2893,6 @@ async function postQuestion(projectId, text, threadId = null) {
     console.error(error);
     return "the console did not answer";
   }
-}
-async function postAsk(projectId, entry) {
-  const current = askPosts.get(projectId);
-  if (current !== undefined && current.phase === "sending") return;
-  const draft = askDrafts.get(projectId);
-  const text = draft === undefined ? "" : draft.value;
-  if (text.trim() === "") return;
-  const state = { phase: "sending", reason: "", text, at: new Date(Date.now()).toISOString() };
-  const sent = askSent.get(projectId);
-  if (sent === undefined || sent.list.length === 0) askSent.set(projectId, { base: new Set(askIds(entry)), list: [] });
-  askPosts.set(projectId, state);
-  redrawNotices();
-  const reason = await postQuestion(projectId, text);
-  if (askPosts.get(projectId) !== state) return;
-  if (reason === null) {
-    const typed = askDrafts.get(projectId);
-    if (typed !== undefined && typed.value === text) askDrafts.delete(projectId);
-    askPosts.delete(projectId);
-    askSent.get(projectId).list.push({ text, at: state.at, phase: "sent", revealed: state.revealed === true });
-    askReconcile(projectId, askLatest.get(projectId));
-  } else {
-    if (reason === CREDENTIAL_REFUSAL) {
-      dropRefusedPaste(askDrafts, projectId, text);
-      state.text = "";
-    }
-    state.phase = "failed";
-    state.reason = reason;
-  }
-  redrawNotices();
-}
-function askBox(projectId, entry) {
-  const state = askPosts.get(projectId);
-  const sending = state !== undefined && state.phase === "sending";
-  const box = el("div", "ask-box");
-  const field = el("textarea", "ask-text field-area");
-  field.setAttribute("aria-label", "Question about " + projectId);
-  field.setAttribute("placeholder", "What do you want to know about this project?");
-  field.dataset.askDraft = projectId;
-  const draft = askDrafts.get(projectId);
-  if (draft !== undefined) field.value = draft.value;
-  const send = actionButton("ask-send btn-quiet", "Send", () => postAsk(projectId, entry));
-  const reason = el("span", "ask-reason", state !== undefined && state.phase === "failed" ? state.reason : "");
-  send.disabled = sending || field.value.trim() === "";
-  markBusy(send, sending);
-  field.addEventListener("input", () => {
-    askDrafts.set(projectId, { value: field.value, start: field.selectionStart, end: field.selectionEnd });
-    const shown = askPosts.get(projectId);
-    if (shown !== undefined && shown.phase === "failed") {
-      askPosts.delete(projectId);
-      reason.textContent = "";
-    }
-    const busy = shown !== undefined && shown.phase === "sending";
-    send.disabled = busy || field.value.trim() === "";
-    markBusy(send, busy);
-  });
-  field.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-    if (field.value === "") cancelAsk(projectId);
-  });
-  box.appendChild(field);
-  box.appendChild(send);
-  box.appendChild(actionButton("ask-cancel btn-quiet", "Cancel", () => cancelAsk(projectId)));
-  box.appendChild(reason);
-  return box;
 }
 // The one project whose id, or name after the slash, the words hold as a whole word (case ignored); null with none or several.
 function chatProject(words, projects) {
@@ -3047,20 +2959,30 @@ async function postChat() {
   const text = chatWords();
   const project = chatChosen();
   if (project === null || text.trim() === "") return;
-  const state = { phase: "sending", reason: "", text };
+  const state = { phase: "sending", reason: "", text, project, at: new Date(Date.now()).toISOString() };
+  const sent = askSent.get(project);
+  if (sent === undefined || sent.list.length === 0) askSent.set(project, { base: new Set(askIds(askLatest.get(project))), list: [] });
   chatPost = state;
-  syncChat();
+  redrawNotices();
   const reason = await postQuestion(project, text);
   if (chatPost !== state) return;
   if (reason === null) {
     if (chatWords() === text) chatDrafts.delete(CHAT_KEY);
     chatPost = null;
+    const held = askSent.get(project);
+    if (held !== undefined) {
+      held.list.push({ text, at: state.at, phase: "sent", revealed: state.revealed === true });
+      askReconcile(project, askLatest.get(project));
+    }
   } else {
-    if (reason === CREDENTIAL_REFUSAL) dropRefusedPaste(chatDrafts, CHAT_KEY, text);
+    if (reason === CREDENTIAL_REFUSAL) {
+      dropRefusedPaste(chatDrafts, CHAT_KEY, text);
+      state.text = "";
+    }
     state.phase = "failed";
     state.reason = reason;
   }
-  syncChat();
+  redrawNotices();
 }
 // A follow-up typed in the box: it posts with its thread's id and is kept as outstanding, as the reading panel's follow-up is, until the view carries its row.
 async function postChatFollowUp(projectId, thread) {
@@ -3093,6 +3015,13 @@ async function postChatFollowUp(projectId, thread) {
     state.reason = reason;
   }
   redrawNotices();
+}
+// A row's Ask a question: the chat box with that project chosen and its field focused, which a browser also scrolls into view when the box sits below the page.
+function openChatFor(projectId) {
+  chatOpen = null;
+  chatPick = projectId;
+  redrawNotices();
+  if (chatUi !== null) chatUi.field.focus();
 }
 function openChatThread(projectId, thread) {
   chatOpen = { project: projectId, thread: thread.id };
@@ -3139,8 +3068,19 @@ function chatThreadItem(projectId, thread, open) {
 function drawChatConversation(open) {
   const box = chatUi.conversation;
   if (open === null) {
-    box.hidden = true;
-    box.replaceChildren();
+    // Questions sent and not yet carried by the view: working rows, each under its project.
+    const parts = [];
+    for (const project of chatList) {
+      const pending = askOutstanding(project.project_id, project).reverse();
+      if (pending.length === 0) continue;
+      const list = el("ol", "ask-list");
+      for (const post of pending) list.appendChild(pendingRow(post));
+      const head = el("div", "chat-head");
+      head.appendChild(el("span", "chat-head-project", project.project_id));
+      parts.push(head, list);
+    }
+    box.hidden = parts.length === 0;
+    box.replaceChildren(...parts);
     return;
   }
   const { project, thread } = open;
@@ -3383,21 +3323,13 @@ function pendingRow(post) {
   row.appendChild(el("p", "ask-state", post.phase === "sending" ? "Sending\u2026" : "Working on it"));
   return row;
 }
-function askBlock(entry, afterLine, lined) {
-  if (guestDoor) return null;
+// A project whose row is not drawn has no line to hold its button: this one-button item stands in for it.
+function askLine(entry) {
   const id = entry.project_id;
-  const pending = askOutstanding(id, entry).reverse();
-  if (lined && !askOpen.has(id) && pending.length === 0) return null;
-  const item = el("li", afterLine ? "line asks after-line" : "line asks");
+  const item = el("li", "line asks");
   item.dataset.project = id;
-  if (!afterLine) item.appendChild(el("span", "asks-project", id));
-  if (askOpen.has(id)) item.appendChild(askBox(id, entry));
-  else if (!lined) item.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openAsk(id)));
-  if (pending.length > 0) {
-    const list = el("ul", "ask-list");
-    for (const post of pending) list.appendChild(pendingRow(post));
-    item.appendChild(list);
-  }
+  item.appendChild(el("span", "asks-project", id));
+  item.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openChatFor(id)));
   return item;
 }
 function followKey(projectId, threadId) {
@@ -6595,15 +6527,6 @@ function drawProjects(view) {
   for (const key of [...noticeWithdrawals.keys()]) {
     if (!listed.has(key)) noticeWithdrawals.delete(key);
   }
-  for (const id of [...askDrafts.keys()]) {
-    if (!asked.has(id)) askDrafts.delete(id);
-  }
-  for (const id of [...askOpen]) {
-    if (!asked.has(id)) askOpen.delete(id);
-  }
-  for (const id of [...askPosts.keys()]) {
-    if (!asked.has(id)) askPosts.delete(id);
-  }
   for (const id of [...askSent.keys()]) {
     if (asked.has(id)) {
       askReconcile(id, askLatest.get(id));
@@ -6713,7 +6636,7 @@ function drawProjects(view) {
     if (entry.type === "quiet_group") {
       const fold = el("details", "quietfold");
       fold.dataset.key = "quiet";
-      if (entry.projects.some((project) => (project.notice_post === true && noticeOpen.has(project.project_id)) || askOpen.has(project.project_id) || followHolds(project.project_id) || askReveal.has("questions:" + project.project_id))) fold.open = true;
+      if (entry.projects.some((project) => (project.notice_post === true && noticeOpen.has(project.project_id)) || followHolds(project.project_id) || askReveal.has("questions:" + project.project_id))) fold.open = true;
       const summary = el("summary");
       summary.appendChild(quietIcon());
       summary.appendChild(el("b", "", entry.label));
@@ -6723,8 +6646,6 @@ function drawProjects(view) {
         inner.appendChild(projectLine(project));
         const notices = noticeFold(project, true);
         if (notices !== null) inner.appendChild(notices);
-        const asks = askBlock(project, true, true);
-        if (asks !== null) inner.appendChild(asks);
         const questions = questionsFold(project, true);
         if (questions !== null) inner.appendChild(questions);
       }
@@ -6740,7 +6661,7 @@ function drawProjects(view) {
       const notices = noticeFold(entry, drawn);
       if (notices !== null) list.appendChild(notices);
       const above = drawn || notices !== null;
-      const asks = askBlock(entry, above, drawn);
+      const asks = drawn || guestDoor ? null : askLine(entry);
       if (asks !== null) list.appendChild(asks);
       const questions = questionsFold(entry, above || asks !== null);
       if (questions !== null) list.appendChild(questions);

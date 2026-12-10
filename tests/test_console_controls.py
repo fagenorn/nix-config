@@ -62,7 +62,7 @@ DESK_CONTROLS: dict = {
         QUIET_ONLY, "tell-open", "tell-send", "retry", "stop", "stop-confirm", "stop-cancel",
         "more-open", "acct-toggle", "acct-pin", "acct-signin", "acct-signout", "acct-remove-cancel", "acct-close",
         "signin-send", "signin-cancel", "give-goal", "notice-open", "notice-send",
-        "notice-cancel", "notice-withdraw", "live-fault-withdraw", "stop-copy", "ask-open", "ask-send", "ask-cancel", "ask-goal", "follow-open", "follow-send",
+        "notice-cancel", "notice-withdraw", "live-fault-withdraw", "stop-copy", "ask-open", "ask-goal", "follow-open", "follow-send",
         "follow-cancel", "thread-open", "reading-close", "reading-delete", "reading-delete-keep", "ask-choice", "ask-deep", "ask-deep-start", "ask-deep-cancel", "reply-send", "undo", *ANS_PLAIN, "goal-project",
         "detail-open", "kept-words-dismiss", "account-add-open", "account-add-send", "account-add-cancel",
         "account-code-send", "account-signin-cancel", "account-link-get", "register-open",
@@ -72,7 +72,7 @@ DESK_CONTROLS: dict = {
         "share-open", "share-close", "share-on", "share-edit", "share-project",
         "share-add", "adoption-failed-dismiss", "release-decline", "permission-refuse",
         "alerts-open", "alerts-close", "alerts-find", "alerts-chat", "alerts-save", "alerts-test", "alerts-on"),
-    **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "accept-text", "words-text", "kept-words-text", "ask-text",
+    **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "accept-text", "words-text", "kept-words-text",
              "follow-text"),
     **_roles(LINE_ONLY, "draft-text", "confirm-text", "account-name", "acct-remove-name",
              "notice-text", "register-path", "goal-filter", "goal-text", "share-login", "alerts-token",
@@ -180,8 +180,7 @@ def desk_scenarios() -> list:
         begin, {"frame": view([own_notice])}, {"open": "notices:owner/p00"},
         {"click": "notice-open"}, snapshot]
     return [
-        [begin, {"frame": view([asking(project(0, []), ASK_ANSWERED)])}, {"click": "ask-open"},
-         {"type": {"class": "ask-text", "text": "what runs?"}}, snapshot],
+        [begin, {"frame": view([asking(project(0, []), ASK_ANSWERED)])}, {"click": "ask-open"}, snapshot],
         # a thread's follow-up box under its last answer (#1178)
         [begin, {"frame": view([asking(project(0, []), thread(ASK_CHOOSE))])},
          {"open": "questions:owner/p00"}, {"click": "thread-open"}, snapshot, {"click": "follow-open"},
