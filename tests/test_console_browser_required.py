@@ -13,6 +13,8 @@ from pathlib import Path
 
 from agent_tools.delivery import browser_tier
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
 TIER = "integration"  # it runs a console test file in a child process
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
