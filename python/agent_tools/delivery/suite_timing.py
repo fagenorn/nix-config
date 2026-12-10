@@ -320,6 +320,12 @@ def load_shard_report(path: Path) -> dict:
     for index, row in enumerate(report["timings"]):
         if not isinstance(row.get("passed"), bool):
             raise ReportError(f"timings[{index}]: passed is not a boolean")
+    skips = report.get("skips", [])
+    if not (isinstance(skips, list) and all(
+            isinstance(row, dict) and isinstance(row.get("reason"), str) and isinstance(row.get("members"), list)
+            and isinstance(row.get("count"), int) and not isinstance(row["count"], bool) and row["count"] > 0
+            for row in skips)):
+        raise ReportError("skips is not a list of {reason, count, members} rows")
     members, failed, rows = report["members"], report["failed"], report["timings"]
     if members != len(rows):
         raise ReportError(f"members is {members} but timings has {len(rows)} rows")
@@ -362,6 +368,20 @@ def pick_artifacts(names: Iterable[str], prefix: str = SHARD_ARTIFACT_PREFIX
     return picked
 
 
+def joined_skips(reports: Sequence[dict]) -> list[dict]:
+    """The `skips` tables of the shard reports (a report with none has none) summed per reason: the counts added, the
+    member names in shard order, the most skipped reason first and a tie by reason (issue 2586)."""
+    counts: dict[str, int] = {}
+    members: dict[str, list[str]] = {}
+    for report in reports:
+        for row in report.get("skips", []):
+            counts[row["reason"]] = counts.get(row["reason"], 0) + row["count"]
+            known = members.setdefault(row["reason"], [])
+            known.extend(member for member in row["members"] if member not in known)
+    return [{"reason": reason, "count": counts[reason], "members": members[reason]}
+            for reason in sorted(counts, key=lambda reason: (-counts[reason], reason))]
+
+
 def join_reports(reports: Sequence[dict], count: int) -> dict:
     """One report of the `count` shard reports; raise `ReportError` when they are not
     exactly shards 1 to `count` of `count` or one member is in two of them."""
@@ -399,6 +419,7 @@ def join_reports(reports: Sequence[dict], count: int) -> dict:
         "member_seconds": sum(r["member_seconds"] for r in ordered),
         "cpu_seconds": round(sum(r["cpu_seconds"] for r in ordered), 1),
         "timings": [entry[3] for entry in rows],
+        "skips": joined_skips(ordered),
         "shard_summaries": [{"shard": r["shard"], "members": r["members"],
                              "failed": r["failed"], "wall_seconds": r["wall_seconds"]}
                             for r in ordered],
