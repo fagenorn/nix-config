@@ -189,6 +189,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the route of a new run. With no --plan, a small issue runs the small route and a planned issue "
              "the outline route; blueprint runs the blueprint route")
     deliver_parser.add_argument("--answer", type=Path)
+    deliver_parser.add_argument("--grant", choices=engine_ledger.GRANTERS)  # issue 2573: needs --answer
     deliver_parser.add_argument("--batch", type=Path)  # internal: the batch directory whose slots the run shares
     batch_parser = commands.add_parser(
         "batch", help="run several issues as child deliver runs that share the host's agent slots")
@@ -249,7 +250,9 @@ def _stop_run(issue: int, project: str | None) -> int:
 
 
 def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path | None = None,
-             batch: Path | None = None) -> int:
+             batch: Path | None = None, grant: str | None = None) -> int:
+    if grant is not None and answer is None:
+        return _usage("--grant needs --answer: a grant starts one fix round that answers the lead's or the owner's finding")
     text = None
     if answer is not None:
         try:
@@ -263,7 +266,7 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
         code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
-                                         batch=batch)
+                                         batch=batch, grant=grant)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -315,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stop":
         return _stop_run(args.issue, args.project)
     if args.command == "deliver":
-        return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch)
+        return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch, args.grant)
     if args.command == "batch":
         return _batch(args.issues, args.label, args.unattended, args.needs_file)
     if not args.procedures.is_dir():

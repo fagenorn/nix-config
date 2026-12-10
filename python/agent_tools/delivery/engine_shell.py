@@ -420,7 +420,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             clock: Callable[[], datetime] | None = None,
             tracker: engine_housekeeping.Tracker | None = None,
             answer: str | None = None, reader: Callable[[int], engine_housekeeping.IssueReading] | None = None,
-            batch: Path | None = None) -> tuple[int, dict]:
+            batch: Path | None = None, grant: str | None = None) -> tuple[int, dict]:
     procedures_dir = Path(procedures_dir)
     for name in verified_tree.SELECTION_ENVIRONMENT:
         if os.environ.get(name):  # the test `verified_tree` applies: an empty one narrows nothing
@@ -508,14 +508,15 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 engine_migrate.finish(open_runs[0])  # a swap cut by a kill: `procedure/` may be absent or old
             replaced, edited = engine_runs.replacement(open_runs, reading, identity)
             engine_rounds.refuse_repeated(open_runs, replaced, answer)  # before any write: the run's files keep their bytes
-            if answer is not None and not (open_runs and replaced is None):
+            engine_rounds.refuse_grant(open_runs, replaced, answer, grant)  # likewise: a grant, or a plain continue of a spent round
+            if answer is not None and grant is None and not (open_runs and replaced is None):
                 engine_rounds.refuse_answer(open_runs, replaced)
             if open_runs and replaced is None:
                 run_dir = open_runs[0]
                 recorded = engine_ledger.read_run(run_dir)
                 _adopt_started(run_dir, holder)
                 held.append(_take_run_lock(run_dir, holder["started"]))
-                if answer is not None:  # after the swap is finished: the run's last event is the stop it answers
+                if answer is not None and grant is None:  # after the swap is finished: the run's last event is the stop it answers
                     engine_rounds.refuse_answer(open_runs, replaced)
                 try:
                     _validate(run_dir / "procedure", table, entry=recorded["procedure"])
