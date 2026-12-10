@@ -510,8 +510,14 @@ unreadable or malformed) refuses the push whatever the repository, with the load
 claude-guard-policy`, instead of checking nothing. A repository with a derived row whose compiled
 `production.key_files` differ from those of the row the row check re-derives from the contract (lists, a missing
 production as `[]`) is refused with both lists: the compiled rows lag the contract until the next activation
-(`claude-guard-policy`). The first refusal wins; empty stdin admits once the repository
-checks pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64,
+(`claude-guard-policy`). For each ref line that is not a delete and whose form passed, when the repository's compiled
+`production.key_files` is non-empty, the hook takes `git merge-base refs/remotes/origin/<integration> <local sha>`
+(the integration branch the row declares, else the default branch) and lists each commit of `<base>..<local sha>`
+with the paths it changes (`--no-renames`, NUL-separated, a merge by its combined diff, so a clean merge of the
+integration branch names nothing). The first path, in commit order, that matches a glob (`fnmatchcase`, declared
+order) refuses the push with the key file sentence below and `Commit <sha> changes it.`; a lookup that fails, times
+out or finds no merge base refuses (`the key file check cannot ...`). The first refusal wins; empty stdin admits once
+the repository checks pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64,
 or that lacks its newline is refused as `cannot read the refs git handed the pre-push hook`.
 
 The hook judges only an agent session, one whose environment holds a non-empty `CLAUDECODE` (Claude Code exports it to
@@ -712,8 +718,9 @@ out or cannot start) for a candidate refuses; a compiled policy that does not lo
     through the release profile <release_profile> with release transaction preview
     and release transaction run.
 
-Known limits: a key file written by a Bash command, a hard link to a key file under
-another name, and an MCP tool reached under another name are not seen.
+A key file written by a Bash command is judged at the push instead: the pre-push hook refuses a push whose commits
+(from the merge base with `origin/<integration>`) change a key file. Known limits: a hard link to a key file under
+another name and an MCP tool reached under another name are not seen.
 
 Guard policy
 ------------
@@ -5699,11 +5706,96 @@ def key_files_lag_problem(context):
     )
 
 
+def key_file_range_commits(context, cwd, integration, local_sha):
+    """`(commits, problem)`: the commits of `<merge base>..<local_sha>` oldest first, each
+    as (sha, paths it changes), or None and why the lookup failed.
+
+    The base is the merge base of `refs/remotes/origin/<integration>` and the pushed
+    sha. A merge counts by its combined diff (`--cc`), so a clean merge of the
+    integration branch names no path. Output is NUL-separated: each commit is a NUL, its
+    sha and NUL, then its paths (the first led by the newline git adds), each ended by
+    NUL; a path is never empty, so an empty field marks the next sha.
+    """
+    tracking = f"refs/remotes/origin/{integration}"
+    failure = f"the key file check cannot find the merge base with {tracking}"
+    try:
+        found = subprocess.run(
+            [context.git_bin, "-C", cwd, "merge-base", tracking, local_sha],
+            capture_output=True, text=True, timeout=context.timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"{failure}: git timed out"
+    except OSError:
+        return None, f"{failure}: git could not start"
+    base = found.stdout.strip()
+    if found.returncode != 0 or PRE_PUSH_SHA.fullmatch(base) is None:
+        return None, f"{failure}: git merge-base exited {found.returncode}"
+    failure = f"the key file check cannot list the commits of {base}..{local_sha}"
+    try:
+        listed = subprocess.run(
+            [context.git_bin, "-C", cwd, "log", "-z", "--reverse", "--no-renames",
+             "--name-only", "--cc", "--format=%x00%H", f"{base}..{local_sha}", "--"],
+            capture_output=True, timeout=context.timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"{failure}: git timed out"
+    except OSError:
+        return None, f"{failure}: git could not start"
+    if listed.returncode != 0:
+        return None, f"{failure}: git log exited {listed.returncode}"
+    commits = []
+    next_is_sha = False
+    for field in listed.stdout.split(b"\0"):
+        if not field:
+            next_is_sha = True
+        elif next_is_sha:
+            commits.append((field.decode("ascii", "replace"), []))
+            next_is_sha = False
+        elif not commits:
+            return None, f"{failure}: unreadable git log output"
+        else:
+            paths = commits[-1][1]
+            if not paths and field.startswith(b"\n"):
+                field = field[1:]
+            paths.append(field.decode("utf-8", "surrogateescape"))
+    return commits, None
+
+
+def key_file_range_problem(context, cwd, local_sha):
+    """Why the commits a push adds change a key file of the repository, or None.
+
+    The globs are the compiled row's `production.key_files`; with none the push is not
+    judged. The first path, in commit order, that matches a glob (`fnmatchcase`, declared
+    order) refuses, naming the path, the glob, the commit and the release profile route.
+    A lookup that fails or times out refuses.
+    """
+    globs = row_key_files(context.derived_row)
+    if not globs:
+        return None
+    integration = declared_integration(context) or context.base_branch
+    if integration is None:
+        return "the key file check cannot name the integration branch of " + context.repository
+    commits, problem = key_file_range_commits(context, cwd, integration, local_sha)
+    if problem is not None:
+        return problem
+    release_profile = context.derived_row["production"]["release_profile"]
+    for sha, paths in commits:
+        for path in paths:
+            for glob in globs:
+                if fnmatch.fnmatchcase(path, glob):
+                    return (
+                        key_file_refusal_text(path, context.repository, glob, release_profile)
+                        + f" Commit {sha} changes it."
+                    )
+    return None
+
+
 def judge_pre_push(args, base, url, lines, cwd):
     """Judge one push in `cwd`: 0 when admitted, else the first refusal's status (1).
 
     The order is the text mode's: standing authorization, the push URL, a compiled
-    policy that loads, then each ref line in the order git handed them. `lines` are
+    policy that loads, then each ref line in the order git handed them, a line's form
+    first and then the key files its commits change. `lines` are
     (local_ref, local_sha, remote_ref, remote_sha) tuples.
     """
     deadline = time.monotonic() + INVOCATION_DEADLINE_SECONDS
@@ -5724,6 +5816,8 @@ def judge_pre_push(args, base, url, lines, cwd):
                 remote_ref, local_sha, remote_sha, cwd, context)
             if problem is None:
                 problem, _offer = push_arm_problem(context, form_id, value, local_sha)
+            if problem is None and form_id != "delete":
+                problem = key_file_range_problem(context, cwd, local_sha)
             if problem is not None:
                 return pre_push_refuse(problem)
     except DeadlineExhausted:

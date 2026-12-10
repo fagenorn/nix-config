@@ -17,6 +17,13 @@ KEY_FILE_ROW = {"default_branch": "main", "integration_branch": "main", "require
                 "evidence": {}, "production": {"changes": [], "read_only": [],
                                                "release_profile": "release",
                                                "key_files": ["deploy/*"]}}
+
+
+def key_file_row(glob, integration="main"):
+    return {**KEY_FILE_ROW, "integration_branch": integration,
+            "production": {**KEY_FILE_ROW["production"], "key_files": [glob]}}
+
+
 HOOK = "lifecycle guard pre-push: unsafe push: "
 
 
@@ -460,3 +467,89 @@ class KeyFilePushTest(Refusals, unittest.TestCase):
         self.assertIn('["deploy/*","secrets.yaml"]', result.stderr)
         self.assertIn("repair: run claude-guard-policy", result.stderr)
         self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def switch_topic(self, repo, name="issue-1-topic"):
+        repo.git("switch", "-q", "-c", name)
+
+    def test_a_new_branch_whose_commits_change_a_key_file_is_refused(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        repo.commit_file("docs/notes.md", "notes")
+        changing = repo.commit_file("deploy/app.yaml", "deploy")
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "`deploy/app.yaml` is a key file of " + OWN)
+        self.assertIn("(key file glob deploy/*)", result.stderr)
+        self.assertIn(changing, result.stderr)
+        self.assertIn("release transaction preview", result.stderr)
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_an_update_whose_new_commits_change_a_key_file_is_refused(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        first = repo.commit_file("docs/notes.md", "notes")
+        self.assertEqual(repo.git("push", "origin", "issue-1-topic", extra_env=AGENT).returncode, 0)
+        changing = repo.commit_file("deploy/app.yaml", "deploy")
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "`deploy/app.yaml` is a key file of " + OWN)
+        self.assertIn(changing, result.stderr)
+        self.assertEqual(repo.remote_ref(OWN, "refs/heads/issue-1-topic"), first)
+
+    def test_a_branch_that_merges_a_key_file_commit_of_the_integration_branch_is_admitted(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        repo.commit_file("docs/notes.md", "notes")
+        repo.git("switch", "-q", "main")
+        repo.commit_file("deploy/app.yaml", "owner deploy")
+        owner = repo.git("push", "origin", "main", extra_env={"CLAUDECODE": ""})
+        self.assertEqual(owner.returncode, 0, owner.stderr)
+        repo.git("switch", "-q", "issue-1-topic")
+        merged = repo.git("merge", "-q", "--no-edit", "origin/main")
+        self.assertEqual(merged.returncode, 0, merged.stderr)
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_each_project_is_judged_by_its_own_key_file_globs(self):
+        world = PrePushWorld(self, rows={OWN: key_file_row("deploy/*"),
+                                         OTHER: key_file_row("infra/*")})
+        for slug, own, foreign in ((OWN, "deploy/app.yaml", "infra/main.tf"),
+                                   (OTHER, "infra/main.tf", "deploy/app.yaml")):
+            repo = world.fixture(slug)
+            self.switch_topic(repo, "issue-1-foreign")
+            repo.commit_file(foreign, "foreign")
+            admitted = repo.git("push", "origin", "issue-1-foreign", extra_env=AGENT)
+            self.assertEqual(admitted.returncode, 0, admitted.stderr)
+            repo.git("switch", "-q", "main")
+            self.switch_topic(repo, "issue-2-own")
+            repo.commit_file(own, "own")
+            result = repo.git("push", "origin", "issue-2-own", extra_env=AGENT)
+            self.refused(result, f"`{own}` is a key file of {slug}")
+            self.assertIsNone(repo.remote_ref(slug, "refs/heads/issue-2-own"))
+
+    def test_a_repository_with_no_production_row_is_admitted(self):
+        world = PrePushWorld(self)
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        repo.commit_file("deploy/app.yaml", "deploy")
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_an_integration_branch_with_no_remote_tracking_ref_refuses_as_a_failed_lookup(self):
+        world = PrePushWorld(self, rows={OWN: key_file_row("deploy/*", integration="dev")})
+        repo = world.fixture(OWN)
+        self.switch_topic(repo)
+        repo.commit_file("docs/notes.md", "notes")
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "the key file check cannot find the merge base with "
+                             "refs/remotes/origin/dev")
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))
+
+    def test_an_owner_push_of_a_key_file_commit_is_not_judged(self):
+        world = PrePushWorld(self, rows={OWN: KEY_FILE_ROW})
+        repo = world.fixture(OWN)
+        repo.commit_file("deploy/app.yaml", "owner deploy")
+        result = repo.git("push", "origin", "main", extra_env={"CLAUDECODE": ""})
+        self.assertEqual(result.returncode, 0, result.stderr)
