@@ -3148,9 +3148,11 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     if state == shots.FAULTS_STATE and sprint["title"] == "Fix the settings page":
                         continue  # its manager is the unlisted session the wake tries, which the state shows gone (#2528)
                     if state == "desk-lanes" and sprint["title"] == "Tidy the release notes":
-                        continue  # the colleague's sprint is seeded with a stalled manager, for its card to wait on them (#2458)
-                    self.assertEqual(sprint["manager_state"], "started", sprint["title"])
-                    self.assertIsNone(sprint["manager_text"], sprint["title"])
+                        # the colleague's sprint is seeded with a stalled manager, for its card to wait on them (#2458)
+                        self.assertEqual(sprint["manager_state"], "stalled", sprint["title"])
+                    else:
+                        self.assertEqual(sprint["manager_state"], "started", sprint["title"])
+                        self.assertIsNone(sprint["manager_text"], sprint["title"])
                     self.assertIsNone(re.search(r"#\d", sprint["now_text"]), sprint["title"])
                     self.assertNotEqual(sprint["now_text"], sprint["title"])
                     if sprint["turn"] != "lead":  # a refused merge's sentence is its status, by design
