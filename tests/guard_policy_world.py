@@ -26,9 +26,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery import suite_runner
+from agent_tools.verification import verified_tree
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "home/common/agent-skills/platform-manifest.json"
 PUBLICATION_FREE = REPO_ROOT / "tests/fixtures/release/publication-free-profile.json"
+# What a suite runner part sets for its member: no child a world starts inherits it, for `verified_tree` stores no
+# verified pass while one of `SELECTION_ENVIRONMENT` is set, so a stubbed landing found its head unverified (issue 2567).
+SELECTION_ENV = (*verified_tree.SELECTION_ENVIRONMENT, suite_runner.PART_DIR_ENV, suite_runner.PART_MEMBER_ENV)
 
 
 def install_platform_manifest_in_environ() -> None:
@@ -111,7 +117,8 @@ class GuardPolicyWorld:
         self.output = self.home / ".agents/state/guard/policy.json"
         self.write_base()
         # GITHUB_TOKEN is set on purpose: the compiler must scrub it before `gh` (D7).
-        self.env = {**os.environ, "HOME": str(self.home), "GITHUB_TOKEN": "harness-token",
+        self.env = {**{k: v for k, v in os.environ.items() if k not in SELECTION_ENV},
+                    "HOME": str(self.home), "GITHUB_TOKEN": "harness-token",
                     "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}",
                     "PYTHONPATH": str(REPO_ROOT / "python"),
                     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
