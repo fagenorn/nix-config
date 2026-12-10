@@ -663,10 +663,10 @@ class EarlyTest(RoundCase):
         (self.procedures / "direct.json").write_text("{}", encoding="utf-8")
         self.head = self.git("rev-parse", "HEAD")
 
-    def checked(self, verdict: str) -> dict:
-        """A direct run whose `lite-checks` ended `verdict` at the current head; returns the stored results."""
+    def checked(self, verdict: str, procedure: str = "direct") -> dict:
+        """A `procedure` run whose `lite-checks` ended `verdict` at the current head; returns the stored results."""
         results = [LINT_PASS] if verdict == "passed" else [LINT_PASS, failing("s")]
-        run = self.run_of("direct", parent=self.root)
+        run = self.run_of(procedure, parent=self.root)
         self.call(self.root, run, 1)
         self.visit(run, "lite-checks", 1, verdict, {"verdict": verdict, "head": self.head, "clean": True,
                                                     "results": results, "tree": "t"})
@@ -680,6 +680,16 @@ class EarlyTest(RoundCase):
 
     def test_a_passed_early_result_and_a_review_fix_commit_answer_moved_with_the_fix_head(self):
         stored = self.checked("passed")
+        fix = self.fixed()
+
+        answer = verify_rounds.early(self.holder, str(self.repo))
+
+        self.assertEqual(answer, {"verdict": "moved", "head": self.head, "commit": fix,
+                                  "digest": verified_tree.results_digest(stored["results"])})
+
+    def test_a_trial_arm_direct_one_run_s_early_result_is_reused_like_a_direct_run_s(self):
+        (self.procedures / "direct-one.json").write_text("{}", encoding="utf-8")
+        stored = self.checked("passed", "direct-one")
         fix = self.fixed()
 
         answer = verify_rounds.early(self.holder, str(self.repo))

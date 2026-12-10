@@ -90,9 +90,9 @@ round's head and differs from it `committed` (the commit takes the fix review); 
 `untested`.
 
 `early` (issue 2022) says whether the checks that ran beside the final review speak for the worktree now. It reads the
-latest stored result of `lite-checks` or `full-checks` across the delivery's runs of the `direct` and `outline-build`
-procedures (`EARLY_RUNS`), the one of the latest run that has any, and answers one of three verdicts; a result whose verdict is
-not `passed` or `failed`, a head or results that are not well formed, and a delivery whose ledger holds no such result (a
+latest stored result of `lite-checks` or `full-checks` across the delivery's runs of the `direct`, `direct-one` (the trial
+arm's `direct`) and `outline-build` procedures (`EARLY_RUNS`), the one of the latest run that has any, and answers one of
+three verdicts; a result whose verdict is not `passed` or `failed`, a head or results that are not well formed, and a delivery whose ledger holds no such result (a
 run begun before the early checks existed) are `none`:
 - `current`: that result's head is the worktree's HEAD, the tree is clean and the last verification file holds that
   head and the digest of that result's results. It copies the reading as its own (`head`, `clean`, `results`, `tree`)
@@ -139,7 +139,7 @@ OWNER_FIX = "owner-fix"
 VERIFICATION_STEPS = ("checks", "rerun", "early", "narrowed")
 EARLY = "early"
 VERIFIED = "verified"
-EARLY_RUNS = ("direct", "outline-build")
+EARLY_RUNS = ("direct", "direct-one", "outline-build")
 EARLY_CHECKS = ("lite-checks", "full-checks")
 CURRENT, MOVED_HEAD, NONE = "current", "moved", "none"
 ROUND = "round"
