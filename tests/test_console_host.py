@@ -55,7 +55,7 @@ class HostShotTest(unittest.TestCase):
             fixture = shots.build_fixture(Path(tmp).resolve(), "live-several", now_s)
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         self.assertEqual(stand_ins.SCREENSHOT_HOST, "eleven-m5")
