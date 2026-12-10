@@ -14,6 +14,13 @@ directory) is the checkout that decides whether a member's file still exists.
   the form of `suite_record.dump_timings`.
 - `overlay --base COMMITTED --over REFRESHED --out OUT` writes the rows of REFRESHED plus every row of COMMITTED for a
   member REFRESHED lacks, minus the rows whose file is gone.
+- `schedule --committed C --cache DIR --out OUT` writes the timings a run schedules from, into OUT. With no record in
+  DIR (missing or empty) it copies C to `OUT/timings.json`. With a record that `load_record` and `read_timings` accept
+  it writes the overlay of DIR's `timings.json` on C to `OUT/timings.json` and copies DIR to `OUT/suite-refresh`. With
+  a record they refuse (a `UsageError`, `OSError` or `ValueError`) it prints `suite-refresh: warning: the refresh cache
+  DIR cannot be used (<reason>); scheduling from the committed timings`, copies C and no record, and exits 0, so this
+  run's `drift --main` sees no record and prints `NO_RECORD`. A C that cannot be read is a usage error. CI's `Write the
+  schedule` step runs it over the `suite-refresh-<sha>` cache a green main push saved (issue 2574).
 - `record --base IN --report R... --timings REFRESHED --out DIR` writes the main record of a green main run into DIR:
   `base.json` (the timings the refresh started from), `reports/<n>.json` (the run's joined reports, n from 1) and
   `timings.json` (the refreshed result). CI stores that directory as the cache `suite-refresh-<sha>`.
@@ -213,6 +220,10 @@ def build_parser() -> argparse.ArgumentParser:
     recording.add_argument("--report", action="append", required=True)
     recording.add_argument("--timings", required=True)
     recording.add_argument("--out", required=True)
+    scheduling = commands.add_parser("schedule", parents=[common])
+    scheduling.add_argument("--committed", required=True)
+    scheduling.add_argument("--cache", required=True)
+    scheduling.add_argument("--out", required=True)
     drifting = commands.add_parser("drift", parents=[common])
     drifting.add_argument("--timings", required=True)
     drifting.add_argument("--report", action="append", required=True)
@@ -239,6 +250,23 @@ def record(args: argparse.Namespace) -> None:
         write(out / "reports" / f"{number}.json", Path(path).read_text(encoding="utf-8"))
 
 
+def schedule(args: argparse.Namespace, exists: Callable[[str], bool]) -> None:
+    committed = Path(args.committed)
+    rows = read_timings(committed, "committed timings")
+    cache, out = Path(args.cache), Path(args.out)
+    try:
+        over = None if load_record(cache) is None else read_timings(cache / "timings.json", "main record timings")
+    except (UsageError, OSError, ValueError) as error:
+        print(f"suite-refresh: warning: the refresh cache {cache} cannot be used ({error}); "
+              "scheduling from the committed timings")
+        over = None
+    if over is None:
+        write(out / "timings.json", committed.read_text(encoding="utf-8"))
+        return
+    write(out / "timings.json", dump_timings(overlay(rows, over, exists)))
+    shutil.copytree(cache, out / "suite-refresh", dirs_exist_ok=True)
+
+
 def main(argv: Sequence[str] | None = None, *, refresh: Refresh = refresh) -> int:
     """Run one command; `refresh` is the refresh `drift` re-runs over the record."""
     args = build_parser().parse_args(argv)
@@ -254,6 +282,8 @@ def main(argv: Sequence[str] | None = None, *, refresh: Refresh = refresh) -> in
                 read_timings(Path(args.over), "refreshed timings"), exists)))
         elif args.command == "record":
             record(args)
+        elif args.command == "schedule":
+            schedule(args, exists)
         else:
             return drift(args, refresh)
     except UsageError as error:
