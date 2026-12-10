@@ -411,7 +411,6 @@ class RequestTimingTest(Case):
         with mock.patch.object(service, "derive_view", seam):
             svc.post_notice(sid, secret, {**HEADS_UP, "text": "the note that starts the held pass"})
             self.assertTrue(entered.wait(5), "no rebuild ran")
-            first_started = mono[0]
             mono[0] += 0.25
             for note in writes:
                 svc.post_notice(sid, secret, note)
@@ -421,7 +420,7 @@ class RequestTimingTest(Case):
             release.set()
             self.assertIsNone(first.join(5))  # the thread ends once no stale mark is left
             self.assertFalse(first.is_alive())
-            self.assertEqual(waits, [1.0 - (mono[0] - first_started)])
+            self.assertEqual(waits, [1.0])  # the full interval, counted from the end of the pass that was held
             self.assertEqual(sum(count for count, _ in svc._rebuild_tally.values()) - before, 2)
             self.assertEqual(held, [False] * len(held))
             self.assertEqual(svc._drawn, svc._marked)
