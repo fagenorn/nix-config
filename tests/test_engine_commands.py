@@ -31,7 +31,6 @@ from agent_tools.delivery.engine_guard import Hook, Unavailable, locate
 from agent_tools.delivery.procedure_terms import load_commands
 from agent_tools.system.siblings import DotnetToolUnset, sibling_argv
 from tests.engine_fixture import narrowed_subprocess
-from tests.process_liveness import require_process_visibility
 from tests.engine_guards import (
     GUARD_NAME, STANDIN_GUARD, interrupt_main_when, payloads, script, standin_guard,
     write_settings)
@@ -679,7 +678,6 @@ class GradeTest(unittest.TestCase):
             self.fail("the grandchild outlived the timeout")
 
     def test_a_timed_out_command_whose_group_refuses_the_kill_still_returns_the_timeout(self):
-        require_process_visibility(self)
         pidfile = os.path.join(self.tmp, "grandchild")
         entry = project("hold", pidfile, "0", cwd=self.tmp)
         pids: list[int] = []
