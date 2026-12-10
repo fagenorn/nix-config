@@ -46,9 +46,10 @@ class ForcedWaitReportTest(MovedMain):
         for part in ("required_status_checks.strict", "minutes", "merge queue"):
             self.assertIn(part, line["detail"])
         self.assertNotIn("merge queue", plain["detail"])
-        # the stack sync before the verification and the landing gate are two command visits of a run that is not stacked
+        # the review-arm step before the direct lane, the stack sync before the verification and the landing gate are three command
+        # visits of a run that is not stacked
         # the lock is free, but each forge-claim call starts a .NET process, so the measured wait is small wall time, not 0.0
-        match = re.fullmatch(r"The deliver procedure reached done after 3 step visits\. "
+        match = re.fullmatch(r"The deliver procedure reached done after 4 step visits\. "
                              r"This landing waited (\d+\.\d) minutes for checks and (\d+\.\d) minutes for the land lock\.",
                              plain["detail"])
         self.assertIsNotNone(match, plain["detail"])
