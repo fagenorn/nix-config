@@ -32,7 +32,7 @@ from .console_screenshot_controls import END_FOLD, OPEN_SPRINT_FOLDS
 from .console_screenshot_desk_rows import DESK_BUSY_IDLE_STATE, DESK_BUSY_TITLE, DESK_IDLE_TITLE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, PAUSED_DELIVERY_TITLE
 from . import console_screenshot_coming_up as coming_up
 from .console_screenshot_coming_up import CHOSEN_ROW, CHOSEN_ROW_KEY, CHOSEN_TEXT, COMING_UP_FOCUS
-from .test_console_screenshot_clock import chromium_or_skip
+from .console_browser import chromium_or_skip
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 
@@ -3606,15 +3606,10 @@ class ScreenshotStyleTableTest(unittest.TestCase):
 class ScreenshotStyleTest(unittest.TestCase):
     def styled(self, html, rows, mutation=None, only=None, width=1440):
         """Load `html` alone in one `width`x900 Chromium page and return the style misses."""
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": width, "height": 900})
                 page.set_content(html)
@@ -4211,27 +4206,11 @@ class ScreenshotStyleTest(unittest.TestCase):
 
 
 class ScreenshotCaptureTest(unittest.TestCase):
-    def skip_without_chromium(self) -> None:
-        # One skip marker for the class's browser tests, so a second one adds no skipped-test violation (B23).
-        missing = ""
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            missing = "playwright is not installed"
-        else:
-            with sync_playwright() as pw:
-                try:
-                    pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"]).close()
-                except Error as err:
-                    missing = f"no Chromium to launch: {err}"
-        if missing:
-            self.skipTest(missing)
-
     def test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480(self) -> None:
         # `capture` runs each state at its own widths by default (the console-faults and project-run-lines states
         # keep 1440 and 390, #2528 and #2453), so the issue's "no sideways scroll at 1440, 480 or 390" is pinned
         # here: given widths override every state's own, so each state, those two included, is shot at 390 and 480.
-        self.skip_without_chromium()
+        chromium_or_skip(self)
         with tempfile.TemporaryDirectory() as tmp:
             taken = shots.capture(Path(tmp) / "out", widths=(390, 480), home=Path(tmp) / "home")
             self.assertEqual({s.width for s in taken}, {390, 480})
@@ -4240,7 +4219,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
             self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
 
     def test_the_command_writes_a_png_per_state_and_width_and_nothing_scrolls_sideways(self) -> None:
-        self.skip_without_chromium()
+        chromium_or_skip(self)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             taken = shots.capture(out, home=Path(tmp) / "home")
@@ -4286,15 +4265,10 @@ class ScreenshotCaptureTest(unittest.TestCase):
 class ScreenshotReadingTest(unittest.TestCase):
     def read_pages(self, htmls, expression, width=1440):
         """Load each markup alone in one `width`x900 Chromium page and return what `expression` reads."""
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         with sync_playwright() as pw:
-            try:
-                browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-            except Error as err:
-                self.skipTest(f"no Chromium to launch: {err}")
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 page = browser.new_page(viewport={"width": width, "height": 900})
                 found = []

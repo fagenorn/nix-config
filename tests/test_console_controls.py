@@ -9,6 +9,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .console_browser import chromium_or_skip
 from . import console_test_support as support
 from .console_screenshots import CONTROL_SELECTOR
 from .test_console_spend_page import render_spend, spend_view_fixture
@@ -981,16 +982,11 @@ def real_readings(browser, width: int, expression: str) -> dict:
 class ControlTargetTest(unittest.TestCase):
     def chromium(self):
         """A launched Chromium; the test is skipped when playwright or Chromium is missing."""
-        try:
-            from playwright.sync_api import Error, sync_playwright
-        except ImportError:
-            self.skipTest("playwright is not installed")
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         pw = sync_playwright().start()
         self.addCleanup(pw.stop)
-        try:
-            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
-        except Error as err:
-            self.skipTest(f"no Chromium to launch: {err}")
+        browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
         self.addCleanup(browser.close)
         return browser
 

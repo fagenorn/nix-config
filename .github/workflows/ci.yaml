@@ -262,6 +262,7 @@ jobs:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
           SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SUITE_RUNNER_SKIP_PLACE: online
           SUITE_RUNNER_TIMINGS: suite-schedule/timings.json
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests-on-dotnet
       # The one step if: a suite job may carry (ADR-delivery-015 D8). The artifact's prefix is the .NET shards' own, so the
@@ -300,7 +301,7 @@ jobs:
       - name: Join the shards
         env:
           SHARDS_RESULT: ${{ needs.agent-workflow-tests-dotnet-shard.result }}
-        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard --shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- --out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT"
+        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard --shards-dir suite-timing/dotnet-shards --artifact-prefix suite-timing-dotnet-shard- --out suite-timing/dotnet-joined.json --needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json
       - name: Check the refresh records every member main measured
         run: |
           set -o pipefail
@@ -349,6 +350,7 @@ jobs:
           SUITE_RUNNER_JOBS: "4"
           SUITE_RUNNER_REPORT: suite-timing/suite-timing.json
           SUITE_RUNNER_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          SUITE_RUNNER_SKIP_PLACE: online
           SUITE_RUNNER_TIMINGS: suite-schedule/timings.json
         run: WORKFLOW_POLICY_SURFACE=source nix shell --inputs-from . nixpkgs#just nixpkgs#nodejs --command just agent-workflow-tests '!tests/test_*_on_dotnet.py'
       # The one step if: a suite job may carry (ADR-delivery-015 D8): a completed red suite still uploads its times.
@@ -386,7 +388,7 @@ jobs:
       - name: Join the shards
         env:
           SHARDS_RESULT: ${{ needs.agent-workflow-tests-shard.result }}
-        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard --shards-dir suite-timing/shards --out suite-timing/suite-timing.json --needs-result "$SHARDS_RESULT"
+        run: PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join --workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard --shards-dir suite-timing/shards --out suite-timing/suite-timing.json --needs-result "$SHARDS_RESULT" --allowed-skips python/agent_tools/delivery/allowed_skips.json
       - name: Check the refresh records every member main measured
         run: |
           set -o pipefail

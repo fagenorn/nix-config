@@ -1,0 +1,171 @@
+"""The browser tier runner of `agent_tools.delivery.browser_tier` (#2586).
+
+Measures which console test files it runs, the one retry after a playwright timeout or launch error,
+that an assertion failure is never retried, and the report it writes, over fixture files in a
+temporary root.
+
+Run: just agent-workflow-tests
+"""
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from agent_tools.delivery import browser_tier
+from agent_tools.delivery.cleanup_issue import Issue
+
+TIER = "fast"  # it runs a few tiny fixture files in child processes
+
+FLAKY = '''\
+import os
+import unittest
+from pathlib import Path
+
+from tests.console_browser import chromium_or_skip
+
+
+class FlakyTest(unittest.TestCase):
+    def test_it(self):
+        chromium_or_skip(self)
+        marker = Path(os.environ["FIXTURE_MARKER"])
+        runs = int(marker.read_text()) if marker.exists() else 0
+        marker.write_text(str(runs + 1))
+        if os.environ.get("CONSOLE_REQUIRE_CHROMIUM") != "1":
+            self.fail("the tier must set CONSOLE_REQUIRE_CHROMIUM=1")
+        if runs == 0:
+            raise TimeoutError("Page.goto: Timeout 30000ms exceeded")
+'''
+
+WRONG = '''\
+import unittest
+
+from tests.console_browser import chromium_or_skip
+
+
+class WrongTest(unittest.TestCase):
+    def test_it(self):
+        chromium_or_skip(self)
+        self.assertEqual(1, 2)
+'''
+
+HELPER = '''\
+import unittest
+
+
+def chromium_or_skip(test: unittest.TestCase) -> None:
+    """The fixture's helper: it never skips."""
+'''
+
+NOT_BROWSER = "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_it(self):\n        pass\n"
+
+
+def tier_root(root: Path, **files: str) -> None:
+    (root / "tests").mkdir()
+    (root / "tests" / "__init__.py").write_text("")
+    (root / "tests" / "console_browser.py").write_text(HELPER)
+    for name, source in files.items():
+        (root / "tests" / f"test_console_{name}.py").write_text(source)
+
+
+class RetryTest(unittest.TestCase):
+    def tier(self, **files: str):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        tier_root(root, **files)
+        marker = root / "marker"
+        report = root / "report.json"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.dict(
+                "os.environ", {"FIXTURE_MARKER": str(marker)}):
+            code = browser_tier.run(root, report)
+        return code, out.getvalue(), json.loads(report.read_text()), marker
+
+    def test_a_file_failing_on_a_browser_timeout_runs_once_more_and_the_retry_is_named_and_counted(self):
+        code, out, report, marker = self.tier(flaky=FLAKY, plain=NOT_BROWSER)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(marker.read_text(), "2")
+        self.assertIn("browser-tier: retry tests/test_console_flaky.py: TimeoutError", out)
+        self.assertEqual(out.count("browser-tier: retry"), 1)
+        self.assertEqual(report["retries"], 1)
+        self.assertEqual([(r["file"], r["passed"], r["retried"], r["retry_reason"]) for r in report["files"]],
+                         [("tests/test_console_flaky.py", True, True, "TimeoutError")])
+        self.assertEqual(set(report["files"][0]), {"file", "passed", "seconds", "retried", "retry_reason"})
+
+    def test_a_file_failing_on_an_assertion_runs_once_and_fails_the_tier(self):
+        code, out, report, _ = self.tier(wrong=WRONG)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("browser-tier: retry", out)
+        self.assertEqual(report["retries"], 0)
+        self.assertEqual([(r["passed"], r["retried"], r["retry_reason"]) for r in report["files"]],
+                         [(False, False, None)])
+
+
+A_FILE = "tests/test_console_a.py"
+B_FILE = "tests/test_console_b.py"
+
+
+class StubTracker:
+    """The forge's open issues and the issues filed through it, with no network."""
+
+    def __init__(self, issues=()):
+        self.issues = list(issues)
+        self.created = []
+
+    def open_issues(self):
+        return self.issues
+
+    def trusted_writer(self):
+        return True
+
+    def create(self, title, body):
+        self.created.append((title, body))
+        return 100 + len(self.created)
+
+
+class FlakyTest(unittest.TestCase):
+    def filed(self, runs, issues=()):
+        tracker = StubTracker(issues)
+        out = browser_tier.file_flaky(tracker, runs)
+        return tracker.created, out
+
+    def test_a_file_retried_on_three_runs_in_a_row_is_filed_once_as_flaky(self):
+        created, out = self.filed([[A_FILE, B_FILE], [A_FILE], [A_FILE, B_FILE]])
+        self.assertEqual(len(created), 1)
+        title, body = created[0]
+        self.assertIn(A_FILE, title)
+        self.assertIn(f"<!-- agent:browser-flaky v1 file={A_FILE} -->", body.splitlines())
+        self.assertNotIn(B_FILE, title + body)
+        self.assertEqual(out, [{"file": A_FILE, "action": "filed", "issue": 101}])
+
+        # one of the three runs did not retry the file, or only two runs are kept: nothing is filed
+        self.assertEqual(self.filed([[A_FILE], [], [A_FILE]])[0], [])
+        self.assertEqual(self.filed([[A_FILE], [A_FILE]])[0], [])
+
+        # an open flaky issue already names the file: nothing is filed, and another file's issue does not count
+        marked = f"intro\n<!-- agent:browser-flaky v1 file={A_FILE} -->\n"
+        created, out = self.filed([[A_FILE]] * 3, [Issue(7, marked)])
+        self.assertEqual((created, out), ([], [{"file": A_FILE, "action": "open", "issue": 7}]))
+        other = f"<!-- agent:browser-flaky v1 file={B_FILE} -->"
+        self.assertEqual(len(self.filed([[A_FILE]] * 3, [Issue(8, other)])[0]), 1)
+
+    def test_the_history_appends_this_runs_retried_files_and_keeps_the_last_three_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report, history = Path(tmp) / "report.json", Path(tmp) / "kept" / "history.json"
+            for retried in ([A_FILE], [], [B_FILE], [A_FILE, B_FILE]):
+                report.write_text(json.dumps({"retries": len(retried), "files": [
+                    {"file": A_FILE, "passed": True, "seconds": 1, "retried": A_FILE in retried,
+                     "retry_reason": None},
+                    {"file": B_FILE, "passed": True, "seconds": 1, "retried": B_FILE in retried,
+                     "retry_reason": None}]}))
+                self.assertEqual(browser_tier.main(["history", "--report", str(report),
+                                                    "--history", str(history)]), 0)
+            self.assertEqual(json.loads(history.read_text()), {"runs": [[], [B_FILE], [A_FILE, B_FILE]]})
+            self.assertEqual(browser_tier.read_history(Path(tmp) / "none.json"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
