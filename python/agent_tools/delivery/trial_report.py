@@ -280,8 +280,8 @@ def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Pa
 
 def main(argv: list[str] | None = None) -> int:
     """`trial-report [--history <file>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one
-    line of compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and one stderr
-    line for a malformed `--arm` or an unreadable input. It writes nothing."""
+    line of compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and
+    one stderr line for a malformed `--arm` or an unreadable input. It writes nothing."""
     parser = argparse.ArgumentParser(prog="trial-report", description=__doc__)
     parser.add_argument("--history", type=Path, help="the history file (default: the engine's own)")
     parser.add_argument("--faults", type=Path, help="JSON lines {issue, kind, at}: reverts and follow-up fixes")
