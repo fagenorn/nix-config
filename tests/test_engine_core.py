@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import threading
 import unittest
+from collections import deque
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -35,7 +36,15 @@ from agent_tools.delivery.engine_core import (
     replay,
 )
 from agent_tools.delivery.engine_graders import Grader
-from tests.engine_walks import describe, edges, reply_errors, reply_schemas, step_outcomes, walk_edges
+from tests.engine_walks import (
+    describe,
+    edges,
+    reply_errors,
+    reply_schemas,
+    result_for,
+    step_outcomes,
+    walk_edges,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = REPO_ROOT / "tests/fixtures/engine-core"
@@ -1085,6 +1094,59 @@ def toy_coverage():
     return walk_edges(toy(), INPUTS, step_outcomes(FIXTURE, "toy-core"), reply_schemas(FIXTURE, "toy-core"))
 
 
+def loop_toy() -> dict:
+    """The toy with a loop: a review goes through `gate` back to a second draft, and `gate`, entered a second time, is
+    exhausted into `late`. Two prefixes (review approve, or revise, then draft and review again) reach one state before
+    the second `gate`; `late` is reachable only after it, and its `error` edge is one no walk takes."""
+    doc = toy()
+    doc["steps"] = [item for item in doc["steps"] if item["id"] != "tally"]
+    step(doc, "review")["max_visits"] = 2
+    step(doc, "review")["on"].update({"approve": "gate", "revise": "gate"})
+    doc["steps"] += [
+        {"id": "gate", "stage": "final review", "kind": "command", "command": "diff-scope", "holds": "run",
+         "in": ["run.range"], "max_visits": 1,
+         "on": {"ok": "draft", "failed": "needs-owner", "refused": "needs-owner", "exhausted": "late"}},
+        {"id": "late", "stage": "final review", "kind": "command", "command": "diff-scope", "holds": "run",
+         "in": ["run.range"], "on": {"ok": "done", "failed": "needs-owner", "error": "needs-owner"}},
+    ]
+    return doc
+
+
+def exhaustive_walk(doc: dict, outcomes: dict, schemas: dict):
+    """The breadth-first search of `walk_edges` before it merged prefixes, for command and agent steps only: every
+    prefix is replayed and extended, so its replay count is the exhaustive one."""
+    wanted = edges(doc)
+    found: dict = {}
+    after_bound: dict = {}
+    queue: deque = deque([()])
+    while queue and len(found) < len(wanted):
+        events = queue.popleft()
+        replayed = engine_core.replay(doc, INPUTS, list(events))
+        action = replayed.action
+        if isinstance(action, (RunCommand, StartSession)):
+            for outcome in outcomes[action.step]:
+                result = result_for(doc, action.step, outcome, schemas)
+                queue.append(events + (
+                    {"type": "entered", "step": action.step},
+                    {"type": "outcome", "step": action.step, "outcome": outcome, "result": result},
+                ))
+            continue
+        fired = any(event.get("outcome") == "out-of-bounds" for event in events)
+        for taken in replayed.transitions:
+            key = (taken.step, taken.outcome)
+            if key not in wanted or key in found:
+                continue
+            if fired and taken.outcome != "out-of-bounds":
+                after_bound.setdefault(key, (taken, events, replayed.transitions, getattr(action, "name", "done")))
+            else:
+                found[key] = (taken, events, replayed.transitions, getattr(action, "name", "done"))
+    credited = {**after_bound, **found}
+    return (
+        tuple(credited[key] for key in wanted if key in credited),
+        tuple(key for key in wanted if key not in credited),
+    )
+
+
 class WalkTest(unittest.TestCase):
     def test_the_walks_take_every_edge_of_the_toy(self) -> None:
         doc = toy()
@@ -1206,6 +1268,34 @@ class WalkTest(unittest.TestCase):
         step(doc, "scope")["on"]["error"] = "needs-owner"
         coverage = walk_edges(doc, INPUTS, step_outcomes(FIXTURE, "toy-core"), reply_schemas(FIXTURE, "toy-core"))
         self.assertEqual(coverage.unwalked, (("scope", "error"),))
+
+
+    def counted(self, walk, *args):
+        with mock.patch.object(engine_core, "replay", wraps=engine_core.replay) as spy:
+            result = walk(*args)
+        return result, spy.call_count
+
+    def test_prefixes_that_reach_one_state_are_expanded_once_and_the_coverage_equals_the_exhaustive_walk(self) -> None:
+        schemas = reply_schemas(FIXTURE, "toy-core")
+        base = {**step_outcomes(FIXTURE, "toy-core"), "gate": ("ok", "failed", "refused"), "late": ("ok", "failed")}
+        for label, outcomes, unwalked in (
+            ("an edge no walk takes", base, (("late", "error"),)),
+            ("that edge made walkable, only after the loop", {**base, "late": ("ok", "failed", "error")}, ()),
+        ):
+            with self.subTest(label):
+                doc = loop_toy()
+                (reference, missing), exhaustive_count = self.counted(exhaustive_walk, doc, outcomes, schemas)
+                coverage, merged_count = self.counted(lambda: walk_edges(doc, INPUTS, outcomes, schemas))
+                self.assertEqual(missing, unwalked)
+                self.assertEqual(coverage.unwalked, unwalked)
+                self.assertEqual(
+                    [(w.edge, w.events, w.transitions, w.end) for w in coverage.walks],
+                    [(edge, events, transitions, end) for edge, events, transitions, end in reference],
+                )
+                self.assertLess(merged_count, exhaustive_count)
+        late = next(w for w in coverage.walks if (w.edge.step, w.edge.outcome) == ("late", "error"))
+        self.assertEqual(late.end, "needs-owner")
+        self.assertEqual(sum(1 for event in late.events if event["step"] == "review" and event["type"] == "entered"), 2)
 
 
 class PurityTest(unittest.TestCase):

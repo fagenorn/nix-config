@@ -583,8 +583,16 @@ def workflow_steps(path: Path) -> list[tuple[str, str, str]]:
                 steps[-1].append(line)
         if not steps:
             raise AssertionError(f"{where}: no steps")
-        for step in steps:
-            key = (path.name, job, _executable(path, job, step))
+        executables = [_executable(path, job, step) for step in steps]
+        for step, executable in zip(steps, executables):
+            if executables.count(executable) > 1:
+                # Steps that run one action more than once are told apart by their names (issue 2549); two equal
+                # `run:` bodies, or two equal names, stay refused.
+                named = re.match(r"      - name: (.+?)\s*$", step[0])
+                if named is None or not executable.startswith(("actions/", "DeterminateSystems/")):
+                    raise AssertionError(f"{where}: two equal steps {executable!r}")
+                executable = f"{executable} ({named.group(1)})"
+            key = (path.name, job, executable)
             if key in keys:
                 raise AssertionError(f"{where}: two equal steps {key[2]!r}")
             keys.append(key)
@@ -702,6 +710,40 @@ DOTNET_PARITY_REPLAY = "\n".join([
     'test "$code" = 0',
     'test "$(tail -n 1 "$RUNNER_TEMP/parity-owner-action.txt")" = "parity: 71 cases, 0 differ"',
 ])
+REFRESH_MODULE = "PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh"
+SCHEDULE_WRITE = "\n".join([
+    "mkdir suite-schedule",
+    "if [ -f suite-refresh/timings.json ]; then",
+    f"  {REFRESH_MODULE} overlay --base python/agent_tools/delivery/suite_timings.json "
+    "--over suite-refresh/timings.json --out suite-schedule/timings.json",
+    "  cp -R suite-refresh suite-schedule/suite-refresh",
+    "else",
+    "  cp python/agent_tools/delivery/suite_timings.json suite-schedule/timings.json",
+    "fi",
+])
+MAIN_REPORTS = ("--report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json")
+REFRESH_AND_RECORD = "\n".join([
+    "if [ -f suite-refresh/timings.json ]; then",
+    '  cp suite-refresh/timings.json "$RUNNER_TEMP/base.json"',
+    "else",
+    '  cp python/agent_tools/delivery/suite_timings.json "$RUNNER_TEMP/base.json"',
+    "fi",
+    "export PYTHONPATH=python",
+    "python3 -m agent_tools.delivery.suite_refresh refresh --timings \"$RUNNER_TEMP/base.json\" "
+    f"{MAIN_REPORTS} --out \"$RUNNER_TEMP/refreshed.json\"",
+    "python3 -m agent_tools.delivery.suite_refresh record --base \"$RUNNER_TEMP/base.json\" "
+    f"{MAIN_REPORTS} --timings \"$RUNNER_TEMP/refreshed.json\" --out suite-refresh",
+])
+
+
+def drift_run(main, timings, reports):
+    return "\n".join([
+        "set -o pipefail",
+        f"{REFRESH_MODULE} drift --main {main} --timings {timings} {reports} --fail "
+        '| tee -a "$GITHUB_STEP_SUMMARY"',
+    ])
+
+
 SETUP = ("not-lint", "runner setup")
 
 CI_STEP_CLASSES = {
@@ -742,8 +784,40 @@ CI_STEP_CLASSES = {
     ("ci.yaml", DOTNET_CHECK, "actions/upload-artifact@v4"):
         ("not-lint", "uploads the .NET shard's suite timing report"),
     ("ci.yaml", DOTNET_JOIN_JOB, CHECKOUT): SETUP,
-    ("ci.yaml", DOTNET_JOIN_JOB, "actions/download-artifact@v4"):
+    ("ci.yaml", DOTNET_JOIN_JOB, "actions/download-artifact@v4 (Download shard timings)"):
         ("not-lint", "downloads the .NET shards' suite timing reports"),
+    ("ci.yaml", DOTNET_JOIN_JOB, "actions/download-artifact@v4 (Download the suite schedule)"):
+        ("not-lint", "downloads the run's suite schedule and main record"),
+    ("ci.yaml", DOTNET_JOIN_JOB, drift_run("suite-schedule/suite-refresh", "suite-schedule/timings.json",
+                                          "--report suite-timing/dotnet-joined.json")):
+        ("not-lint", "fails when the refresh loses a member main measured, over the .NET joined report"),
+    ("ci.yaml", DOTNET_JOIN_JOB, "actions/upload-artifact@v4"):
+        ("not-lint", "uploads the .NET joined suite timing report for the main refresh"),
+    ("ci.yaml", "suite-schedule", CHECKOUT): SETUP,
+    ("ci.yaml", "suite-schedule", "actions/cache/restore@v4"):
+        ("not-lint", "restores the newest main refresh"),
+    ("ci.yaml", "suite-schedule", SCHEDULE_WRITE):
+        ("not-lint", "overlays the main refresh on the committed timings, or copies the committed file"),
+    ("ci.yaml", "suite-schedule", "actions/upload-artifact@v4"):
+        ("not-lint", "uploads the run's schedule and the restored main record"),
+    ("ci.yaml", "suite-timings-refresh", CHECKOUT): SETUP,
+    ("ci.yaml", "suite-timings-refresh", "actions/cache/restore@v4"):
+        ("not-lint", "restores the newest main refresh"),
+    ("ci.yaml", "suite-timings-refresh", "actions/download-artifact@v4 (Download the joined plain report)"):
+        ("not-lint", "downloads the plain joined suite timing report"),
+    ("ci.yaml", "suite-timings-refresh", "actions/download-artifact@v4 (Download the joined .NET report)"):
+        ("not-lint", "downloads the .NET joined suite timing report"),
+    ("ci.yaml", "suite-timings-refresh", REFRESH_AND_RECORD):
+        ("not-lint", "refreshes the timings from both joined reports and writes the main record"),
+    ("ci.yaml", "suite-timings-refresh", "actions/cache/save@v4"):
+        ("not-lint", "keeps the main record as the cache suite-refresh-<sha>"),
+    ("ci.yaml", "suite-timings-refresh",
+     drift_run("suite-refresh", "python/agent_tools/delivery/suite_timings.json", MAIN_REPORTS)):
+        ("not-lint", "fails when the refresh broke on main and prints what the committed file lacks"),
+    ("ci.yaml", DOTNET_CHECK, "actions/download-artifact@v4"):
+        ("not-lint", "downloads the run's suite schedule"),
+    ("ci.yaml", "agent-workflow-tests-shard", "actions/download-artifact@v4"):
+        ("not-lint", "downloads the run's suite schedule"),
     ("ci.yaml", DOTNET_JOIN_JOB,
      "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
      "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-dotnet-shard "
@@ -771,8 +845,13 @@ CI_STEP_CLASSES = {
         ("not-lint", "the suite, the test member agent-workflow-tests, one shard, without the .NET-driven members"),
     ("ci.yaml", "agent-workflow-tests-shard", "actions/upload-artifact@v4"):
         ("not-lint", "uploads the shard's suite timing report"),
-    ("ci.yaml", "agent-workflow-tests", "actions/download-artifact@v4"):
+    ("ci.yaml", "agent-workflow-tests", "actions/download-artifact@v4 (Download shard timings)"):
         ("not-lint", "downloads the shards' suite timing reports"),
+    ("ci.yaml", "agent-workflow-tests", "actions/download-artifact@v4 (Download the suite schedule)"):
+        ("not-lint", "downloads the run's suite schedule and main record"),
+    ("ci.yaml", "agent-workflow-tests", drift_run("suite-schedule/suite-refresh", "suite-schedule/timings.json",
+                                                  "--report suite-timing/suite-timing.json")):
+        ("not-lint", "fails when the refresh loses a member main measured, over the plain joined report"),
     ("ci.yaml", "agent-workflow-tests",
      "PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing join "
      "--workflow .github/workflows/ci.yaml --shard-job agent-workflow-tests-shard "

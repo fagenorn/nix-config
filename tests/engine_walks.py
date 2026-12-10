@@ -19,6 +19,12 @@ string (as `result_for` values a string member); a stopped call stores only its 
 `no-reply` is the shell's outcome when no valid reply came back, so its event
 carries the empty result `{}` the shell stores, not a sampled reply.
 
+A prefix is expanded once per engine state (issue 2549). Two prefixes that leave `engine_core._walk` in one state, in
+`_state`'s terms, have the same continuations, so the later one is replayed no further. The search stays complete: a
+prefix is skipped only when every edge it took that no walk has credited yet was also taken by an expanded prefix
+of its state, which comes first in the breadth-first order, so every edge is credited to the same first walk as
+without the merge.
+
 Later slices (#1517) reuse `edges`, `step_outcomes`, `reply_schemas`,
 `walk_edges` and `describe` to walk further step kinds.
 """
@@ -183,6 +189,49 @@ def _reported(step: str, outcome: str, result: dict) -> tuple[dict, dict]:
     return _entered(step), {"type": "outcome", "step": step, "outcome": outcome, "result": result}
 
 
+def _reads(procedure: Mapping) -> tuple[tuple[str, str], ...]:
+    """The `(step, member)` results the steps of `procedure` read: their `in` paths and `each` path."""
+    paths = {
+        tuple(path.split(".", 1))
+        for item in procedure["steps"]
+        for path in (*item.get("in", ()), *((item["each"],) if "each" in item else ()))
+    }
+    return tuple(sorted(paths))
+
+
+def _state(procedure: Mapping, reads: tuple[tuple[str, str], ...], events: tuple[dict, ...],
+           walk: engine_core._Walk) -> tuple:
+    """What decides how the walk of a prefix goes on: what `engine_core._walk` holds after its events and reads
+    from them. That is each step's total visit count, the step the walk waits on with its arguments and, for a group,
+    what its members have reported, the owed checks, the latest result of each step member a step reads (a decide
+    step's is its latest outcome), and whether a bound fired. A `continued` or `reentered` event, which only a
+    caller's prefix holds, keys the whole prefix, because it rewinds or restarts the walk."""
+    deciders = {item["id"] for item in procedure["steps"] if item["kind"] == "decide"}
+    latest: dict[str, dict] = {}
+    for event in events:
+        if event["type"] == "outcome":
+            latest[event["step"]] = event["result"]
+    for taken in walk.transitions:
+        if taken.step in deciders and taken.outcome != engine_core.EXHAUSTED:
+            latest[taken.step] = {"verdict": taken.outcome}
+    pending = walk.pending
+    return (
+        walk.position,
+        None if pending is None else (
+            pending.step["id"], repr(pending.args), repr(pending.items), tuple(sorted(pending.waiting)),
+            tuple(sorted(pending.outcomes.items())), tuple(sorted(pending.entered))),
+        tuple(sorted(walk.total.items())),
+        tuple(sorted(walk.owed.items())),
+        tuple(
+            (step, member, json.dumps(latest[step].get(member, "<absent>"), sort_keys=True))
+            for step, member in reads
+            if step in latest
+        ),
+        any(event.get("outcome") == procedure_check.OUT_OF_BOUNDS for event in events),
+        tuple(json.dumps(event, sort_keys=True) for event in events if event["type"] not in ("entered", "outcome")),
+    )
+
+
 def walk_edges(
     procedure: Mapping,
     inputs: Mapping[str, object],
@@ -196,9 +245,18 @@ def walk_edges(
     wanted = edges(procedure)
     found: dict[tuple[str, str], Walk] = {}
     after_bound: dict[tuple[str, str], Walk] = {}
+    reads = _reads(procedure)
+    expanded: dict[tuple, set[tuple[str, str]]] = {}
     queue: deque[tuple[dict, ...]] = deque([()])
     while queue and len(found) < len(wanted):
         events = queue.popleft()
+        walk = engine_core._walk(procedure, inputs, list(events), [])
+        taken_edges = {(taken.step, taken.outcome) for taken in walk.transitions}
+        owed_edges = {edge for edge in taken_edges if edge in wanted and edge not in found}
+        state = _state(procedure, reads, events, walk)
+        if state in expanded and owed_edges <= expanded[state]:
+            continue
+        expanded.setdefault(state, set()).update(taken_edges)
         replayed = engine_core.replay(procedure, inputs, list(events))
         action = replayed.action
         if isinstance(action, (RunCommand, StartSession)):

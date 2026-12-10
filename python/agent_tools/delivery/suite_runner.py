@@ -119,7 +119,11 @@ list order for ties. The file is written by each delivery's checks run (`agent_t
 merges the run's per-test report into it, one sorted row per line, in the delivery's own commit), so adding a
 test file adds no line by hand. A member the file does not name is unrecorded: it starts first
 and weighs `default_estimate` in a shard until a checks run records it. A stale file only costs wall
-time.
+time. `SUITE_RUNNER_TIMINGS` (issue 2549) names a timings file, resolved against the working directory, that
+replaces the committed one for the run: CI's `suite-schedule` job writes one schedule file per run (the committed
+rows overlaid with the newest main refresh, `suite_refresh`) so every shard computes the same partition. A file
+that is unreadable or is not a JSON object of finite numbers is a usage error (exit 2), and members do not inherit
+the variable.
 
 Alone. `python/agent_tools/delivery/suite_alone.json` is a committed, strict JSON list of member
 paths (`load_alone`; a file that is missing or is not such a list is a usage error), edited by hand and
@@ -143,7 +147,18 @@ computes the same one: members are taken longest first by their recorded seconds
 list order, a member the file does not name weighing the mean of the recorded members' times
 (0.0 when none is recorded), each going to the shard with the smallest total weight, then the
 fewest members, then the lowest index; a shard keeps list order. Every member is in exactly
-one shard. Any other text, and a shard with no member, is a usage error (exit 2) raised
+one shard. By class (issue 2549): `python/agent_tools/delivery/suite_by_class.json` is a committed, strict JSON
+list of member paths (`load_by_class`; a file that is missing or is not such a list is a usage error), edited by hand
+and read on every sharded run, like the run-alone list, so a change takes effect on the next run. In a sharded run,
+before the partition, each listed member that is among the run's members is replaced, in place, by one
+`<file>::<Class>` case per class `test_classes` lists (`split_by_class`), so the classes of a slow file spread over
+the shards and each runs through `suite_part --only`, with no part variables. A listing that fails or is empty is a
+usage error (exit 2): every shard lists alone, so one that ran the file whole would partition differently from its
+siblings. The member runs whole when the listing lists fewer than two classes, or names a class imported from another module (`<module>:Class`). A case
+weighs its own recorded row, else its file's row times the case's share of the file's tests, else the default
+estimate. An unsharded run is unchanged, and an entry must never be a module that joins its parts through
+`SUITE_RUNNER_PART_DIR` (the engine step-coverage modules), because a case gets no part directory and the shards
+share none. Any other text, and a shard with no member, is a usage error (exit 2) raised
 before anything starts. The report of a sharded run ends with the keys `shard` and
 `shard_count`; an unsharded run's report is unchanged. Members do not inherit the variable.
 
@@ -171,7 +186,7 @@ suite that is a `TestSuite` subclass, a `.sh` suffix or a serial run runs whole.
 join into one result per member: the sum of their wall and CPU seconds, passed only when
 every part passed, the first failing part's exit otherwise;
 the timing table, the summary and the report count members, never parts, so the committed
-timings keep one figure per member. Parts of one member always run in one runner process.
+timings keep one figure per member. Parts of one member always run in one runner process. A file listed in `suite_by_class.json` is split across shards instead, as its cases (see Shards).
 
 Verdict. A member passes only on exit 0. Unittest's exit 5 for a module that ran no tests, a
 death by signal (`exit=signal-<n>`) and a failure to launch (`exit=launch-error`) all fail
@@ -273,9 +288,11 @@ REPORT_ENV = "SUITE_RUNNER_REPORT"
 REPORT_VERSION = 1
 # `<index>/<count>`: run only that shard of the members, so CI jobs split the suite between them.
 SHARD_ENV = "SUITE_RUNNER_SHARD"
+TIMINGS_ENV = "SUITE_RUNNER_TIMINGS"
 SHARD_PATTERN = re.compile(r"[1-9][0-9]*/[1-9][0-9]*")
 TIMINGS_FILE = Path(__file__).with_name("suite_timings.json")
 ALONE_FILE = Path(__file__).with_name("suite_alone.json")
+BY_CLASS_FILE = Path(__file__).with_name("suite_by_class.json")
 INTERRUPTED = f"{PREFIX} interrupted, waiting for running members"
 INTERRUPT_EXIT = 130
 # Where the members' temporary files go (issue 1283): unset picks MEMORY_ROOT when it is a
@@ -422,6 +439,26 @@ def load_timings(path: Path = TIMINGS_FILE) -> dict[str, float]:
     return timings
 
 
+def named_timings(environment: Mapping[str, str], cwd: Path) -> dict[str, float] | None:
+    """The timings of the file `TIMINGS_ENV` names (resolved against `cwd`), or None when it is unset or empty. The
+    file replaces the committed one, so an unreadable file, or one that is not a JSON object of finite numbers, is a
+    `UsageError`: a shard that silently fell back to the committed file would partition differently from its
+    siblings and run a member twice or never."""
+    value = environment.get(TIMINGS_ENV, "")
+    if not value:
+        return None
+    path = cwd / value
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise UsageError(f"{TIMINGS_ENV}: cannot read {path}: {error}") from error
+    if not isinstance(data, dict) or any(
+            isinstance(row, bool) or not isinstance(row, (int, float)) or not math.isfinite(row)
+            for row in data.values()):
+        raise UsageError(f"{TIMINGS_ENV}: {path} is not a JSON object of member to finite seconds")
+    return {str(member): float(seconds) for member, seconds in data.items()}
+
+
 def load_alone(path: Path = ALONE_FILE) -> list[str]:
     """The member paths of the committed run-alone list: a strict JSON list of strings. A file
     that is missing, is not valid JSON or is not a list of strings is a `UsageError`, never an
@@ -430,6 +467,16 @@ def load_alone(path: Path = ALONE_FILE) -> list[str]:
         return load_online_only(path)
     except (OSError, ValueError) as error:
         raise UsageError(f"{path}: cannot read the run-alone list: {error}") from error
+
+
+def load_by_class(path: Path = BY_CLASS_FILE) -> list[str]:
+    """The member paths of the committed by-class list: a strict JSON list of strings, read like the run-alone list.
+    A file that is missing, is not valid JSON or is not a list of strings is a `UsageError`, never an empty list,
+    so a damaged list cannot silently put a slow file back in one shard."""
+    try:
+        return load_online_only(path)
+    except (OSError, ValueError) as error:
+        raise UsageError(f"{path}: cannot read the by-class list: {error}") from error
 
 
 def is_alone(member: str, alone: Collection[str], cwd: Path) -> bool:
@@ -453,7 +500,7 @@ def schedule_order(members: Sequence[str], timings: Mapping[str, float]) -> list
 def test_classes(member: str, environment: Mapping[str, str], cwd: Path) -> list[tuple[str, int]]:
     """The `(class qualname, test count)` pairs the unittest loader finds in `member`, in order,
     as `suite_part --list` prints them; empty when the member is not a `.py` file or the listing
-    fails, times out, prints anything else or names a class twice, so the member runs whole."""
+    fails, times out, prints anything else or names a class twice (a plain member then runs whole; a by-class one is refused by `split_by_class`)."""
     if not member.endswith(".py"):
         return []
     try:
@@ -553,6 +600,34 @@ def assign_shards(members: Sequence[str], timings: Mapping[str, float],
     return [[members[i] for i in sorted(shard)] for shard in shards]
 
 
+def split_by_class(members: Sequence[str], by_class: Collection[str], timings: Mapping[str, float],
+                   classes: Callable[[str], Sequence[tuple[str, int]]], cwd: Path
+                   ) -> tuple[list[str], dict[str, float]]:
+    """`members` with each member whose file is an entry of `by_class` (resolved against `cwd`) replaced, in
+    place, by one `<file>::<Class>` case per class `classes` lists for it, and `timings` with each case's weight.
+    A case weighs its own row when `timings` has one, else its file's row times the case's share of the file's
+    tests, else it has none (the default estimate). A member stays whole when the listing is empty or has fewer
+    than two classes, or names a class that is imported (`module:Class`) or is not a case name."""
+    held = {(cwd / entry).resolve() for entry in by_class}
+    planned: list[str] = []
+    weights = dict(timings)
+    for member in members:
+        listed = classes(member) if (cwd / member).resolve() in held else ()
+        if not listed and (cwd / member).resolve() in held:
+            raise UsageError(f"{member}: the class listing failed or was empty, so this shard cannot plan "
+                             f"the by-class split its siblings plan; run the listing: suite_part {member} --list")
+        if len(listed) < 2 or any(CASE_NAME.fullmatch(name) is None for name, _ in listed):
+            planned.append(member)
+            continue
+        total = sum(count for _, count in listed)
+        for name, count in listed:
+            case = f"{member}{PART_SEPARATOR}{name}"
+            planned.append(case)
+            if case not in weights and member in timings and total > 0:
+                weights[case] = timings[member] * count / total
+    return planned, weights
+
+
 SUITE_RECIPE = "agent-workflow-tests *args:"
 
 
@@ -643,8 +718,8 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
     one wrote there. An inherited `AGENT_PLATFORM_ROOT` is dropped: the suite
     runs from source, so a member never inherits a platform package's root
     (ADR-system-005). An inherited `REPORT_ENV` is dropped too, so a runner nested in a
-    member never writes to the outer run's report path (issue 1385), and so is `SHARD_ENV`, so
-    a runner nested in a member runs its whole list. `parent` is not modified, and every other variable is
+    member never writes to the outer run's report path (issue 1385), and so are `SHARD_ENV`, so
+    a runner nested in a member runs its whole list, and `TIMINGS_ENV`, so it schedules from the committed file. `parent` is not modified, and every other variable is
     copied unchanged.
 
     An inherited `build_slot.ENV` (`AGENT_BUILD_SLOT`) is dropped, so a member never counts as holding the
@@ -664,6 +739,7 @@ def member_environment(parent: Mapping[str, str], cache: str) -> dict[str, str]:
     environment.pop("AGENT_PLATFORM_ROOT", None)
     environment.pop(REPORT_ENV, None)
     environment.pop(SHARD_ENV, None)
+    environment.pop(TIMINGS_ENV, None)
     environment.pop(suite_member_env.ENV, None)
     environment.pop(build_slot.ENV, None)
     for name in (PART_ENV, PART_DIR_ENV, PART_MEMBER_ENV):
@@ -1522,11 +1598,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(error))
     timings = load_timings()
     try:
+        named = named_timings(os.environ, Path.cwd())
+        if named is not None:
+            timings = named
         alone = load_alone()
     except UsageError as error:
         parser.error(str(error))
     members = args.members
     if shard is not None:
+        try:
+            by_class = load_by_class()
+        except UsageError as error:
+            parser.error(str(error))
+        with tempfile.TemporaryDirectory(prefix="suite-runner-pycache-") as cache:
+            listing_environment = member_environment(os.environ, cache)
+            try:
+                members, timings = split_by_class(
+                    members, by_class, timings,
+                    lambda member: test_classes(member, listing_environment, Path.cwd()), Path.cwd())
+            except UsageError as error:
+                parser.error(str(error))
         index, count = shard
         if index <= len(members):  # a larger index is an empty shard; never allocate for it
             members = assign_shards(members, timings, min(count, len(members)))[index - 1]

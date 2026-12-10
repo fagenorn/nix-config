@@ -19,7 +19,8 @@ from pathlib import Path
 from agent_tools.delivery import engine_ledger, engine_resume
 
 
-def stop_head(run_dir: Path, procedure: Mapping, stop_name: str, head_of: Callable[[str], str | None]) -> str | None:
+def stop_head(run_dir: Path, procedure: Mapping, stop_name: str,
+              head_of: Callable[[str], str | None]) -> str | None:
     """The head in the worktree (`cwd`) of the last `process_started` of a step `stop_name` declares `again`, or None."""
     again = procedure["stops"].get(stop_name, {}).get("again", ())
     cwd = next((e["cwd"] for e in reversed(engine_ledger.replay(run_dir / "events.jsonl"))

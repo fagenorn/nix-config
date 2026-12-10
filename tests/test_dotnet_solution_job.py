@@ -31,7 +31,9 @@ from tests.test_branch_protection import (
     REQUIRED_CONTEXTS,
     CONFORMANCE_WORKFLOW,
     DOTNET_FINAL_JOB_NAME,
+    DOTNET_FINAL_NEEDS,
     DOTNET_SHARD_JOB,
+    FINAL_JOB_NEEDS,
     SHARD_JOB,
     WORKFLOW,
     job_blocks,
@@ -576,13 +578,13 @@ class DotnetToolsPathTestRunsOnlineTest(unittest.TestCase):
                                  f"{member} is not selected by its one required shard job")
         self.assertEqual([], shard_job_problems())  # the shard job runs the whole suite on every event but the schedule
         gate = job_blocks(WORKFLOW)[required_jobs()["Agent Workflow Tests"][1]]
-        self.assertIn(f"    needs: {SHARD_JOB}", gate)
+        self.assertIn(FINAL_JOB_NEEDS, gate)
         self.assertIn("Agent Workflow Tests", required_contexts())
         # The .NET shards run their members on every event but the schedule, and their join is required too.
         self.assertEqual([], dotnet_shard_job_problems())
         self.assertEqual([], dotnet_final_job_problems())
         dotnet_gate = job_blocks(WORKFLOW)[required_jobs()[DOTNET_FINAL_JOB_NAME][1]]
-        self.assertIn(f"    needs: {DOTNET_SHARD_JOB}", dotnet_gate)
+        self.assertIn(DOTNET_FINAL_NEEDS, dotnet_gate)
         self.assertIn(DOTNET_FINAL_JOB_NAME, required_contexts())
 
     def test_only_a_run_command_that_selects_the_member_counts_as_running_it(self):

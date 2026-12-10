@@ -120,7 +120,8 @@ def _bound_valid(bound: object) -> bool:
 
 
 def _argv_valid(argv: object) -> bool:
-    return isinstance(argv, list) and bool(argv) and all(isinstance(word, str) and word for word in argv)
+    return isinstance(argv, list) and bool(argv) and all(
+        isinstance(word, str) and word for word in argv)
 
 
 def _short_entry(entry: object) -> tuple[list, int | None] | None:
@@ -157,7 +158,8 @@ def _bounds_agree(entries: list, lane_bound: int) -> bool:
     bounds: dict[tuple, int] = {}
     for entry in entries:
         argv, own = _short_entry(entry)
-        if bounds.setdefault(tuple(argv), lane_bound if own is None else own) != (lane_bound if own is None else own):
+        if bounds.setdefault(tuple(argv), lane_bound if own is None else own) \
+                != (lane_bound if own is None else own):
             return False
     return True
 
@@ -191,7 +193,8 @@ def validate_declaration(value: object) -> dict:
     and an unsupported one exactly `{"support": "unsupported"}`."""
     if not isinstance(value, dict):
         raise _invalid("declaration members")
-    if not (_DECLARATION_MEMBERS <= set(value) <= _DECLARATION_MEMBERS | _OPTIONAL_DECLARATION_MEMBERS):
+    if not (_DECLARATION_MEMBERS <= set(value)
+            <= _DECLARATION_MEMBERS | _OPTIONAL_DECLARATION_MEMBERS):
         raise _invalid("declaration members")
     for name in ("verify_slots", "verify_budget_seconds", "suite_jobs", "build_slots"):
         if name in value and (type(value[name]) is not int or value[name] < 1):
@@ -224,7 +227,8 @@ def validate_declaration(value: object) -> dict:
         support = route.get("support")
         if support == "supported":
             slots = route.get("agent_slots")
-            if (set(route) != _SUPPORTED_MEMBERS or type(slots) is not int or slots < minimum_slots(name)):
+            if (set(route) != _SUPPORTED_MEMBERS or type(slots) is not int
+                    or slots < minimum_slots(name)):
                 raise _invalid(f"route {name}")
         elif support == "unsupported":
             if set(route) != _UNSUPPORTED_MEMBERS:
@@ -261,7 +265,8 @@ def load_declaration() -> dict:
     except (OSError, UnicodeDecodeError) as error:
         raise _invalid(f"unreadable: {error}") from None
     try:
-        value = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_non_finite)
+        value = json.loads(text, object_pairs_hook=_unique_object,
+                           parse_constant=_reject_non_finite)
     except (ValueError, RecursionError) as error:
         # `JSONDecodeError` is a `ValueError`, as is an integer literal past CPython's conversion limit; deep nesting
         # raises `RecursionError`. Each is unparseable input, never a crash.
@@ -303,7 +308,8 @@ def verify_budget_seconds(declaration: dict) -> int | None:
     return declaration.get("verify_budget_seconds")
 
 
-def short_command(declaration: dict, repository: str | None, argv: Sequence[str]) -> tuple[int, int] | None:
+def short_command(declaration: dict, repository: str | None,
+                  argv: Sequence[str]) -> tuple[int, int] | None:
     """`(slots, bound_seconds)` when `argv` is a declared short command of `repository`, else `None`.
 
     Matching is exact: a prefix, a longer argv or another repository never matches.
@@ -326,14 +332,16 @@ def verify_memory(declaration: dict, repository: str | None) -> tuple[Path, int]
     member = declaration.get("verify_memory")
     if member is None:
         return None
-    return Path(member["floor_record"]), member["repository_run_gib"].get(repository, member["default_run_gib"])
+    return Path(member["floor_record"]), member["repository_run_gib"].get(
+        repository, member["default_run_gib"])
 
 
 def repository_verify_slots(declaration: dict, repository: str) -> int:
     """The verify slots `repository` may hold at once, `DEFAULT_REPOSITORY_VERIFY_SLOTS` if unnamed.
 
     `declaration` is one `validate_declaration` already accepted."""
-    return declaration.get("verify_repository_slots", {}).get(repository, DEFAULT_REPOSITORY_VERIFY_SLOTS)
+    return declaration.get("verify_repository_slots", {}).get(
+        repository, DEFAULT_REPOSITORY_VERIFY_SLOTS)
 
 
 def route_slots(declaration: dict, route: str) -> int:

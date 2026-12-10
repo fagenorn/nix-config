@@ -236,13 +236,11 @@ def wait_for_run(project: EngineProject, children: bool, deadline: float = 30) -
 
 class GroupTest(unittest.TestCase):
     def test_a_group_of_two_members_passes_and_both_ran_at_the_same_moment(self):
-        # A guard, not proof of the trial-switch record (#2525): the filter
-        # below only drops the run_started event that change adds as every
-        # run's first event, so this still reads the first step event. Without
-        # that change there is no run_started event and the test passes
-        # either way. It keeps the existing fan-out behaviour in step with the
-        # new first event; the _on_dotnet tests and the trial tests carry the
-        # proof. Do not remove or weaken it.
+        # A guard, not proof of the trial-switch record (#2525): the filter below only drops the
+        # run_started event that change adds as every run's first event, so this still reads the first step
+        # event. Without that change there is no run_started event and the test passes either way. It keeps
+        # the fan-out behaviour in step with the new first event; the _on_dotnet tests and the trial tests
+        # carry the proof. Do not remove or weaken it.
         project = EngineProject(self)
         procedures = project.procedures(GROUP("standin-stamp"))
         done = project.deliver(procedures, issue=1517)

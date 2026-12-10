@@ -41,35 +41,106 @@ from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EVAL_TREE_SCRIPT = "home/common/agent-skills/evals/tests/test-run-eval-tree.sh"
 
-# Members over 35 s of wall time on the run the committed suite timings were last
-# refreshed from: https://github.com/fagenorn/nix-config/actions/runs/45752397931
-# (job `Agent Workflow Tests`, head f4376726d). A refresh from a newer run replaces both.
+# Members over 35 s of wall time on the green main push run the committed suite timings were last
+# refreshed from: https://github.com/fagenorn/nix-config/actions/runs/48441317673
+# (jobs `Agent Workflow Tests` and `Agent Workflow Tests .NET`, merge of #2541). A refresh from a newer run replaces both.
 SLOW_ON_LAST_FULL_RUN: tuple[str, ...] = (
-    "tests/test_engine_stubbed_run_on_dotnet.py",
-    "tests/test_engine_land_recovery_on_dotnet.py",
-    "tests/test_engine_verify_rounds.py",
-    "tests/test_landing.py",
     "tests/test_engine_check.py",
-    "tests/test_closing.py",
-    "home/common/agent-skills/tests/test_conformance.py",
-    "tests/test_console_bypass_proof_wakes.py",
+    "tests/test_engine_outline_parallel_on_dotnet.py",
+    "tests/test_engine_outline_refusal_on_dotnet.py",
+    "tests/test_engine_stubbed_review_early_on_dotnet.py",
+    "tests/test_engine_cut_sweep_on_dotnet.py",
+    "tests/test_engine_stubbed_rounds_on_dotnet.py",
+    "tests/test_engine_update_reload_on_dotnet.py",
+    "tests/test_engine_update_continue_on_dotnet.py",
+    "tests/test_engine_land_sync_verified_on_dotnet.py",
+    "tests/test_engine_land_two_runs_on_dotnet.py",
+    "tests/test_engine_direct_fix_answer_on_dotnet.py",
+    "tests/test_engine_stubbed_issue_moved_on_dotnet.py",
+    "tests/test_engine_stubbed_findings_on_dotnet.py",
+    "tests/test_engine_cut_continue_on_dotnet.py",
+    "tests/test_engine_stubbed_review_fixes_on_dotnet.py",
     "tests/test_verified_tree.py",
-    "tests/test_verify_pending_owner.py",
-    "tests/test_console_sprint_command.py",
-    "tests/test_release_driver_on_dotnet.py",
-    "tests/test_release_lock.py",
-    "tests/test_release_sync_on_dotnet.py",
     "tests/test_engine_stubbed_world.py",
-    "tests/test_guard_policy.py",
-    "tests/test_console_capacity_check.py",
+    "tests/test_engine_brief_standards_on_dotnet.py",
+    "tests/test_engine_land_forced_wait_report_on_dotnet.py",
+    "tests/test_proof_run_on_dotnet.py",
+    "tests/test_engine_fail_proof_stop_on_dotnet.py",
+    "tests/test_engine_look_shoot_on_dotnet.py",
+    "tests/test_console_commit_failure.py",
+    "tests/test_engine_answer_stops_on_dotnet.py",
+    "tests/test_engine_fail_proof_on_dotnet.py",
+    "tests/test_engine_plan_refused_continue_on_dotnet.py",
+    "tests/test_engine_stubbed_lane_on_dotnet.py",
+    "tests/test_engine_close_out_main_red_on_dotnet.py",
+    "tests/test_engine_fail_proof_packet_on_dotnet.py",
+    "tests/test_engine_stubbed_stack_on_dotnet.py",
+    "tests/test_engine_batch_on_dotnet.py",
+    "tests/test_engine_trial_switch_on_dotnet.py",
+    "tests/test_engine_deliver_on_dotnet.py",
+    "tests/test_memory_floor.py",
+    "tests/test_verify_pending_owner.py",
     "home/common/agent-skills/tests/test_conformance_registry.py",
-    "tests/test_verify_slot.py",
-    "tests/test_engine_fanout.py",
-    "tests/test_verify_checks.py",
-    "tests/test_host_readings.py",
+    "tests/test_console_sprint_command.py",
+    "tests/test_engine_land_moved_main_on_dotnet.py",
+    "tests/test_engine_stop.py",
+    "home/common/agent-skills/tests/test_conformance.py",
+    "tests/test_issue_setup.py",
+    "tests/test_release_driver_on_dotnet.py",
     "tests/test_console_page.py",
+    "tests/test_engine_fanout.py",
+    "home/common/agent-skills/tests/test_conformance_checks.py",
+    "tests/test_verify_slot.py",
+    "tests/test_guard_policy.py",
+    "tests/test_engine_session.py",
+    "tests/test_engine_land_lock_on_dotnet.py",
+    "tests/test_engine_verify_fix_answer_on_dotnet.py",
+    "tests/test_engine_look_answer_on_dotnet.py",
+    "tests/test_landing.py",
+    "tests/test_engine_default_entry_on_dotnet.py",
+    "tests/test_release_sync_on_dotnet.py",
+    "tests/test_engine_stubbed_close_out_continue_on_dotnet.py",
+    "tests/test_engine_land_red_check_on_dotnet.py",
+    "tests/test_verify_pending_failure_card.py",
+    "tests/test_engine_resume.py",
+    "tests/test_engine_look_on_dotnet.py",
+    "tests/test_engine_prove_error_answer_on_dotnet.py",
+    "tests/test_engine_verify_rounds_stops_on_dotnet.py",
+    "tests/test_engine_stubbed_run_on_dotnet.py",
+    "tests/test_engine_stubbed_close_out_on_dotnet.py",
+    "tests/test_engine_whole_shell_on_dotnet.py",
+    "tests/test_engine_prove_resolve_on_dotnet.py",
+    "tests/test_engine_history_steps_on_dotnet.py",
+    "tests/test_engine_cut_save_on_dotnet.py",
+    "tests/test_engine_land_forced_wait_on_dotnet.py",
+    "tests/test_dotnet_sdk_check.py",
     "tests/test_verify_pending.py",
+    "tests/test_look_approval.py",
+    "tests/test_verify_pending_anchor.py",
+    "tests/test_release_crash_matrix_on_dotnet.py",
+    "tests/test_console_capacity_check.py",
+    "tests/test_omlx_memory_watch.py",
+    "tests/test_touched_tests.py",
+    "home/common/agent-skills/tests/test_adopt_apply.py",
+    "tests/test_dotnet_tools_path.py",
+    "tests/test_engine_claim_handover_on_dotnet.py",
+    "tests/test_verify_slot_short_lane.py",
+    "tests/test_verify_pending_card_fix.py",
+    "tests/test_engine_stubbed_planned_on_dotnet.py",
+    "tests/test_engine_rounds.py",
+    "tests/test_engine_slots.py",
+    "tests/test_console_credential_timing.py",
+    "tests/test_release_lock.py",
+    "tests/test_engine_plan_facts_on_dotnet.py",
+    "tests/test_runner_verify_slot.py",
+    "tests/test_console_bypass_proof.py",
+    "tests/test_build_slot.py",
+    "tests/test_omlx_reactive_restart.py",
+    "tests/test_engine_verify_retest_on_dotnet.py",
     "home/common/agent-skills/tests/test_node_lint.py",
+    "tests/test_engine_keep_alive.py",
+    "tests/test_engine_continue.py",
+    "tests/test_engine_land_lock_wait_on_dotnet.py",
 )
 
 # A unittest module that meets its peers at the barrier. It holds a live token
@@ -665,10 +736,22 @@ class AloneListPackagedTest(unittest.TestCase):
 
 
 class CommittedTimingsTest(unittest.TestCase):
-    def test_the_timings_name_every_member_slower_than_35_seconds_on_the_last_full_run(self):
-        timings = suite_runner.load_timings()
+    def assert_names_every_present_slow_member(self, timings):
         present = [m for m in SLOW_ON_LAST_FULL_RUN if (REPO_ROOT / m).exists()]
-        self.assertEqual([m for m in present if m not in timings], [])
+        self.assertEqual(
+            [m for m in present if m not in timings], [],
+            "suite_timings.json has no row for these members of the last full run: run the refresh"
+            " (`python3 -m agent_tools.delivery.suite_refresh refresh`, over that run's reports) at this head;"
+            " a merge of main can bring a measured member the refresh ran before.")
+
+    def test_the_timings_name_every_member_slower_than_35_seconds_on_the_last_full_run(self):
+        self.assert_names_every_present_slow_member(suite_runner.load_timings())
+
+    def test_a_member_the_timings_lack_is_named_with_the_instruction_to_run_the_refresh(self):
+        with self.assertRaises(AssertionError) as raised:
+            self.assert_names_every_present_slow_member({})
+        self.assertIn("tests/test_engine_check.py", str(raised.exception))
+        self.assertIn("run the refresh", str(raised.exception))
 
 
 class ShardAssignmentTest(unittest.TestCase):
@@ -801,6 +884,29 @@ class ShardRunTest(RunnerCase):
         self.assertEqual(list(report)[-2:], ["shard", "shard_count"])
         self.assertEqual({row["member"] for row in report["timings"]},
                          {"test_s1.py", "test_s2.py"})
+
+    def test_a_named_timings_file_replaces_the_committed_one_and_a_damaged_one_is_a_usage_error(self):
+        names = [self.member(f"test_t{n}.py", self.PASSING) for n in range(4)]
+        named = self.work / "schedule.json"
+        named.write_text(json.dumps(
+            {"test_t0.py": 10.0, "test_t1.py": 9.0, "test_t2.py": 1.0, "test_t3.py": 1.0}), encoding="utf-8")
+        result = self.run_suite("--jobs", "2", *names, env={
+            "SUITE_RUNNER_SHARD": "2/2", "SUITE_RUNNER_TIMINGS": str(named)})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        started = {START.match(line).group(1) for line in result.stdout.splitlines() if START.match(line)}
+        self.assertEqual(started, {"test_t1.py", "test_t2.py"})
+        for label, text in (("malformed", "[1"), ("not a map", "[1]"), ("a non-number row", '{"test_t0.py": "x"}')):
+            with self.subTest(label):
+                named.write_text(text, encoding="utf-8")
+                result = self.run_suite("--jobs", "2", *names, env={
+                    "SUITE_RUNNER_SHARD": "2/2", "SUITE_RUNNER_TIMINGS": str(named)})
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("SUITE_RUNNER_TIMINGS", result.stderr)
+        with self.subTest("an unreadable file"):
+            result = self.run_suite("--jobs", "2", *names, env={
+                "SUITE_RUNNER_SHARD": "2/2", "SUITE_RUNNER_TIMINGS": str(self.work / "absent.json")})
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn("SUITE_RUNNER_TIMINGS", result.stderr)
 
     def test_a_bad_shard_variable_or_an_empty_shard_is_a_usage_error(self):
         cases = (
@@ -1016,6 +1122,12 @@ class ReportFileTest(RunnerCase):
         self.assertEqual(environment["KEEP"], "1")
         self.assertIn("SUITE_RUNNER_REPORT", parent)
         self.assertIn("SUITE_RUNNER_SHARD", parent)
+
+    def test_members_do_not_inherit_the_timings_variable(self):
+        parent = {"SUITE_RUNNER_TIMINGS": "t.json", "KEEP": "1"}
+        environment = suite_runner.member_environment(parent, "/tmp/c")
+        self.assertNotIn("SUITE_RUNNER_TIMINGS", environment)
+        self.assertEqual(environment["KEEP"], "1")
 
 
 class CpuTimeTest(RunnerCase):
