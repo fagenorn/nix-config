@@ -463,7 +463,7 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(state.as_json()["answer_unread"], "checks")
         entry = console_runs.engine_entry(state, None)
         self.assertIn("your instruction was not read by any step", entry["text"])
-        self.assertTrue(entry["text"].startswith("stopped at "), entry["text"])
+        self.assertTrue(entry["text"].startswith("its manager is working on it"), entry["text"])
 
 
 if __name__ == "__main__":

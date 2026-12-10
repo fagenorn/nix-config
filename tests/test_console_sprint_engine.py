@@ -156,7 +156,7 @@ class SprintEngineWaitTest(unittest.TestCase):
                 derived = line(BASE, NOW, sessions=[idle_session], engine_runs=[run])
                 run_text = derived["entries"][0]["engine_runs"][0]["text"]
                 now_text = entry(derived)["now_text"]
-                self.assertEqual(run_text, f"building, {now_text}")
+                self.assertEqual(run_text, "waiting for its turn, building")
                 self.assertEqual(now_text, engine_runs.wait_text(run))
 
     def test_a_usage_limit_and_a_free_slot_read_the_run_lines_sentences(self):
