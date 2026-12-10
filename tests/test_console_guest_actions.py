@@ -95,6 +95,12 @@ class GuestWriteCase(GuestCase):
         super().setUp()
         self.rounds = {}
 
+    def start(self, **kwargs):
+        """The service with its clock held: a colleague's wait runs to the moment the view is read (#2458)."""
+        held = time.time()
+        kwargs.setdefault("clock", lambda: held)
+        return super().start(**kwargs)
+
     def guest_post(self, svc, path, body, *, token=UNSET, origin=UNSET, logins=(COLLEAGUE,),
                    host="localhost", forwarded_host=TAILNET, extra=None, send_body=True,
                    method="POST"):
@@ -641,6 +647,16 @@ class GuestWriteTableTest(GuestWriteCase):
         self.assertLessEqual(service.GUEST_ACCOUNT_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.GUEST_ACCOUNT_WRITES & service.GUEST_WRITES)
         self.assertFalse(service.GUEST_ACCOUNT_WRITES & service.OWNER_ONLY)
+
+    def test_a_view_with_a_colleagues_wait_is_read_at_one_moment_across_a_refused_write(self):
+        """The lane of a sprint a colleague started ends at the moment the view is read (#2458), so
+        `still` compares two reads of the same moment only when the service's clock is held."""
+        self.seed(colleagues={COLLEAGUE: ["owner/p01"]})
+        svc = self.start()
+        self.waiting(svc, "owner/p01", ACTOR)
+        status, _ = self.still(svc, lambda: (time.sleep(0.05), self.guest_post(
+            svc, "/api/goal", {"project_id": "owner/p01", "goal": GOAL}, token=None))[1])
+        self.assertEqual(status, 403)
 
     def world(self, svc):
         """Sprints of every owner and project, each with a waiting brief or an open question."""
