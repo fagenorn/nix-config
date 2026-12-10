@@ -28,8 +28,10 @@ model text, so it rides standard input like `--documents`) against the proof's t
 `--reason` are `prove.measured` and `prove.reason`) and prints one review-shaped result,
 `{verdict: pass, findings: [], acceptance: [{id, met, evidence}], escalate: false}`, so the unchanged `direct-lite-tally`
 grader reads it as it reads a review. A `code` criterion is met only when its `result` names a row whose `fails_without_change`
-is true; a name matches as the row's full name or as its final `::` segment, as a whole word (no ASCII letter, digit or
-underscore beside it). The evidence says that test fails without the change and passes with it. Every other code criterion,
+is true; a name matches as the row's full name, in pytest form (`file::Class::method`) too, or as a name with the file
+left off (`Class.method`, `Class::method`, `method`), as a whole word (no ASCII letter, digit or underscore beside it); a
+name with the file left off does not match where a `::` or a `.` stands right before it, as that is another file's or class's test of
+the same name. The evidence says that test fails without the change and passes with it. Every other code criterion,
 every one under an unmeasured proof included, is met false with the reason as its evidence. A criterion of another kind is not
 graded. Acceptance or rows that are not the engine's shape are the `error` verdict (exit 1, with `reason`).
 
@@ -631,6 +633,17 @@ def _word(text: str, name: str) -> bool:
     return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text) is not None
 
 
+def _mentions(text: str, name: str) -> bool:
+    """Whether `text` names the proof row `name` (`file::Class.method`): by its full name, with `::` or `.` between its
+    parts, or by a tail of it with no file; a tail does not count behind a `::` or a `.`, where it belongs to another file or class."""
+    file, separator, rest = name.partition("::")
+    parts = re.split(r"::|\.", rest)
+    if _word(text, name) or (separator and _word(text, f"{file}::" + "::".join(parts))):
+        return True
+    tails = {glue.join(parts[start:]) for start in range(len(parts)) for glue in ("::", ".")} if separator else set()
+    return any(re.search(rf"(?<![A-Za-z0-9_.])(?<!::){re.escape(tail)}(?![A-Za-z0-9_])", text) for tail in tails)
+
+
 def grade(acceptance: object, tests: object, measured: object = True, reason: str = "") -> dict:
     """The review-shaped grade of each code criterion of `acceptance` against the proof rows `tests` (see the docstring)."""
     if not (isinstance(acceptance, list) and all(isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"].strip()
@@ -645,8 +658,7 @@ def grade(acceptance: object, tests: object, measured: object = True, reason: st
     for criterion in acceptance:
         if criterion.get("kind") != "code":
             continue
-        named = [row for row in rows if any(_word(criterion["result"], name)
-                                            for name in (row["name"], row["name"].rsplit("::", 1)[-1]))]
+        named = [row for row in rows if _mentions(criterion["result"], row["name"])]
         failing = next((row for row in named if row["fails_without_change"]), None)
         if failing is not None:
             met, evidence = True, f"{failing['name']} fails without the change and passes with it"

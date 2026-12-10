@@ -158,6 +158,20 @@ class GradeTest(Case):
         self.assertEqual([g["met"] for g in graded["acceptance"]], [True, True])
         self.assertEqual(tally(both, graded), "clean")
 
+    def test_a_result_naming_a_test_in_pytest_form_or_the_form_prove_writes_is_matched_and_one_of_another_file_is_not(self):
+        rows = [{"name": "tests/test_a.py::GradeTest.test_x", "passes_with_change": True, "fails_without_change": True, "seconds": 0.1},
+                {"name": "tests/test_b.py::GradeTest.test_y", "passes_with_change": True, "fails_without_change": False, "seconds": 0.1}]
+        for result in ("tests/test_a.py::GradeTest::test_x passed", "tests/test_a.py::GradeTest.test_x passed",
+                       "GradeTest::test_x passed", "GradeTest.test_x passed", "test_x passed"):
+            with self.subTest(result):
+                _, graded = grade(acceptance(result, result), rows)
+                self.assertEqual([g["met"] for g in graded["acceptance"]], [True, True])
+        for result in ("tests/test_b.py::GradeTest::test_x passed", "tests/test_b.py::GradeTest.test_x passed",
+                       "tests/test_b.py::test_x passed"):
+            with self.subTest(result):
+                _, graded = grade(acceptance(result, result), rows)
+                self.assertEqual([g["met"] for g in graded["acceptance"]], [False, False])
+
     def test_a_criterion_naming_no_row_or_only_part_of_a_name_or_under_an_unmeasured_proof_is_unmet(self):
         for result in ("no test named", "test_fails_without_more", "the fails_without test", ""):
             with self.subTest(result):
