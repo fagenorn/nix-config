@@ -17,7 +17,7 @@ from unittest import mock
 
 from agent_tools.console import console, deliveries, engine_runs, guest, inbox, service, sprint, sprints, view
 from agent_tools.console.engine_runs import NO_ENGINE, EngineRuns, SprintEngine
-from agent_tools.delivery import engine, engine_ledger, procedure_check
+from agent_tools.delivery import engine, engine_ledger, engine_stop, procedure_check, procedure_terms
 from agent_tools.delivery.engine_ledger import RunState
 from agent_tools.hosts import build_slot
 
@@ -28,6 +28,8 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 TIER = "fast"
 
 FIXTURES = Path(__file__).parent / "fixtures/console/engine-runs"
+PROCEDURES = Path(__file__).resolve().parents[1] / "python/agent_tools/delivery/procedures"
+WHO_STATEMENTS = {"needs you", "held by the lead", "waiting for its turn", "its manager is working on it", "done"}
 HOLDER = {"pid": 4242, "started": "2026-11-21T16:00:00Z"}
 RUN_ID = "41-20261121T160000Z-ab12"
 START_MS = int(datetime(2026, 11, 21, 16, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
@@ -94,10 +96,10 @@ class ModuleRulesTest(unittest.TestCase):
 class ReadingTest(unittest.TestCase):
     def test_each_recorded_file_reads_its_one_reading(self):
         cases = {
-            "moving.jsonl": (LIVE, "moving", "planning, moving"),
-            "waiting.jsonl": (LIVE, "waiting", "building, waiting for a free session slot on this host"),
-            "stopped.jsonl": (LIVE, "stopped", "stopped at claim lost, with its manager"),
-            "not-running.jsonl": (DEAD, "stopped", "stopped at an end it left no record of, needs a retry"),
+            "moving.jsonl": (LIVE, "moving", "its manager is working on it, planning"),
+            "waiting.jsonl": (LIVE, "waiting", "waiting for its turn, building"),
+            "stopped.jsonl": (LIVE, "stopped", "its manager is working on it"),
+            "not-running.jsonl": (DEAD, "stopped", "its manager is working on it"),
             "done.jsonl": (LIVE, "done", "done"),
         }
         for fixture, (probe, reading, text) in cases.items():
@@ -118,26 +120,76 @@ class ReadingTest(unittest.TestCase):
             state = EngineRuns(Path(tmp), alive=LIVE).poll().states[0]
             return engine_runs.engine_entry(state, None)
 
-    def test_a_stop_declared_not_answerable_reads_needs_a_continue(self):
-        entry = self._stopped_at_dirty(answerable=False)
-        self.assertEqual(entry["text"], "stopped at dirty, needs a continue")
-        self.assertEqual(entry["reading"], "stopped")
+    def test_a_stop_reads_one_statement_naming_who_acts_whether_or_not_it_is_answerable(self):
+        for answerable in (False, True):
+            members = {} if answerable else {"answerable": False}
+            with self.subTest(answerable=answerable):
+                entry = self._stopped_at_dirty(**members)
+                self.assertEqual((entry["text"], entry["reading"], entry["who"]),
+                                 ("its manager is working on it", "stopped", "manager"))
 
-    def test_a_stop_without_the_member_still_reads_needs_your_decision(self):
-        entry = self._stopped_at_dirty()
-        self.assertEqual(entry["text"], "stopped at dirty, with its manager")
-        self.assertEqual(entry["reading"], "stopped")
+    def test_every_stop_kind_reads_one_statement_naming_who_acts(self):
+        declared = {(name, json.dumps(spec, sort_keys=True)): (name, spec)
+                    for path in PROCEDURES.glob("*.json")
+                    for name, spec in json.loads(path.read_text(encoding="utf-8")).get("stops", {}).items()}
+        self.assertGreaterEqual(len(declared), 60)
+        cases = list(declared.values())
+        for name in (*procedure_terms.ENGINE_STOPS, engine_stop.STOPPED_BY_REQUEST, procedure_terms.NO_RECORD):
+            cases += [(name, {"need": need}) for need in procedure_check.NEEDS]
+        needs, answerables = set(), set()
+        for name, spec in cases:
+            stop = {"name": name, "need": spec["need"]}
+            if "answerable" in spec:
+                stop["answerable"] = spec["answerable"]
+            needs.add(spec["need"])
+            answerables.add(spec.get("answerable", True))
+            with self.subTest(stop=name, spec=spec):
+                text = engine_runs.line_text(bare_state(stage="landing", stop=stop, last_event=LAST_AT))
+                self.assertIn(text, WHO_STATEMENTS)
+                self.assertNotIn(name, text)
+                self.assertNotIn(name.replace("-", " "), text)
+                self.assertNotRegex(text.lower(), "continue|retry")
+        self.assertEqual((needs, answerables), (set(procedure_check.NEEDS), {True, False}))
+        self.assertEqual(engine_runs.WHO_TEXT, {"lead": "held by the lead", "turn": "waiting for its turn",
+                                                "you": "needs you", "manager": "its manager is working on it",
+                                                "done": "done"})
 
-    def test_a_not_answerable_stop_keeps_the_unread_suffix(self):
+    def test_the_pinned_stops_read_their_statement(self):
+        expected = {("awaiting-look", "owner-look"): "needs you",
+                    ("stopped-by-request", "retry"): "held by the lead",
+                    ("land-contended", "retry"): "waiting for its turn",
+                    ("hold", "owner-decision"): "its manager is working on it",
+                    ("close-out", "owner-decision"): "its manager is working on it",
+                    ("plan-refused", "owner-decision"): "its manager is working on it",
+                    ("ineligible", "owner-decision"): "its manager is working on it",
+                    ("claim-lost", "nothing"): "done",
+                    ("no-record", "retry"): "its manager is working on it",
+                    ("engine-fault", "retry"): "its manager is working on it"}
+        for (name, need), text in expected.items():
+            with self.subTest(stop=name):
+                state = bare_state(stage="landing", stop={"name": name, "need": need}, last_event=LAST_AT)
+                self.assertEqual(engine_runs.line_text(state), text)
+        self.assertEqual(engine_runs.line_text(bare_state(stage="done", done=True, last_event=LAST_AT)), "done")
+
+    def test_a_moving_or_waiting_run_reads_its_statement_then_its_stage_words(self):
+        moving = bare_state(stage="building", engine_alive=True, last_event=LAST_AT)
+        self.assertEqual(engine_runs.line_text(moving), "its manager is working on it, building")
+        self.assertEqual(engine_runs.engine_entry(moving, None)["who"], "manager")
+        waiting = bare_state(stage="landing", engine_alive=True, last_event=LAST_AT,
+                             wait={"wait": "lock", "since": LAST_AT, "until": None})
+        self.assertEqual(engine_runs.line_text(waiting), "waiting for its turn, going in")
+        self.assertEqual(engine_runs.engine_entry(waiting, None)["who"], "turn")
+
+    def test_a_stopped_line_keeps_the_unread_suffix(self):
         state = bare_state(stage="setup", engine_alive=True, last_event=LAST_AT,
                            stop={"name": "dirty", "need": "owner-decision", "answerable": False},
                            answer_unread="verify-fix")
         self.assertEqual(engine_runs.line_text(state),
-                         "stopped at dirty, needs a continue; your instruction was not read by any step")
+                         "its manager is working on it; your instruction was not read by any step")
 
     def test_a_faulted_or_crashed_run_reads_stopped_waiting_on_a_retry(self):
-        for fixture, probe, text in (("faulted.jsonl", DEAD, "stopped at a crash, needs a retry"),
-                                     ("crashed.jsonl", DEAD, "stopped at an end it left no record of, needs a retry")):
+        for fixture, probe, text in (("faulted.jsonl", DEAD, "its manager is working on it"),
+                                     ("crashed.jsonl", DEAD, "its manager is working on it")):
             with self.subTest(fixture=fixture):
                 entry = engine_runs.engine_entry(poll_state(fixture, probe), None)
                 self.assertEqual((entry["reading"], entry["text"], entry["need"]), ("stopped", text, "retry"))
@@ -154,14 +206,15 @@ class ReadingTest(unittest.TestCase):
         entry = engine_runs.engine_entry(poll_state("moving.jsonl", LIVE), None)
         self.assertEqual(entry, {
             "run_id": RUN_ID, "issue": 41, "stage": "planning", "stage_text": "planning",
-            "reading": "moving", "text": "planning, moving", "wait_until": None,
+            "reading": "moving", "text": "its manager is working on it, planning", "who": "manager",
+            "wait_until": None,
             "need": None, "last_event_at": LAST_AT, "spend": None,
             "tests_measured": None, "tests_reason": None})
 
     def test_a_live_engine_forty_minutes_into_a_step_reads_moving_and_no_line_says_quiet_or_stuck(self):
         state = poll_state("moving.jsonl", LIVE)
         entry = engine_runs.engine_entry(state, START_MS + 40 * 60 * 1000)
-        self.assertEqual((entry["reading"], entry["text"]), ("moving", "planning, moving"))
+        self.assertEqual((entry["reading"], entry["text"]), ("moving", "its manager is working on it, planning"))
         lowered = json.dumps(entry).lower()
         self.assertNotIn("quiet", lowered)
         self.assertNotIn("stuck", lowered)
@@ -174,28 +227,27 @@ class ReadingTest(unittest.TestCase):
             with self.subTest(stage=stage):
                 state = bare_state(stage=stage, engine_alive=True)
                 self.assertEqual(engine_runs.stage_text(state), deliveries.stage_words(stage))
-                self.assertEqual(engine_runs.line_text(state), f"{deliveries.stage_words(stage)}, moving")
+                self.assertEqual(engine_runs.line_text(state), f"its manager is working on it, {deliveries.stage_words(stage)}")
         self.assertIsNone(engine_runs.stage_text(bare_state()))
         fanned = poll_state("fanout.jsonl", LIVE)
-        self.assertEqual(engine_runs.line_text(fanned), "building task 2 of 3, moving")
+        self.assertEqual(engine_runs.line_text(fanned), "its manager is working on it, building task 2 of 3")
         self.assertEqual(engine_runs.stage_text(fanned), "building task 2 of 3")
 
-    def test_wait_and_need_words_cover_every_ledger_value(self):
+    def test_wait_words_cover_every_ledger_value(self):
         self.assertEqual(set(engine_runs.WAIT_TEXT), set(engine_ledger.WAITS))
-        self.assertEqual(set(engine_runs.NEED_TEXT), set(procedure_check.NEEDS))
         self.assertEqual(engine_runs.WAIT_TEXT["lock"], sprints.NOW_LOCK_TEXT)
         self.assertEqual(engine_runs.WAIT_TEXT["checks"], sprints.NOW_CI_TEXT)
         state = bare_state(stage="building", engine_alive=True, last_event=LAST_AT,
                            wait={"wait": "usage-limit", "since": LAST_AT, "until": "2026-11-21T18:00:00Z"})
         entry = engine_runs.engine_entry(state, None)
         self.assertEqual(entry["wait_until"], "2026-11-21T18:00:00Z")
-        self.assertEqual(entry["text"], "building, waiting out a usage limit")
+        self.assertEqual(entry["text"], "waiting for its turn, building")
 
     def test_an_open_ci_wait_reads_waiting_for_ci_on_its_pull_request(self):
         state = poll_state("sprint-checks.jsonl", LIVE)
         entry = engine_runs.engine_entry(state, None)
         self.assertEqual((entry["reading"], entry["text"]),
-                         ("waiting", "building, waiting for GitHub's automatic checks on the proposed change"))
+                         ("waiting", "waiting for its turn, building"))
         self.assertEqual(engine_runs.wait_text(state), sprints.NOW_CI_TEXT)
 
     def test_wait_text_names_the_open_wait_only_while_the_run_reads_waiting(self):
@@ -206,11 +258,11 @@ class ReadingTest(unittest.TestCase):
             with self.subTest(fixture=fixture, live=probe is LIVE):
                 self.assertIsNone(engine_runs.wait_text(poll_state(fixture, probe)))
 
-    def test_a_waiting_lines_text_ends_with_its_wait_text(self):
+    def test_a_waiting_line_reads_its_turn_then_its_stage_while_the_wait_text_stays_its_own(self):
         for wait in ("checks", "lock", "usage-limit", "host-slot"):
             with self.subTest(wait=wait):
                 state = poll_state(f"sprint-{wait}.jsonl", LIVE)
-                self.assertEqual(engine_runs.line_text(state), f"building, {engine_runs.wait_text(state)}")
+                self.assertEqual(engine_runs.line_text(state), "waiting for its turn, building")
 
     def test_precedence_is_done_stop_not_running_wait_moving(self):
         for fixture, probe, reading in (("stopped.jsonl", DEAD, "stopped"), ("done.jsonl", DEAD, "done"),
@@ -248,7 +300,7 @@ class ReadingTest(unittest.TestCase):
 
     def test_a_run_stopped_before_its_first_step_shows_but_records_no_ending(self):
         state = bare_state(stage=None, last_event=LAST_AT, stop={"name": "claim-lost", "need": "nothing"})
-        self.assertEqual(engine_runs.engine_entry(state, LAST_MS)["text"], "stopped at claim lost, needs nothing")
+        self.assertEqual(engine_runs.engine_entry(state, LAST_MS)["text"], "done")
         self.assertEqual(engine_runs.ended_changes([state], frozenset(), LAST_MS), [])
 
 
@@ -284,7 +336,7 @@ class EngineRunsTest(unittest.TestCase):
         state = bare_state(stage="building", stop={"name": "slice-conflict", "need": "owner-decision"},
                            last_event=LAST_AT)
         self.assertEqual(engine_runs.line_text(state),
-                         "stopped at work that overlaps other work or main, with its manager")
+                         "its manager is working on it")
 
 
 class RunTrackerTest(unittest.TestCase):
@@ -320,7 +372,7 @@ class SprintEngineTest(unittest.TestCase):
 
     def test_a_delivery_queued_for_a_build_slot_before_its_first_step_is_a_waiting_sprint_engine(self):
         state = poll_state("sprint-host-build-queued.jsonl", LIVE)
-        self.assertEqual(engine_runs.line_text(state), "waiting for a free build slot on this host")
+        self.assertEqual(engine_runs.line_text(state), "waiting for its turn")
         self.assertEqual(self.read("sprint-host-build-queued.jsonl", LIVE), SprintEngine(
             moving=False, waits=frozenset({"host-build"}), issues=frozenset({41}),
             running=((41, RUN_ID, RUN_STARTED_AT, "waiting for a free build slot on this host", QUEUED_SINCE),)))
@@ -780,12 +832,12 @@ class ServiceLineTest(unittest.TestCase):
         self.make_run(runs, child)
         svc = support.service(self, self.store, self.registry, engine_runs_root=runs)
         svc.poll_engine_runs()
-        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "planning, moving")
+        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "its manager is working on it, planning")
         os.close(self.lock)  # the engine process ends: its lock is released
         self.lock = None
         svc.poll_engine_runs()
         self.assertEqual(self.entry(svc)["engine_runs"][0]["text"],
-                         "stopped at an end it left no record of, needs a retry")
+                         "its manager is working on it")
         rows = len(support.log_rows(self.store))
         svc.poll_engine_runs()
         self.assertEqual(len(support.log_rows(self.store)), rows)
@@ -818,7 +870,7 @@ class ServiceLineTest(unittest.TestCase):
             svc.poll_engine_runs()
             svc.poll_engine_runs()
         self.assertEqual(err.getvalue().count(f"console: engine_run_unreadable {RUN_ID} "), 1)
-        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "planning, moving")
+        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "its manager is working on it, planning")
 
     def test_an_unreadable_run_that_reads_again_warns_again(self):
         runs = self.root / "runs"
@@ -855,7 +907,7 @@ class ServiceLineTest(unittest.TestCase):
         runs = self.root / "runs"
         self.make_run(runs, self.holder())
         svc = support.service(self, self.store, self.registry, engine_runs_root=runs)
-        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "planning, moving")
+        self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "its manager is working on it, planning")
 
     def test_a_guest_scope_keeps_only_its_projects_engine_runs_and_no_line(self):
         scoped = guest.scoped({"engine_runs": [live_state(), live_state("other/app")], "states": []},
