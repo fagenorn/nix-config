@@ -803,6 +803,19 @@ class ContinueTest(unittest.TestCase):
             replace(FAN_CALL, visit=2, recheck=True),
         )
 
+    def test_a_granted_continue_leaves_a_pending_call_for_the_named_step_and_owes_its_recheck(self) -> None:
+        granted = {"type": "continued", "step": "checks", "visit": None, "granted": True}
+        pending = D + G + MEMBERS_PASS + [{"type": "entered", "step": "fan"}]
+        self.assertEqual(next_action(fan(), INPUTS, pending), FAN_CALL)
+        action = next_action(fan(), INPUTS, pending + [granted])
+        self.assertIsInstance(action, RunGroup)
+        self.assertEqual((action.step, action.visit), ("checks", 2))
+        again = next_action(fan(), INPUTS, pending + [granted] + G + MEMBERS_PASS)
+        self.assertEqual(again, replace(FAN_CALL, visit=2, recheck=True))
+        plain = {key: value for key, value in granted.items() if key != "granted"}
+        with self.assertRaisesRegex(engine_core.CoreError, "continued without a visit while 'fan' is pending"):
+            next_action(fan(), INPUTS, pending + [plain])
+
     def test_a_done_run_has_no_reentry(self) -> None:
         with self.assertRaises(engine_core.CoreError):
             reentry(toy(), INPUTS, DONE_EVENTS, "h1")
@@ -1002,6 +1015,10 @@ class EventErrorTest(unittest.TestCase):
             ("continued to an arrival the walk lacks", toy(), INPUTS, pair("scope", "ok") + [C("review", 1)]),
             ("continued with no visit while a step is pending", toy(), INPUTS, pair("scope", "ok") + [C("draft", None)]),
             ("continued to no step", toy(), INPUTS, pair("scope", "failed") + [C("nope", None)]),
+            ("a granted continue that is not true", toy(), INPUTS,
+             pair("scope", "failed") + [{**C("draft", None), "granted": "yes"}]),
+            ("a granted continue that carries a visit", toy(), INPUTS,
+             pair("scope", "ok") + [{**C("scope", 1), "granted": True}]),
             (
                 "continued without a step",
                 toy(),
