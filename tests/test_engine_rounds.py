@@ -851,8 +851,8 @@ class MovedRuleTest(unittest.TestCase):
         self.assertTrue(Path(staged).name.startswith(".") and Path(staged).name.endswith(".tmp"), staged)
         self.assertEqual((event["event"], event["state"], event["digest"]), ("issue_read", "open", ZEROS))
         (run,) = project.runs()
-        self.assertEqual(project.events(run)[0]["event"], "issue_read")
-        self.assertEqual(project.events(run)[0]["digest"], ZEROS)
+        self.assertEqual([e["event"] for e in project.events(run)[:2]], ["run_started", "issue_read"])
+        self.assertEqual(project.events(run)[1]["digest"], ZEROS)
 
     def test_a_failed_issue_reading_append_publishes_no_run(self):
         project = EngineProject(self)

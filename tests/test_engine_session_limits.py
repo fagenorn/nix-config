@@ -78,6 +78,7 @@ class DeliverLimitTest(unittest.TestCase):
         self.assertEqual([record["stdin"] for record in records], [prompt, prompt])
         events = self.project.events(run)
         self.assertEqual(shape(events), [
+            ("run_started", None, None),
             ("step_entered", "draft", 1), ("session_starting", "draft", 1),
             ("process_started", "draft", 1), ("session_answered", "draft", 1),
             ("wait_started", None, None), ("session_resuming", "draft", 1),
