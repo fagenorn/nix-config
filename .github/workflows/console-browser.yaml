@@ -1,10 +1,12 @@
-# Runs every console browser test file, each in its own process, with a Chromium required (issue 2586).
+# Runs every console browser test file, each in its own process, with a Chromium required (issues 2586, 2599).
 # `just console-browser-tests` builds the playwright Python and Chromium and runs agent_tools.delivery.browser_tier,
-# which sets CONSOLE_REQUIRE_CHROMIUM=1 so a missing browser fails a test rather than skipping it. It runs on pushes to
-# main only (issue 2598) and is report-only: it is no required context, and the console's red browser tests (the console
-# sprint mends them in issue 2584) keep it red, so on a pull request it would only block the landing, which reads every
-# check. It moves to proposed changes and becomes required once 2584 is in and the job is green on main; a path-filtered
-# job reports nothing on a pull request outside its paths, so making it required first needs an always-reporting gate.
+# which sets CONSOLE_REQUIRE_CHROMIUM=1 so a missing browser fails a test rather than skips it. It runs on every push
+# to main and on a pull request that touches a console page (python/agent_tools/console/), a console test
+# (tests/test_console_*.py, tests/console_*.py), the browser tier runner, the justfile or this file. A path-filtered
+# job reports nothing on a pull request outside its paths, so it cannot be required itself: the workflow has no `paths:`
+# filter, `Console Browser Changes` reads the pull request's diff, the tests job runs only when it found a console path,
+# and `Console Browser Gate` always reports: green when the tests passed, or were not due because no console path
+# changed, red otherwise. The gate is the required context (.github/branch-protection.json), never the tests job.
 # On a push to main the job also keeps the flaky files of each run (failed, then passed on the retry) in the Actions
 # cache (console-browser-retries-<sha>: it restores the newest entry, keeps the last three runs and saves a new key; an
 # evicted cache restarts the count), and the follow-on job files one flaky-test issue for each file flaky on all three
@@ -12,6 +14,9 @@
 name: Console Browser Tests
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
@@ -20,8 +25,39 @@ permissions:
   contents: read
 
 jobs:
+  console-browser-changes:
+    name: Console Browser Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Decide whether the change touches the console
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          if printf '%s\n' "$files" | grep -Eq '^(python/agent_tools/console/|tests/test_console_[^/]*\.py$|tests/console_[^/]*\.py$|python/agent_tools/delivery/browser_tier\.py$|justfile$|\.github/workflows/console-browser\.yaml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
   console-browser-tests:
     name: Console Browser Tests
+    needs: console-browser-changes
+    if: ${{ needs.console-browser-changes.outputs.run == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -54,6 +90,31 @@ jobs:
         with:
           path: console-browser-retries
           key: console-browser-retries-${{ github.sha }}
+  console-browser-gate:
+    name: Console Browser Gate
+    needs: [console-browser-changes, console-browser-tests]
+    if: ${{ always() && github.event_name != 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the browser tests when the change touches the console
+        env:
+          CHANGES: ${{ needs.console-browser-changes.result }}
+          RUN: ${{ needs.console-browser-changes.outputs.run }}
+          TESTS: ${{ needs.console-browser-tests.result }}
+        run: |
+          if [ "$CHANGES" != success ]; then
+            echo "the console path check ended $CHANGES"
+            exit 1
+          fi
+          if [ "$RUN" = false ] && [ "$TESTS" = skipped ]; then
+            echo "no console path changed; the browser tests were not due"
+            exit 0
+          fi
+          if [ "$TESTS" != success ]; then
+            echo "the console browser tests ended $TESTS"
+            exit 1
+          fi
   console-browser-flaky:
     name: Console Browser Flaky
     needs: console-browser-tests

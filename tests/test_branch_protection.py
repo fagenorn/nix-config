@@ -148,7 +148,10 @@ DOTNET_SHARD_STEPS = ["Checkout", SCHEDULE_DOWNLOAD, "Install Nix", "Restore the
                       "Upload shard timing"]
 EVALUATION_RUNS = {"Agent Workflow Tests": JOIN, DOTNET_FINAL_JOB_NAME: DOTNET_JOIN}
 # Lines of a required job `green_without_work` finds and the job is nonetheless allowed to carry.
-ALLOWED_GREEN_LINES = {"Agent Workflow Tests": (FINAL_JOB_NEEDS,), DOTNET_FINAL_JOB_NAME: (DOTNET_FINAL_NEEDS,)}
+GATE_JOB_NAME = "Console Browser Gate"
+GATE_NEEDS = "    needs: [console-browser-changes, console-browser-tests]"
+ALLOWED_GREEN_LINES = {"Agent Workflow Tests": (FINAL_JOB_NEEDS,), DOTNET_FINAL_JOB_NAME: (DOTNET_FINAL_NEEDS,),
+                       GATE_JOB_NAME: (GATE_NEEDS,)}
 
 # The step that compares a pull request's suite timing report with main's baseline.
 COMPARE = ('PYTHONPATH=python python3 -m agent_tools.delivery.suite_timing compare '
@@ -185,7 +188,8 @@ BASE_PLATFORM_STEP = [
     "          jq -e '.compatibility.compatible' \"$RUNNER_TEMP/base-status.json\"",
 ]
 CONFORMANCE_CHECKOUT_REF = "          ref: ${{ github.event.pull_request.head.sha || github.sha }}"
-REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution", DOTNET_FINAL_JOB_NAME)
+REQUIRED_CONTEXTS = ("Nix Eval", "Agent Workflow Tests", "Conformance", ".NET Solution", DOTNET_FINAL_JOB_NAME,
+                     GATE_JOB_NAME)
 EXPECTED_PROTECTION_PAYLOAD = {
     "required_status_checks": {
         "strict": False,
@@ -1126,7 +1130,7 @@ class WorkflowShape(unittest.TestCase):
             expression = job_if_expression(key, path)
             self.assertIn(
                 expression,
-                (FINAL_JOB_IF,) if context in ("Agent Workflow Tests", DOTNET_FINAL_JOB_NAME)
+                (FINAL_JOB_IF,) if context in ("Agent Workflow Tests", DOTNET_FINAL_JOB_NAME, GATE_JOB_NAME)
                 else (None, "github.event_name != 'schedule'"),
                 f"job {key!r} in {path.name} backs required context {context!r} and "
                 f"carries an unreviewed `if:` ({expression!r}); if it can skip a "
@@ -1576,20 +1580,60 @@ class LintTimeWorkflowTest(unittest.TestCase):
         self.assertEqual(LINT_TIME_WORKFLOW, required_jobs()["Lint Time"][0])
 
 
-class ConsoleBrowserWorkflowTest(unittest.TestCase):
-    """The report-only job that runs the console browser test files with a Chromium (issue 2586)."""
+def run_body(step):
+    """The script of a step's `run: |` block, as the runner hands it to bash."""
+    lines = [line for line in step if not line.lstrip().startswith("#")]
+    body = lines[lines.index("        run: |") + 1:]
+    return "".join(f"{line[10:]}\n" for line in body)
 
-    def test_the_job_runs_the_browser_files_on_a_push_to_main_and_not_on_a_pull_request(self):
+
+def console_paths_script():
+    steps = step_blocks("console-browser-changes", CONSOLE_BROWSER_WORKFLOW)
+    return run_body(steps["Decide whether the change touches the console"])
+
+
+def decide(script, root, event, base, head):
+    """What the changes step writes to GITHUB_OUTPUT for an event over the commits base..head of root."""
+    out = Path(root) / "github-output"
+    env = {**os.environ, "EVENT": event, "BASE_SHA": base, "HEAD_SHA": head, "GITHUB_OUTPUT": str(out)}
+    run = subprocess.run(["bash", "-e", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+    return run.returncode, out.read_text(encoding="utf-8").split() if out.exists() else []
+
+
+def commit_touching(root, path):
+    """A repository whose base commit lacks `path` and whose head commit adds it: (base, head)."""
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+
+    def run(*args):
+        return subprocess.run([*git, *args], check=True, env=env, capture_output=True, text=True).stdout.strip()
+
+    if not (Path(root) / ".git").exists():
+        run("init", "-q")
+    (Path(root) / "elsewhere.txt").write_text(path, encoding="utf-8")
+    run("add", "elsewhere.txt")
+    run("commit", "-q", "-m", "base")
+    base = run("rev-parse", "HEAD")
+    target = Path(root) / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("changed\n", encoding="utf-8")
+    run("add", path)
+    run("commit", "-q", "-m", "head")
+    return base, run("rev-parse", "HEAD")
+
+
+class ConsoleBrowserWorkflowTest(unittest.TestCase):
+    """The job that runs the console browser test files with a Chromium, and the gate that requires it (issues 2586, 2599)."""
+
+    def test_the_job_runs_the_browser_files_on_a_push_to_main_and_on_every_pull_request_to_main(self):
         self.assertEqual(["main"], trigger_branches("push", CONSOLE_BROWSER_WORKFLOW))
         self.assertNotIn("    paths:", trigger_block("push", CONSOLE_BROWSER_WORKFLOW))
-        self.assertIsNone(trigger_block("pull_request", CONSOLE_BROWSER_WORKFLOW))
+        self.assertEqual([], pull_request_trigger_problems(CONSOLE_BROWSER_WORKFLOW))
         self.assertIsNone(trigger_block("pull_request_target", CONSOLE_BROWSER_WORKFLOW))
-        header = " ".join(CONSOLE_BROWSER_WORKFLOW.read_text(encoding="utf-8").split("\nname:")[0]
-                          .replace("# ", " ").split())
-        self.assertIn("moves to proposed changes and becomes required once 2584 is in and the job is green on main",
-                      header)
 
-        self.assertEqual({"Console Browser Tests": "console-browser-tests",
+        self.assertEqual({"Console Browser Changes": "console-browser-changes",
+                          "Console Browser Tests": "console-browser-tests",
+                          "Console Browser Gate": "console-browser-gate",
                           "Console Browser Flaky": "console-browser-flaky"},
                          job_names(CONSOLE_BROWSER_WORKFLOW))
         steps = step_blocks("console-browser-tests", CONSOLE_BROWSER_WORKFLOW)
@@ -1597,6 +1641,10 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
                           "Run the console browser tests", "Upload the tier report",
                           "Add this run to the retry history", "Keep the retry history"],
                          list(steps))
+        blocks = job_blocks(CONSOLE_BROWSER_WORKFLOW)
+        self.assertIn("    needs: console-browser-changes", blocks["console-browser-tests"])
+        self.assertEqual("${{ needs.console-browser-changes.outputs.run == 'true' }}",
+                         job_if_expression("console-browser-tests", CONSOLE_BROWSER_WORKFLOW))
         run_step = [line for line in steps["Run the console browser tests"] if line.strip()]
         self.assertEqual(
             ["      - name: Run the console browser tests",
@@ -1629,10 +1677,56 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
             browser_tier.execute(REPO_ROOT, playwright_files[0])
         self.assertEqual("1", launched.call_args.kwargs["env"]["CONSOLE_REQUIRE_CHROMIUM"])
 
+    def test_a_pull_request_runs_the_browser_tests_only_when_it_touches_a_console_path(self):
+        script = console_paths_script()
+        touched = ["python/agent_tools/console/page.html", "python/agent_tools/console/deliveries.py",
+                   "tests/test_console_goal_box.py", "tests/console_browser.py",
+                   "python/agent_tools/delivery/browser_tier.py", "justfile",
+                   ".github/workflows/console-browser.yaml"]
+        untouched = ["README.md", "python/agent_tools/delivery/suite_runner.py", "tests/test_branch_protection.py",
+                     ".github/workflows/ci.yaml", "home/common/claude-code/default.nix"]
+        for path in touched + untouched:
+            with self.subTest(path=path), tempfile.TemporaryDirectory() as root:
+                base, head = commit_touching(root, path)
+                self.assertEqual((0, [f"run={'true' if path in touched else 'false'}"]),
+                                 decide(script, root, "pull_request", base, head))
+        with tempfile.TemporaryDirectory() as root:
+            base, head = commit_touching(root, "README.md")
+            self.assertEqual((0, ["run=true"]), decide(script, root, "push", base, head))
+            status, written = decide(script, root, "pull_request", "0" * 40, head)
+            self.assertNotEqual(0, status, "an unreadable diff must fail the step, never report that no path changed")
+            self.assertEqual([], written)
+
+    def test_the_gate_reports_on_every_pull_request_and_is_green_only_when_the_tests_ran_or_were_not_due(self):
+        self.assertEqual((CONSOLE_BROWSER_WORKFLOW, "console-browser-gate"), required_jobs()[GATE_JOB_NAME])
+        self.assertIn(GATE_JOB_NAME, required_contexts())
         self.assertNotIn("Console Browser Tests", required_contexts())
+        self.assertNotIn("Console Browser Changes", required_contexts())
         self.assertNotIn("Console Browser Flaky", required_contexts())
-        self.assertEqual(CONSOLE_BROWSER_WORKFLOW, required_jobs()["Console Browser Tests"][0])
-        self.assertEqual(CONSOLE_BROWSER_WORKFLOW, required_jobs()["Console Browser Flaky"][0])
+        gate = job_blocks(CONSOLE_BROWSER_WORKFLOW)["console-browser-gate"]
+        self.assertIn(GATE_NEEDS, gate)
+        self.assertEqual("${{ always() && github.event_name != 'schedule' }}",
+                         job_if_expression("console-browser-gate", CONSOLE_BROWSER_WORKFLOW))
+        self.assertEqual([], green_without_work(gate, None, (GATE_NEEDS,)))
+        steps = step_blocks("console-browser-gate", CONSOLE_BROWSER_WORKFLOW)
+        self.assertEqual(1, len(steps))
+        (step,) = steps.values()
+        self.assertEqual(
+            ["CHANGES: ${{ needs.console-browser-changes.result }}",
+             "RUN: ${{ needs.console-browser-changes.outputs.run }}",
+             "TESTS: ${{ needs.console-browser-tests.result }}"],
+            step_env(step))
+        script = run_body(step)
+        cases = [  # (changes result, run output, tests result, exit status)
+            ("success", "false", "skipped", 0), ("success", "true", "success", 0),
+            ("success", "true", "failure", 1), ("success", "true", "skipped", 1),
+            ("success", "true", "cancelled", 1), ("success", "false", "failure", 1),
+            ("success", "", "skipped", 1), ("failure", "", "skipped", 1), ("cancelled", "", "skipped", 1)]
+        for changes, run_output, tests, status in cases:
+            with self.subTest(changes=changes, run=run_output, tests=tests):
+                env = {**os.environ, "CHANGES": changes, "RUN": run_output, "TESTS": tests}
+                done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
+                self.assertEqual(status, done.returncode, done.stdout + done.stderr)
 
     def test_a_main_push_restores_extends_and_saves_the_retry_history_and_only_the_follow_on_job_files(self):
         push_only = "        if: ${{ !cancelled() && github.event_name == 'push' }}"
