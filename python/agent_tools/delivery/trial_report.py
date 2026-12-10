@@ -1,7 +1,7 @@
 """`trial-report`: the arms of a trial compared over the engine's run history (#2525).
 
-`report(history, arms, faults, diffs, project)` reads the history file (`engine_housekeeping`) and answers one entry per
-arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
+`report(history, arms, faults, diffs, project, runs)` reads the history file (`engine_housekeeping`) and the runs root
+(`engine_ledger.runs_root()` unless `runs` names one) and answers one entry per arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
 that did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the runs that ended on a UTC
 date from FROM to TO inclusive, whatever their switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
 `engine_trials.SWITCHES`.
@@ -19,6 +19,12 @@ Per arm (`as_json`):
   `null` members when the arm holds no issue; means are rounded to 2 decimals);
 - `cut_sessions`: the agent steps (a step with a role) whose outcome is `out-of-bounds`: a session cut at a cap;
 - `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, over the issues of the arm (mean per issue);
+- `owner_stops`: `{median, mean, total}` over the issues of the arm of each issue's owner-decision stops, read with the
+  `owner_stops` reader (#2529) from the ledgers of the runs the issue's lines name: a stop counts in the run that reached
+  it, so a child's stop counts in the child run and the parent's echo of it counts nowhere (`null` median and mean, total
+  0, when the arm holds no issue);
+- `owner_stops_unread`: the arm's runs whose ledger is gone (a run directory is deleted 14 days after its issue closed) or
+  refused; they count no stops, and the number keeps a swept run from reading as zero stops;
 - `after_merge_faults`: the faults of `--faults` (a JSON line each, `{issue, kind, at}` with `kind` `revert` or `follow-up`)
   of an issue of the arm that fall from the issue's merge to 7 days after it; the merge is taken as the instant of the issue's
   latest line (a child run ends before its root) when it ended `done`, and an issue whose latest line did not has none;
@@ -48,7 +54,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import engine_housekeeping, engine_trials
+from agent_tools.delivery import engine_housekeeping, engine_ledger, engine_trials, owner_stops
 from agent_tools.delivery.procedure_terms import OUT_OF_BOUNDS
 
 FAULT_DAYS = 7
@@ -205,11 +211,12 @@ def _count(value: object) -> float:
     return value if type(value) in (int, float) and math.isfinite(value) else 0
 
 
-def _issue_totals(lines: list[dict]) -> dict[int, dict]:
+def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict]:
     totals: dict[int, dict] = {}
     latest: dict[int, tuple[datetime, str]] = {}
     for line in lines:
-        each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None})
+        each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None, "stops": 0})
+        each["stops"] += stops.get(line["run"], 0)
         for step in line["steps"]:
             if not isinstance(step, dict):
                 continue
@@ -245,8 +252,9 @@ def _loosened(path: Path) -> bool:
 
 
 def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] | None,
-                diffs: Path | None) -> dict:
-    totals = _issue_totals([line for line in lines if arm.holds(line)])
+                diffs: Path | None, stops: Mapping[str, int]) -> dict:
+    held = [line for line in lines if arm.holds(line)]
+    totals = _issue_totals(held, stops)
     after_merge = None
     if faults is not None:
         after_merge = sum(1 for issue, at in faults
@@ -261,11 +269,14 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
             "cut_sessions": sum(each["cut"] for each in totals.values()),
             "fix_round_spend_usd": (round(sum(each["fix"] for each in totals.values()) / len(totals), 2)
                                     if totals else None),
+            "owner_stops": {**_statistics([each["stops"] for each in totals.values()]),
+                            "total": sum(each["stops"] for each in totals.values())},
+            "owner_stops_unread": sum(1 for line in held if line["run"] not in stops),
             "after_merge_faults": after_merge, "loosened_checks": loosened}
 
 
 def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Path | None = None,
-           project: str | None = None) -> dict:
+           project: str | None = None, runs: Path | None = None) -> dict:
     lines = read_history(history)
     if project is not None:
         lines = [line for line in lines if line["project"] == project]
@@ -275,15 +286,18 @@ def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Pa
     recorded = None if faults is None else read_faults(faults)
     if diffs is not None and not Path(diffs).is_dir():
         raise ReportError(f"the diffs directory {diffs} is not a directory")
-    return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs)) for arm in arms]}
+    stops, _ = owner_stops.per_run(runs or engine_ledger.runs_root())
+    return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs), stops)
+                     for arm in arms]}
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`trial-report [--history <file>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one
+    """`trial-report [--history <file>] [--runs <runs root>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one
     line of compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and
     one stderr line for a malformed `--arm` or an unreadable input. It writes nothing."""
     parser = argparse.ArgumentParser(prog="trial-report", description=__doc__)
     parser.add_argument("--history", type=Path, help="the history file (default: the engine's own)")
+    parser.add_argument("--runs", type=Path, help="the engine's runs root (default: the engine's own)")
     parser.add_argument("--faults", type=Path, help="JSON lines {issue, kind, at}: reverts and follow-up fixes")
     parser.add_argument("--diffs", type=Path, help="a directory of <issue>.diff files, one per merged change")
     parser.add_argument("--project", help="the project's slug: only its runs (a history of several needs one)")
@@ -291,7 +305,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         arms = [parse_arm(spec) for spec in args.arm]
-        document = report(args.history or engine_housekeeping.history_path(), arms, args.faults, args.diffs, args.project)
+        document = report(args.history or engine_housekeeping.history_path(), arms, args.faults, args.diffs, args.project,
+                          args.runs)
     except ReportError as error:
         sys.stderr.write("trial-report: " + " ".join(str(error).split()) + "\n")
         return 2

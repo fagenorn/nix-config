@@ -12,10 +12,11 @@ import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import trial_report
+from agent_tools.delivery import engine_ledger, trial_report
 
 TIER = "fast"
 
@@ -115,9 +116,11 @@ class ReportTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.history, self.faults, self.diffs = write_inputs(Path(directory.name))
+        self.runs = Path(directory.name) / "runs"  # no case reads the host's runs root
+        self.runs.mkdir()
 
     def arms(self, *specs: str, evidence: bool = True) -> dict[str, dict]:
-        argv = ["--history", str(self.history)]
+        argv = ["--history", str(self.history), "--runs", str(self.runs)]
         if evidence:
             argv += ["--faults", str(self.faults), "--diffs", str(self.diffs)]
         for spec in specs:
@@ -185,7 +188,7 @@ class ReportTest(unittest.TestCase):
     def main(self, *argv: str) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = trial_report.main(argv)
+            code = trial_report.main(["--runs", str(self.runs), *argv])
         return code, out.getvalue(), err.getvalue()
 
     def write_history(self, *lines: dict) -> None:
@@ -250,6 +253,59 @@ class ReportTest(unittest.TestCase):
 
         self.assertEqual((code, out.getvalue()), (2, ""))
         self.assertIn("--arm", err.getvalue())
+
+
+class OwnerStopsTest(unittest.TestCase):
+    """The owner stops of an arm are read from the run ledgers (issue 2529's reader), not the history lines."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.procedures = self.root / "procedures"
+        self.procedures.mkdir()
+        for name in ("deliver", "build"):
+            (self.procedures / f"{name}.json").write_text(
+                json.dumps({"steps": [], "inputs": [], "stops": {}}), encoding="utf-8")
+        self.runs = self.root / "runs"
+        self.runs.mkdir()
+        self.made = 0
+
+    def run_dir(self, issue: int, procedure: str, parent: Path | None = None) -> Path:
+        self.made += 1
+        return engine_ledger.create_run(
+            project="example/engine", issue=issue, procedure=procedure, procedures_dir=self.procedures,
+            platform_revision="0" * 40, host="host-a", inputs={}, root=self.runs,
+            now=datetime(2026, 12, 1, 0, 0, self.made, tzinfo=timezone.utc), token="abcd",
+            parent=None if parent is None else parent.name)
+
+    def stop(self, run: Path, step: str, **more: str) -> None:
+        engine_ledger.append_event(run, {"event": "stop_reached", "at": "2026-12-09T10:00:00Z", "step": step,
+                                         "stop": "test-passes", "need": "owner-decision", **more})
+
+    def test_an_arm_counts_a_child_stop_and_its_parents_echo_once(self):
+        parent, child = self.run_dir(1, "deliver"), None
+        child = self.run_dir(1, "build", parent)
+        self.stop(child, "build-step")
+        self.stop(parent, "building", echoes=child.name)       # the parent's echo of the child's stop
+        alone = self.run_dir(2, "deliver")
+        self.stop(alone, "verify")
+        quiet = self.run_dir(3, "deliver")
+        steps = [step("implement", "implementer", 1.0, 1)]
+        history = [line(child.name, 1, "2026-12-09T10:00:00Z", steps, ON),
+                   line(parent.name, 1, "2026-12-09T11:00:00Z", steps, ON),
+                   line(alone.name, 2, "2026-12-09T12:00:00Z", steps, ON),
+                   line(quiet.name, 3, "2026-12-09T13:00:00Z", steps, ON)]
+        path = self.root / "history.jsonl"
+        path.write_text("".join(json.dumps(each) + "\n" for each in history), encoding="utf-8")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = trial_report.main(["--history", str(path), "--runs", str(self.runs), "--arm", f"on=on:{SWITCH}"])
+        arm = json.loads(out.getvalue())["arms"][0]
+
+        self.assertEqual(code, 0)
+        self.assertEqual(arm["owner_stops"], {"median": 1, "mean": 0.67, "total": 2})  # 1, 1 and 0, not 3 events
+        self.assertEqual(arm["owner_stops_unread"], 0)
 
 
 class LoosenedTest(unittest.TestCase):
