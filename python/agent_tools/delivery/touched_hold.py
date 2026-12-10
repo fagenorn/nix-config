@@ -5,12 +5,14 @@ Run: python3 -m agent_tools.delivery.touched_hold --repository OWNER/REPO --sinc
 
 The runs are the readable verify-slot history records of the repository whose `command` is `just test-touched`,
 that held a slot, started at or after `--since` (RFC 3339 UTC) and not after now, and whose `head` changes
-`justfile` or `lib/agent-tools.nix` against its merge base with `--base` (default `origin/main`) in the git
+`justfile` or `lib/agent-tools.nix` against the point its branch left `--base` (default `origin/main`) in the git
 repository at `--root` (default the working directory). A run with no head, or whose head or merge base the
-repository cannot resolve, does not count. One JSON line is printed: the verdict, the count of those runs and
-the median of their `held_seconds`. The verdict is `not_yet` while fewer than `--min-runs` runs exist, else `met`
-when the median is strictly below `--median-below` and `not_met` otherwise. Exit 0 met, 1 not met, 75 not yet, 2
-when the history cannot be read or an argument is not valid.
+repository cannot resolve, does not count; a head already merged into `--base` is judged from where its merge
+commit left the first-parent line. One JSON line is printed: the verdict, the count of those runs and the median
+of their `held_seconds`. The verdict is `not_yet` while fewer than `--min-runs` runs exist, else `met` when the
+median is strictly below `--median-below` and `not_met` otherwise. Exit 0 met, 1 not met, 75 not yet, 2 when the
+history cannot be read, git cannot run in `--root`, `--root` is no repository, `--base` is no commit or an argument
+is not valid.
 """
 
 import argparse
@@ -44,17 +46,27 @@ def _stamp(text: str) -> datetime:
 
 
 def _git(root: Path, *argv: str) -> str | None:
+    """The stripped stdout of git in `root`; None when git exits non-zero, OSError when git cannot run there."""
     done = subprocess.run(["git", *argv], cwd=root, capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def changes_files(root: Path, base: str, head: str) -> bool:
-    """Whether `head` changes one of `FILES` against its merge base with `base`; False when either cannot be resolved."""
+def _fork_point(root: Path, base: str, head: str) -> str | None:
+    """Where `head`'s branch left `base`: their merge base, or, once `base` holds `head`, where the merge that
+    brought it in left the first-parent line (the head's own parent for a fast-forward)."""
     merge_base = _git(root, "merge-base", base, head)
-    if not merge_base:
-        return False
-    changed = _git(root, "diff", "--name-only", merge_base, head, "--", *FILES)
-    return bool(changed)
+    if merge_base != head:
+        return merge_base or None
+    landing = (_git(root, "rev-list", "--first-parent", "--ancestry-path", "--reverse", f"{head}..{base}") or "").split()
+    left = _git(root, "merge-base", f"{landing[0]}^1", head) if landing else None
+    return left if left and left != head else _git(root, "rev-parse", f"{head}^")
+
+
+def changes_files(root: Path, base: str, head: str) -> bool:
+    """Whether `head`'s branch changes one of `FILES`, from where it left `base` (merged or not); False when
+    `head` or that point cannot be resolved."""
+    fork = _fork_point(root, base, head)
+    return bool(fork and _git(root, "diff", "--name-only", fork, head, "--", *FILES))
 
 
 def selected_holds(records: list[dict], repository: str, since: datetime, now: datetime, root: Path,
@@ -84,6 +96,8 @@ def main(argv=None) -> int:
     parser.add_argument("--base", default="origin/main")
     args = parser.parse_args(argv)
     try:
+        if _git(args.root, "rev-parse", "--verify", f"{args.base}^{{commit}}") is None:
+            raise OSError(f"{args.base} is not a commit of the git repository at {args.root}")
         path = args.history or verify_history.history_path(verify_slot.slot_dir())
         records, _ = verify_history.read(path)
     except OSError as error:

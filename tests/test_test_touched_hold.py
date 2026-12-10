@@ -44,6 +44,16 @@ class TestTouchedHoldTest(unittest.TestCase):
         # `main` moves on and changes the justfile: a head is judged against the merge base, not this tip.
         cls.git("checkout", "-q", "main")
         cls.commit("main moves", {"justfile": "m\n"})
+        # Landed branches: the PR merge commit puts the head in main, so it is no longer ahead of main.
+        cls.git("checkout", "-q", "-b", "landed", cls.base)
+        cls.commit("landed table", {"lib/agent-tools.nix": "c\n"})
+        cls.commit("landed extra", {"extra.txt": "c\n"})
+        cls.landed_head = cls.git("rev-parse", "HEAD")
+        cls.landed_other_head = cls.branch_head("landed-other", {"other.txt": "d\n"})
+        cls.git("checkout", "-q", "main")
+        cls.git("merge", "-q", "--no-ff", "-m", "Merge landed", cls.landed_head)
+        cls.git("merge", "-q", "--no-ff", "-m", "Merge landed-other", cls.landed_other_head)
+        cls.commit("main moves on", {"other.txt": "z\n"})
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -136,6 +146,28 @@ class TestTouchedHoldTest(unittest.TestCase):
         result = self.run_check(*self.args())
         self.assertEqual(result.returncode, 75, result.stderr)
         self.assertEqual(json.loads(result.stdout)["runs"], 0)
+
+    def test_a_head_already_merged_into_main_is_still_judged_by_the_branch_it_came_from(self):
+        self.write([self.run_record(self.landed_head, 900.0), self.run_record(self.landed_head, 1400.0),
+                    self.run_record(self.landed_head, 1200.0), self.run_record(self.landed_other_head, 9000.0)])
+        result = self.run_check(*self.args())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        answer = json.loads(result.stdout)
+        self.assertEqual((answer["verdict"], answer["runs"], answer["median_held_seconds"]), ("met", 3, 1200.0))
+
+    def test_a_missing_root_a_non_repository_root_or_an_unknown_base_is_unreadable(self):
+        self.write(self.three_runs())
+        arguments = self.args()
+        for name, replaced in (("a missing root", ("--root", str(self.scratch / "absent"))),
+                               ("a non-repository root", ("--root", str(self.scratch))),
+                               ("an unknown base", ("--base", "no-such-ref"))):
+            with self.subTest(name):
+                changed = list(arguments)
+                changed[changed.index(replaced[0]) + 1] = replaced[1]
+                result = self.run_check(*changed)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertTrue(result.stderr.startswith("test-touched-hold: "), result.stderr)
 
     def test_an_absent_history_is_not_yet(self):
         result = self.run_check(*self.args())
