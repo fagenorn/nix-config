@@ -2,8 +2,8 @@
 
 An engine installed before 2493 holds one slot for its whole run and passes its checks neither the descriptor nor
 `AGENT_BUILD_SLOT`, so a wrapped recipe below it would wait for a second slot and exit 75. `held_by_ancestor(directory)` has two routes.
-The table route is first (below). The name route (#2561) answers only when the tables cannot be read (no ancestor can be listed,
-or lsof does not show this process its own open file): it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
+The table route is first (below). The name route (#2561) answers only when the tables cannot be read (no ancestor can be listed, a ps
+read of the ancestry times out or fails partway, or lsof does not show this process its own open file): it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
 `AGENT_BUILD_SLOT=<file>:<descriptor>` names a regular `slot-<i>.lock` (no link) of `directory` that a fresh shared probe finds
 locked. A whole-run engine hands the name down, and Claude Code's Bash tool closes the descriptor but keeps the variable, so
 a session's shell has the name and no descriptor, and in a sandboxed shell ps and lsof answer nothing. Where the tables do
@@ -130,13 +130,17 @@ def _run(argv: list[str]) -> str | None:
     return done.stdout
 
 
-def _macos_ancestors() -> list[int]:
+def _macos_ancestors() -> list[int] | None:
+    """The ancestor pids; None when a ps read along the way times out or fails, because a list cut there could be missing
+    the holder above the cut, which is no answer that nobody holds."""
     pids: list[int] = []
     pid = os.getppid()
     while pid > 1 and len(pids) < MAX_DEPTH:
         pids.append(pid)
         text = _run([PS, "-o", "ppid=", "-p", str(pid)])
-        if text is None or not text.strip().isdigit():
+        if text is None:
+            return None
+        if not text.strip().isdigit():
             break
         pid = int(text.strip())
     return pids
@@ -152,10 +156,10 @@ def _lsof(pids: list[int], path: Path) -> bool | None:
 
 def _macos_holding(files: list[Path]) -> list[Path] | None:
     """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids); None when
-    the tables cannot be read: no ancestor listed, or lsof does not show this process its own open file (a sandboxed
+    the tables cannot be read: no ancestor listed, a ps read that timed out, or lsof does not show this process its own open file (a sandboxed
     shell's lsof answers nothing, which is no answer that nobody holds)."""
     pids = _macos_ancestors()
-    if not pids:
+    if not pids:  # None (a ps read timed out or failed) or empty
         return None
     try:
         control = os.open(files[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)

@@ -690,6 +690,30 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
                 os.environ.pop(slot_ancestry.HANDED_ENV, None)
                 self.assertFalse(slot_ancestry.held_by_ancestor(self.slots))
 
+    def test_a_ps_read_that_times_out_leaves_the_tables_unreadable_and_the_handed_name_starts_the_take_at_once(self) -> None:
+        def run(argv: list[str], **_: object) -> types.SimpleNamespace:
+            if argv[0] == slot_ancestry.PS:
+                run.ps_reads += 1
+                if run.ps_reads > 1:
+                    raise subprocess.TimeoutExpired(argv, slot_ancestry.TABLE_SECONDS)
+                return types.SimpleNamespace(stdout=f"{self.ANCESTOR}\n", returncode=0)
+            asked = argv[argv.index("-p") + 1]
+            return types.SimpleNamespace(stdout=f"p{os.getpid()}\n" if asked == str(os.getpid()) else "", returncode=1)
+        run.ps_reads = 0
+        fake_subprocess = types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError,
+                                                TimeoutExpired=subprocess.TimeoutExpired)
+        waited = mock.Mock()
+        environment = {slot_ancestry.ENV: f"{self.path}:999", build_slot.DIR_ENV: str(self.slots)}
+        with open(self.path, "rb") as holder, mock.patch.object(slot_ancestry, "sys", types.SimpleNamespace(platform="darwin")), \
+                mock.patch.object(slot_ancestry, "subprocess", fake_subprocess), mock.patch.dict(os.environ, environment):
+            os.environ.pop(slot_ancestry.HANDED_ENV, None)
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+            self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
+            with build_slot.take(2, on_wait=waited, on_waited=waited, wait_limit=0) as slot:
+                self.assertIsNone(slot)
+        waited.assert_not_called()
+
 
 class AncestorHolderTest(unittest.TestCase):
     """A holder that hands nothing down (the engine installed before 2493) is an ancestor's slot (#2511, ADR-delivery-042)."""

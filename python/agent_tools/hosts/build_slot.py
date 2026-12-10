@@ -444,7 +444,8 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     it starts, so only the engine installed before it, which holds one slot for its whole run, is taken for a holder). Two
     routes: `AGENT_BUILD_SLOT` naming a regular slot file of the directory that is locked now (a session's shell, where the
     Bash tool closed the descriptor and kept the name; no process table is read), else the process tables (ps and lsof, or
-    /proc), which answer false when they cannot be read. A leftover that inherited the name is admitted while that slot is
+    /proc), which answer false when they cannot be read (no ancestor listed, a ps read of the ancestry that times out, or lsof
+    not showing the process its own open file; the name route then decides). A leftover that inherited the name is admitted while that slot is
     locked. Otherwise the caller waits in line; and
     the inherited `Slot` (`inherited` true) at once when the environment names a descriptor that holds a slot. It never writes to `os.environ`, so threads of one process each
     take a slot of their own. Waiters are granted slots in arrival order (`join`, `try_admit`, `leave`), a `live` one
