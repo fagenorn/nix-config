@@ -469,6 +469,12 @@ RELAY_STOPS = frozenset({
     ("verify", "verify"), ("verify", "verify-unrelated"), ("verify", "verify-fix"), ("verify", "verify-fix-review"),
     ("outline-lane", "task"), ("outline-lane", "split-slice"),
 })
+# The landing fix round's stops (issue 2573), declared not answerable because only `--grant lead|owner` starts or continues a round:
+# the `land-answer` stop of the three procedures that walk it, and the three stops of the `land-answer` child that are not state stops.
+LAND_ANSWER_STOPS = frozenset({
+    ("default", "land-answer"), ("deliver", "land-answer"), ("outline", "land-answer"),
+    ("land-answer", "pull-stopped"), ("land-answer", "fix-stopped"), ("land-answer", "review-stopped"),
+})
 
 
 class AnswerReadersTest(unittest.TestCase):
@@ -478,10 +484,11 @@ class AnswerReadersTest(unittest.TestCase):
             for stop_name, spec in document["stops"].items():
                 with self.subTest(procedure=name, stop=stop_name):
                     self.assertIs(spec.get("answerable") is False,
-                                  (stop_name in STATE_STOPS + CLOSE_OUT_STOPS + RESTACK_STOPS or (name, stop_name) in RELAY_STOPS)
+                                  (stop_name in STATE_STOPS + CLOSE_OUT_STOPS + RESTACK_STOPS or (name, stop_name) in RELAY_STOPS
+                                   or (name, stop_name) in LAND_ANSWER_STOPS)
                                   and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 107)
+        self.assertEqual(declared, 115)  # 107 and the eight landing-round stops (issue 2573): LAND_ANSWER_STOPS and the child's claim-lost and unreleased-lock
 
     def test_an_answer_at_a_composite_verify_stop_is_read_by_the_spent_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}

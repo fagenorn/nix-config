@@ -2,6 +2,8 @@
   "format": 1,
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
   "inputs": ["holder", "issue", "repo", "repo_root", "answers"],
+  "grant": {"step": "answer-round", "stage": "landing",
+            "stops": ["checks", "checks-fix", "checks-fix-review", "sync", "sync-review", "sync-fix", "land", "head-moved", "restack-land", "land-answer"]},
   "stops": {
     "blocker-unlanded": {"need": "retry", "reenter": "land-gate"},
     "restack-land": {"need": "owner-decision", "reenter": "land-gate", "answerable": false},
@@ -55,6 +57,7 @@
     "checks-pending": {"need": "retry", "reenter": "reverified"},
     "merge": {"need": "owner-decision", "reenter": "landing", "answerable": false, "pinned": true},
     "unreleased-lock": {"need": "owner-decision", "reenter": "landing", "answerable": false, "pinned": true},
+    "land-answer": {"need": "owner-decision", "reenter": "answer-round", "answerable": false},
     "close-out": {"need": "owner-decision", "reenter": "closing", "answerable": false, "pinned": true},
     "hold": {"need": "owner-decision", "reenter": "closing", "answerable": false, "pinned": true},
     "code-unmet": {"need": "owner-decision", "reenter": "closing", "answerable": false, "pinned": true},
@@ -173,6 +176,9 @@
             "sync-contention": "sync-contention", "sync-review": "sync-review", "sync-fix": "sync-fix",
             "land-contended": "land-contended", "main-red": "main-red", "merge": "merge", "unreleased-lock": "unreleased-lock",
             "awaiting-look": "looking", "exhausted": "awaiting-look"}},
+    {"id": "answer-round", "stage": "landing", "kind": "call", "procedure": "land-answer", "holds": "run",
+     "on": {"done": "verification", "claim-lost": "claim-lost", "pull-stopped": "land-answer", "unreleased-lock": "land-answer",
+            "fix-stopped": "land-answer", "review-stopped": "land-answer"}},
     {"id": "closing", "stage": "closing out", "kind": "call", "procedure": "close-out", "holds": "run",
      "on": {"done": "done", "close-out": "close-out", "hold": "hold", "code-unmet": "code-unmet",
             "main-red": "close-main-red"}}
