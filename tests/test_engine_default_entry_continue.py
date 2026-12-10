@@ -14,7 +14,7 @@ import sys
 import unittest
 
 from agent_tools.delivery import engine_core
-from agent_tools.delivery.engine_core import Done, RunCall, Stop
+from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from tests.engine_outline_fixtures import (CARRIES_FINDINGS, DESIGN_PASS, OUTLINE, STATED, UNMAPPED, UNSTATED,
                                            UNTESTED)
 from tests.engine_outline_scenario import STANDARD
@@ -22,7 +22,7 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_world import DEFAULT_BODY
-from tests.test_engine_default_entry_on_dotnet import read_issue, synced
+from tests.test_engine_default_entry_on_dotnet import ARMED, read_issue, synced
 from tests.test_engine_outline_route_steps import (FIRST_READ, INPUTS, PREFLIGHT, called, opened, planned, reviewed,
                                                    revised, rereviewed)
 
@@ -62,16 +62,16 @@ class DefaultEntryContinue(Replayed):
 class OwnerAnswerTest(DefaultEntryContinue):
     def test_an_owner_answer_continues_a_small_issue_stopped_at_direct_review(self):
         issue = read_issue(DEFAULT_BODY) + synced("stack-sync-route")
-        stopped = self.default(issue, called("direct-lane", "direct-review"))
+        stopped = self.default(issue, ARMED, called("direct-lane", "direct-review"))
 
-        continued = self.default(issue, called("direct-lane", "direct-review"), self.continued(stopped))
-        landed = self.default(issue, called("direct-lane", "direct-review"), self.continued(stopped),
+        continued = self.default(issue, ARMED, called("direct-lane", "direct-review"), self.continued(stopped))
+        landed = self.default(issue, ARMED, called("direct-lane", "direct-review"), self.continued(stopped), ARMED,
                               called("direct-lane", "done"), synced("stack-sync-verify"), called("verification", "done"),
                               synced("land-gate"), called("landing", "done"), called("closing", "done"))
 
         self.assertEqual(stopped.action, Stop("direct-review", "owner-decision", "route"))
-        self.assertIsInstance(continued.action, RunCall)
-        self.assertEqual((continued.action.step, continued.action.procedure), ("direct-lane", "direct"))
+        self.assertIsInstance(continued.action, RunCommand)
+        self.assertEqual((continued.action.step, continued.action.command), ("review-arm", "issue-setup"))
         self.assertEqual(self.edges(continued)[-3:], [("lane", "direct"), ("stack-sync-route", "free"), ("route", "direct")])
         self.assertEqual(landed.action, Done())
 

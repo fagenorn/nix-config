@@ -15,13 +15,13 @@ import json
 import sys
 import unittest
 
-from agent_tools.delivery.engine_core import RunCall, Stop
+from agent_tools.delivery.engine_core import RunCommand, Stop
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_plan_fixtures import (NOHUP_PLAN_TEXT, PLAN_FINDINGS, PLAN_PASS, PLAN_PASS_BLOCKED, PLAN_TASK, PLAN_TEXT,
                                         PLANNED, PLANNED_REPLIES, REVISED_PLAN_TEXT)
 from tests.engine_planned_support import Planned, PlannedWalk, asked, planning_setup, revised
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import Replayed, reported
+from tests.engine_route_walk import ARM_OFF, Replayed, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -61,7 +61,7 @@ class PlannedRouteTest(Planned):
                           ("plan", "planned"), ("plan-tested", "tested"), ("plan-read", "read"),
                           ("plan-review", "pass"),
                           ("plan-graded", "clean"), ("plan-note", "posted"), ("stack-sync-build", "free"),
-                          ("direct-lane", "done"), ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
+                          ("review-arm", "off"), ("direct-lane", "done"), ("stack-sync-verify", "free"), ("verification", "done"), ("look-gate", "unmarked"), ("land-gate", "free"), ("landing", "done"),
                           ("closing", "done")])
         self.assertEqual(self.keys(run), ["plan", "plan-review", "implement", "lite-review"])
         self.assertIn(str(run.worktree_path), self.launch(run, "plan")["prompt"])
@@ -97,8 +97,8 @@ class PlannedBranchTest(PlannedWalk):
                           ("plan-revised-note", "posted")])
         self.assertIn("task 1 names no proving test", self.prompt_of(self.deliver(review, opened), "plan-revise"))
         self.assertIn(REVISED_PLAN_TEXT, self.prompt_of(self.deliver(review, opened, revise, reread), "plan-rereview"))
-        self.assertIsInstance(replay.action, RunCall)
-        self.assertEqual(replay.action.step, "direct-lane")
+        self.assertIsInstance(replay.action, RunCommand)
+        self.assertEqual(replay.action.step, "review-arm")
         brief = self.implementer_brief(REVISED_PLAN_TEXT)
         self.assertIn(f"BEGIN APPROVED PLAN\n{REVISED_PLAN_TEXT}\nEND APPROVED PLAN", brief)
         self.assertNotIn(PLAN_TEXT, brief)
@@ -133,6 +133,7 @@ class PlannedBranchTest(PlannedWalk):
     def test_a_marked_issue_plans_on_the_standard_lane_and_stops_at_awaiting_look(self):
         replay = self.deliver(asked(PLAN_PASS, marked=True), reported("plan-note", "posted"),
                               reported("stack-sync-build", "free", {"verdict": "free"}),
+                              reported("review-arm", "off", ARM_OFF),
                               reported("direct-lane", "done", self.ended("done")),
                               reported("stack-sync-verify", "free", {"verdict": "free"}),
                               reported("verification", "done", self.ended("done")),
@@ -140,9 +141,9 @@ class PlannedBranchTest(PlannedWalk):
 
         transitions = self.edges(replay)
         walked = [edge for edge in transitions if edge in (
-            ("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"), ("verification", "done"),
+            ("lane", "standard"), ("plan-note", "posted"), ("review-arm", "off"), ("direct-lane", "done"), ("verification", "done"),
             ("look-gate", "marked"))]
-        self.assertEqual(walked, [("lane", "standard"), ("plan-note", "posted"), ("direct-lane", "done"),
+        self.assertEqual(walked, [("lane", "standard"), ("plan-note", "posted"), ("review-arm", "off"), ("direct-lane", "done"),
                                   ("verification", "done"), ("look-gate", "marked")])
         self.assertEqual(transitions[-1], ("looking", "awaiting-look"))
         self.assertEqual(replay.action, Stop("awaiting-look", "owner-look", "looking"))

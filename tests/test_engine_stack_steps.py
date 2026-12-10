@@ -18,7 +18,7 @@ from unittest import mock
 from agent_tools.delivery import engine_core, issue_setup, stacked_branch
 from agent_tools.delivery.engine_core import Stop
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import CLOSE_OUT_INPUTS, Replayed, reported
+from tests.engine_route_walk import ARM_OFF, CLOSE_OUT_INPUTS, Replayed, reported
 from tests.engine_stubbed_world import DEFAULT_BODY
 from tests.guard_policy_world import GuardPolicyWorld, install_platform_manifest_in_environ
 from tests.outline_runs import RunTree
@@ -221,10 +221,10 @@ class StackStepsTest(unittest.TestCase):
         self.assertEqual((code, free["verdict"]), (0, "waiting"), free)
         self.assertIn(f"#{BLOCKER}", free["detail"])
 
-        built = reported("direct-lane", "done", Replayed.ended("done")) + reported("stack-sync-verify", "free", {"verdict": "free"}) \
+        built = reported("review-arm", "off", ARM_OFF) + reported("direct-lane", "done", Replayed.ended("done")) + reported("stack-sync-verify", "free", {"verdict": "free"}) \
             + reported("verification", "done", Replayed.ended("done"))
         default = read_issue(DEFAULT_BODY) + reported("stack-sync-route", "free", {"verdict": "free"}) + built
-        deliver = Replayed.events_to_direct_lane() + built
+        deliver = Replayed.events_to_direct_lane(arm=None) + built
         for name, inputs, events in (("default", INPUTS, default), ("deliver", CLOSE_OUT_INPUTS, deliver)):
             waiting = engine_core.replay(load(PROCEDURES, name), inputs, events + reported(GATE, "waiting", free))
             self.assertEqual(waiting.action, Stop(UNLANDED, "retry", GATE), name)

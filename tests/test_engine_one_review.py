@@ -5,16 +5,43 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import (engine, engine_graders, engine_housekeeping, engine_ledger, engine_shell, engine_trials,
-                                  fail_proof, issue_setup)
+from agent_tools.delivery import (engine, engine_core, engine_graders, engine_housekeeping, engine_ledger, engine_shell,
+                                  engine_trials, fail_proof, issue_setup)
+from tests.engine_procedure_copies import PROCEDURES
+from tests.engine_route_walk import ARM_OFF, CLOSE_OUT_INPUTS, DirectWalk, Replayed, reported
+from tests.engine_step_coverage import StepCoverage
+from tests.engine_stubbed_world import DEFAULT_BODY
+from tests.test_engine_check import SHIPPED_INPUTS, load
+from tests.test_engine_outline_route_steps import CRITERIA, INPUTS, START
 
 TIER = "fast"  # ledgers are written to a temporary directory; no repository is built and no child runs
+
+# This module judges the steps issue 2485 added: the route's two steps in each parent and every step of `direct-one`.
+# The steps `direct-one` shares with `direct` are judged by `direct`'s coverage and the invariant case below.
+ROUTE = ("review-arm", "direct-one-lane")
+STEPS = StepCoverage(PROCEDURES, ("deliver", "default", "direct-one"), only=(
+    *ROUTE, *(f"direct-one.{step['id']}" for step in json.loads((PROCEDURES / "direct-one.json").read_text("utf-8"))["steps"])))
+
+
+def tearDownModule() -> None:
+    STEPS.finish(sys.modules[__name__], Case)
+
+
+def part_finished() -> None:
+    STEPS.finish_part(sys.modules[__name__], Case)
+
+
+class Case(unittest.TestCase):
+    def run(self, result=None):
+        STEPS.select(self.id())  # the runner runs only the tests it selected: select on this module's coverage
+        return super().run(result)
 
 NOW = datetime(2026, 12, 10, 10, tzinfo=timezone.utc)
 PROJECT = "example/engine"
@@ -37,7 +64,7 @@ def line_of(run: Path) -> dict:
     return engine_housekeeping.history_line(state, NOW)
 
 
-class ArmTest(unittest.TestCase):
+class ArmTest(Case):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -114,7 +141,7 @@ def tally(criteria: list, graded: dict) -> str:
         "lite-independent.verdict": "pass", "lite-independent.findings": [], "implement.acceptance": criteria})
 
 
-class GradeTest(unittest.TestCase):
+class GradeTest(Case):
     def test_a_round_with_one_code_criterion_the_proof_leaves_ungraded_does_not_pass(self):
         criteria = acceptance("ATest.test_fails_without fails without the change", "test_passes_without passes")
         code, graded = grade(criteria, TESTS)
@@ -157,7 +184,7 @@ def snapshot(code: str = "available", tests: object = None) -> dict:
     return {"capabilities": {"review.code": {"state": code}}, "bindings": {"workflow": workflow}}
 
 
-class ReviewArmTest(unittest.TestCase):
+class ReviewArmTest(Case):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -197,6 +224,113 @@ class ReviewArmTest(unittest.TestCase):
         code, answer = self.answer(self.root / "missing", snapshot())
         self.assertEqual((code, answer["verdict"], answer["arm"]), (1, "error", None))
         self.assertTrue(answer["reason"])
+
+
+def walked(case: unittest.TestCase, procedure: str, inputs: dict, events: list[dict]) -> engine_core.Replay:
+    """`procedure` replayed over `events`, the steps the replay reached recorded on this module's coverage."""
+    replay = engine_core.replay(load(PROCEDURES, procedure), inputs, events)
+    reached = {taken.step for taken in replay.transitions} | {event["step"] for event in events if event["type"] == "outcome"}
+    case.addCleanup(lambda: STEPS.record({(procedure, step) for step in reached}))
+    return replay
+
+
+def answered(verdict: str) -> list[dict]:
+    """The `review-arm` step answering `verdict`."""
+    return reported("review-arm", verdict, {**ARM_OFF, "verdict": verdict, "arm": "trial" if verdict == "one" else None})
+
+
+def to_the_arm(procedure: str) -> list[dict]:
+    """The events of `procedure` up to the `review-arm` step, the sync of a run that is not stacked before it."""
+    if procedure == "deliver":
+        return Replayed.events_to_direct_lane(arm=None)
+    walked = [("criteria", "clear", CRITERIA), ("start", "done", START),
+              ("issue", "read", {"body": DEFAULT_BODY, "marked": False, "lane_paths": {"secrets": ["secrets/"]}}),
+              ("stack-sync-route", "free", {"verdict": "free"})]
+    return [event for step in walked for event in reported(*step)]
+
+
+def inputs_of(procedure: str) -> dict:
+    return {**CLOSE_OUT_INPUTS, **INPUTS} if procedure == "default" else CLOSE_OUT_INPUTS
+
+
+class RouteTest(Case):
+    def parent(self, procedure: str, *events: list[dict]) -> engine_core.Replay:
+        return walked(self, procedure, inputs_of(procedure), [event for part in events for event in part])
+
+    def direct(self, procedure: str, *events: list[dict]) -> engine_core.Replay:
+        return walked(self, procedure, {**SHIPPED_INPUTS, "rounds": [], "answers": []},
+                      [event for part in events for event in part])
+
+    def test_the_trial_arm_runs_the_independent_review_and_starts_no_light_review_session_and_the_control_arm_runs_both(self):
+        for name in ("deliver", "default"):
+            at_arm = self.parent(name, to_the_arm(name))
+            with self.subTest(parent=name, at="review-arm"):
+                self.assertEqual((type(at_arm.action), at_arm.action.step, at_arm.action.command, at_arm.action.subcommand),
+                                 (engine_core.RunCommand, "review-arm", "issue-setup", "review-arm"))
+                self.assertEqual(dict(at_arm.action.args), {"run.root_dir": "/runs/r", "run.repo_root": "/r"})
+            chosen = self.parent(name, to_the_arm(name), answered("one"))
+            with self.subTest(parent=name, verdict="one"):
+                self.assertEqual((type(chosen.action), chosen.action.step, chosen.action.procedure),
+                                 (engine_core.RunCall, "direct-one-lane", "direct-one"))
+                landed = self.parent(name, to_the_arm(name), answered("one"),
+                                     reported("direct-one-lane", "done", Replayed.ended("done")))
+                self.assertEqual((landed.action.step, ("direct-one-lane", "done") in
+                                  [(t.step, t.outcome) for t in landed.transitions]), ("stack-sync-verify", True))
+            for verdict in ("both", "outside", "off", "error", "refused"):
+                other = self.parent(name, to_the_arm(name), answered(verdict))
+                with self.subTest(parent=name, verdict=verdict):
+                    self.assertEqual((type(other.action), other.action.step, other.action.procedure),
+                                     (engine_core.RunCall, "direct-lane", "direct"))
+
+        built = DirectWalk.built()
+        one = self.direct("direct-one", built, DirectWalk.published("lite"))
+        both = self.direct("direct", built, DirectWalk.published("lite"))
+        self.assertIsInstance(one.action, engine_core.RunGroup)
+        self.assertEqual([(type(m), m.step) for m in one.action.members],
+                         [(engine_core.RunCommand, "lite-review"), (engine_core.RunCommand, "lite-independent"),
+                          (engine_core.RunCommand, "lite-checks")])
+        self.assertEqual(DirectWalk.sessions(one), [])
+        self.assertEqual((one.action.members[0].command, one.action.members[0].subcommand), ("fail-proof", "grade"))
+        self.assertEqual(DirectWalk.sessions(both), ["lite-review"])
+        self.assertEqual([m.step for m in both.action.members], ["lite-review", "lite-independent", "lite-checks"])
+
+    def test_a_trial_arm_run_continued_from_a_direct_stop_goes_through_review_arm_and_calls_direct_one_again(self):
+        stop = Replayed.ended("direct-review")
+        stopped = self.parent("deliver", to_the_arm("deliver"), answered("one"), reported("direct-one-lane", "direct-review", stop))
+        self.assertEqual(stopped.action, engine_core.Stop("direct-review", "owner-decision", "review-arm"))
+        again = self.parent("deliver", to_the_arm("deliver"), answered("one"), reported("direct-one-lane", "direct-review", stop),
+                            [{"type": "reentered", "step": stopped.action.reenter}], answered("one"))
+        self.assertEqual((type(again.action), again.action.step, again.action.procedure),
+                         (engine_core.RunCall, "direct-one-lane", "direct-one"))
+        back = self.parent("deliver", to_the_arm("deliver"), answered("off"), reported("direct-lane", "direct-review", stop))
+        self.assertEqual(back.action, engine_core.Stop("direct-review", "owner-decision", "review-arm"))
+
+    def test_the_stack_sync_and_the_restack_reach_the_direct_lane_through_review_arm(self):
+        for outcome in ("free", "current", "merged"):
+            synced = self.parent("deliver", Replayed.events_to_direct_lane(synced=False, arm=None),
+                                 reported("stack-sync-build", outcome, {"verdict": outcome}))
+            self.assertEqual(synced.action.step, "review-arm")
+        resynced = self.parent("deliver", Replayed.events_to_direct_lane(synced=False, arm=None),
+                               reported("stack-sync-build", "conflict", {"verdict": "conflict"}),
+                               reported("resync-build", "done", Replayed.ended("done")))
+        self.assertEqual(resynced.action.step, "review-arm")
+
+    def test_direct_one_equals_direct_except_for_its_lite_review_step(self):
+        one, plain = load(PROCEDURES, "direct-one"), load(PROCEDURES, "direct")
+        self.assertEqual({k: v for k, v in one.items() if k != "steps"}, {k: v for k, v in plain.items() if k != "steps"})
+        self.assertEqual([s["id"] for s in one["steps"]], [s["id"] for s in plain["steps"]])
+        different = [a["id"] for a, b in zip(one["steps"], plain["steps"]) if a != b]
+        self.assertEqual(different, ["lite-group", "lite-review"])
+        review = next(s for s in one["steps"] if s["id"] == "lite-review")
+        self.assertEqual((review["kind"], review["command"], review["subcommand"], review["in"]),
+                         ("command", "fail-proof", "grade", ["implement.acceptance", "prove.tests"]))
+        # the grade answers `pass` or `error`, so `engine check` refuses a group that passes it on `findings` too
+        group, plain_group = (next(s for s in doc["steps"] if s["id"] == "lite-group") for doc in (one, plain))
+        self.assertEqual(group["members"][0], {"step": "lite-review", "pass": ["pass"]})
+        self.assertEqual({k: v for k, v in group.items() if k != "members"}, {k: v for k, v in plain_group.items() if k != "members"})
+        self.assertEqual(group["members"][1:], plain_group["members"][1:])
+        # every other step is `direct`'s own, which `direct`'s coverage judges
+        self.addCleanup(lambda: STEPS.record({("direct-one", step["id"]) for step in one["steps"]}))
 
 
 if __name__ == "__main__":

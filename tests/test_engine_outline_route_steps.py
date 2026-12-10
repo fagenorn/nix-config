@@ -67,7 +67,7 @@ STEPS = StepCoverage(PROCEDURES, ("outline", "outline-build"), only=JUDGED)
 
 OUTLINE_PROCEDURE = load(PROCEDURES, "outline")
 SLICE_PROCEDURE = load(PROCEDURES, "outline-slice")
-INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "answers": []}
+INPUTS = {"holder": "h", "issue": "41", "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r", "answers": []}
 BODY = "title\n\nAdd greet().\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n"
 START = {"items": [{"end": "done"}], "merged_refs": [], "branch": "b", "worktree_path": "/w"}
 PREFLIGHT = {"issue_text": BODY, "worktree_path": "/w", "branch": "b", "integration_branch": "main",

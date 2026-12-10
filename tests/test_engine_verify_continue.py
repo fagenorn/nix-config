@@ -42,7 +42,7 @@ def ended(end: str, **returned) -> dict:
 
 # a direct-lane delivery up to its landing, which a red check stopped at `checks-fix`
 STOPPED = [("start", "done", ended("done", merged_refs=[], branch="b", worktree_path="/w")),
-           ("issue", "read", {"body": BODY, "marked": False, "lane_paths": {"s": ["secrets/"]}}), ("direct-lane", "done", ended("done")),
+           ("issue", "read", {"body": BODY, "marked": False, "lane_paths": {"s": ["secrets/"]}}), ("review-arm", "off", {"verdict": "off", "arm": None, "reason": "r"}), ("direct-lane", "done", ended("done")),
            ("stack-sync-verify", "free", {"verdict": "free"}), ("verification", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
            ("landing", "checks-fix", ended("checks-fix"))]
 SKIPPED = [{"id": "lint", "status": "skipped", "reason": "no change"}, {"id": "test", "status": "skipped", "reason": "no change"}]

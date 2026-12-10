@@ -15,7 +15,9 @@ sha256 of that key, read as an integer, is even, else `control`, so an issue lan
 `arm` and `arm_key` members the run records on `run_started` and in its history line (nothing while no controlled switch is
 on). They are written once, when the root run is created, and a child copies them from its root's record, never from the
 host environment, so a continued run keeps its arm; a run made before the record has none and counts as switch off. This
-module changes no delivery behaviour: nothing here reads a switch to decide a step."""
+module changes no delivery behaviour: nothing here reads a switch to decide a step. The `one-review` route reads the record
+elsewhere: the parent procedures' `review-arm` step (`issue-setup review-arm`) answers `one` for an eligible trial-arm run, which
+calls `direct-one` (`direct` with its light review session replaced by `fail-proof grade`), and every other answer calls `direct`."""
 
 from __future__ import annotations
 

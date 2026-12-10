@@ -23,7 +23,8 @@ from tests.test_engine_check import SHIPPED_INPUTS, load
 SHA = "a" * 40
 FIXED_SHA = "b" * 40
 GRADING = [{"id": "AC1", "met": True, "evidence": "checks/check_greet.py:8"}]
-CLOSE_OUT_INPUTS = {"holder": "h/41-20261130T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r"}
+CLOSE_OUT_INPUTS = {"holder": "h/41-20261130T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r"}
+ARM_OFF = {"verdict": "off", "arm": None, "reason": "r"}  # what `issue-setup review-arm` answers with the one-review switch off
 PREFLIGHT = {"branch": "issue-41-add-a-greeting", "worktree_path": "/w", "integration_branch": "main",
              "issue_text": "t", "plan": "", "fail_proof": "builder", "base": "origin/main"}
 IMPLEMENTED = {"status": "done", "start_head": SHA, "commit": SHA, "notes": "n", "tests": ["checks/check_greet.py"],
@@ -91,16 +92,18 @@ class Replayed(unittest.TestCase):
         return {"items": [{"end": end}], **returned}
 
     @classmethod
-    def events_to_direct_lane(cls, synced: bool = True) -> list[dict]:
+    def events_to_direct_lane(cls, synced: bool = True, arm: str | None = "off") -> list[dict]:
         """The events of the shipped `deliver` procedure from its start through the planning (and, with `synced`, the
-        sync of a run that is not stacked) to the `direct-lane` call."""
+        sync of a run that is not stacked) and the `review-arm` step, which answers `arm` (none: the walk stops before
+        it, issue 2485), to the `direct-lane` call."""
         walked = [("start", "done", cls.ended("done", merged_refs=[], branch=BRANCH, worktree_path="/w")),
                   ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}}),
                   ("plan-preflight", "clear", {"issue_text": "t", "worktree_path": "/w", "branch": BRANCH,
                                                "integration_branch": "main", "routed": [], "route_detail": ""}),
                   ("plan", "planned", {"task_numbers": [1], "tasks": [PLAN_TASK]}), ("plan-read", "read", {"text": "p", "digest": "d"}),
                   ("plan-review", "pass", {"verdict": "pass", "findings": []}), ("plan-note", "posted"),
-                  *([("stack-sync-build", "free", {"verdict": "free"})] if synced else [])]
+                  *([("stack-sync-build", "free", {"verdict": "free"})] if synced else []),
+                  *([("review-arm", arm, {**ARM_OFF, "verdict": arm})] if synced and arm else [])]
         return [event for step in walked for event in reported(*step)]
 
     def deliver_through_direct_lane(self, child: engine_core.Replay) -> engine_core.Replay:

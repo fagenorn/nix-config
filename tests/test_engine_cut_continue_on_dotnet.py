@@ -26,7 +26,7 @@ TIER = "integration"  # the scenario cases build a repository and run the engine
 
 FIXTURES = AdoptedFixtures()
 STEPS = StepCoverage(PROCEDURES, ())
-INPUTS = {"holder": "h", "issue": 41, "repo": "o/r", "repo_root": "/r"}
+INPUTS = {"holder": "h", "issue": 41, "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r"}
 ISSUE = {"body": "Add a greet() function.\n\n## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n",
          "marked": False, "lane_paths": {"guard": ["unrelated/"]}}
 FOREVER = 600
@@ -63,23 +63,23 @@ class ReentryTest(unittest.TestCase):
         return [*called("start", worktree_path="/w"), *issue_read()]
 
     def test_a_run_cut_after_the_landing_merged_re_enters_at_the_close_out_with_nothing_stale(self):
-        events = [*self.setup_walk(), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"), *called("land-gate", "free"),
+        events = [*self.setup_walk(), *called("review-arm", "off"), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"), *called("land-gate", "free"),
                   *called("landing"), {"type": "entered", "step": "closing"}]
 
         self.assertEqual(self.reentry(events), engine_core.Reentry("closing", 1, ()))
 
     def test_a_run_cut_between_the_merge_and_the_close_out_re_enters_at_the_close_out(self):
-        events = [*self.setup_walk(), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"), *called("land-gate", "free"), *called("landing")]
+        events = [*self.setup_walk(), *called("review-arm", "off"), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"), *called("land-gate", "free"), *called("landing")]
 
         self.assertEqual(self.reentry(events), engine_core.Reentry("closing", 1, ()))
 
     def test_a_run_cut_inside_the_direct_lane_re_enters_at_that_call(self):
-        events = [*self.setup_walk(), {"type": "entered", "step": "direct-lane"}]
+        events = [*self.setup_walk(), *called("review-arm", "off"), {"type": "entered", "step": "direct-lane"}]
 
         self.assertEqual(self.reentry(events), engine_core.Reentry("direct-lane", 1, ()))
 
     def test_a_run_cut_inside_the_verification_re_enters_at_that_call(self):
-        events = [*self.setup_walk(), *called("direct-lane"), *called("stack-sync-verify", "free"),
+        events = [*self.setup_walk(), *called("review-arm", "off"), *called("direct-lane"), *called("stack-sync-verify", "free"),
                   {"type": "entered", "step": "verification"}]
 
         self.assertEqual(self.reentry(events), engine_core.Reentry("verification", 1, ()))
@@ -93,7 +93,7 @@ class ReentryTest(unittest.TestCase):
         self.assertIn("checks-fix", stops)
         for stop in stops:
             with self.subTest(stop=stop):
-                events = [*self.setup_walk(), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"),
+                events = [*self.setup_walk(), *called("review-arm", "off"), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"),
                           *called("land-gate", "free"), *called("landing", stop)]
 
                 point = self.reentry(events)
@@ -141,7 +141,7 @@ class ReentryTest(unittest.TestCase):
                          engine_core.Reentry("looking", 1, ()))
 
     def test_a_run_stopped_at_a_pinned_landing_stop_re_enters_the_landing(self):
-        events = [*self.setup_walk(), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"),
+        events = [*self.setup_walk(), *called("review-arm", "off"), *called("direct-lane"), *called("stack-sync-verify", "free"), *called("verification"),
                   *called("land-gate", "free"), *called("landing", "merge")]
 
         point = self.reentry(events)
@@ -232,7 +232,7 @@ class CutContinueTest(CutScenario):
         resumed = [e for e in run.events(direct) if e["event"] == "session_resuming" and e["step"] == "implement"]
         self.assertEqual([(e["session"], e["visit"]) for e in resumed], [(session, 1)])
         self.assertEqual([e["step"] for e in run.events(root) if e["event"] == "step_entered"],
-                         ["start", "issue", "direct-lane", "stack-sync-verify", "verification", "land-gate", "landing", "closing"])
+                         ["start", "issue", "review-arm", "direct-lane", "stack-sync-verify", "verification", "land-gate", "landing", "closing"])
         self.assertEqual(run.pulls()[0]["state"], "MERGED")
 
     def test_a_delivery_cut_while_the_issue_was_parked_does_not_resume_the_open_implement_session(self):
