@@ -78,8 +78,8 @@ sum only the runs whose issues are exactly that one issue; the runs that named i
 for that run id under any session, `[]` when none is retained. A run id that is credential-shaped
 (`project_question.credential_shaped`, #1272) is shown as `RUN_WITHHELD` in `runs` and in an issue's
 `runs` and `shared_runs`, and in a delivery's `run_id` and `session_id`, its figures kept, because the id is the
-name of a directory in the transcript tree. `spend` is None when the view is None,
-and the rest is still written. The `transcripts` part holds only what the
+name of a directory in the transcript tree. `spend` is None when the view is None
+or the records are a guest's (`guest=True`, #2625, ADR-console-130), and the rest is still written. The `transcripts` part holds only what the
 `RunDigest`s it is given hold, which `transcript_digest` read for `project_id` alone.
 
 Deliveries. The rows are walked in `seq` order and parsed by `deliveries.delivery_states`; a row that
@@ -482,9 +482,14 @@ def project_records(
     project_id: str, *, root: str, events: Iterable[Event], spend: Mapping | None,
     live_runs: Collection[tuple[str, str]], sprint_states: Mapping[str, sprints.SprintState],
     inbox: Mapping[tuple[str, str], "InboxRecord"], written_at: str,
-    transcripts: Sequence[RunDigest] | None = None,
+    transcripts: Sequence[RunDigest] | None = None, guest: bool = False,
 ) -> dict:
-    """The records of `project_id` (see the module docstring); `root` is its checkout root."""
+    """The records of `project_id` (see the module docstring); `root` is its checkout root.
+
+    A `guest`'s records hold no spend, which stays the owner's (ADR-console-086, ADR-console-130); `spend` is None
+    whatever the view holds. They hold no account or profile name either: no section carries one, so a guest's file
+    and the owner's differ only in `spend`.
+    """
     rows = sorted(events, key=lambda event: event.seq)
     seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
     left = _earlier_owner_left(rows, project_id, root)
@@ -495,7 +500,7 @@ def project_records(
                   key=lambda entry: (str(entry["waiting_since"]), str(entry["key"])))
     return {
         "project_id": project_id, "written_at": written_at,
-        "spend": None if spend is None else _spend(
+        "spend": None if guest or spend is None else _spend(
             project_id, spend, {run: list(issues) for run, issues in run_issues(rows, project_id).items()},
             sprint_states, _excluded_through(rows, project_id, root)),
         "sprints": [_sprint_entry(state) for state in own_sprints],

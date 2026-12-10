@@ -29,8 +29,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import (
-    account_add, account_remove, capacity, console, guest, peer, pin, serve_probe_check, service, signin,
-    write_guard)
+    account_add, account_remove, capacity, console, guest, peer, pin, project_question, serve_probe_check,
+    service, signin, write_guard)
 from agent_tools.console.activation import Activation
 from agent_tools.console.event_log import (
     GOAL_STATED, MANAGER_STARTED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
@@ -87,7 +87,7 @@ TABLE = {
     "/api/plan-approve": "owner", "/api/adoption-register": "owner", "/api/adoption-merge": "owner",
     "/api/plan-defer": "owner", "/api/register-confirm": "owner", "/api/trust-check": "owner",
     "/api/register-cancel": "owner", "/api/owner-notice": "owner", "/api/owner-notice-withdraw": "owner",
-    "/api/live-fault-withdraw": "owner", "/api/project-question": "owner",
+    "/api/live-fault-withdraw": "owner", "/api/project-question": "guest-write",
     "/api/project-question-delete": "owner", "/api/activate": "owner", "/api/share-tailnet": "owner",
     "/api/share-colleague": "owner", "/api/share-remove": "owner", "/api/host-alerts-save": "owner",
     "/api/host-alerts-switch": "owner", "/api/host-alerts-chats": "owner", "/api/host-alerts-test": "owner",
@@ -300,6 +300,87 @@ class GuestCase(unittest.TestCase):
         status, _, answer = support.post_page(svc.address, "/api/brief", JSON, body)
         self.assertEqual(status, 200, answer)
         return picture_id
+
+
+class GuestQuestionTest(GuestCase):
+    """A listed colleague asks a project question through the guest door (#2625, ADR-console-130)."""
+
+    def post(self, svc, route, body):
+        raw = json.dumps(body).encode()
+        connection = support.UnixHTTPConnection(svc.guest_socket)
+        try:
+            connection.putrequest("POST", route, skip_host=True)
+            for name, value in (
+                    ("Host", "localhost"), ("X-Forwarded-Host", TAILNET),
+                    ("Tailscale-User-Login", COLLEAGUE), ("Content-Type", "application/json"),
+                    ("X-Console-Token", self.guest_token()), ("Origin", "https://" + TAILNET),
+                    ("Content-Length", str(len(raw)))):
+                connection.putheader(name, value)
+            connection.endheaders(raw)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def test_a_guest_asks_only_about_listed_projects_and_the_records_hold_no_spend_or_account_name(self):
+        self.seed()
+        self.append([
+            account_add.added("colleague-1", by=COLLEAGUE),
+            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
+            *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),  # less room than the owner's, still his first
+            *reading_rows("work-zq5", 0.1, 0.1, 3 * 86400, 7200)])
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
+        for path in profiles:
+            path.mkdir(parents=True)
+        svc = self.start(
+            profile_dirs=profiles, project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc.ask_project_question("owner/p01", "what does it build?")  # the owner's records hold spend
+        self.assertIsNotNone(json.loads(asked[0].records)["spend"])
+        asked.clear()
+        rows = lambda: [row for row in support.log_rows(self.store) if row[2].startswith("project_question.")]  # noqa: E731
+        before = len(rows())
+        status, body = self.post(svc, "/api/project-question",
+                                 {"project_id": "owner/p01", "question": "why did it fail?"})
+        self.assertEqual((status, body), (204, b""))
+        (ask,) = asked
+        self.assertEqual(ask.profile, "colleague-1")
+        self.assertEqual(ask.roots, ("/srv/p01",))
+        records = json.loads(ask.records)
+        self.assertIsNone(records["spend"])
+        for name in ("colleague-1", "work-zq5", "corp-zq.invalid"):
+            self.assertNotIn(name, ask.records)
+        (asked_row, answered_row) = rows()[before:]
+        self.assertEqual(asked_row[2], "project_question.asked")
+        self.assertEqual(json.loads(asked_row[4])["by"], COLLEAGUE)
+        self.assertEqual(json.loads(answered_row[4])["outcome"], "answered")
+        status, _, state = self.guest(svc, "GET", "/api/state")
+        shown = json.loads(state)
+        self.assertEqual(
+            sorted(project["project_id"] for entry in shown["entries"]
+                   for project in (entry["projects"] if entry["type"] == "quiet_group" else [entry])),
+            ["owner/p01"])
+        asked.clear()
+        before = support.log_rows(self.store)
+        status, body = self.post(svc, "/api/project-question",
+                                 {"project_id": "owner/p00", "question": "why did it fail?"})
+        self.assertEqual((status, body), (409, guest.NOT_YOUR_PROJECT_TEXT.encode() + b"\n"))
+        self.assertEqual((support.log_rows(self.store), asked), (before, []))
+        thread = json.loads(asked_row[4])["question_id"]
+        status, body = self.post(svc, "/api/project-question-delete",
+                                 {"project_id": "owner/p01", "thread_id": thread})
+        self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+        self.assertEqual(support.log_rows(self.store), before)
 
 
 class RouteTableTest(GuestCase):
