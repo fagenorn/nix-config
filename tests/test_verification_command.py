@@ -718,12 +718,9 @@ SCHEDULE_WRITE = "\n".join([
 ])
 MAIN_REPORTS = ("--report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json")
 REFRESH_AND_RECORD = "\n".join([
-    "if [ -f suite-refresh/timings.json ]; then",
-    '  cp suite-refresh/timings.json "$RUNNER_TEMP/base.json"',
-    "else",
-    '  cp python/agent_tools/delivery/suite_timings.json "$RUNNER_TEMP/base.json"',
-    "fi",
     "export PYTHONPATH=python",
+    "python3 -m agent_tools.delivery.suite_refresh base --committed python/agent_tools/delivery/suite_timings.json "
+    '--cache suite-refresh --out "$RUNNER_TEMP/base.json"',
     "python3 -m agent_tools.delivery.suite_refresh refresh --timings \"$RUNNER_TEMP/base.json\" "
     f"{MAIN_REPORTS} --out \"$RUNNER_TEMP/refreshed.json\"",
     "python3 -m agent_tools.delivery.suite_refresh record --base \"$RUNNER_TEMP/base.json\" "

@@ -87,33 +87,36 @@ class LocalRunMembersTest(unittest.TestCase):
 class OnlineOnlyNeedTest(unittest.TestCase):
     PLANTED = "tests/test_planted_fast.py"
 
-    def judged(self, entries, members, timings):
-        return local_suite.needless_online_only(timings, members, entries, local_members())
+    # Synthetic list, members and timings: the planted cases must not move with the committed times, whose
+    # headroom under the 3,000 s total is only a few seconds and shrinks with every passed checks run.
+    LOCAL = ["tests/test_local_a.py", "tests/test_local_b.py"]
+    TIMINGS = {"tests/test_local_a.py": 1500.0, "tests/test_local_b.py": 1400.0}
 
-    def assert_none_needless(self, entries, members, timings):
-        needless = self.judged(entries, members, timings)
+    def judged(self, entries, members, timings, local=None):
+        return local_suite.needless_online_only(timings, members, entries, self.LOCAL if local is None else local)
+
+    def assert_none_needless(self, entries, members, timings, local=None):
+        needless = self.judged(entries, members, timings, local)
         self.assertEqual([], needless, "online-only entries neither over 60 s nor needed for the total: "
                          f"{needless}: speed it up or remove it from the list")
 
     def test_a_fast_file_added_to_a_copy_of_the_list_is_named_as_neither_over_60_seconds_nor_needed_for_the_total(self):
-        members = suite_runner.suite_members(justfile_text(), REPO_ROOT)
-        entries = local_suite.online_only_entries(justfile_text(), REPO_ROOT)
-        timings = suite_runner.load_timings()
-        self.assertEqual([], self.judged(entries, members, timings))
-        planted_members = members + [self.PLANTED]
-        planted_timings = {**timings, self.PLANTED: 5.0}
-        planted_entries = entries + [self.PLANTED]
-        self.assertEqual([(self.PLANTED, 5.0)], self.judged(planted_entries, planted_members, planted_timings))
+        members = self.LOCAL + [self.PLANTED, "tests/test_slow.py"]
+        timings = {**self.TIMINGS, self.PLANTED: 5.0, "tests/test_slow.py": 61.0}
+        self.assertEqual([], self.judged(["tests/test_slow.py"], members, timings), "over 60 s is not needless")
+        planted = [self.PLANTED, "tests/test_slow.py"]
+        self.assertEqual([(self.PLANTED, 5.0)], self.judged(planted, members, timings))
         with self.assertRaises(AssertionError) as raised:
-            self.assert_none_needless(planted_entries, planted_members, planted_timings)
+            self.assert_none_needless(planted, members, timings)
         self.assertIn(self.PLANTED, str(raised.exception))
-        self.assertEqual([("tests/test_nothing.py", 0.0)],
-                         self.judged(entries + ["tests/test_nothing.py"], members, timings))
+        self.assertEqual([("tests/test_nothing.py", 0.0)], self.judged(["tests/test_nothing.py"], members, timings))
+        crowded = {**timings, "tests/test_local_b.py": 1496.0}
+        self.assertEqual([], self.judged(planted, members, crowded), "an entry the total cannot hold is needed")
 
     def test_no_online_only_entry_is_needless_on_the_committed_list_and_timings(self):
         members = suite_runner.suite_members(justfile_text(), REPO_ROOT)
         entries = local_suite.online_only_entries(justfile_text(), REPO_ROOT)
-        self.assert_none_needless(entries, members, suite_runner.load_timings())
+        self.assert_none_needless(entries, members, suite_runner.load_timings(), local_members())
 
 
 class PlatformSkipTest(unittest.TestCase):

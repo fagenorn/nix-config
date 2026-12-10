@@ -209,5 +209,43 @@ class ScheduleTest(RefreshCase):
         self.assertEqual(code, 2)
 
 
+class BaseTest(RefreshCase):
+    COMMITTED = {"tests/a.py": 1.0, "tests/other.py": 4.0}
+
+    def base(self, cache: Path) -> tuple[int, str, Path]:
+        committed = self.json_file("committed.json", self.COMMITTED)
+        out = self.work / "base" / "base.json"
+        code, text = self.run_main("base", "--committed", committed, "--cache", str(cache), "--out", str(out))
+        return code, text, out
+
+    def test_the_main_refresh_starts_from_the_cached_timings_and_falls_back_to_the_committed_file_when_the_cache_is_unreadable_or_absent(self):
+        readable = self.work / "readable"
+        self.write(readable / "base.json", "{}")
+        self.write(readable / "timings.json", json.dumps({"tests/a.py": 50.0}))
+        self.write(readable / "reports" / "1.json", json.dumps(report(("tests/a.py", 50.0))))
+        corrupt = self.work / "corrupt"
+        self.write(corrupt / "base.json", "{}")
+        self.write(corrupt / "timings.json", "not json")
+        self.write(corrupt / "reports" / "1.json", json.dumps(report(("tests/a.py", 50.0))))
+        empty = self.work / "empty_cache"
+        empty.mkdir()
+        cases = (("readable", readable, {"tests/a.py": 50.0}, False), ("corrupt timings.json", corrupt, self.COMMITTED, True),
+                 ("missing", self.work / "no_cache", self.COMMITTED, False), ("empty", empty, self.COMMITTED, False))
+        for label, cache, expected, warned in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.work / "base", ignore_errors=True)
+                code, text, out = self.base(cache)
+                self.assertEqual(code, 0)
+                self.assertEqual(self.read(out), expected)
+                self.assertEqual("suite-refresh: warning:" in text, warned)
+                if warned:
+                    self.assertIn(str(cache), text)
+
+    def test_an_unreadable_committed_file_is_a_usage_error(self):
+        code, _ = self.run_main("base", "--committed", str(self.work / "none.json"),
+                                "--cache", str(self.work / "no_cache"), "--out", str(self.work / "out.json"))
+        self.assertEqual(code, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
