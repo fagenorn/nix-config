@@ -26,7 +26,7 @@ ROUNDS = 3
 MINUTE = 60
 HOOK_MS = 1_794_000_000_000
 IDLE_STEPS = ("poll_sessions", "poll_deliveries", "poll_engine_runs")
-CAUSES = (*IDLE_STEPS, "hook", "clock")
+CAUSES = (*IDLE_STEPS, "hook", "due")
 RESET = 4_000_000_000
 COLLEAGUE = "colleague@example.invalid"
 # Read by a plan and no input: set once at construction (the guest server's presence is a member of the signature itself),
@@ -58,20 +58,68 @@ class IdleRebuildTest(Case):
         for _ in range(ROUNDS):
             for step in IDLE_STEPS:
                 getattr(svc, step)()
-            svc.poll_clock()
+            svc.poll_due()  # the clock is short of the view's due: the round marks nothing
         with mock.patch.object(svc, "_fold"):  # a hook whose row changes nothing the view is derived from
             svc.ingest_hook(support.hook_body("other notification"), received_ms=HOOK_MS)
         after = rebuilt(svc)
         self.assertEqual({cause: after[cause] - before[cause] for cause in CAUSES},
-                         {**dict.fromkeys(IDLE_STEPS, 0), "hook": 0, "clock": ROUNDS})
+                         dict.fromkeys(CAUSES, 0))
         self.assertEqual(svc.version, version)
         self.assertIn("goal set just now", json.dumps(support.published_view(svc)))
         now[0] += MINUTE
-        svc.poll_clock()
+        svc.poll_due()
         self.assertIn("goal set 1 min ago", json.dumps(support.published_view(svc)))
-        self.assertEqual(svc.version, version + 1)
+        self.assertEqual((svc.version, rebuilt(svc)["due"]), (version + 1, 1))
         svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
         self.assertEqual(rebuilt(svc)["hook"], after["hook"] + 1)  # a hook that changes a session still rebuilds
+
+    def test_with_a_reader_connected_and_no_write_no_pass_runs_over_a_stretch_of_clock_until_the_view_is_due(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [time.time() + 5]  # after the goal's stated time, which the log takes from its own clock
+        poll = 30
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=poll, verify_signature=False)
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for _ in range(2):  # the first readings are changes, and a choice noted after one is seen by the next
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        passes = lambda: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
+        due, start = svc._due_ms, now[0]
+        self.assertTrue(start * 1000 < due <= (start + MINUTE) * 1000, "the goal's age text names the minute it changes at")
+        version, before = svc.version, passes()
+        self.assertIn("goal set just now", json.dumps(support.published_view(svc)))
+        with mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            for round_ in range(1, 21):  # twenty poll rounds that end before the view is due
+                now[0] = start + (due / 1000 - start) * round_ / 21
+                for step in (*IDLE_STEPS, "poll_due"):
+                    getattr(svc, step)()
+                self.assertEqual((passes(), derives.call_count, svc.version), (before, 0, version), f"round {round_}")
+            now[0] = (due + 0.5) / 1000  # the clock reaches the due instant
+            for step in (*IDLE_STEPS, "poll_due"):
+                getattr(svc, step)()
+            self.assertEqual((passes(), svc.version), (before + 1, version + 1))
+            self.assertEqual(svc._rebuild_tally["due"][0], 1)
+            self.assertGreater(derives.call_count, 0)
+            self.assertIn("goal set 1 min ago", json.dumps(support.published_view(svc)))
+            self.assertEqual(svc._drawn, svc._marked)
+            after, version, derived = passes(), svc.version, derives.call_count
+            later = svc._due_ms
+            self.assertGreater(later, due)
+            now[0] = (later + 0.5) / 1000  # the next reading is due, and its pass fails
+            with mock.patch.object(service, "derive_view", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+                svc.poll_due()
+            self.assertEqual(svc.version, version)
+            failed = svc._due_ms
+            self.assertEqual(failed, int(now[0] * 1000) + poll * 1000)  # retried one poll period later, with no write
+            for step in range(1, poll):
+                now[0] += 1
+                svc.poll_due()
+                self.assertEqual(svc.version, version, f"{step} s after the failure")
+            now[0] += 1
+            svc.poll_due()
+            self.assertEqual(svc.version, version + 1)
+            self.assertIn("goal set 2 min ago", json.dumps(support.published_view(svc)))
+            self.assertEqual(svc._drawn, svc._marked)
 
     def test_repeated_passes_over_equal_inputs_read_and_derive_nothing(self):
         support.write_registry(self.registry, support.entries(2))
@@ -206,12 +254,14 @@ class IdleRebuildTest(Case):
         support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
                               cwd=str(self.store.parents[2]), status="busy")
         (work / ".credentials.json").write_text("cred-secret")
-        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job(),  # no `settle_writes`: it is a waiter and would ask
+        now = [time.time()]
+        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job(), clock=lambda: now[0],  # no `settle_writes`: it is a waiter and would ask
                          session_dirs=[work / "sessions"], profile_dirs=[work], session_poll_seconds=3600)
         sid = svc.state_goal("owner/p01", GOAL_TEXT)
         secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
         svc.send_brief(sid, secret, PARTS)
         svc.approve_brief("owner/p01", sid, 1)
+        svc.need_view()  # one pass for the sprint, which names the instant its age text next changes
         passes = lambda: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
         before, version, marked = passes(), svc.version, svc._marked
         svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note nobody has looked at"})
@@ -219,7 +269,9 @@ class IdleRebuildTest(Case):
         svc.ingest_reading(reading(0.42))
         for step in IDLE_STEPS:
             getattr(svc, step)()
-        svc.poll_clock()  # the clock mark is forced, and still waits for a reader
+        self.assertIsNotNone(svc._due_ms)
+        now[0] = svc._due_ms / 1000 + 1  # the clock reaches the view's due: the mark is forced, and still waits for a reader
+        svc.poll_due()
         self.assertGreater(svc._marked, marked)
         self.assertEqual((passes(), svc.version), (before, version))
         self.assertLess(svc._drawn, svc._marked)

@@ -30,7 +30,7 @@ place, memory only), and check the secret against it by `_manager_sprint`'s rule
 only when that snapshot shows unread messages. `retain()` re-folds neither mapping, so it replaces no snapshot.
 
 Rebuilds (#2473, ADR-console-121; #2537, ADR-console-125): `_publish` only marks the view stale (the first cause since the last plan,
-the guests ORed in, `clock` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
+the guests ORed in, `due` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
 stale and no pass pending, hands the passes to `rebuild_dispatch`. The default starts one daemon thread named `REBUILD_THREAD`
 (`console-rebuild`) at a time, which keeps passing while the view is stale, so a write answers once its rows are stored and
 folded. A pass starts at once when none has run yet or the last one ended `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.5 s)
@@ -39,7 +39,7 @@ the pass on the releasing thread, the thread skips the wait and drains every sta
 closes. A pass is claimed only while the view is stale and a reader is connected (`open_reader` and `close_reader`
 around each owner and guest `/api/stream`) or a call asked for one (`need_view`, used by `GET /api/state`, a guest state read, a
 stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask); with
-neither, stored changes, hooks and poll rounds (their forced `clock` marks too) only mark the view stale (ADR-console-126). The pass
+neither, stored changes, hooks and poll rounds (their forced `due` marks too) only mark the view stale (ADR-console-126). The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
 to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
 `copy.deepcopy` of the derive arguments taken under the lock, and a derive runs under the lock only when both fail. The key is pickled
@@ -51,8 +51,13 @@ digests; it derives, encodes, bumps and counts nothing. Before anything is plann
 each by identity and then by equality against the last pass's, pinned beside `_last_rebuild` as `_last_signature` (a deep copy for an
 `IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
 `_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `verify_signature`
-(on in `console_test_support`) also computes the key on an equal signature and raises `SignatureMissed` when it differs. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
-clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write; both happen only while a pass is
+(on in `console_test_support`) also computes the key on an equal signature and raises `SignatureMissed` when it differs. The clock forces no
+pass (ADR-console-129): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
+`clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
+bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
+alone. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
+`session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
+instant. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
 3 s) and then answers from the published view, a stream's first frame does the same after `view_wait` (`VIEW_WAIT_SECONDS`, 10 s), and
@@ -5395,6 +5400,8 @@ class ConsoleService(ActionPermit):
         self._clock = self._read_clock
         self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-128)
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
+        self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-129)
+        self._numbers_retry_ms: int | None = None  # the instant after which an account-numbers write that did not land is tried again (ADR-console-129)
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
@@ -5442,6 +5449,7 @@ class ConsoleService(ActionPermit):
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
         self._verify_signature = verify_signature
+        self._verify_key: bytes | None = None  # the last drawn key, kept only to compare values when verifying (ADR-console-129)
         self.signature_misses: list[str] = []
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
         self.state_wait = state_wait  # how long a state read waits for the pass it asked for (ADR-console-126)
@@ -5855,17 +5863,17 @@ class ConsoleService(ActionPermit):
         """Mark the views stale; the release of `_ingest` runs one rebuild pass that publishes them (ADR-console-125).
 
         `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook,
-        `permit` for a judged permit and `clock` for the poll round's rebuild for its clock texts. The mark keeps
-        the first cause since the last plan, ORs the `guests` in and is forced by a `clock` cause (a pass of a
-        forced mark is never skipped, and it is what moves the age texts, ADR-console-121). A caller that does not
-        hold `_ingest` is given it for the mark.
+        `permit` for a judged permit and `due` for the poll round that found the clock at the instant the last pass named.
+        The mark keeps the first cause since the last plan, ORs the `guests` in and is forced by a `due` cause (a pass
+        of a forced mark is never skipped: its change is the clock, which the signature leaves out, ADR-console-129).
+        A caller that does not hold `_ingest` is given it for the mark.
         """
         if not self._ingest_lock.held_here():
             with self._ingest:
                 self._publish(guests=guests, cause=cause)
             return
         self._marked += 1
-        forced = cause == "clock"
+        forced = cause == "due"
         if self._failed_guests is not None:  # the next mark retries a failed pass, forced, with its guests
             guests, forced, self._failed_guests = guests or self._failed_guests, True, None
         if self._stale is None:
@@ -6003,7 +6011,7 @@ class ConsoleService(ActionPermit):
         The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
         (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls, read at
         the last rebuild's clock, equal the last rebuild's. A pass counts under the cause that first marked it
-        (`clock` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
+        (`due` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
         `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
         from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
         """
@@ -6014,7 +6022,7 @@ class ConsoleService(ActionPermit):
                 self._stale = None
                 self._page_asked = False
                 covered = self._marked
-                cause = "clock" if forced else first
+                cause = "due" if forced else first
                 last = self._last_rebuild
                 signature = self._input_signature(guests)
                 if not forced and last is not None:
@@ -6053,7 +6061,7 @@ class ConsoleService(ActionPermit):
                 else:
                     owner, members = snapshot
                 derived = self._derive(owner, members, guests)
-            plan = dataclasses.replace(plan, due_ms=_earliest(plan.due_ms, derived[3]))  # the plan's and the views' earliest flip
+            plan = dataclasses.replace(plan, due_ms=_earliest(plan.due_ms, derived[3], self._numbers_retry_ms))  # the plan's and the views' earliest flip, and a numbers write's retry
             self._publish_derived(plan, derived[:3], tailnet, epoch, guests, covered, pinned)
         except BaseException:
             if covered is not None:
@@ -6081,10 +6089,16 @@ class ConsoleService(ActionPermit):
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
         key = self._plan(guests, last[1]).key
-        if key is not None and hashlib.sha256(key).digest() != last[0]:
+        if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
             line = "console: signature_missed an input changed that VIEW_INPUTS does not see (changed in place?)"
             self.signature_misses.append(line)
             raise SignatureMissed(line)
+
+    def _same_values(self, key: bytes) -> bool:
+        """Whether `key` unpickles to values equal to the last drawn key's: equal values pickle to unequal bytes when one
+        object stands in two places in one key and an equal copy in the other, which is no change in an input."""
+        kept = self._verify_key
+        return kept is not None and pickle.loads(key) == pickle.loads(kept)
 
     def _abandon_pass(self, guests: bool, covered: int) -> None:
         """A pass that failed after its plan counts its writes drawn, so nothing waits on it, and has the view retried.
@@ -6102,9 +6116,14 @@ class ConsoleService(ActionPermit):
             else:
                 self._stale[1] = self._stale[1] or guests
                 self._stale[2] = True
+            self._due_ms = _earliest(self._due_ms, self._retry_instant())  # the poll round that finds it marks the retry (ADR-console-129)
         with self._published:
             self._drawn = max(self._drawn, covered)
             self._published.notify_all()
+
+    def _retry_instant(self) -> int:
+        """The instant, in milliseconds, one `session_poll_seconds` after now: where a failed pass or an unwritten numbers write is tried again."""
+        return int(self._real_clock() * 1000) + int(self._session_poll_seconds * 1000)
 
     def _keep_numbers(self, plan: "_RebuildPlan") -> None:
         """Keep the plan's account numbers and write them when they differ from the last written; `_ingest` held.
@@ -6129,11 +6148,13 @@ class ConsoleService(ActionPermit):
         """
         if plan.numbers is not None:
             self._account_numbers, self._numbers_established, self._retired_numbers = plan.numbers
+        self._numbers_retry_ms = None
         if (self._account_numbers, self._retired_numbers) != self._numbers_saved:
             try:
                 guest.write_numbers(self._numbers_path, self._account_numbers,
                                     self._retired_numbers)
             except OSError as error:
+                self._numbers_retry_ms = self._retry_instant()  # a pass plans again one poll period on, with no write (ADR-console-129)
                 self._warn_once(
                     "numbers", f"console: numbers_unwritten {type(error).__name__}: {error}")
             else:
@@ -6187,6 +6208,9 @@ class ConsoleService(ActionPermit):
             self._published.notify_all()
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
+        if self._verify_signature:
+            self._verify_key = plan.key
+        self._due_ms = plan.due_ms  # replaced by each pass that plans (ADR-console-129)
 
     def _narrow_guest_snapshot(self) -> None:
         """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.
@@ -6382,7 +6406,7 @@ class ConsoleService(ActionPermit):
         """Append the capacity rows a limit report describes; ValueError if it is not one.
 
         A reading equal to the profile's last one, apart from its time, is stored and folded but does not mark the
-        view stale; the poll round's `clock` pass still draws its age text.
+        view stale; the `due` pass the poll round marks at its next flip still draws its age text.
         """
         report = capacity.parse_report(json.loads(body.decode("utf-8")))
         with self._ingest:
@@ -12449,17 +12473,26 @@ class ConsoleService(ActionPermit):
         self._apply(self.log.append(rows))
         return [sid for sid in dict.fromkeys(row[2]["sprint_id"] for row in rows) if self._reserve_nudge(sid)]
 
-    def poll_clock(self) -> None:
-        """Rebuild the views for their clock texts, ending each poll round (ADR-console-121)."""
+    def poll_due(self) -> None:
+        """Mark the view `due`, ending each poll round, once the clock has reached the instant the last pass named (ADR-console-129).
+
+        That instant is the earliest at which a clock comparison of the plan or the derive flips, or a retry one
+        `session_poll_seconds` after a failed pass or an unwritten numbers write. Before it the round marks nothing: the
+        clock alone forces no pass. The mark is forced, so the pass plans and derives, and it clears the instant, which the
+        pass it runs replaces.
+        """
         with self._ingest:
-            if not self._closed:
-                self._publish(cause="clock")
+            due = self._due_ms
+            if self._closed or due is None or int(self._clock() * 1000) < due:
+                return
+            self._due_ms = None
+            self._publish(cause="due")
 
     def _poll_loop(self) -> None:
         polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
                  ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
                  ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
-                 ("poll_clock", "clock_poll"))
+                 ("poll_due", "due_poll"))
         while not self._stop.wait(self._session_poll_seconds):
             for method, label in polls:
                 try:
