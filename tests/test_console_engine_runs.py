@@ -788,6 +788,28 @@ class EnginePageTest(unittest.TestCase):
         self.assertEqual(len([n for n in page.nodes(stage) if n["tag"] == "time"]), 1)
         self.assertTrue(page.full(stage).startswith("building, waiting out a usage limit until "))
 
+    def test_only_a_needs_you_line_is_drawn_in_the_waiting_on_you_colour(self):
+        runs = [{"issue": 40 + n, "text": engine_runs.WHO_TEXT[who], "wait_until": None, "who": who}
+                for n, who in enumerate(engine_runs.WHO)]
+        entry = {**page.project(0, []), "engine_runs": runs}
+        (snap,) = page.render([{"start": {"focused": False, "clock": page.NOW_MS}},
+                               {"frame": page.view([entry])}, {"open": "line:owner/p00"},
+                               {"snapshot": True}])
+        nodes = page.nodes(snap["projects"])
+        sums = [n for n in nodes if page.has_class(n, "run-sum")]
+        items = [n for n in nodes if page.has_class(n, "run") and n["tag"] == "li"]
+        self.assertEqual((len(sums), len(items)), (5, 5))
+        for who, summary, item in zip(engine_runs.WHO, sums, items):
+            with self.subTest(who=who):
+                (stage,) = [c for c in item["children"] if page.has_class(c, "stage")]
+                for node in (summary, stage):
+                    self.assertEqual([c for c in node["cls"].split() if c.startswith("who-")], ["who-" + who])
+        html = page.PAGE.read_text(encoding="utf-8")
+        style = html[html.index("<style"):html.index("</style>")]
+        peach = {cls for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", style) if "var(--peach)" in body
+                 for selector in selectors.split(",") for cls in re.findall(r"\.(who-[\w-]+)", selector)}
+        self.assertEqual(peach, {"who-you"})
+
     def test_the_stage_wraps_inside_itself_rather_than_dropping_under_its_number(self):
         html = page.PAGE.read_text(encoding="utf-8")
         rule = re.search(r"\.outside li\.engine \.stage \{([^}]*)\}", html)
