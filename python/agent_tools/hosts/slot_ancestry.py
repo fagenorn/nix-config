@@ -187,13 +187,15 @@ def _macos_holding(files: list[Path]) -> list[Path] | None:
     finally:
         os.close(control)
     held: list[Path] = []
-    for path in files:
+    answered = True
+    for path in files:  # every file is asked, so a holder is found whatever the listing order
         answer = _lsof(pids, path)
         if answer is None:  # no answer (timed out or raised) is no answer that nobody holds
-            return held if any(locked(path) for path in held) else None  # a locked holder already shown is still a holder
-        if answer:
+            answered = False
+        elif answer:
             held.append(path)
-    return held if complete or any(locked(path) for path in held) else None
+    # a locked holder shown is a holder; otherwise only a complete walk with every file answered is readable
+    return held if (complete and answered) or any(locked(path) for path in held) else None
 
 
 def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:

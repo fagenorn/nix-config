@@ -684,6 +684,7 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
             with open(self.path, "rb") as holder:
                 fcntl.flock(holder, fcntl.LOCK_EX)
                 self.assertEqual(slot_ancestry._macos_holding([self.path, other]), [self.path])
+                self.assertEqual(slot_ancestry._macos_holding([other, self.path]), [self.path])  # any listing order
                 self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
 
     def test_the_linux_reader_is_unreadable_when_no_ancestors_descriptors_can_be_listed(self) -> None:
