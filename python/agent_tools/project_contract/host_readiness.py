@@ -118,6 +118,7 @@ from agent_tools.project_contract.resolve_project import (
     resolves_on_path,
 )
 from agent_tools.release import codesigned_artifact_adapter, railway_deploy_adapter
+from agent_tools.system.process_programs import PS
 from agent_tools.system.siblings import sibling_argv
 
 CLONE_LIMIT_SECONDS = 600
@@ -372,7 +373,7 @@ def _tagged_pids(tag: str) -> list[int]:
                 continue
         return found
     try:
-        listing = subprocess.run(["ps", "-axwwE", "-o", "pid=,command="], capture_output=True,
+        listing = subprocess.run([PS, "-axwwE", "-o", "pid=,command="], capture_output=True,
                                  timeout=PROBE_LIMIT_SECONDS, check=False).stdout
     except (OSError, subprocess.TimeoutExpired):
         return found
