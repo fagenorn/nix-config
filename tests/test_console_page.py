@@ -6394,6 +6394,9 @@ class PageSprintBlockTest(unittest.TestCase):
                         body=html, content_type="text/html"))
                     page.goto("http://console.test/")
                     page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
+                    # Since #1806 Tell sits in the row's fold and a closed row hides it (#1794: a second tap closes it again),
+                    # so the owner opens the row by tapping its head first.
+                    page.click("#projects li.sprint .title-line")
                     page.click("button.tell-open")
                     got = page.evaluate(measure)
                     words, field, hint = got["words"], got["field"], got["hint"]
