@@ -351,14 +351,14 @@ def check_project_commands() -> tuple[str, ...]:
     return CommandTable.from_snapshot(snapshot).project_ids()
 
 
-def _trials_of(run_dir: Path) -> dict[str, bool]:
-    """The trial switches a run recorded on its first event, which a child run records too; every switch off when the
-    run was made before the record, as its history line reads (`engine_trials`, `trial_report`), whatever the host has
-    set now."""
+def _trials_of(run_dir: Path) -> dict:
+    """The record a run made on its first event, as `create_run` members: its `trials` (the trial switches) and its `arm`
+    and `arm_key` when it has them, which a child run records too; every switch off and no arm when the run was made
+    before the record, as its history line reads (`engine_trials`, `trial_report`), whatever the host has set now."""
     events = engine_ledger.replay(run_dir / "events.jsonl")
     if events and events[0]["event"] == "run_started":
-        return dict(events[0]["trials"])
-    return engine_trials.read({})
+        return {name: events[0][name] for name in ("trials", "arm", "arm_key") if name in events[0]}
+    return {"trials": engine_trials.read({})}
 
 
 def _validate(directory: Path, table: CommandTable, caps: bool = False, entry: str = ENTRY, supplied: tuple = ()) -> dict:
@@ -538,6 +538,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                 for name, value in inputs.items():
                     if value is None:
                         raise Refused(f"input {name} has no value in this project")
+                trials = engine_trials.read(os.environ)
                 run_dir = engine_ledger.create_run(
                     project=project, issue=issue, procedure=entry,
                     procedures_dir=procedures_dir,
@@ -545,7 +546,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                     host=host, inputs=inputs, now=now, token=token,
                     tracker=identity, before_publish=stage,
                     starter=os.environ.get(STARTER_ENV) or None,
-                    trials=engine_trials.read(os.environ))
+                    trials=trials, **engine_trials.record(trials, project, issue))
         finally:
             os.close(creation)
     except (engine_ledger.LedgerError, OSError, KeyError, engine_trials.TrialError) as error:
@@ -1245,7 +1246,7 @@ def _child(run_dir: Path, table: CommandTable, run: dict, step: dict,
                     procedures_dir=run_dir / "procedure",
                     platform_revision=run["platform_revision"], host=run["host"], inputs=inputs,
                     now=datetime.now(timezone.utc), parent=run_dir.name, tracker=run.get("tracker"),
-                    trials=_trials_of(run_dir),
+                    **_trials_of(run_dir),
                     before_publish=lambda staged: held.append(_take_run_lock(staged, _now())))
             finally:
                 os.close(creation)

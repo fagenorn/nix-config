@@ -61,7 +61,8 @@ EVENT_MEMBERS = {
 EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
                   "stop_reached": ("named", "look", "head", "repeated", "fault", "answerable", "echoes"),
-                  "run_continued": ("step", "visit", "answer", "carry")}
+                  "run_continued": ("step", "visit", "answer", "carry"),
+                  "run_started": ("arm", "arm_key")}
 
 
 ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
