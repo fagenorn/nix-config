@@ -28,8 +28,9 @@ ROUND = json.loads((PROCEDURES / "land-answer.json").read_text("utf-8"))
 DELIVERED = {"holder": "h", "issue": "1", "repo": "o/r", "repo_root": "/r", "answers": None}
 ROUND_INPUTS = {key: DELIVERED[key] for key in ("holder", "issue", "repo", "repo_root")}
 GRANTED = {"type": "continued", "step": "answer-round", "visit": None, "granted": True}
-STEPS = StepCoverage(PROCEDURES, ("land-answer", "deliver"),
-                     only=("deliver.answer-round", *(f"land-answer.{step['id']}" for step in ROUND["steps"])))
+STEPS = StepCoverage(PROCEDURES, ("land-answer", "deliver", "default", "outline"),
+                     only=("deliver.answer-round", "default.answer-round", "outline.answer-round",
+                           *(f"land-answer.{step['id']}" for step in ROUND["steps"])))
 H2 = "b" * 40
 PLACED = ("answer-placed", "placed", {"worktree_path": "/w", "branch": "b", "integration_branch": "main",
                                       "head": HEAD, "base": HEAD, "read": False})
@@ -112,10 +113,20 @@ class LandAnswerReplayTest(Replaying, Walk):
 
 
 class DeliverAnswerRoundTest(Replaying):
-    def replay(self, *steps: tuple) -> engine_core.Replay:
-        result = engine_core.replay(DELIVER, DELIVERED, [GRANTED, *events_of(steps)])
-        self.addCleanup(lambda: STEPS.record({("deliver", "answer-round")}))
+    def replay(self, *steps: tuple, entry: str = "deliver") -> engine_core.Replay:
+        procedure = DELIVER if entry == "deliver" else json.loads((PROCEDURES / f"{entry}.json").read_text("utf-8"))
+        result = engine_core.replay(procedure, DELIVERED, [GRANTED, *events_of(steps)])
+        self.addCleanup(lambda: STEPS.record({(entry, "answer-round")}))
         return result
+
+    def test_the_default_and_outline_entries_enter_the_round_on_a_granted_continue_too(self):
+        for entry in ("default", "outline"):
+            with self.subTest(entry):
+                action = self.replay(entry=entry).action
+                self.assertIsInstance(action, RunCall)
+                self.assertEqual((action.step, action.procedure, action.visit), ("answer-round", "land-answer", 1))
+                done = self.replay(("answer-round", "done", ended("done")), entry=entry).action
+                self.assertEqual((done.step, done.procedure), ("verification", "verify"))
 
     def test_a_granted_continue_enters_the_round_whatever_step_was_pending(self):
         action = self.replay().action
