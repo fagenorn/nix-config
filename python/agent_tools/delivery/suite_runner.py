@@ -223,15 +223,15 @@ The report's `skips` key holds `[{reason, count, members}]`, the most skipped re
 
 Allowed skips (issue 2586, ADR-delivery-045). Every invocation reads the committed `allowed_skips.json` (`allowed_skips`
 holds the list's format and the judge) for the place in `SUITE_RUNNER_SKIP_PLACE`, `online` or `local` (local when it is
-unset or empty; any other value is a usage error), and after the report prints one `suite-runner: skip refused: <breach>`
-line for each reason not allowed at that place, count above its allowance, empty reason and skip whose reason was not
+unset or empty; any other value is a usage error), and prints one `suite-runner: skip refused: <breach>`
+line after the report for each reason not allowed at that place, count above its allowance, empty reason and skip whose reason was not
 printed, and exits 1 for them. CI's shard steps set the place to `online`. A `--proof-base` run reports its skips and
 never fails for them. `run_suite` takes the list as its `allowed_skips` parameter (none judges nothing) and the host as
 `skip_host` (the machine's short `host_name()` when not given), for tests.
 
 Local counts are kept per host (issue 2602): a `local` or `both` entry names the `host` its count was measured on, and
 a local run is judged against the entries of its own host. Every judged run prints `suite-runner: skip judged on
-<host>`, so a host whose name differs from the one committed is seen. A local run on a host no entry names is
+<host>` before the report, whose summary stays its last line, so a host whose name differs from the one committed is seen. A local run on a host no entry names is
 unmeasured: it prints `suite-runner: skip unmeasured on <host>` and one `suite-runner: skip to commit: <json>` line,
 `{reason, where, host, count}`, for each reason it skipped (an existing pattern that matches a reason is reused), and
 fails only for a skip with no reason; the lines are the entries to commit once the count is accepted.
@@ -1488,7 +1488,7 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
     committed `load_alone()` when it is not given) back until every other unit has ended, then runs them
     one at a time; an entry that is not among `members` is ignored, and a serial run is unchanged.
     With `allowed_skips` (a list; `main` passes the committed one), the run's skips are judged for `skip_place` and
-    `skip_host` (this host's `host_name()` when not given) after the report: a `suite-runner: skip judged on <host>`
+    `skip_host` (this host's `host_name()` when not given): before the report, a `suite-runner: skip judged on <host>`
     line, then, for a local run on a host no entry names, a `suite-runner: skip unmeasured on <host>` line and a
     `suite-runner: skip to commit: <json>` line for each entry to commit; each breach prints a
     `suite-runner: skip refused: <breach>` line and the run returns 1 (issues 2586, 2602).
@@ -1553,12 +1553,6 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
         wall = time.monotonic() - started
         report = report_lines(results, jobs=jobs, wall_seconds=wall,
                               failed_parts=failed_parts)
-        output.write(b"".join(_line(line) for line in report))
-        if report_path is not None:
-            write_report(report_path, timing_report(
-                results, jobs=jobs, wall_seconds=wall, shard=shard))
-        if results_path is not None:
-            write_report(results_path, results_form(results, untouched, texts, skipped))
         breaches = []
         if allowed_skips is not None:
             host = skip_host or skip_list.host_name()
@@ -1566,6 +1560,12 @@ def run_suite(members: Sequence[str], *, jobs: int, out: BinaryIO,
             output.write(b"".join(_line(f"{PREFIX} {line}")
                                   for line in skip_list.notes(table, allowed_skips, skip_place, host)))
             breaches = skip_list.judge(table, allowed_skips, skip_place, host)
+        output.write(b"".join(_line(line) for line in report))
+        if report_path is not None:
+            write_report(report_path, timing_report(
+                results, jobs=jobs, wall_seconds=wall, shard=shard))
+        if results_path is not None:
+            write_report(results_path, results_form(results, untouched, texts, skipped))
         output.write(b"".join(_line(f"{PREFIX} skip refused: {breach}") for breach in breaches))
         return 0 if all(result.passed for result in results) and not breaches else 1
 
