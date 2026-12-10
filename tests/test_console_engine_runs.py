@@ -810,6 +810,49 @@ class EnginePageTest(unittest.TestCase):
                  for selector in selectors.split(",") for cls in re.findall(r"\.(who-[\w-]+)", selector)}
         self.assertEqual(peach, {"who-you"})
 
+    def test_done_runs_fold_behind_one_count_line(self):
+        done = [{"issue": 100 + n, "text": "done", "wait_until": None, "who": "done"} for n in range(14)]
+        others = [{"issue": 41, "text": "needs you", "wait_until": None, "who": "you"},
+                  {"issue": 42, "text": "its manager is working on it, building", "wait_until": None,
+                   "who": "manager"}]
+        entry = {**page.project(0, []), "engine_runs": [*done[:7], others[0], *done[7:], others[1]]}
+        (snap,) = page.render([{"start": {"focused": False, "clock": page.NOW_MS}},
+                               {"frame": page.view([entry])}, {"open": "line:owner/p00"},
+                               {"snapshot": True}])
+        tree = snap["projects"]
+        sums = [page.full(n) for n in page.nodes(tree) if page.has_class(n, "run-sum")]
+        self.assertEqual(sorted(sums), ["#41 needs you", "#42 its manager is working on it, building", "14 done"])
+        self.assertFalse([s for s in sums if re.search(r"#1\d\d", s)])
+        (fold,) = [n for n in page.nodes(tree) if n["tag"] == "details" and n["key"] == "line:owner/p00:done"]
+        self.assertFalse(fold["open"])
+        (head,) = [c for c in fold["children"] if c["tag"] == "summary"]
+        self.assertEqual(page.full(head), "14 done")
+        inside = [n for n in page.nodes(fold) if page.has_class(n, "run") and n["tag"] == "li"]
+        self.assertEqual([page.full(n.get("children")[0]) for n in inside], [f"#{100 + n}" for n in range(14)])
+        listed = [n for n in page.nodes(tree) if page.has_class(n, "run") and n["tag"] == "li"]
+        self.assertEqual(len(listed), 16)
+        outer = [n for n in listed if n not in inside]
+        self.assertEqual([page.full(n["children"][0]) for n in outer], ["#41", "#42"])
+
+    def test_a_project_without_done_runs_draws_no_done_fold(self):
+        entry = {**page.project(0, []), "engine_runs": [
+            {"issue": 41, "text": "needs you", "wait_until": None, "who": "you"}]}
+        (snap,) = page.render([{"start": {"focused": False, "clock": page.NOW_MS}},
+                               {"frame": page.view([entry])}, {"open": "line:owner/p00"},
+                               {"snapshot": True}])
+        self.assertEqual([n for n in page.nodes(snap["projects"]) if n["key"] == "line:owner/p00:done"], [])
+
+    def test_the_done_fold_stays_open_across_a_redraw_and_is_dropped_with_the_done_runs(self):
+        done = {"issue": 100, "text": "done", "wait_until": None, "who": "done"}
+        waiting = {"issue": 41, "text": "needs you", "wait_until": None, "who": "you"}
+        entry = {**page.project(0, []), "engine_runs": [done, waiting]}
+        (snap,) = page.render([{"start": {"focused": False, "clock": page.NOW_MS}},
+                               {"frame": page.view([entry])}, {"open": "line:owner/p00"},
+                               {"open": "line:owner/p00:done"}, {"frame": page.view([entry])},
+                               {"snapshot": True}])
+        (fold,) = [n for n in page.nodes(snap["projects"]) if n["key"] == "line:owner/p00:done"]
+        self.assertTrue(fold["open"])
+
     def test_the_stage_wraps_inside_itself_rather_than_dropping_under_its_number(self):
         html = page.PAGE.read_text(encoding="utf-8")
         rule = re.search(r"\.outside li\.engine \.stage \{([^}]*)\}", html)
