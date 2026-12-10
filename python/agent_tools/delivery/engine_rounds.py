@@ -366,6 +366,10 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
     return inputs
 
 
+def call_children(ledger: Sequence[Mapping], transition: engine_core.Transition) -> list[tuple[int, str]]:
+    return sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call" and (e["step"], e["visit"]) == (transition.step, transition.visit))
+
+
 def stop_names(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.Transition) -> list[dict]:
     """The restated findings the stop reached by `transition` names: its own `named`, the `named` its command step
     stored, or, when it is a call step's, the `named` of the last `stop_reached` of each child run that visit's
@@ -380,10 +384,8 @@ def stop_names(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core
             if isinstance(held, list) else []
         if found:
             return found
-    children = sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call"
-                      and (e["step"], e["visit"]) == (transition.step, transition.visit))
     found: list[dict] = []
-    for _, child in children:
+    for _, child in call_children(ledger, transition):
         stops = [e for e in engine_ledger.replay(engine_ledger.runs_root() / child / "events.jsonl")
                  if e["event"] == "stop_reached"]
         found += stops[-1].get("named", []) if stops else []
@@ -400,10 +402,8 @@ def stop_look(run_dir: Path, ledger: Sequence[Mapping], transition: engine_core.
         held = engine_runs.load(Path(run_dir) / stored).get("look")
         if held is not None:
             return held
-    children = sorted((e["index"], e["child"]) for e in ledger if e["event"] == "call"
-                      and (e["step"], e["visit"]) == (transition.step, transition.visit))
     found = None
-    for _, child in children:
+    for _, child in call_children(ledger, transition):
         stops = [e for e in engine_ledger.replay(engine_ledger.runs_root() / child / "events.jsonl")
                  if e["event"] == "stop_reached"]
         if stops and "look" in stops[-1]:
