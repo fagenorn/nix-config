@@ -2,7 +2,9 @@
 
 Run: just agent-workflow-tests
 """
+import contextlib
 import http.client
+import io
 import json
 import os
 import time
@@ -130,8 +132,8 @@ class IdleRebuildTest(Case):
         support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
                               cwd=str(self.store.parents[2]), status="busy")
         (work / ".credentials.json").write_text("cred-secret")
-        svc = self.start(standing_reader=False, session_dirs=[work / "sessions"], profile_dirs=[work],
-                         session_poll_seconds=3600)
+        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job(),  # no `settle_writes`: it is a waiter and would ask
+                         session_dirs=[work / "sessions"], profile_dirs=[work], session_poll_seconds=3600)
         sid = svc.state_goal("owner/p01", GOAL_TEXT)
         secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
         svc.send_brief(sid, secret, PARTS)
@@ -190,10 +192,12 @@ class IdleRebuildTest(Case):
         svc.approve_brief("owner/p01", sid, 1)
         held.clear()
         svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note the pass has not drawn"})
-        started = time.monotonic()
-        status, _, body = support.get_page(svc.address, "/api/state")  # the pass is handed out and never runs
+        started, errors = time.monotonic(), io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            status, _, body = support.get_page(svc.address, "/api/state")  # the pass is handed out and never runs
         self.assertEqual(status, 200)
         self.assertLess(time.monotonic() - started, 4)  # the callers of this route time out at 5 s
+        self.assertIn("console: view_wait_expired 0.2", errors.getvalue())  # the bound passing is said, not silent
         self.assertEqual(len(held), 1)
         self.assertNotIn("a note the pass has not drawn", body.decode())
         self.assertLess(svc._drawn, svc._marked)
@@ -219,6 +223,52 @@ class IdleRebuildTest(Case):
             self.assertEqual(status, 200)
             svc._rebuild_thread.join(5)
         self.assertEqual(svc._drawn, svc._marked)
+
+    def test_a_stream_and_a_registration_cancel_whose_pass_does_not_come_end_their_wait_at_the_bound_and_say_so(self):
+        support.write_registry(self.registry, support.entries(2))
+        held = []
+        svc = self.start(standing_reader=False, rebuild_dispatch=held.append, view_wait=0.1, session_poll_seconds=3600)
+        svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
+        held.clear()
+        svc.ingest_hook(support.hook_body("session start", session_id="again"), received_ms=HOOK_MS)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            with self.assertRaises(service.sprints.Refused) as refused:  # the card it would read is not drawn from the writes
+                svc.cancel_registration("owner/p00")
+            self.assertEqual(str(refused.exception), service.VIEW_NOT_DRAWN)
+            connection = http.client.HTTPConnection(*svc.address, timeout=5)
+            self.addCleanup(connection.close)
+            connection.request("GET", "/api/stream")
+            response = connection.getresponse()
+            self.assertTrue(response.fp.readline().startswith(b"event: view"))  # the first frame is the published view
+        self.assertEqual(errors.getvalue().count("console: view_wait_expired 0.1"), 2)
+        self.assertEqual(svc._readers, 1)  # only the stream is a reader, and only while it is open
+        response.close()
+
+    def test_the_test_helpers_ask_for_their_pass_with_no_reader_and_fail_at_their_bound_naming_the_write(self):
+        support.write_registry(self.registry, support.entries(2))
+        passes = lambda svc: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
+        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job())
+        before = passes(svc)
+        svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
+        self.assertEqual((passes(svc), svc._drawn < svc._marked), (before, True))  # no reader, no waiter: no pass
+        support.published_view(svc)  # the helper is a waiter, so it asks for the pass with no reader connected
+        self.assertEqual((passes(svc), svc._drawn), (before + 1, svc._marked))
+        held = []
+        waiting = self.start(standing_reader=False, rebuild_dispatch=held.append)
+        with self.assertRaises(AssertionError) as failed:  # a pass that does not come fails at the bound, plainly
+            waiting.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
+            support.wait_drawn(waiting, 0)
+        self.assertIn("wait_drawn: the view was not drawn from the", str(failed.exception))
+        self.assertEqual(len(held), 1)  # the helper's ask handed the pass out; the seam never ran it
+        settling = self.start(standing_reader=False, rebuild_dispatch=held.append)
+        support.settle_writes(settling, bound=0)
+        with self.assertRaises(AssertionError) as unsettled:
+            settling.ingest_hook(support.hook_body("session start", session_id="again"), received_ms=HOOK_MS)
+        self.assertIn("settle_writes: the write", str(unsettled.exception))
+        self.assertIn("(marked by hook) was not drawn within 0 s", str(unsettled.exception))
+        self.assertEqual(settling.unsettled_writes, [str(unsettled.exception)])
+
 
 def rebuilt_writes(svc):
     return svc._rebuild_tally.get("write", [0, 0.0])[0]

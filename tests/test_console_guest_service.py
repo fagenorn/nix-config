@@ -1616,7 +1616,7 @@ class AccessWriteTest(GuestCase):
                 self.store = Path(tmp) / "state/console/events.sqlite3"
                 self.registry = Path(tmp) / "state/fleet/registry.json"
                 self.seed()
-                svc = self.start()
+                svc = self.start(state_wait=0.05)  # a narrowed read waits for a pass that never runs: a short bound
                 self.assertEqual(self.guest_state(svc)[0], 200)
                 before = svc.guest_snapshot.revoked
                 svc._rebuild_dispatch = lambda job: None  # the pass is handed out and has not run
@@ -1626,22 +1626,45 @@ class AccessWriteTest(GuestCase):
                 self.assertEqual(svc.guest_snapshot.revoked, before + (name == "sharing off"))
                 svc.close()  # the next row listens on the same socket
 
-    def test_a_state_read_is_refused_when_a_revocation_lands_between_its_admission_and_its_answer(self):
-        """The read is admitted by one snapshot and answered from the one after its wait; sharing off between them refuses (#2553)."""
-        svc = self.start(state_wait=0.05)
-        svc.set_sharing(True)
-        svc.set_colleague(COLLEAGUE, ("owner/p01",))
-        self.assertEqual(self.guest_state(svc)[0], 200)
-        real_need_view = svc.need_view
-
-        def revoke_then_wait(*args):
-            svc._rebuild_dispatch = lambda job: None  # the pass has not run: the narrowed snapshot keeps the colleague's view
-            svc.set_sharing(False)
-            return real_need_view(*args)
-
-        with mock.patch.object(svc, "need_view", revoke_then_wait):
+    def test_a_state_read_refused_at_admission_after_a_revocation_asks_for_no_pass(self):
+        """A read not yet admitted when the name is revoked is refused before it waits for any pass (#2553); one admitted keeps its policy (ReadNameTest)."""
+        self.seed()
+        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job())
+        self.assertEqual(self.guest_state(svc)[0], 200)  # the read asks for the pass the start's name read marked
+        svc.set_sharing(False)
+        with mock.patch.object(svc, "need_view", side_effect=AssertionError("a refused read asked for a pass")):
             status, _, body = self.guest_state(svc)
-        self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
+        self.assertEqual((status, body), (403, guest.SHARING_OFF_TEXT.encode() + b"\n"))
+
+    def test_with_no_reader_a_guest_state_read_and_a_guest_stream_ask_for_the_pass_a_write_needs(self):
+        self.seed()
+        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job())
+        svc.state_goal("owner/p01", "own-goal-zq8")
+        self.assertLess(svc._drawn, svc._marked)  # nobody is connected and nobody asked: no pass ran
+        status, _, body = self.guest_state(svc)
+        self.assertEqual(status, 200)
+        self.assertIn(b"own-goal-zq8", body)
+        self.assertEqual(svc._drawn, svc._marked)
+        svc.state_goal("owner/p01", "second-goal-zq9")
+        self.assertLess(svc._drawn, svc._marked)
+        response = self.open_stream(svc)
+        self.assertIn(b"second-goal-zq9", next_frame(response))  # the first frame is drawn from every stored change
+        self.assertEqual(svc._drawn, svc._marked)
+
+    def test_a_guest_state_read_whose_pass_does_not_come_answers_at_its_bound_and_says_so(self):
+        self.seed()
+        held = []
+        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job(), state_wait=0.05)
+        self.assertEqual(self.guest_state(svc)[0], 200)
+        svc._rebuild_dispatch = held.append  # from here a pass is handed out and never runs
+        svc.state_goal("owner/p01", "own-goal-zq8")
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            status, _, body = self.guest_state(svc)  # the pass is handed out and never runs
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"own-goal-zq8", body)
+        self.assertEqual(len(held), 1)
+        self.assertIn("console: view_wait_expired 0.05", errors.getvalue())
 
     def test_a_stream_waits_for_the_view_a_narrowed_snapshot_has_not_drawn_yet(self):
         """A write that keeps the colleague admitted narrows the snapshot to no view until the pass draws it; the stream waits (#2537)."""
@@ -1659,8 +1682,7 @@ class AccessWriteTest(GuestCase):
     def test_a_pass_planned_before_a_revocation_does_not_reopen_the_door_when_it_publishes(self):
         self.seed()
         svc = self.start(rebuild_dispatch=None, rebuild_interval=0)
-        with svc._published:
-            self.assertTrue(svc._published.wait_for(lambda: svc._drawn >= svc._marked, 5))
+        support.wait_drawn(svc, 5)
         self.assertEqual(self.guest_state(svc)[0], 200)
         entered, release = queue.Queue(), queue.Queue()
         real_derive = service.derive_view
@@ -1682,8 +1704,7 @@ class AccessWriteTest(GuestCase):
             status, _, body = self.guest_state(svc)
             self.assertEqual((status, body), (403, guest.NOT_SHARED_TEXT.encode() + b"\n"))
             release.put(None)
-            with svc._published:
-                self.assertTrue(svc._published.wait_for(lambda: svc._drawn >= svc._marked, 5))
+            support.wait_drawn(svc, 5)
         self.assertEqual(self.guest_state(svc)[0], 403)
 
     def test_an_open_guest_stream_is_readmitted_on_every_change(self):

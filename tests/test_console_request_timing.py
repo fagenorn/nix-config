@@ -692,8 +692,7 @@ class RequestTimingTest(Case):
 
     def drawn(self, svc):
         """Wait until the published view covers every write marked so far."""
-        with svc._published:
-            self.assertTrue(svc._published.wait_for(lambda: svc._drawn >= svc._marked, 5))
+        support.wait_drawn(svc, 5)
 
     def test_recap_notices_and_an_empty_inbox_answer_within_a_second_while_the_view_rebuilds(self):
         support.write_registry(self.registry, support.entries(2))

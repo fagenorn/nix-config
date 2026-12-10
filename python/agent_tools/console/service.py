@@ -48,8 +48,10 @@ arguments of its `derive_view` calls (the owner's and the guests'), read at the 
 service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
 digests; it derives, encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
 clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write; both happen only while a pass is
-claimed, that is while a reader is connected or a call asked for one. A state read waits for the pass it asked for at most
-`state_wait` (`STATE_WAIT_SECONDS`, 3 s) and then answers from the published view.
+claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
+(`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
+3 s) and then answers from the published view, a stream's first frame does the same after `view_wait` (`VIEW_WAIT_SECONDS`, 10 s), and
+`cancel_registration` is refused as `VIEW_NOT_DRAWN` after it.
 
 Caller check once per command (#2473): a 200 answer to a manager route (`MANAGER_ROUTES`) or to `GET /api/sprint-status`
 carries `Keep-Alive: timeout=5` and leaves the connection open for `MANAGER_IDLE_SECONDS`, so the next call of the same
@@ -161,7 +163,8 @@ and picture ids derived under them): the handler reads `ConsoleService.guest_sna
 and the recorded reading, the decision and the picture check all use that snapshot; the
 service replaces the snapshot as one assignment. The state read waits for the pass it asked for (`need_view`) and then reads the
 views of the service's current snapshot, so it shows the writes stored before it; it does so only while that snapshot has the
-admitting one's epoch, else a revocation came between and the read is refused as `NOT_SHARED_TEXT`.
+admitting one's access, name and epoch, else it answers from the admitting snapshot's own view: a read already admitted keeps the policy
+that admitted it, never a wider one, while a read not yet admitted when the name is revoked is refused at admission.
 `GET /api/whoami` is answered to any request before admission, except `403` `guest.NAME_UNREAD_TEXT` while
 sharing is on and no name is read: it reports the `Host` and the `X-Forwarded-Host` it saw, how many of each and of the login headers arrived, whether `X-Forwarded-For` did, and whether the login named
 by `X-Console-Probe` arrived as a login header, and never repeats a login. After admission an
@@ -2460,6 +2463,9 @@ REBUILD_INTERVAL_SECONDS = 1.5
 # A state read waits at most this long for the pass it asked for, then answers from the published view (ADR-console-126): the
 # callers of `/api/state` time out at 5 s, and the rest of a running pass, the interval and one more pass can pass 4.9 s.
 STATE_WAIT_SECONDS = 3.0
+VIEW_NOT_DRAWN = "the page is not drawn yet from the latest changes; try again"
+# Every other wait for the drawn page (a stream's first frame, the registration cancel) is bounded too, at several passes (ADR-console-126).
+VIEW_WAIT_SECONDS = 10.0
 TRUST_START_THREAD = "console-trust-start"
 
 
@@ -4472,8 +4478,10 @@ class GuestHandler(ConsoleHandler):
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
             console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
-            fresh = console.guest_snapshot  # the epoch of the admitting snapshot still holds, else the login is refused
-            view = fresh.views.get(login) if fresh.epoch == snapshot.epoch else None
+            fresh = console.guest_snapshot  # drawn from the writes just waited for, but only under the policy that admitted this read
+            kept = (fresh.policy.access == snapshot.policy.access and fresh.policy.name == snapshot.policy.name
+                    and fresh.epoch == snapshot.epoch)  # the tailnet addresses move with a pass and are no part of what admitted it
+            view = (fresh if kept else snapshot).views.get(login)  # a policy that moved in flight keeps the admitting snapshot's own view
             if view is None:
                 return self._refuse(403, guest.NOT_SHARED_TEXT)
             self._send(200, "application/json", view)
@@ -5066,6 +5074,7 @@ class ConsoleService(ActionPermit):
                  rebuild_interval: float = REBUILD_INTERVAL_SECONDS,
                  rebuild_wait: Callable[[float], object] | None = None,
                  state_wait: float = STATE_WAIT_SECONDS,
+                 view_wait: float = VIEW_WAIT_SECONDS,
                  project_asker: Callable[[project_question.Ask, threading.Event | None],
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
@@ -5367,6 +5376,7 @@ class ConsoleService(ActionPermit):
         self._rebuild_interval = rebuild_interval
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
         self.state_wait = state_wait  # how long a state read waits for the pass it asked for (ADR-console-126)
+        self.view_wait = view_wait  # how long any other wait for the drawn page lasts (ADR-console-126)
         self._rebuild_thread: threading.Thread | None = None
         self._rebuild_start = threading.Lock()  # a rebuild thread is started and listed, or refused after the stop, under it
         self._last_pass_end: float | None = None  # `_monotonic` when the last pass ended, drawn, skipped or failed; in memory (ADR-console-126)
@@ -5819,9 +5829,11 @@ class ConsoleService(ActionPermit):
 
         A stale view asks for a pass, which runs though no reader is connected; the wait holds no lock and ends on
         the `_drawn` mark of that pass (or a close), so the page a caller reads is drawn from every stored change.
-        With `wait` seconds it gives up then and returns False, and the pass goes on: a state read is answered from
-        the published view rather than outlast its caller's timeout.
+        The wait is always bounded, by `wait` seconds or else `view_wait`: when the bound passes it writes
+        `console: view_wait_expired <seconds>` to stderr and returns False, and the pass goes on. A state read is then
+        answered from the published view rather than outlast its caller's timeout.
         """
+        wait = self.view_wait if wait is None else wait
         if self._stale is None and self._drawn >= self._marked:
             return True  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
         with self._ingest:
@@ -5829,7 +5841,10 @@ class ConsoleService(ActionPermit):
                 self._page_asked = True
             target = self._marked
         with self._published:
-            return self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
+            drawn = self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
+        if not drawn:
+            print(f"console: view_wait_expired {wait:g}", file=sys.stderr)
+        return drawn
 
     def _build_first_view(self) -> None:
         """Build the first view on this thread, so no request is answered an empty one (ADR-console-125).
@@ -7577,9 +7592,11 @@ class ConsoleService(ActionPermit):
 
         The answer reads the published evidence card, so it waits, holding no lock, until the view is drawn
         from every write stored before the cancel (#2537, ADR-console-125): the answer is the one a
-        synchronous rebuild gives, and no refusal is added.
+        synchronous rebuild gives. The wait is bounded by `view_wait`; when it passes the cancel is refused, since the
+        card it would read is not drawn from those writes (ADR-console-126).
         """
-        self.need_view()
+        if not self.need_view():
+            raise sprints.Refused(VIEW_NOT_DRAWN)
         with self._ingest:
             latest = self._cancellable(root)
             failed = self._failed_applies(root)
