@@ -5,10 +5,10 @@
 # sprint mends them in issue 2584) keep it red, so on a pull request it would only block the landing, which reads every
 # check. It moves to proposed changes and becomes required once 2584 is in and the job is green on main; a path-filtered
 # job reports nothing on a pull request outside its paths, so making it required first needs an always-reporting gate.
-# On a push to main the job also keeps the files each run retried in the Actions cache (console-browser-retries-<sha>: it
-# restores the newest entry, keeps the last three runs and saves a new key; an evicted cache restarts the count), and the
-# follow-on job files one flaky-test issue for each file retried on all three (issue 2586). Only that job holds
-# `issues: write`. tests/test_branch_protection.py pins this file's shape.
+# On a push to main the job also keeps the flaky files of each run (failed, then passed on the retry) in the Actions
+# cache (console-browser-retries-<sha>: it restores the newest entry, keeps the last three runs and saves a new key; an
+# evicted cache restarts the count), and the follow-on job files one flaky-test issue for each file flaky on all three
+# (issue 2586). Only that job holds `issues: write`. tests/test_branch_protection.py pins this file's shape.
 name: Console Browser Tests
 
 on:
