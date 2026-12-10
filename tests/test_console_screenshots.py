@@ -4141,10 +4141,11 @@ class ScreenshotStyleTest(unittest.TestCase):
             name = f"pics-pair-direction-{at}"
             with self.subTest(at=at):
                 self.assertEqual(self.on_the_page(body, [name], width=at), ())
+                # The column rule is added as a media rule of its own, so the breaking mutation does not
+                # depend on where the 480px block's rules sit (#1795 put the lane rules first in it).
                 self.assertEqual(
-                    self.on_the_page(body, [name], width=at, change=((
-                        "@media (max-width: 480px) {\n  .pic-pair {",
-                        "@media (max-width: 1180px) {\n  .pic-pair {"),)),
+                    self.on_the_page(body, [name], width=at,
+                                     extra="@media (max-width: 1180px) { .pic-pair { flex-direction: column; } }"),
                     (f"{name}: .pic-pair flex-direction is column",))
 
     def test_the_brief_row_is_read_on_all_four_sides_of_its_padding(self) -> None:
@@ -4291,12 +4292,24 @@ class ScreenshotStyleTest(unittest.TestCase):
 
 
 class ScreenshotCaptureTest(unittest.TestCase):
+    def test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480(self) -> None:
+        # `capture` runs each state at its own widths by default (the console-faults and project-run-lines states
+        # keep 1440 and 390, #2528 and #2453), so the issue's "no sideways scroll at 1440, 480 or 390" is pinned
+        # here: given widths override every state's own, so each state, those two included, is shot at 390 and 480.
+        chromium_or_skip(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            taken = shots.capture(Path(tmp) / "out", widths=(390, 480), home=Path(tmp) / "home")
+            self.assertEqual({s.width for s in taken}, {390, 480})
+            self.assertEqual({(s.state, s.width) for s in taken},
+                             {(state, width) for state in shots.STATES for width in (390, 480)})
+            self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
+
     def test_the_command_writes_a_png_per_state_and_width_and_nothing_scrolls_sideways(self) -> None:
         chromium_or_skip(self)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             taken = shots.capture(out, home=Path(tmp) / "home")
-            self.assertEqual([s for s in taken if s.width == 480 and s.scroll_width > 480], [])
+            self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
             self.assertEqual([s for s in taken if s.squeezed], [])
             self.assertEqual([s for s in taken if s.jargon], [])
             self.assertEqual([(s.path.name, s.scroll_y) for s in taken if s.scroll_y != 0], [])
@@ -4330,8 +4343,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
             self.assertEqual(shots.main(["--out", str(out)]), 0)
             names = sorted(p.name for p in out.iterdir())
             self.assertEqual(
-                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.WIDTHS))
-            self.assertEqual(len(names), 2 * len(shots.STATES))
+                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.state_widths(s)))
             for path in out.iterdir():
                 self.assertEqual(path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 

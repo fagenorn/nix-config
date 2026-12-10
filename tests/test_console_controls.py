@@ -852,6 +852,7 @@ CONSOLE_URL = "http://console.test"
 PAGE_STUBS = """
 window.__sources = [];
 window.__replies = [];
+window.__held = [];
 window.EventSource = class {
   constructor() { this.listeners = {}; window.__sources.push(this); }
   addEventListener(name, fn) { this.listeners[name] = fn; }
@@ -861,9 +862,11 @@ window.fetch = (url) => {
     return Promise.resolve({ status: 200, ok: true, text: () => Promise.resolve(""),
                              blob: () => Promise.resolve(new Blob([""])) });
   }
+  const answer = (reply) => ({ status: reply.status, ok: reply.status >= 200 && reply.status < 300,
+                               text: () => Promise.resolve(reply.text) });
   const reply = window.__replies.shift() || { status: 204, text: "" };
-  return Promise.resolve({ status: reply.status, ok: reply.status >= 200 && reply.status < 300,
-                           text: () => Promise.resolve(reply.text) });
+  if (reply.hold) return new Promise((resolve) => window.__held.push((late) => resolve(answer(late))));
+  return Promise.resolve(answer(reply));
 };
 window.__step = (step) => {
   const fold = (key) => key === undefined ? document
@@ -892,6 +895,19 @@ window.__step = (step) => {
     target.dispatchEvent(new Event("input", { bubbles: true }));
   } else if ("key" in step) document.body.dispatchEvent(new KeyboardEvent("keydown", { key: step.key, bubbles: true }));
   else if ("respond" in step) window.__replies.push(step.respond);
+  else if ("paste" in step) {
+    const transfer = new DataTransfer();
+    for (const file of step.paste.files) {
+      const bytes = Uint8Array.from(atob(file.data || ""), (c) => c.charCodeAt(0));
+      transfer.items.add(new File([bytes], "pasted", { type: file.type }));
+    }
+    find(step.paste.cls).dispatchEvent(new ClipboardEvent("paste", { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }
+  else if ("hold" in step) window.__replies.push({ hold: true });
+  else if ("release" in step) {
+    if (window.__held.length === 0) throw new Error("no held fetch to release");
+    window.__held.shift()({ status: 204, text: "", ...step.release });
+  }
   else throw new Error("unsupported step " + Object.keys(step));
 };
 """
@@ -921,11 +937,22 @@ def real_readings(browser, width: int, expression: str) -> dict:
     page.route(f"{CONSOLE_URL}/**", served)
     page.add_init_script(PAGE_STUBS)
     found = {"desk": [], "spend": []}
+    page.clock.install(time=0)  # the page's timers run on Playwright's clock, which `clock` steps advance
+    now = [0]
 
     def load(path: str, clock: int) -> None:
-        page.clock.set_fixed_time(clock)
+        page.clock.set_system_time(clock)
+        now[0] = clock
         page.goto(CONSOLE_URL + path)
         page.evaluate(SETTLE)
+
+    def advance(stamp: int) -> None:
+        """The harness's clock step: the page's time becomes `stamp`, and the timers due by then fire."""
+        if stamp > now[0]:
+            page.clock.run_for(stamp - now[0])
+        else:
+            page.clock.set_system_time(stamp)
+        now[0] = stamp
 
     for steps in desk_scenarios():
         first = next(step["start"] for step in steps if "start" in step)
@@ -935,6 +962,10 @@ def real_readings(browser, width: int, expression: str) -> dict:
                 continue
             if "snapshot" in step:
                 found["desk"].append(page.evaluate(expression))
+                continue
+            if "clock" in step:
+                advance(step["clock"])
+                page.evaluate(SETTLE)
                 continue
             page.evaluate("(step) => window.__step(step)", step)
             page.evaluate(SETTLE)
