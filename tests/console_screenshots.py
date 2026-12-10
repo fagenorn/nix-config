@@ -3,7 +3,7 @@
 Run: just console-screenshots [out]   (Playwright and its Chromium come from nixpkgs)
 
 Contract:
-- `STATES` names the seventy-nine screens the sprint block, the finished list, the message life, the
+- `STATES` names the eighty screens the sprint block, the finished list, the message life, the
   Spend page, the notices fold, the desk's spend figures and the controls must read well on (`tell-box-open` is
   the sprint block with its fold opened (`SPRINT_FOLD`, where Tell now sits) and its Tell box opened; `sprint-fold-open` is the sprint block of `tell-box-open`
   with its own fold and its End the sprint fold opened (`open_end_fold`); on a base console End the
@@ -159,6 +159,7 @@ Contract:
   `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked);
   `host-alerts-panel`, the last state, is the Host alerts panel opened (tests/console_screenshot_host_alerts.py).
   `console-faults` (#2528, tests/console_screenshot_console_faults.py), after `stopped-runs`, is the statement with the console's two own faults under it: one account's session listing that cannot be read (its full listing raises) and one wake whose copy cannot be stopped (the stand-in nudger prints another session's id and the stand-in stopper refuses, twice), each a `p.console-fault` line. Its shots are at 1440 and 390 px whatever `--widths` leaves to its default, and the run fails the state when either line is missing or overflows its box at 390 px; a base console draws neither line and reads nothing, the before picture.
+  `project-run-lines` (#2453, tests/console_screenshot_run_lines.py), after `console-faults`, is the first project's run line over fifteen runs of issues the stand-in tracker reads open: eight stopped (at the request stop, a contended land, the owner's look at the pictures with an open card, a hold, a close-out, a refused plan, an ineligible issue, and the owner's look with no card), one moving and six done, shot at 1440 and 390 px whatever `--widths` leaves to its default; a base console draws the old "stopped at ..." lines and each done run on its own, the before picture.
   `guest-page`, `guest-steer`, `owner-actors` and `owner-accounts` also hold the pool's three accounts, `work-main` and
   `work-spare`, each with a week and a 5h window, and `colleague-1`, which COLLEAGUE added himself (an
   `account.added` row `{"by": COLLEAGUE, "profile": "colleague-1", "identity": <the mark of its directory>}` written straight to the log, the identity without which his row has no token and the page no Sign out or Remove) and
@@ -309,7 +310,7 @@ from agent_tools.console.sprints import TELL_MINUTE_TEXT, Question, SprintState,
 from agent_tools.delivery import engine_housekeeping
 from agent_tools.system.forge_api import ForgeError
 
-from . import console_screenshot_clock as shot_clock, console_screenshot_console_faults as fault_shot, console_screenshot_held_check as held_shot, console_screenshot_host_alerts as alert_shot, console_screenshot_stand_ins as stand_ins
+from . import console_screenshot_clock as shot_clock, console_screenshot_console_faults as fault_shot, console_screenshot_held_check as held_shot, console_screenshot_host_alerts as alert_shot, console_screenshot_run_lines as run_lines_shot, console_screenshot_stand_ins as stand_ins
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_card_parts import CARD_PARTS_STATE, seed_card_parts
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_CLOSED_ROW, COMING_UP_ROW, COMING_UP_STATE, coming_up_focus, coming_up_style_checks, seed_coming_up
@@ -324,6 +325,7 @@ from .console_test_support import SYNC_REBUILD, hook_body, write_registry
 
 STOPPED_RUNS_STATE = "stopped-runs"
 FAULTS_STATE = fault_shot.STATE
+RUN_LINES_STATE = run_lines_shot.STATE
 ACTIVATION_CARDS_STATE = "activation-cards"
 ACTIVATION_OPEN_STATE = "activation-cards-open"
 # The two merges the activation-cards state's questions ask to switch on, and the revision this host runs: the first is its ancestor.
@@ -337,7 +339,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
           "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, "spend-page", "notices-fold",
-          "notice-post-open", "live-fault", STOPPED_RUNS_STATE, FAULTS_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
+          "notice-post-open", "live-fault", STOPPED_RUNS_STATE, FAULTS_STATE, RUN_LINES_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", ACCOUNTS_READS_STATE, "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
@@ -804,7 +806,7 @@ STYLE_LISTS = {
 _GUEST_PAGES = ("guest-page", "guest-steer")
 _EVERY_STATE = tuple(state for state in STATES if state not in _GUEST_PAGES)
 _BOTH = (1440, 480)
-_NEEDS = ".needs, .needs *, .btn-primary, .btn-primary *, span.lane-stretch.lane-owner, i.lane-swatch.lane-owner"  # + the owner-wait stretch and swatch (#2310)
+_NEEDS = ".needs, .needs *, .btn-primary, .btn-primary *, span.lane-stretch.lane-owner, i.lane-swatch.lane-owner, .who-you, .who-you *"  # + the owner-wait stretch and swatch (#2310), a run line that needs the owner (#2453)
 _RED_ON = "{ color: rgb(1, 2, 3) !important }"
 
 
@@ -2605,6 +2607,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state in ("owner-check", "owner-check-steps"):
         seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE, held=True)
         seed.check(web, 11, 3 * MINUTE, held_shot.HELD_CHECK_PARTS if state == "owner-check-steps" else None)
+    elif state == RUN_LINES_STATE:
+        seed.check(web, run_lines_shot.CARDED_ISSUE, 3 * MINUTE)
     elif state == CARD_PARTS_STATE:
         seed_card_parts(seed, web)
     elif state == COMING_UP_STATE:
@@ -2895,8 +2899,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         holding=(12,) if state in ("waiting-its-turn", DESK_ROWS_STATE) else (), deaf=state == "manager-cannot-hear",
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE),
-        stopping=state == STOPPED_RUNS_STATE, faulting=state == FAULTS_STATE, reading=state == ACCOUNTS_READS_STATE,
-        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE) else None)
+        stopping=state in (STOPPED_RUNS_STATE, RUN_LINES_STATE), faulting=state == FAULTS_STATE, reading=state == ACCOUNTS_READS_STATE,
+        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE, RUN_LINES_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -2931,6 +2935,9 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, SPEND_RUNS, MINUTE)
     elif state == STOPPED_RUNS_STATE:
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, STOPPED_RUNS,
+                        tracker=engine_housekeeping.tracker_identity({"kind": "github", "repo_slug": PROJECTS[0]}))
+    elif state == RUN_LINES_STATE:
+        write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, run_lines_shot.RUNS,
                         tracker=engine_housekeeping.tracker_identity({"kind": "github", "repo_slug": PROJECTS[0]}))
     if state == "manager-cannot-hear":
         _write_held_manager(fixture, now_s)
@@ -3263,7 +3270,7 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
         try:
             for state in states:
                 # A state that clicks changes its console for good, so each width gets its own.
-                state_widths = fault_shot.WIDTHS if state == FAULTS_STATE and tuple(widths) == WIDTHS else widths
+                state_widths = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS}.get(state, widths) if tuple(widths) == WIDTHS else widths
                 groups = [(width,) for width in state_widths] if state in CLICKED_STATES else [tuple(state_widths)]
                 shot_paths = []
                 for group in groups:

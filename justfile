@@ -224,7 +224,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 158 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes, the busy and idle sprints, the pause lanes and the working sprint beside a paused delivery at 1440 and 390 px (#2310, #2399, #2430, #2452), then the activation cards before and after the console closes the stale one at 1440 and 390 px (#2403), then the desk rows' fit the desk lanes' colours and the issue links' 44 px touch areas with a Chromium required.
+# Shoot the console's sprint states against a fixture console, 160 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes, the busy and idle sprints, the pause lanes and the working sprint beside a paused delivery at 1440 and 390 px (#2310, #2399, #2430, #2452), then the activation cards before and after the console closes the stale one at 1440 and 390 px (#2403), then the desk rows' fit the desk lanes' colours and the issue links' 44 px touch areas with a Chromium required.
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
