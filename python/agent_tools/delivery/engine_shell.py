@@ -69,7 +69,8 @@ limit and is removed from every launch after it, so the launcher chooses the nex
 the result is stored. The run ends at the engine's own stop `quota-wait` (need `retry`, exit 3, the wait left open) when
 the launcher answers that every account is out (the wait then carries the resume time), or when an account that already
 hit a limit in this visit hits one again; the engine opens no connection of its own for this. Any other API error is
-retried once in the visit, after `API_RETRY_SECONDS`, the same way (`--resume`, no new visit); a usage limit never
+retried once in the visit, after `API_RETRY_SECONDS`, the same way (`--resume`, no new visit; that pause also ends at once
+on `engine_session.ending()`, raising `SystemExit(128 + SIGTERM)` and not `Stopped`, so a member in it never records a stop request); a usage limit never
 consumes that retry and an API error never opens a wait, and a retried API error leaves an open `usage-limit` wait open,
 so every `quota-wait` stop has one open. A second API error in the visit is the outcome `no-reply`: the stored result is
 `{}` and the step's `on` must map it, else the run is a `Fault`.
@@ -102,7 +103,7 @@ worker that cannot start stops admission the same way. The parent records a `cal
 child walks (a child whose event cannot be recorded is removed unwalked), stores `{"items": [{"end", "item", "run"},
 ...]}` and the members its `returns` names (`engine_resume.returned`), and takes `engine_core.call_outcome` of the ends.
 A fault in any child faults the parent with no call outcome. `engine status` reads the root run, never a child. A
-group's and a call's wait runs under `engine_session.reaping`, so a SIGTERM ends every live session, admits no further
+group's and a call's wait runs under `engine_session.reaping`, and each returns to the main thread every `engine_stop.POLL_SECONDS` while each member's session watches `engine_session.ending()`, so a SIGTERM taken by any thread ends every live session, admits no further
 child, starts no further step in any walk and exits 143 once the running steps end.
 
 Before each visit of a `mutates: true` command or agent step, and before each visit of a group with a `mutates: true`
@@ -198,7 +199,7 @@ import tempfile
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as wait_for_futures
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1164,6 +1165,13 @@ def _member(run_dir: Path, table: CommandTable, step: dict,
         raise
 
 
+def _join(futures: list) -> None:
+    """Wait for every future in `engine_stop.POLL_SECONDS` slices, so the main thread runs bytecode each slice and a pending SIGTERM handler runs within one."""
+    pending = set(futures)
+    while pending:
+        _, pending = wait_for_futures(pending, timeout=engine_stop.POLL_SECONDS)
+
+
 def _group(run_dir: Path, table: CommandTable, steps: dict[str, dict],
            action: engine_core.RunGroup, scope: _Scope) -> None:
     """Run the members beside each other; the group's grade is recorded by `_record_grades`."""
@@ -1178,7 +1186,7 @@ def _group(run_dir: Path, table: CommandTable, steps: dict[str, dict],
                         futures.append(pool.submit(_member, run_dir, table, steps[member.step], member, scope))
                 except RuntimeError as error:
                     raise Fault(f"step {action.step} could not start a member: {error}") from error
-                pool.shutdown(wait=True)
+                _join(futures)
             except Exception:
                 pool.shutdown(wait=True)  # drain the started members, still under `reaping`
                 raise
@@ -1310,8 +1318,10 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
     def drain() -> None:
         # An event, not `Thread.join`: before Python 3.13 a join a stop interrupted marks its thread
         # ended though it still runs, so the join in `finally` would return at once.
+        # Sliced, so the main thread runs bytecode every `POLL_SECONDS` and a SIGTERM a worker thread took runs its handler.
         for ended in running:
-            ended.wait()
+            while not ended.wait(engine_stop.POLL_SECONDS):
+                pass
 
     try:
         with engine_session.reaping():
@@ -1547,7 +1557,8 @@ def _launch_until_answered(
                 no_reply = True
                 break
             retried, attempt = True, attempt + 1
-            engine_stop.pause(API_RETRY_SECONDS, stop)
+            with engine_session.watching(stop) as pausing:  # `stop` itself stays free of `ending()`, which takes `_registry`
+                engine_stop.pause(API_RETRY_SECONDS, pausing)
             continue
         if reading.api_failure != engine_session.USAGE_LIMIT:
             if engine_session.is_miss(reading) and engine_session.reading_problem(schema, reading, *rule) is not None:
