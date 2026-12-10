@@ -12,11 +12,10 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from agent_tools.delivery import outline_record
-from agent_tools.delivery.session_spend import projects_roots
 
 
 def read_files(transcript: Path) -> list[str]:
