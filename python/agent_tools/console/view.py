@@ -912,7 +912,7 @@ least `LABEL_MINUTES` minutes, else null, and `until` the ISO deadline a pause s
 The stretch that runs to now is `open` (#2590): its `to` and `label` are null and its `until` is the stated deadline whole (or null), because each of those would change with `now_ms` alone;
 the page draws its end, width, title and "<words> <h> h <mm>" length (from `LABEL_MINUTES` minutes on) from its own clock in `tick`, with the same words, and places every stretch and the axis again then.
 Every other stretch ends before now and keeps `to`, `label` and `until` as stated. The inventory of the view's texts computed from `now_ms` for the page (#2590): the open stretch (`to`, width, `label`, `until`'s test) now moves on the page;
-what stays server-computed, and so changes with `now_ms` (a due instant of its own, ADR-console-129): the `from` of a stretch begun before the window (the window's start, `LANE_HOURS` back from now) and the lanes' minutes and the `time` sentence that sum the window's stretches (rounded to the hour or minute). A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
+what stays server-computed, and so changes with `now_ms` (a due instant of its own, ADR-console-131): the `from` of a stretch begun before the window (the window's start, `LANE_HOURS` back from now) and the lanes' minutes and the `time` sentence that sum the window's stretches (rounded to the hour or minute). A minute no signal places has no stretch (ADR-console-110). The last stretch's bucket agrees with
 `turn`: `owner` to owner, `lead` to lead, `paused` to pause, `moving` to a working, merge-line or idle bucket.
 `time` (#1795) is null when no sprint has a lane; else `legend` lists every bucket with its words (`LANE_WORDS`, in `sprint_time.BUCKETS`
 order) and `text` is the biggest-wait sentence: the minutes of the last 24 hours that the lanes' sprints spent in owner, lead, merge-line
@@ -1059,7 +1059,7 @@ questions that are not working and spent above 0 tokens, or `ASK_DEEP_NO_ESTIMAT
 (`DEEP_TIMEOUT_SECONDS // 60` minutes), and null otherwise.
 A question is never an inbox item; it changes no count, headline, sentence, `stale`, `quiet` or
 order (#1177, #1178, ADR-console-059).
-Every comparison of `now_ms` with a threshold names the instant it next flips to `clock_due` (#2590, ADR-console-129): the
+Every comparison of `now_ms` with a threshold names the instant it next flips to `clock_due` (#2590, ADR-console-131): the
 quiet reading (`sprint_quiet_for`, `QUIET_AFTER_MS`, its minutes text), `fresh_wait`, a run's moved text, `waits_on_reset`,
 `stated_hold`, `manager_status`'s overdue time, a message's pick-up time, the held sprint's hour, `_finished`, a goal's age text,
 the check cards' three days (`held_checks.addressed`) and UTC day, an engine run shown for a day after it ended, an activation
