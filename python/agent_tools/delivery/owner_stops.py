@@ -18,6 +18,9 @@ Each run of the runs root is read, root and child alike, so a stop a run reaches
 two levels of calls counts once. `--since` and `--until` are dates, both days included, compared with the date of
 the stop's `at`. The output is one JSON line: `events` (every owner-decision stop in the window, by stop name),
 `decisions` (the same without the echoes) and `unreadable` (the runs the ledger refused, which count nothing).
+
+`per_run(runs_root)` is the same count by run and on any date, for a reader that groups runs itself (`trial-report`):
+each readable run mapped to its owner-decision stops with the echoes excluded; a run the ledger refused is absent.
 """
 
 from __future__ import annotations
@@ -64,16 +67,24 @@ def _echo(events: Sequence[Mapping], index: int, runs: Mapping[str, Sequence[Map
     return any(_owner_stops(runs.get(child, ())) for child in children)
 
 
-def count(runs_root: Path, since: str, until: str) -> Count:
-    """The owner-decision stops of the runs under `runs_root` dated `since` to `until`, with and without echoes."""
-    counted, runs = Count(), {}
-    names = sorted(entry.name for entry in Path(runs_root).iterdir()
-                   if entry.is_dir() and engine_ledger.RUN_ID_RE.fullmatch(entry.name)) if Path(runs_root).is_dir() else []
+def _walk(runs_root: Path) -> tuple[dict[str, list[dict]], list[str]]:
+    """Each run under `runs_root` replayed, by run id, and the ids of the runs the ledger refused."""
+    root = Path(runs_root)
+    names = sorted(entry.name for entry in root.iterdir()
+                   if entry.is_dir() and engine_ledger.RUN_ID_RE.fullmatch(entry.name)) if root.is_dir() else []
+    runs, unreadable = {}, []
     for name in names:
         try:
-            runs[name] = engine_ledger.replay(Path(runs_root) / name / "events.jsonl")
+            runs[name] = engine_ledger.replay(root / name / "events.jsonl")
         except engine_ledger.LedgerError:
-            counted.unreadable.append(name)
+            unreadable.append(name)
+    return runs, unreadable
+
+
+def count(runs_root: Path, since: str, until: str) -> Count:
+    """The owner-decision stops of the runs under `runs_root` dated `since` to `until`, with and without echoes."""
+    runs, unreadable = _walk(runs_root)
+    counted = Count(unreadable=unreadable)
     for events in runs.values():
         for index, event in enumerate(events):
             if event["event"] != "stop_reached" or event["need"] != OWNER or not since <= event["at"][:10] <= until:
@@ -82,6 +93,16 @@ def count(runs_root: Path, since: str, until: str) -> Count:
             if not _echo(events, index, runs):
                 counted.decisions[event["stop"]] = counted.decisions.get(event["stop"], 0) + 1
     return counted
+
+
+def per_run(runs_root: Path) -> dict[str, int]:
+    """Each readable run under `runs_root` mapped to its owner-decision stops, echoes excluded and on any date; a run the
+    ledger refused is absent. A stop counts in the run that reached it, so a child's stop counts in the child run and
+    the parent's echo of it counts nowhere."""
+    runs, _ = _walk(runs_root)
+    return {name: sum(1 for index, event in enumerate(events)
+                      if event["event"] == "stop_reached" and event["need"] == OWNER and not _echo(events, index, runs))
+            for name, events in runs.items()}
 
 
 def parser() -> argparse.ArgumentParser:

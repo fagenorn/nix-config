@@ -1,10 +1,24 @@
 """`trial-report`: the arms of a trial compared over the engine's run history (#2525).
 
-`report(history, arms, faults, diffs, project)` reads the history file (`engine_housekeeping`) and answers one entry per
-arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the runs that recorded the switch on), `NAME=off:SWITCH` (the runs
-that did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the runs that ended on a UTC
-date from FROM to TO inclusive, whatever their switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
+`report(history, arms, faults, diffs, project, runs)` reads the history file (`engine_housekeeping`) and the runs root
+(`engine_ledger.runs_root()` unless `runs` names one) and answers one entry per arm, in the order the arms are given. An arm is `NAME=on:SWITCH` (the issues whose last run recorded the switch on), `NAME=off:SWITCH` (the issues whose last run
+did not: the switch off, or a line written before the record existed) or `NAME=FROM..TO` (the issues whose last run ended on a
+UTC date from FROM to TO inclusive, whatever its switches), each date `YYYY-MM-DD`. A `SWITCH` is one of
 `engine_trials.SWITCHES`.
+
+Placement (`PLACEMENT_RULE`, printed as the document's `placement_rule`). An issue is placed whole by its last run, the
+delivery's end: its latest history line (the root run's end, the instant the report takes as the merge for after-merge faults).
+A switch arm holds the issue by that line's `trials` reading of the switch, a window arm by whether that line's date is in
+the window; then every line of the issue counts in that arm, so an issue is in exactly one of any set of windows that do not
+overlap, and in exactly one of a switch's on and off arms.
+
+Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES name>, "arm": "trial" or "control"}`
+(the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
+record, whatever its `trials` or its last run say: in the arms of the recorded switch, `trial` is `on:SWITCH` and `control`
+is `off:SWITCH`, by the latest line that records it, and the issue is never re-placed, so it is not counted in `placed`.
+An arm of another switch or a window places it by its last run as any other issue. A `trial_arm` of another shape on a
+line the report reads (the last line of a run, of the project named) is a `ReportError` naming the run, never a silent
+re-placement. A `runs` that names no directory, or one that cannot be read, is a `ReportError` too.
 
 Which lines count. The faults and the diffs name an issue by its number alone, so the report is of one project: `project`
 keeps the lines of that project, and a history of several projects with none named is refused (`ReportError`). A run that
@@ -14,11 +28,18 @@ of the same issue), so an issue's spend and turns are the sums over its steps.
 
 Per arm (`as_json`):
 
-- `issues`: the issues with a line in the arm;
+- `issues`: the issues placed in the arm;
+- `placed`: the issues of the arm with a run outside it (a run the arm would not hold alone), which the rule counted here whole;
 - `spend_usd`, `turns`: `{median, mean}` over the issues of each issue's total (a step with no spend or no turns counts 0;
   `null` members when the arm holds no issue; means are rounded to 2 decimals);
 - `cut_sessions`: the agent steps (a step with a role) whose outcome is `out-of-bounds`: a session cut at a cap;
 - `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, over the issues of the arm (mean per issue);
+- `owner_stops`: `{median, mean, total}` over the issues of the arm of each issue's owner-decision stops, read with the
+  `owner_stops` reader (#2529) from the ledgers of the runs the issue's lines name: a stop counts in the run that reached
+  it, so a child's stop counts in the child run and the parent's echo of it counts nowhere (`null` median and mean, total
+  0, when the arm holds no issue);
+- `owner_stops_unread`: the arm's runs whose ledger is gone (a run directory is deleted 14 days after its issue closed) or
+  refused; they count no stops, and the number keeps a swept run from reading as zero stops;
 - `after_merge_faults`: the faults of `--faults` (a JSON line each, `{issue, kind, at}` with `kind` `revert` or `follow-up`)
   of an issue of the arm that fall from the issue's merge to 7 days after it; the merge is taken as the instant of the issue's
   latest line (a child run ends before its root) when it ended `done`, and an issue whose latest line did not has none;
@@ -48,11 +69,15 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import engine_housekeeping, engine_trials
+from agent_tools.delivery import engine_housekeeping, engine_ledger, engine_trials, owner_stops
 from agent_tools.delivery.procedure_terms import OUT_OF_BOUNDS
 
 FAULT_DAYS = 7
+PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its latest history line: a switch arm reads the "
+                  "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
+                  "run of the issue then counts there.")
 FAULT_KINDS = ("revert", "follow-up")
+TRIAL_ARMS = ("trial", "control")
 # The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the
 # engine's size ceilings and the agnostic lint's exemptions.
 RULE_TABLES = ("tests/test_agent_tools_layout.py", "python/agent_tools/delivery/size_caps.py",
@@ -102,6 +127,17 @@ def parse_arm(spec: str) -> Arm:
     if first > last:
         raise ReportError(f"--arm {spec!r} ends before it starts")
     return Arm(found["name"], first=first, last=last)
+
+
+def _check_trial_arm(found: Mapping) -> None:
+    """Refuse a history line whose `trial_arm` is not `{switch, arm}` of a known switch and `trial` or `control`."""
+    if "trial_arm" not in found:
+        return
+    record = found["trial_arm"]
+    if not (isinstance(record, dict) and set(record) == {"switch", "arm"} and record["switch"] in engine_trials.SWITCHES
+            and record["arm"] in TRIAL_ARMS):
+        raise ReportError(f"the history line of run {found['run']} has a malformed trial_arm: it must be "
+                          f"{{\"switch\": one of {', '.join(engine_trials.SWITCHES)}, \"arm\": \"trial\" or \"control\"}}")
 
 
 def read_history(path: Path) -> list[dict]:
@@ -205,11 +241,18 @@ def _count(value: object) -> float:
     return value if type(value) in (int, float) and math.isfinite(value) else 0
 
 
-def _issue_totals(lines: list[dict]) -> dict[int, dict]:
+def _last_line(group: list[dict]) -> dict:
+    """The latest line of an issue (the last of those that ended at the same instant): its last run, the delivery's end."""
+    return max(reversed(group), key=lambda line: parse_rfc3339_utc(line["ended"]))
+
+
+def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict]:
     totals: dict[int, dict] = {}
-    latest: dict[int, tuple[datetime, str]] = {}
+    groups: dict[int, list[dict]] = defaultdict(list)
     for line in lines:
-        each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None})
+        groups[line["issue"]].append(line)
+        each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None, "stops": 0})
+        each["stops"] += stops.get(line["run"], 0)
         for step in line["steps"]:
             if not isinstance(step, dict):
                 continue
@@ -221,11 +264,9 @@ def _issue_totals(lines: list[dict]) -> dict[int, dict]:
             name = str(step.get("step"))
             if name.endswith("-fix") or name.endswith("-fix-review"):
                 each["fix"] += spend
-        ended = parse_rfc3339_utc(line["ended"])
-        if line["issue"] not in latest or ended >= latest[line["issue"]][0]:
-            latest[line["issue"]] = (ended, line["end"])
-    for issue, (ended, end) in latest.items():
-        totals[issue]["merged"] = ended if end == "done" else None
+    for issue, group in groups.items():
+        last = _last_line(group)
+        totals[issue]["merged"] = parse_rfc3339_utc(last["ended"]) if last["end"] == "done" else None
     return totals
 
 
@@ -244,9 +285,30 @@ def _loosened(path: Path) -> bool:
         raise ReportError(f"the diff {path} is not readable: {error.strerror or error}") from None
 
 
+def _recorded_arm(group: list[dict]) -> tuple[str, str] | None:
+    """The `(switch, arm)` the latest line of an issue that records `trial_arm` holds, or `None` when none does."""
+    recording = [line for line in group if "trial_arm" in line]
+    if not recording:
+        return None
+    found = _last_line(recording)["trial_arm"]
+    return found["switch"], found["arm"]
+
+
 def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] | None,
-                diffs: Path | None) -> dict:
-    totals = _issue_totals([line for line in lines if arm.holds(line)])
+                diffs: Path | None, stops: Mapping[str, int]) -> dict:
+    issues: dict[int, list[dict]] = defaultdict(list)
+    for line in lines:
+        issues[line["issue"]].append(line)
+    held, placed = [], 0
+    for group in issues.values():
+        recorded = _recorded_arm(group)
+        if recorded is not None and recorded[0] == arm.switch:  # placed by the record, never re-placed
+            if (recorded[1] == "trial") == arm.on:
+                held += group
+        elif arm.holds(_last_line(group)):  # the last run
+            held += group
+            placed += any(not arm.holds(line) for line in group)
+    totals = _issue_totals(held, stops)
     after_merge = None
     if faults is not None:
         after_merge = sum(1 for issue, at in faults
@@ -255,35 +317,48 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
     loosened = None
     if diffs is not None:
         loosened = sum(1 for issue in totals if _loosened(diffs / f"{issue}.diff"))
-    return {"arm": arm.name, "issues": len(totals),
+    return {"arm": arm.name, "issues": len(totals), "placed": placed,
             "spend_usd": _statistics([each["spend"] for each in totals.values()]),
             "turns": _statistics([each["turns"] for each in totals.values()]),
             "cut_sessions": sum(each["cut"] for each in totals.values()),
             "fix_round_spend_usd": (round(sum(each["fix"] for each in totals.values()) / len(totals), 2)
                                     if totals else None),
+            "owner_stops": {**_statistics([each["stops"] for each in totals.values()]),
+                            "total": sum(each["stops"] for each in totals.values())},
+            "owner_stops_unread": sum(1 for line in held if line["run"] not in stops),
             "after_merge_faults": after_merge, "loosened_checks": loosened}
 
 
 def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Path | None = None,
-           project: str | None = None) -> dict:
+           project: str | None = None, runs: Path | None = None) -> dict:
     lines = read_history(history)
     if project is not None:
         lines = [line for line in lines if line["project"] == project]
     elif len({line["project"] for line in lines}) > 1:
         raise ReportError("the history holds runs of several projects, and the faults and diffs name an issue by its "
                           "number alone: name one with --project")
+    for each in lines:  # only a line the report reads: a superseded line or another project's is never refused
+        _check_trial_arm(each)
     recorded = None if faults is None else read_faults(faults)
     if diffs is not None and not Path(diffs).is_dir():
         raise ReportError(f"the diffs directory {diffs} is not a directory")
-    return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs)) for arm in arms]}
+    if runs is not None and not Path(runs).is_dir():
+        raise ReportError(f"the runs directory {runs} is not a directory")
+    try:
+        stops = owner_stops.per_run(runs or engine_ledger.runs_root())
+    except OSError as error:
+        raise ReportError(f"the runs directory is not readable: {error.strerror or error}") from None
+    return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs), stops)
+                     for arm in arms], "placement_rule": PLACEMENT_RULE}
 
 
 def main(argv: list[str] | None = None) -> int:
-    """`trial-report [--history <file>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one
-    line of compact sorted-key JSON, `{"arms": [...]}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and
+    """`trial-report [--history <file>] [--runs <runs root>] [--project <slug>] [--faults <file>] [--diffs <dir>] --arm <arm>...`: one
+    line of compact sorted-key JSON, `{"arms": [...], "placement_rule": "..."}`, an entry per `--arm`; exit 0, or exit 2 with stdout empty and
     one stderr line for a malformed `--arm` or an unreadable input. It writes nothing."""
     parser = argparse.ArgumentParser(prog="trial-report", description=__doc__)
     parser.add_argument("--history", type=Path, help="the history file (default: the engine's own)")
+    parser.add_argument("--runs", type=Path, help="the engine's runs root (default: the engine's own)")
     parser.add_argument("--faults", type=Path, help="JSON lines {issue, kind, at}: reverts and follow-up fixes")
     parser.add_argument("--diffs", type=Path, help="a directory of <issue>.diff files, one per merged change")
     parser.add_argument("--project", help="the project's slug: only its runs (a history of several needs one)")
@@ -291,7 +366,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         arms = [parse_arm(spec) for spec in args.arm]
-        document = report(args.history or engine_housekeeping.history_path(), arms, args.faults, args.diffs, args.project)
+        document = report(args.history or engine_housekeeping.history_path(), arms, args.faults, args.diffs, args.project,
+                          args.runs)
     except ReportError as error:
         sys.stderr.write("trial-report: " + " ".join(str(error).split()) + "\n")
         return 2

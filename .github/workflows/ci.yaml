@@ -171,8 +171,9 @@ jobs:
 
   # The one timings file every shard of a run schedules from (issue 2549, ADR-delivery-044). It restores the newest
   # `suite-refresh-` cache a green main push saved, overlays that refresh on the committed timings (or copies the
-  # committed file when no cache exists), and uploads the file with the restored main record, so every shard of the
-  # run, and both required joins, read the same files. The restore `path` is the one the main push's save uses.
+  # committed file when no cache exists, or when the cache cannot be read, with a warning, issue 2574), and uploads
+  # the file with the restored main record, so every shard of the run, and both required joins, read the same files.
+  # The restore `path` is the one the main push's save uses.
   suite-schedule:
     name: Suite Schedule
     if: github.event_name != 'schedule'
@@ -190,12 +191,7 @@ jobs:
       - name: Write the schedule
         run: |
           mkdir suite-schedule
-          if [ -f suite-refresh/timings.json ]; then
-            PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh overlay --base python/agent_tools/delivery/suite_timings.json --over suite-refresh/timings.json --out suite-schedule/timings.json
-            cp -R suite-refresh suite-schedule/suite-refresh
-          else
-            cp python/agent_tools/delivery/suite_timings.json suite-schedule/timings.json
-          fi
+          PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh schedule --committed python/agent_tools/delivery/suite_timings.json --cache suite-refresh --out suite-schedule
       - name: Upload the schedule
         uses: actions/upload-artifact@v4
         with:
@@ -402,7 +398,7 @@ jobs:
           if-no-files-found: error
 
   # The refresh (issue 2549, ADR-delivery-044): a green push to main turns both joined reports into the timings the next
-  # runs schedule from. It restores the newest `suite-refresh-` cache, refreshes its timings (else the committed file)
+  # runs schedule from. It restores the newest `suite-refresh-` cache, refreshes its timings (else the committed file, also when the cache cannot be read)
   # from the two joined reports, records the main record and saves it as `suite-refresh-<sha>`, never rewritten, at the
   # `path` the `suite-schedule` job restores. It then checks the result with `--fail`: a refresh broken on main turns
   # this job red, and the committed file's staleness is printed. It is not a required context.
@@ -433,12 +429,8 @@ jobs:
           path: suite-timing/dotnet
       - name: Refresh the timings and record the run
         run: |
-          if [ -f suite-refresh/timings.json ]; then
-            cp suite-refresh/timings.json "$RUNNER_TEMP/base.json"
-          else
-            cp python/agent_tools/delivery/suite_timings.json "$RUNNER_TEMP/base.json"
-          fi
           export PYTHONPATH=python
+          python3 -m agent_tools.delivery.suite_refresh base --committed python/agent_tools/delivery/suite_timings.json --cache suite-refresh --out "$RUNNER_TEMP/base.json"
           python3 -m agent_tools.delivery.suite_refresh refresh --timings "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --out "$RUNNER_TEMP/refreshed.json"
           python3 -m agent_tools.delivery.suite_refresh record --base "$RUNNER_TEMP/base.json" --report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json --timings "$RUNNER_TEMP/refreshed.json" --out suite-refresh
       - name: Keep the record

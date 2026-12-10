@@ -593,6 +593,12 @@ class ByClassListingFailureTest(unittest.TestCase):
             self.split([])
         self.assertIn("big.py", str(caught.exception))
 
+    def test_a_by_class_file_listing_a_dotted_class_is_refused_naming_the_file_and_the_class(self):
+        with self.assertRaises(suite_runner.UsageError) as caught:
+            self.split([("Outer.Inner", 2), ("Plain", 1)])
+        self.assertIn("big.py", str(caught.exception))
+        self.assertIn("Outer.Inner", str(caught.exception))
+
     def test_a_listing_every_shard_reads_alike_still_leaves_the_file_whole_or_split(self):
         self.assertEqual(self.split([("Only", 3)])[0], ["big.py", "other.py"])
         self.assertEqual(self.split([("A", 1), ("B", 3)])[0], ["big.py::A", "big.py::B", "other.py"])

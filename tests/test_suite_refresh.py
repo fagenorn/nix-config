@@ -9,11 +9,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import suite_refresh
+from agent_tools.delivery import suite_refresh, suite_runner
 
 TIER = "fast"  # in-process commands over small temporary files
 
@@ -23,7 +24,7 @@ def report(*rows: tuple[str, float]) -> dict:
                                       for member, seconds in rows]}
 
 
-class RefreshTest(unittest.TestCase):
+class RefreshCase(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -49,6 +50,8 @@ class RefreshTest(unittest.TestCase):
     def read(self, path: str | Path) -> dict:
         return json.loads(Path(path).read_text(encoding="utf-8"))
 
+
+class RefreshTest(RefreshCase):
     def test_every_report_member_is_written_at_its_measured_seconds_and_only_a_main_measured_member_the_refresh_loses_fails_the_check(self):
         base = self.json_file("base.json", {"tests/a.py": 1.0, "tests/cases.py": 99.0, "tests/stale.py": 5.0,
                                             "tests/kept.py": 7.0, "tests/other.py::X": 3.0})
@@ -149,6 +152,99 @@ class RefreshTest(unittest.TestCase):
             code, _ = self.run_main("drift", "--timings", schedule, "--report", branch, "--main", str(broken),
                                     "--fail")
             self.assertEqual(code, 2)
+
+
+class ScheduleTest(RefreshCase):
+    COMMITTED = {"tests/a.py": 1.0, "tests/other.py": 4.0, "tests/kept.py": 9.0}
+
+    def schedule(self, cache: Path) -> tuple[int, str, Path]:
+        committed = self.json_file("committed.json", self.COMMITTED)
+        out = self.work / "out"
+        code, text = self.run_main("schedule", "--committed", committed, "--cache", str(cache), "--out", str(out))
+        return code, text, out
+
+    def test_an_unreadable_refresh_cache_falls_back_to_the_committed_timings_with_a_warning_and_every_member_is_assigned(self):
+        members = ["tests/a.py", "tests/other.py", "tests/kept.py", "tests/cases.py"]
+        corrupt = self.work / "corrupt"
+        self.write(corrupt / "base.json", "{}")
+        self.write(corrupt / "timings.json", "not json")
+        self.write(corrupt / "reports" / "1.json", json.dumps(report(("tests/a.py", 50.0))))
+        no_base = self.work / "no_base"
+        self.write(no_base / "timings.json", json.dumps({"tests/a.py": 50.0}))
+        self.write(no_base / "reports" / "1.json", json.dumps(report(("tests/a.py", 50.0))))
+        for label, cache in (("corrupt timings.json", corrupt), ("missing base.json", no_base)):
+            with self.subTest(label):
+                code, text, out = self.schedule(cache)
+                self.assertEqual(code, 0)
+                self.assertIn("suite-refresh: warning:", text)
+                self.assertIn(str(cache), text)
+                self.assertEqual(self.read(out / "timings.json"), self.COMMITTED)
+                self.assertFalse((out / "suite-refresh").exists())
+                shards = suite_runner.assign_shards(members, self.read(out / "timings.json"), 3)
+                self.assertEqual(sorted(member for shard in shards for member in shard), sorted(members))
+
+    def test_a_readable_cache_is_overlaid_and_copied_and_a_missing_or_empty_one_copies_the_committed_timings(self):
+        cache = self.work / "cache"
+        self.write(cache / "base.json", "{}")
+        self.write(cache / "timings.json", json.dumps({"tests/a.py": 50.0}))
+        self.write(cache / "reports" / "1.json", json.dumps(report(("tests/a.py", 50.0))))
+        code, _, out = self.schedule(cache)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.read(out / "timings.json"), {**self.COMMITTED, "tests/a.py": 50.0})
+        self.assertEqual(self.read(out / "suite-refresh" / "timings.json"), {"tests/a.py": 50.0})
+        empty = self.work / "empty_cache"
+        empty.mkdir()
+        for label, directory in (("missing", self.work / "no_cache"), ("empty", empty)):
+            with self.subTest(label):
+                shutil.rmtree(self.work / "out", ignore_errors=True)
+                code, text, out = self.schedule(directory)
+                self.assertEqual(code, 0)
+                self.assertNotIn("warning", text)
+                self.assertEqual(self.read(out / "timings.json"), self.COMMITTED)
+                self.assertFalse((out / "suite-refresh").exists())
+
+    def test_an_unreadable_committed_file_is_a_usage_error(self):
+        code, _ = self.run_main("schedule", "--committed", str(self.work / "none.json"),
+                                "--cache", str(self.work / "no_cache"), "--out", str(self.work / "out"))
+        self.assertEqual(code, 2)
+
+
+class BaseTest(RefreshCase):
+    COMMITTED = {"tests/a.py": 1.0, "tests/other.py": 4.0}
+
+    def base(self, cache: Path) -> tuple[int, str, Path]:
+        committed = self.json_file("committed.json", self.COMMITTED)
+        out = self.work / "base" / "base.json"
+        code, text = self.run_main("base", "--committed", committed, "--cache", str(cache), "--out", str(out))
+        return code, text, out
+
+    def test_the_main_refresh_starts_from_the_cached_timings_and_falls_back_to_the_committed_file_when_the_cache_is_unreadable_or_absent(self):
+        readable = self.work / "readable"
+        self.write(readable / "base.json", "{}")
+        self.write(readable / "timings.json", json.dumps({"tests/a.py": 50.0}))
+        self.write(readable / "reports" / "1.json", json.dumps(report(("tests/a.py", 50.0))))
+        corrupt = self.work / "corrupt"
+        self.write(corrupt / "base.json", "{}")
+        self.write(corrupt / "timings.json", "not json")
+        self.write(corrupt / "reports" / "1.json", json.dumps(report(("tests/a.py", 50.0))))
+        empty = self.work / "empty_cache"
+        empty.mkdir()
+        cases = (("readable", readable, {"tests/a.py": 50.0}, False), ("corrupt timings.json", corrupt, self.COMMITTED, True),
+                 ("missing", self.work / "no_cache", self.COMMITTED, False), ("empty", empty, self.COMMITTED, False))
+        for label, cache, expected, warned in cases:
+            with self.subTest(label):
+                shutil.rmtree(self.work / "base", ignore_errors=True)
+                code, text, out = self.base(cache)
+                self.assertEqual(code, 0)
+                self.assertEqual(self.read(out), expected)
+                self.assertEqual("suite-refresh: warning:" in text, warned)
+                if warned:
+                    self.assertIn(str(cache), text)
+
+    def test_an_unreadable_committed_file_is_a_usage_error(self):
+        code, _ = self.run_main("base", "--committed", str(self.work / "none.json"),
+                                "--cache", str(self.work / "no_cache"), "--out", str(self.work / "out.json"))
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":
