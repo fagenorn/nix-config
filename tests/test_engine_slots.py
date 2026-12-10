@@ -412,6 +412,7 @@ class HostBuildSlotsTest(unittest.TestCase):
         for name, wrapped, held in (("unlisted", ("example/other",), True), ("listed", ("example/engine",), False)):
             with self.subTest(name):
                 project, slots = self.project_with_slots(wrapped=wrapped)
+                project.env["AGENT_BUILD_SLOT_HANDED"] = "1"  # an engine started from a marked shell: a held session must not inherit it
                 copy_roles(project, "implementer")
                 log = install_launcher(project, "block")
                 seen = project.tmp / "session.env"

@@ -98,6 +98,12 @@ class DotnetServerOffTest(unittest.TestCase):
     def test_the_session_environment_carries_the_hand_down_marker(self) -> None:
         self.assertEqual(engine_session.session_environment({"PATH": "/bin"})[build_slot.HANDED_ENV], "1")
 
+    def test_a_session_environment_with_a_slot_drops_a_hand_down_marker_it_inherited(self) -> None:
+        with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0) as slot:
+            held = engine_session.session_environment({"PATH": "/bin", build_slot.HANDED_ENV: "1", build_slot.ENV: "stale"}, slot)
+        self.assertNotIn(build_slot.HANDED_ENV, held)
+        self.assertEqual(held[build_slot.ENV], f"{slot.path}:{slot.descriptor}")
+
 
 class RecipeRunnerSpawnTest(unittest.TestCase):
     def setUp(self) -> None:

@@ -703,7 +703,12 @@ def session_environment(environ: Mapping[str, str], slot: build_slot.Slot | None
     any repository variable or a build slot, with the host-settings switch; marked handed unless given a `slot`, whose name it has (ADR-delivery-042)."""
     env = {key: value for key, value in environ.items()
            if key not in ("CLAUDE_CONFIG_DIR", BARE_SWITCH, build_slot.ENV) and key not in REPOSITORY_ENV}
-    env.update({HOST_SETTINGS_SWITCH: "required", **({build_slot.HANDED_ENV: "1"} if slot is None else {build_slot.ENV: f"{slot.path}:{slot.descriptor}"})})
+    env.update({HOST_SETTINGS_SWITCH: "required"})
+    if slot is None:
+        env[build_slot.HANDED_ENV] = "1"
+    else:
+        env.pop(build_slot.HANDED_ENV, None)  # a held session is no handed one: a marker inherited from the engine's shell would refuse its name route
+        env[build_slot.ENV] = f"{slot.path}:{slot.descriptor}"
     return env
 
 
