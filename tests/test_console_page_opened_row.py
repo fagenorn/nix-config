@@ -153,6 +153,21 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertEqual((before["title"], after["title"]),
                          ("waiting on you, 11:55 to 13:00", "waiting on you, 11:55 to 13:10"))
 
+    def test_a_second_tap_on_an_open_stretch_closes_its_note_after_the_clock_moved_its_words_on(self) -> None:
+        running = [{**desk_rows.stretch("owner", "11:55", "13:00"), "to": None, "open": True}]
+        frame = {"frame": {**with_sprints([{**FIXTURE, "lane": {"stretches": running}}]), "time": desk_rows.TIME}}
+        step = 10 * 60 * 1000
+        opened, moved, closed = render([desk_rows.LANE_START, frame, {"click": "lane-stretch"}, {"snapshot": True},
+                                        {"clock": desk_rows.CLOCK + step}, {"snapshot": True},
+                                        {"click": "lane-stretch"}, {"snapshot": True}])
+
+        def notes(snap: dict) -> list[str]:
+            return [full(n) for n in nodes(snap["projects"]) if has_class(n, "lane-note")]
+
+        self.assertEqual(notes(opened), ["waiting on you, 11:55 to 13:00"])
+        self.assertEqual(notes(moved), ["waiting on you, 11:55 to 13:10"], "an open note moves on with the page clock")
+        self.assertEqual(notes(closed), [], "the second tap closes the note, whatever the clock did to its words")
+
     def test_the_messages_sit_in_a_closed_fold_after_the_report_and_a_second_tap_closes_the_row(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}
         (line,) = sprint_lines(render([START, frame, {"open": "sprint:" + ID}, {"snapshot": True}])[0])

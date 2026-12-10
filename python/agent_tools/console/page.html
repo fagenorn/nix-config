@@ -1250,6 +1250,7 @@ function placeStretch(node, now) {
   node.style.width = lanePercent((high - low) / (now - start));
   node.laneWords = String(part.words) + ", " + laneClock(from) + " to " + laneClock(to);
   node.setAttribute("title", node.laneWords);
+  if (node.laneNote !== undefined && node.laneNote.laneFor === node) node.laneNote.textContent = node.laneWords;
   let label = typeof part.label === "string" ? part.label : null;
   if (part.open === true) {
     const minutes = Math.max(0, Math.floor((high - low) / 60000));
@@ -1270,6 +1271,7 @@ function drawLane(lane, now, big = false) {
   const box = el("div", big ? "sp-lane lane-big" : "sp-lane");
   const track = el("div", "lane-track");
   const note = el("p", "lane-note");
+  note.laneFor = null;
   for (const part of Array.isArray(lane.stretches) ? lane.stretches : []) {
     const from = Date.parse(part.from);
     const to = part.open === true ? now : Date.parse(part.to);
@@ -1277,14 +1279,15 @@ function drawLane(lane, now, big = false) {
     const node = el("span", "lane-stretch " + LANE_FAMILY[part.bucket]);
     node.lanePart = part;
     node.laneBig = big;
+    node.laneNote = note;
     placeStretch(node, now);
     node.setAttribute("tabindex", "0");
     node.addEventListener("click", (event) => {
       if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-      const words = node.laneWords;
-      if (note.parentNode === box && note.textContent === words) box.removeChild(note);
+      if (note.parentNode === box && note.laneFor === node) note.remove();
       else {
-        note.textContent = words;
+        note.laneFor = node;
+        note.textContent = node.laneWords;
         if (note.parentNode !== box) box.appendChild(note);
       }
     });

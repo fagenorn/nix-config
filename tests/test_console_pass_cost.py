@@ -77,6 +77,14 @@ class PassCostTest(Case):
         self.assertEqual(code, 0)
         return out.getvalue()
 
+    def test_a_pass_over_unchanged_inputs_that_derives_is_refused_not_reported_as_unchanged(self):
+        self.fixture()
+        fresh = iter(range(10**6))  # every digest differs: neither the signature compare nor the key compare finds the inputs unchanged
+        with mock.patch.object(service, "_same_signature", return_value=False), \
+                mock.patch.object(service.hashlib, "sha256", lambda *_: mock.Mock(digest=lambda: next(fresh).to_bytes(8, "big"))):
+            with self.assertRaisesRegex(RuntimeError, "unchanged inputs derived the view"):
+                self.run_command("--passes", "1")
+
     def test_the_table_names_every_stage_and_read_and_leaves_the_source_store_untouched(self):
         self.fixture()
         marker = self.store.parent / "marker"
