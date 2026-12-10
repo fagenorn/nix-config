@@ -4,13 +4,13 @@ The state seeds one approved sprint with a round holding a question that carries
 `after`, a second round holding a question that carries none, and a look question with its before and after pair.
 Run: just agent-workflow-tests
 """
-import json
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from . import console_screenshot_card_parts as card_shot, console_screenshots as shots
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "integration"  # a fixture console started over a seeded event log
@@ -23,7 +23,7 @@ def open_cards(state: str) -> dict[str, dict]:
         now_s = time.time()
         svc = shots.start_service(shots.build_fixture(Path(tmp), state, now_s), now_s, [])
         try:
-            cards = json.loads(svc.view_bytes)["inbox"]["open"]
+            cards = support.published_view(svc)["inbox"]["open"]
         finally:
             svc.close()
     return {c["headline"]: c for c in cards}

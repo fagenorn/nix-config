@@ -118,7 +118,7 @@ among their `in` (a plan-refused run's `open-findings` then revise step, a split
 continue already left, a run at a `retry` or `nothing` stop and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 
-`--grant lead|owner` (issue 2573, ADR-delivery-045; it needs `--answer`, else a usage error) is a self-asserted grant of one fix round at a landing stop: the run
+`--grant lead|owner` (issue 2573, ADR-delivery-046; it needs `--answer`, else a usage error) is a self-asserted grant of one fix round at a landing stop: the run
 copy's `grant` member (`procedure_check`; `default`, `outline` and `deliver` each declare it) lists the stops that take it and the stage whose `stopped-by-request` stop does, and `engine_rounds.refuse_grant` refuses it elsewhere, with nothing
 written. The continue appends one `run_continued {step: <grant.step>, answer, grant: {by}}` with no visit, after ending the leftover process group and resuming nothing, so the answer and the grant are recorded
 together or the call is a `Fault`; the core takes it as `granted` (`engine_core`). The walk then runs the `land-answer` round (an implementer session whose brief is the answer, a review of its commit), the

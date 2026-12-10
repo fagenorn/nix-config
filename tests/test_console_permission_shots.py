@@ -14,6 +14,7 @@ from unittest import mock
 
 from . import console_screenshot_permissions as perms
 from . import console_screenshots as shots
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "integration"  # the real picture-run capture serves a console per width
@@ -96,7 +97,7 @@ class PermissionShotTest(unittest.TestCase):
             svc = shots.start_service(fixture, now_s)
             try:
                 svc.poll_sessions()
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         self.assertEqual(view["statement"]["inbox_items"], 0)
@@ -107,10 +108,10 @@ class PermissionShotTest(unittest.TestCase):
             fixture = shots.build_fixture(Path(tmp), "permission-card", now_s)
             svc = shots.start_service(fixture, now_s)
             try:
-                before = json.loads(svc.view_bytes)
+                before = support.published_view(svc)
                 held = perms.hold_permission(svc, fixture)
                 perms.keep_permission(svc, fixture, held)
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         self.assertEqual(before["statement"]["inbox_items"], 0)

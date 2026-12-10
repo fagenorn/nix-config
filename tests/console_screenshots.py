@@ -321,6 +321,7 @@ from .console_screenshot_desk_rows import (
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
 from .console_screenshot_stand_ins import UnixHTTPConnection as _UnixHTTPConnection, door_connection as _door_connection
+from . import console_test_support as support
 from .console_test_support import SYNC_REBUILD, hook_body, write_registry
 
 STOPPED_RUNS_STATE = "stopped-runs"
@@ -3164,6 +3165,7 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         service.poll_movement()
     elif fixture.deaf:
         service.poll_movement()
+    support.wait_drawn(service)  # a pass another thread has in flight leaves the last marks to its own next loop (#2594)
     return service
 
 

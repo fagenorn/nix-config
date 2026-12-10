@@ -14,7 +14,6 @@ This module imports only the standard library, so the screenshots can run it bes
 got is imported inside the functions that need it, after a check): a base console takes the same stand-in seams and shows no fault.
 """
 import inspect
-import json
 import time
 
 STATE = "console-faults"
@@ -82,9 +81,10 @@ def provoke(service, project: str) -> None:
     """
     service.read_presence()
     service.retry_manager(project, GONE_SPRINT)
+    from . import console_test_support as support  # a lazy import: the module's own imports stay the standard library
     deadline = time.monotonic() + WAIT_SECONDS
-    while "console_faults" in json.loads(service.view_bytes) and time.monotonic() < deadline:
-        if len(json.loads(service.view_bytes)["console_faults"]) >= FAULT_LINES:
+    while "console_faults" in (view := support.published_view(service)) and time.monotonic() < deadline:
+        if len(view["console_faults"]) >= FAULT_LINES:
             return
         time.sleep(0.05)
 
