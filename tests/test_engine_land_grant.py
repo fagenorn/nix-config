@@ -13,7 +13,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import engine, engine_ledger, engine_rounds, engine_runs
+from agent_tools.delivery import engine, engine_core, engine_ledger, engine_rounds, engine_runs, engine_shell
 from tests.engine_procedure_copies import PROCEDURES
 
 TIER = "fast"  # a seeded ledger and the shipped copy of deliver, read in this process; no engine child runs
@@ -100,6 +100,28 @@ class LandGrantRefusalTest(unittest.TestCase):
         self.assertEqual(engine.main(["deliver", "7", "--grant", "lead"]), 2)
         with self.assertRaises(engine.UsageError):
             engine.build_parser().parse_args(["deliver", "7", "--answer", "a.txt", "--grant", "stranger"])
+
+
+class GrantReachesTheCoreOnlyThroughTheBuilderTest(unittest.TestCase):
+    """The core reads `granted` as given; `core_events` is where a grant's shape is checked (issue 2573)."""
+
+    def events(self, **members) -> list[dict]:
+        ledger = [{"event": "run_continued", "at": STAMP, "step": "answer-round", "answer": "fix it", **members}]
+        return engine_shell.core_events(Path("unused"), ledger)
+
+    def test_a_grant_by_lead_or_owner_with_no_visit_is_a_granted_continue(self):
+        for by in ("lead", "owner"):
+            self.assertEqual(self.events(grant={"by": by}),
+                             [{"type": "continued", "step": "answer-round", "visit": None, "granted": True}])
+        self.assertEqual(self.events(visit=2), [{"type": "continued", "step": "answer-round", "visit": 2}])
+
+    def test_a_grant_with_a_visit_or_by_no_grantor_is_refused_before_the_core_sees_it(self):
+        for name, members in (("a visit", {"grant": {"by": "owner"}, "visit": 1}),
+                              ("a stranger", {"grant": {"by": "stranger"}}),
+                              ("no grantor", {"grant": {}}),
+                              ("a grant that is no object", {"grant": "owner"})):
+            with self.subTest(name), self.assertRaises(engine_core.CoreError):
+                self.events(**members)
 
 
 if __name__ == "__main__":

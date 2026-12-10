@@ -1014,10 +1014,6 @@ class EventErrorTest(unittest.TestCase):
             ("continued to an arrival the walk lacks", toy(), INPUTS, pair("scope", "ok") + [C("review", 1)]),
             ("continued with no visit while a step is pending", toy(), INPUTS, pair("scope", "ok") + [C("draft", None)]),
             ("continued to no step", toy(), INPUTS, pair("scope", "failed") + [C("nope", None)]),
-            ("a granted continue that is not true", toy(), INPUTS,
-             pair("scope", "failed") + [{**C("draft", None), "granted": "yes"}]),
-            ("a granted continue that carries a visit", toy(), INPUTS,
-             pair("scope", "ok") + [{**C("scope", 1), "granted": True}]),
             (
                 "continued without a step",
                 toy(),

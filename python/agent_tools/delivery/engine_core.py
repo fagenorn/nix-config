@@ -71,9 +71,8 @@ Continuing
     changes nothing. `continued(X, None)` enters X fresh and is valid only at a stop, except that `continued(X, None,
     granted=True)` is also valid while a step is pending: it discards the pending arrival as a rewind to it does (the
     visit counts, results, heads and transitions return to their values at that arrival, and its entered steps are owed
-    a recheck) and settles at X, so the discarded step has `recheck` set when the walk reaches it again. A `granted`
-    that is not `true`, or a `granted` continue that carries a visit, raises `CoreError`; without `granted` nothing
-    changes. A rewind owes a check for every entered arrival it discards: `owed[step, args]` grows by those arrivals (keyed by the step and the arguments
+    a recheck) and settles at X, so the discarded step has `recheck` set when the walk reaches it again. The
+    shell's `core_events` gives `granted` only with no visit; the core reads nothing else as a grant. A rewind owes a check for every entered arrival it discards: `owed[step, args]` grows by those arrivals (keyed by the step and the arguments
     resolved at the arrival), shrinks by one at each later `entered` event of the same step and arguments and is never
     restored by a snapshot; `RunCommand.recheck` is true exactly for a pending `command` step, or a waiting `command`
     member of a pending group, with `mutates` true whose `owed` for its step is above zero; a group member entered in a
@@ -398,13 +397,8 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
         step_id, visit = event.get("step"), event.get("visit")
         if not isinstance(step_id, str) or step_id not in steps:
             raise CoreError(f"continued names {step_id!r}, which is no step of the procedure")
-        if "granted" in event:
-            if event["granted"] is not True:
-                raise CoreError(f"continued 'granted' is {event['granted']!r}, not true")
-            if visit is not None:
-                raise CoreError("a granted continued carries no visit")
-            if pending is not None:
-                return rewind(arrivals[-1], step_id)
+        if event.get("granted") is True and pending is not None:
+            return rewind(arrivals[-1], step_id)
         if visit is None:
             if pending is not None:
                 raise CoreError(f"continued without a visit while {pending.step['id']!r} is pending")

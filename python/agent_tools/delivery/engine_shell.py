@@ -274,7 +274,9 @@ def _record(run_dir: Path, kind: str, **members: object) -> None:
 def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = frozenset()) -> list[dict]:
     """The core's events for a run's ledger events; every other ledger event is skipped.
     An `outcome_graded` of a step in `computed` (a group, graded by the core) is skipped. A `procedure_reentered` is a
-    `reentered` carrying the highest visit each step has in the events before it."""
+    `reentered` carrying the highest visit each step has in the events before it. A `run_continued` with a `grant` is a
+    `continued` with `granted`, the only way the core is given one (issue 2573); the grant is `{"by": "lead" | "owner"}`
+    and the event has no visit, or `CoreError` is raised, since the core reads `granted` as given and checks no shape."""
     heads = {(e["step"], e["visit"]): e for e in ledger if e["event"] == "result_stored"}
     stored = {key: e["result"] for key, e in heads.items()}
     events: list[dict] = []
@@ -282,6 +284,10 @@ def core_events(run_dir: Path, ledger: list[dict], computed: frozenset[str] = fr
         if event["event"] == "step_entered":
             events.append({"type": "entered", "step": event["step"]})
         elif event["event"] == "run_continued":
+            grant = event.get("grant")
+            if "grant" in event and (event.get("visit") is not None or not isinstance(grant, dict)
+                                     or grant.get("by") not in engine_ledger.GRANTERS):
+                raise engine_core.CoreError(f"run_continued carries the grant {grant!r} with visit {event.get('visit')!r}")
             events.append({"type": "continued", "step": event.get("step"), "visit": event.get("visit"),
                            **({"granted": True} if "grant" in event else {})})
         elif event["event"] == "procedure_reentered":
