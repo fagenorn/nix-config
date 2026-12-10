@@ -159,7 +159,7 @@ Contract:
   `owner-accounts` is that desk again with the accounts panel opened (`#capacity` clicked);
   `host-alerts-panel`, the last state, is the Host alerts panel opened (tests/console_screenshot_host_alerts.py).
   `console-faults` (#2528, tests/console_screenshot_console_faults.py), after `stopped-runs`, is the statement with the console's two own faults under it: one account's session listing that cannot be read (its full listing raises) and one wake whose copy cannot be stopped (the stand-in nudger prints another session's id and the stand-in stopper refuses, twice), each a `p.console-fault` line. Its shots are at 1440 and 390 px whatever `--widths` leaves to its default, and the run fails the state when either line is missing or overflows its box at 390 px; a base console draws neither line and reads nothing, the before picture.
-  `project-run-lines` (#2453, tests/console_screenshot_run_lines.py), after `console-faults`, is the first project's run line over fourteen runs of issues the stand-in tracker reads open: seven stopped at a stop of each kind (the request stop, a contended land, the owner's look at the pictures, a hold, a close-out, a refused plan, an ineligible issue), one moving and six done, shot at 1440 and 390 px whatever `--widths` leaves to its default; a base console draws the old "stopped at ..." lines and each done run on its own, the before picture.
+  `project-run-lines` (#2453, tests/console_screenshot_run_lines.py), after `console-faults`, is the first project's run line over fifteen runs of issues the stand-in tracker reads open: eight stopped (at the request stop, a contended land, the owner's look at the pictures with an open card, a hold, a close-out, a refused plan, an ineligible issue, and the owner's look with no card), one moving and six done, shot at 1440 and 390 px whatever `--widths` leaves to its default; a base console draws the old "stopped at ..." lines and each done run on its own, the before picture.
   `guest-page`, `guest-steer`, `owner-actors` and `owner-accounts` also hold the pool's three accounts, `work-main` and
   `work-spare`, each with a week and a 5h window, and `colleague-1`, which COLLEAGUE added himself (an
   `account.added` row `{"by": COLLEAGUE, "profile": "colleague-1", "identity": <the mark of its directory>}` written straight to the log, the identity without which his row has no token and the page no Sign out or Remove) and
@@ -2607,6 +2607,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state in ("owner-check", "owner-check-steps"):
         seed.sprint(web, "Add resumable uploads", started=20 * MINUTE, report=2 * MINUTE, held=True)
         seed.check(web, 11, 3 * MINUTE, held_shot.HELD_CHECK_PARTS if state == "owner-check-steps" else None)
+    elif state == RUN_LINES_STATE:
+        seed.check(web, run_lines_shot.CARDED_ISSUE, 3 * MINUTE)
     elif state == CARD_PARTS_STATE:
         seed_card_parts(seed, web)
     elif state == COMING_UP_STATE:
@@ -2755,7 +2757,7 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
                 "name": manager.session_name(web, sprint_id)})
         seed.put(5 * MINUTE, fault_shot.UNLISTED_KIND, web, {"session_id": fault_shot.GONE})
         return (listed, gone)
-    elif state not in ("nothing-running", ACCOUNTS_READS_STATE, STOPPED_RUNS_STATE, RUN_LINES_STATE, alert_shot.STATE, *ACTIVATION_PATHS):
+    elif state not in ("nothing-running", ACCOUNTS_READS_STATE, STOPPED_RUNS_STATE, alert_shot.STATE, *ACTIVATION_PATHS):
         raise ValueError(f"unknown state {state!r}")
     return ()
 

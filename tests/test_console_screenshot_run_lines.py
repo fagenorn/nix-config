@@ -16,7 +16,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 TIER = "integration"  # a fixture console started over a seeded engine-runs root
 
 # What each seeded run reads, from the five statements the issue names (#2453).
-STOP_STATEMENTS = {"stopped-by-request": "held by the lead", "land-contended": "waiting for its turn",
+STOP_STATEMENTS = {"stopped-by-request": "held on request", "land-contended": "waiting for its turn",
                    "awaiting-look": "needs you", "hold": "its manager is working on it",
                    "close-out": "its manager is working on it", "plan-refused": "its manager is working on it",
                    "ineligible": "its manager is working on it"}
@@ -34,14 +34,18 @@ class RunLinesShotTest(unittest.TestCase):
                 svc.close()
         (web,) = [e for e in derived["entries"] if e["project_id"] == shots.PROJECTS[0]]
         runs = {run["issue"]: run for run in web["engine_runs"]}
-        self.assertEqual({run["who"] for run in runs.values()}, {"lead", "turn", "you", "manager", "done"})
+        self.assertEqual({run["who"] for run in runs.values()}, {"request", "turn", "you", "manager", "done"})
         for stop, text in STOP_STATEMENTS.items():
             with self.subTest(stop=stop):
                 self.assertEqual(runs[run_lines.STOP_ISSUES[stop]]["text"], text)
+        # The first look run has a card (the seeded check on its issue), the second has none: only the first reads needs you (#2453).
+        self.assertEqual(runs[run_lines.CARDED_ISSUE]["who"], "you")
+        self.assertEqual((runs[run_lines.UNCARDED_ISSUE]["who"], runs[run_lines.UNCARDED_ISSUE]["text"]),
+                         ("manager", "its manager is working on it"))
         self.assertEqual(runs[run_lines.MOVING_ISSUE]["text"], "its manager is working on it, building")
         self.assertEqual([runs[issue]["text"] for issue in run_lines.DONE_ISSUES], ["done"] * len(run_lines.DONE_ISSUES))
         self.assertGreaterEqual(len(run_lines.DONE_ISSUES), 3)
-        self.assertEqual(len(runs), len(STOP_STATEMENTS) + 1 + len(run_lines.DONE_ISSUES))
+        self.assertEqual(len(runs), len(STOP_STATEMENTS) + 2 + len(run_lines.DONE_ISSUES))
         self.assertEqual([run["text"] for run in runs.values() if "stopped at" in run["text"]], [])
 
 

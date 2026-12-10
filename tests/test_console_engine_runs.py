@@ -24,12 +24,13 @@ from agent_tools.hosts import build_slot
 from . import console_test_support as support
 from . import test_console_page as page
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_view import open_item
 
 TIER = "fast"
 
 FIXTURES = Path(__file__).parent / "fixtures/console/engine-runs"
 PROCEDURES = Path(__file__).resolve().parents[1] / "python/agent_tools/delivery/procedures"
-WHO_STATEMENTS = {"needs you", "held by the lead", "waiting for its turn", "its manager is working on it", "done"}
+WHO_STATEMENTS = {"needs you", "held on request", "waiting for its turn", "its manager is working on it", "done"}
 HOLDER = {"pid": 4242, "started": "2026-11-21T16:00:00Z"}
 RUN_ID = "41-20261121T160000Z-ab12"
 START_MS = int(datetime(2026, 11, 21, 16, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
@@ -150,7 +151,7 @@ class ReadingTest(unittest.TestCase):
                 self.assertNotIn(name.replace("-", " "), text)
                 self.assertNotRegex(text.lower(), "continue|retry")
         self.assertEqual((needs, answerables), (set(procedure_check.NEEDS), {True, False}))
-        self.assertEqual(engine_runs.WHO_TEXT, {"lead": "held by the lead", "turn": "waiting for its turn",
+        self.assertEqual(engine_runs.WHO_TEXT, {"request": "held on request", "turn": "waiting for its turn",
                                                 "you": "needs you", "manager": "its manager is working on it",
                                                 "done": "done"})
 
@@ -159,7 +160,7 @@ class ReadingTest(unittest.TestCase):
 
     def test_the_pinned_stops_read_their_statement(self):
         expected = {("awaiting-look", "owner-look"): "needs you",
-                    ("stopped-by-request", "retry"): "held by the lead",
+                    ("stopped-by-request", "retry"): "held on request",
                     ("land-contended", "retry"): "waiting for its turn",
                     ("hold", "owner-decision"): "its manager is working on it",
                     ("close-out", "owner-decision"): "its manager is working on it",
@@ -749,6 +750,22 @@ class NeedsYouTest(unittest.TestCase):
             with self.subTest(reading=engine_runs.reading(state)):
                 statement = self.derive(state)["statement"]
                 self.assertEqual((statement["inbox_items"], statement["headline"]), (0, inbox.DONE_HEADLINE))
+
+    def test_a_look_run_reads_needs_you_only_while_a_card_for_its_issue_is_open(self):
+        look = bare_state(stage="landing", stop={"name": "awaiting-look", "need": "owner-look"}, last_event=LAST_AT)
+        card, other = open_item("acme/app", "k1", 41), open_item("acme/app", "k2", 99)
+        projects = [view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)]
+        for name, records, who, text in (
+                ("its card is open", [card], "you", "needs you"),
+                ("no card is open", [], "manager", "its manager is working on it"),
+                ("only another issue's card is open", [other], "manager", "its manager is working on it"),
+                ("its card is answered", [open_item("acme/app", "k1", 41, answered=True)],
+                 "manager", "its manager is working on it")):
+            with self.subTest(name):
+                derived = view.derive_view(states=projects, now_ms=LAST_MS, engine_runs=[look],
+                                           records={(r.item["project_id"], r.item["key"]): r for r in records})
+                (run,) = derived["entries"][0]["engine_runs"]
+                self.assertEqual((run["who"], run["text"]), (who, text))
 
     def test_a_run_of_an_unregistered_project_counts_none(self):
         stopped = bare_state(project="other/app", stage="landing", last_event=LAST_AT,

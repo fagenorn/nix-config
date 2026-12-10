@@ -31,9 +31,10 @@ needs a reading of the process table that a console poll does not take. The rule
   with need `nothing` leaves the page a day after its last event.
 - P7. A fan-out reads `building task n of m` from the newest `call` event since the last step entered.
 - P8. A run's line is one statement of who acts on it (`who`, `WHO_TEXT`, ADR-console-127): `done` for a done run or a stop whose need is
-  `nothing`, `needs you` for need `owner-look`, `held by the lead` for the engine's `stopped-by-request`, `waiting for its turn` for a
-  stop in `TURN_STOPS` and for a waiting run, `its manager is working on it` for every other stop (answerable or not, issue 2331, which
-  the page's heading never counts as the owner's) and for a moving run. A stopped or done run reads that statement alone, never its stop's
+  `nothing`, `needs you` for need `owner-look` while a card for its issue is open (`card`), else `its manager is working on it`, which owes
+  the card, `held on request` for the engine's `stopped-by-request`, `waiting for its turn` for a stop in `TURN_STOPS` and for a waiting
+  run, `its manager is working on it` for every other stop (answerable or not, issue 2331, which the page's heading never counts as the
+  owner's) and for a moving run. A stopped or done run reads that statement alone, never its stop's
   name, `continue` or `retry`; a moving or waiting run reads the statement, then its stage words. It shows on its project's run line only
   and is not counted in the heading (#2303, ADR-console-111).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
@@ -106,10 +107,10 @@ WAIT_TEXT = {"usage-limit": "waiting out a usage limit",
              "host-build": "waiting for a free build slot on this host",
              "lock": sprints.NOW_LOCK_TEXT, "checks": sprints.NOW_CI_TEXT}
 # Who acts on a run, in the words its line reads (ADR-console-127): the reader is never asked to continue or retry.
-WHO = ("lead", "turn", "you", "manager", "done")
+WHO = ("request", "turn", "you", "manager", "done")
 # The engine's stop at the lead's request (the delivery area's STOPPED_BY_REQUEST); the layout rule bars the console from importing it.
 STOPPED_BY_REQUEST = "stopped-by-request"
-WHO_TEXT = {"lead": "held by the lead", "turn": "waiting for its turn", "you": "needs you",
+WHO_TEXT = {"request": "held on request", "turn": "waiting for its turn", "you": "needs you",
             "manager": "its manager is working on it", "done": "done"}
 # The `retry` stops that only wait for a shared thing to free; a stop not listed reads as its manager's.
 TURN_STOPS = frozenset({"land-contended", "sync-contention", "checks-pending", "look-checks-pending", "blocker-unlanded",
@@ -144,20 +145,20 @@ def wait_text(state: RunState) -> str | None:
 UNREAD_TEXT = "your instruction was not read by any step"
 
 
-def line_text(state: RunState) -> str:
-    """The run's one line; the run has a stage, or it stopped.
+def line_text(state: RunState, card: bool = True) -> str:
+    """The run's one line; the run has a stage, or it stopped. `card` is whether a card for its issue is open (see `who`).
 
     It ends with `UNREAD_TEXT` while the run's answer was read by no step.
     """
-    text = _line_reading(state)
+    text = _line_reading(state, card)
     return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
 
 
-def who(state: RunState) -> str:
-    """One of `WHO`: who acts on the run, from what it records (ADR-console-127).
+def who(state: RunState, card: bool = True) -> str:
+    """One of `WHO`: who acts on the run, from what it records and whether a card for its issue is open (ADR-console-127).
 
-    A done run, or one stopped with need `nothing`, is `done`; need `owner-look` is `you`; the engine's request stop is
-    `lead`; a stop in `TURN_STOPS` and a waiting run are `turn`; every other stop and a moving run are `manager`.
+    A done run, or one stopped with need `nothing`, is `done`; need `owner-look` is `you` while `card` is true, else
+    `manager`, who owes the card; the engine's request stop is `request`; a stop in `TURN_STOPS` and a waiting run are `turn`; every other stop and a moving run are `manager`.
     """
     kind = reading(state)
     if kind == "done":
@@ -167,15 +168,15 @@ def who(state: RunState) -> str:
         if stop["need"] == "nothing":  # type: ignore[index]
             return "done"
         if stop["need"] == "owner-look":  # type: ignore[index]
-            return "you"
+            return "you" if card else "manager"
         if stop["name"] == STOPPED_BY_REQUEST:  # type: ignore[index]
-            return "lead"
+            return "request"
         return "turn" if stop["name"] in TURN_STOPS else "manager"  # type: ignore[index]
     return "turn" if kind == "waiting" else "manager"
 
 
-def _line_reading(state: RunState) -> str:
-    statement = WHO_TEXT[who(state)]
+def _line_reading(state: RunState, card: bool) -> str:
+    statement = WHO_TEXT[who(state, card)]
     kind = reading(state)
     if kind in ("done", "stopped"):
         return statement
@@ -239,11 +240,12 @@ def _ended(state: RunState, kind: str) -> bool:
     return kind == "done" or (kind == "stopped" and state.stop["need"] == "nothing")  # type: ignore[index]
 
 
-def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None) -> dict | None:
+def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = None, card: bool = True) -> dict | None:
     """The run's entry for the page; None before its first step unless it stopped there (a claim lost) or waits there
     (for a host build slot, ADR-delivery-042), or a day after it ended.
 
-    Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one.
+    Its `spend` is the run's figure over the days of the spend view (`spend.run_figure`), null without one; `card` is
+    whether a card for its issue is open, which its `who` and `text` read (`who`).
     """
     kind = reading(state)
     if state.stage is None and not state.stop and kind != "waiting":
@@ -253,7 +255,7 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
         if now_ms - last_ms >= ENDED_SHOWN_MS:
             return None
     return {"run_id": state.run, "issue": state.issue, "stage": state.stage,
-            "stage_text": stage_text(state), "reading": kind, "text": line_text(state), "who": who(state),
+            "stage_text": stage_text(state), "reading": kind, "text": line_text(state, card), "who": who(state, card),
             "wait_until": state.wait["until"] if kind == "waiting" and state.wait else None,
             "need": state.stop["need"] if kind == "stopped" else None,  # type: ignore[index]
             "last_event_at": state.last_event,
@@ -286,12 +288,16 @@ def ended_runs(events: Iterable[Event], known: Collection[str] = frozenset()) ->
     return frozenset(found)
 
 
-def project_lines(states: Iterable[RunState], now_ms: int | None,
-                  spend: Mapping | None = None) -> dict[str, list[dict]]:
-    """Each project's shown entries in (issue, run id) order; a project with none is absent."""
+def project_lines(states: Iterable[RunState], now_ms: int | None, spend: Mapping | None = None,
+                  cards: Mapping[str, Collection[int]] | None = None) -> dict[str, list[dict]]:
+    """Each project's shown entries in (issue, run id) order; a project with none is absent.
+
+    `cards` maps a project to the issues that have a card open on the page; a run reads `needs you` only for one of
+    them (`who`). Without it no run has a card.
+    """
     lines: dict[str, list[dict]] = {}
     for state in states:
-        entry = engine_entry(state, now_ms, spend)
+        entry = engine_entry(state, now_ms, spend, state.issue in (cards or {}).get(state.project, ()))
         if entry is not None:
             lines.setdefault(state.project, []).append(entry)
     for entries in lines.values():
