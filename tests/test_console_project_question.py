@@ -4074,6 +4074,20 @@ class QuestionRouteTest(QuestionCase):
         self.assertEqual((asked[0], asked[1], answered[0], answered[1]),
                          (ASKED, WHY, ANSWERED_KIND, WHY))
 
+    def test_a_chat_question_asking_for_work_stores_only_the_question_and_its_prompt_points_to_the_goal_box(self):
+        svc = self.start()
+        before = len(support.log_rows(self.store))
+        status, _, body = self.post(
+            svc, {"project_id": WHY, "question": "build a checkout page"}, self.own(svc, **JSON))
+        self.assertEqual((status, body), (204, b""))
+        rows = support.log_rows(self.store)[before:]
+        self.assertEqual([row[2] for row in rows], [ASKED, ANSWERED_KIND])
+        (ask, _cancel), = self.asked
+        text = project_question.prompt(ask.question, ask.routes, ask.thread, repo=ask.repo)
+        self.assertIn(project_question.QUESTION_IS_DATA_TEXT, text)
+        self.assertIn("goal box", project_question.QUESTION_IS_DATA_TEXT)
+        self.assertIn(project_question.QUESTION_IS_DATA_TEXT, project_question.LEAD)
+
     def test_a_follow_up_from_the_page_names_its_thread(self):
         svc = self.start()
         self.post(svc, {"project_id": WHY, "question": "what does the build check?"},
