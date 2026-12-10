@@ -119,10 +119,10 @@ class IdleCase(ReviveCase):
                 "s-1", "/srv/p01", 1, "idle", None, self.name(sid), None, "work")
         return svc, sid
 
-    def seen_row(self, svc, sid, session_id="s-1", state="idle"):
+    def seen_row(self, svc, sid, session_id="s-1", state="idle", profile="work"):
         self.append(svc, [("session.seen", "owner/p01", {
             "session_id": session_id, "cwd": "/srv/p01", "repo": "/srv/p01", "state": state,
-            "name": self.name(sid)})])
+            "name": self.name(sid), **({"profile": profile} if profile else {})})])  # as the registry poll writes it (issue 2539)
 
     def hooked_listing(self):
         """A listing that runs `on_listing` once, then answers as `listed` stands."""
@@ -828,7 +828,7 @@ class IdleQuotaTest(IdleCase):
         self.assertNotIn(sid, svc._launching)
         self.assertNotIn(sid, svc._quota_held)
         self.gone(svc)
-        self.seen_row(svc, sid, "s-2")
+        self.seen_row(svc, sid, "s-2", profile="home")
         self.listed = {"s-2": sessions.Observation(
             "s-2", "/srv/p01", 1, "idle", None, self.name(sid), None, "home")}
         self.poll(svc, 1800)
