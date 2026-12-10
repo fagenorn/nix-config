@@ -179,6 +179,19 @@ class ReviewFixesTest(DirectWalk):
         self.assertIn(("implemented", "ineligible"), edges_of(replay))
 
 
+class BlockedFixTest(Scenario):
+    def test_a_fix_that_reports_the_rule_it_could_not_pass_stops_direct_fix_with_a_detail_naming_it(self):
+        rule = "size cap PACKAGE_LINES must rise: passing needs it raised, which a fixer never does"
+        run = self.stubbed(replies={"lite-review": lite_findings(),
+                                    "lite-fix": {"status": "blocked", "start_head": "", "commit": "", "notes": rule,
+                                                 "tests": [], "declines": []}})
+
+        line = self.finish(run, "direct-fix", "owner-decision")
+
+        self.assertIn(f" The lite-fix step reported it is blocked: {rule}", line["detail"])
+        self.assertNotIn("lite-rereview", self.keys(run))
+
+
 class BriefTest(Scenario):
     """The brief of a re-review (issue 2294): the engine checks it against git before the re-review is sent."""
 

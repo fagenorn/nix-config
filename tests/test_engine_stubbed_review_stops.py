@@ -143,10 +143,11 @@ class ReviewStopsTest(DirectWalk):
         child, root = self.blocked_runs(blocked)
         direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
         default = json.loads((PROCEDURES / "default.json").read_text(encoding="utf-8"))
-        own = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl"), direct,
-                                             "direct-fix", replay.transitions[-1])
+        # The walk builds the detail before the stop is recorded: the child's own ledger then ends at its last step.
+        own = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl")[:-1], direct,
+                                             replay.transitions[-1])
         called = engine_rounds.blocked_sentence(root, engine_ledger.replay(root / "events.jsonl"), default,
-                                                "direct-fix", Transition("build", "blocked", "direct-fix", 1))
+                                                Transition("build", "blocked", "direct-fix", 1))
 
         self.assertIsNone(engine_reply.reply_problem(schema, blocked))
         self.assertEqual(replay.action, Stop("direct-fix", "owner-decision", "preflight"))
@@ -161,11 +162,35 @@ class ReviewStopsTest(DirectWalk):
         child, _ = self.blocked_runs(blocked)
         direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
 
-        sentence = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl"), direct,
-                                                  "direct-fix", Transition("lite-fixed", "not-done", "direct-fix", 1))
+        sentence = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl")[:-1], direct,
+                                                  Transition("lite-fixed", "not-done", "direct-fix", 1))
 
-        self.assertIn("size cap PACKAGE_LINES must rise", sentence)
+        self.assertTrue(sentence.startswith(" The lite-fix step reported it is blocked: size cap PACKAGE_LINES must rise"))
+        self.assertTrue(sentence.endswith("..."))
         self.assertLess(len(sentence), engine_rounds.NOTES_EXCERPT + 100)
+
+    def test_a_stop_after_an_earlier_stops_blocked_fix_does_not_quote_that_fixs_notes(self):
+        child, _ = self.blocked_runs(fixed(commit="", start_head=SHA, status="blocked", notes="size cap must rise"))
+        for step in ("preflight", "lite-brief"):  # the owner's answer rewinds the run; the next stop has another cause
+            engine_ledger.append_event(child, {"event": "step_entered", "at": "2026-12-02T00:00:04Z", "step": step,
+                                               "visit": 1, "stage": "final review"})
+        direct = json.loads((PROCEDURES / "direct.json").read_text(encoding="utf-8"))
+
+        sentence = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl"), direct,
+                                                  Transition("lite-brief", "unfillable", "direct-fix", 1))
+
+        self.assertEqual(sentence, "")
+
+    def test_a_stop_whose_child_run_cannot_be_read_still_carries_its_detail(self):
+        blocked = fixed(commit="", start_head=SHA, status="blocked", notes="size cap must rise")
+        child, root = self.blocked_runs(blocked)
+        default = json.loads((PROCEDURES / "default.json").read_text(encoding="utf-8"))
+        shutil.rmtree(child / "procedure")
+
+        sentence = engine_rounds.blocked_sentence(root, engine_ledger.replay(root / "events.jsonl"), default,
+                                                  Transition("build", "blocked", "direct-fix", 1))
+
+        self.assertEqual(sentence, "")
 
 
 if __name__ == "__main__":
