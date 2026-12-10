@@ -4,5 +4,5 @@
 {"at":"2026-11-21T16:02:40Z","event":"outcome_graded","outcome":"failed","step":"scope","visit":1}
 {"at":"2026-11-21T16:02:40Z","event":"transition_taken","outcome":"failed","step":"scope","to":"needs-owner","visit":1}
 {"at":"2026-11-21T16:02:41Z","event":"stop_reached","need":"owner-decision","step":"scope","stop":"needs-owner"}
-{"at":"2026-11-21T16:09:00Z","event":"run_continued"}
+{"at":"2026-11-21T16:09:00Z","event":"run_continued","step":"draft"}
 {"at":"2026-11-21T16:09:01Z","event":"step_entered","stage":"building","step":"draft","visit":1}
