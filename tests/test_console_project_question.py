@@ -27,7 +27,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import (
-    account_remove, deliveries, event_log, project_question, project_question_hook as hook, question_records, service, sessions,
+    account_remove, deliveries, event_log, guest, project_question, project_question_hook as hook, question_records, service, sessions,
     signin, spend, sprints, transcript_digest, view,
     write_guard)
 from agent_tools.project_contract import resolve_project
@@ -3689,6 +3689,61 @@ class QuestionThreadServiceTest(QuestionCase):
         with self.assertRaises(project_question.Refused) as caught:
             again.ask_project_question(WHY, "more?", thread_id=first)
         self.assertEqual(str(caught.exception), project_question.THREAD_UNKNOWN)
+
+
+class QuestionLimitServiceTest(QuestionCase):
+    """A person's questions are limited by what the folded rows say, before any session (#2625, ADR-console-130)."""
+
+    def local(self, moment):
+        return datetime.fromtimestamp(moment).astimezone().strftime("%H:%M")
+
+    def test_a_second_running_question_a_21st_in_an_hour_or_a_4th_dig_deeper_is_refused_with_the_next_allowed_time(self):
+        now, held = [T0], []
+        svc = self.start(**_clocks(now), project_question_dispatch=held.append)
+
+        def finish():
+            held.pop()()
+
+        def refused(text, moment, *, deep=False):
+            rows, open_ = self.question_rows(), svc._project_questions_open
+            calls = len(self.asked)
+            with self.assertRaises(project_question.Refused) as caught:
+                svc.ask_project_question(WHY, text, deep=deep)
+            self.assertIn(self.local(moment), str(caught.exception))
+            self.assertEqual((self.question_rows(), len(self.asked), svc._project_questions_open),
+                             (rows, calls, open_))
+            return caught.exception
+
+        svc.ask_project_question(WHY, "one?")
+        now[0] = T0 + 60
+        refused("two?", T0 + project_question.TIMEOUT_SECONDS)
+        self.assertEqual(len(held), 1)
+        now[0] = T0 + 90  # another person's question is not held back by this one
+        svc.ask_project_question(WHY, "guest?", by=guest.GuestActor("ana", "ana.tail"))
+        self.assertEqual([row[2].get("by") for row in self.question_rows() if row[0] == ASKED],
+                         [None, "ana"])
+        finish()
+        finish()
+        self.assertEqual(len(self.asked), 2)
+        for index in range(19):
+            now[0] = T0 + 120 + index * 60
+            svc.ask_project_question(WHY, f"more {index}?")
+            finish()
+        now[0] = T0 + 1300
+        refused("the 21st?", T0 + 3600)
+        now[0] = T0 + 3601
+        svc.ask_project_question(WHY, "an hour on?")
+        finish()
+        now[0] = T0 + 7300
+        with mock.patch.object(svc, "_question_records", return_value="{}"):
+            for index in range(3):
+                now[0] = T0 + 7300 + index * 60
+                svc.ask_project_question(WHY, f"deeper {index}?", deep=True)
+                finish()
+            now[0] = T0 + 7500
+            refused("a 4th deeper?", T0 + 7300 + 3600, deep=True)
+            svc.ask_project_question(WHY, "a light one?")
+            finish()
 
 
 class QuestionDeleteServiceTest(QuestionCase):
