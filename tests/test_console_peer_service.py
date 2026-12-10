@@ -116,9 +116,12 @@ class Case(unittest.TestCase):
             return b"".join(chunks)
 
     def unchanged(self, svc, action):
-        rows, view = support.log_rows(self.store), svc.view_bytes
+        rows = support.log_rows(self.store)
+        support.wait_drawn(svc)  # the snapshot is of the drawn view (#2594)
+        view = svc.view_bytes
         result = action()
         self.assertEqual(support.log_rows(self.store), rows)
+        support.wait_drawn(svc)  # and the compare is against the drawn view (#2594)
         self.assertEqual(svc.view_bytes, view)
         return result
 
