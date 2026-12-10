@@ -1,6 +1,6 @@
 [
-  {"reason": "playwright is not installed", "where": "both", "count": 109},
-  {"reason": "no Chromium to launch: *", "where": "both", "count": 109},
+  {"reason": "playwright is not installed", "where": "both", "count": 110},
+  {"reason": "no Chromium to launch: *", "where": "both", "count": 110},
   {"reason": "AGENT_SKILLS_INSTALLED_HOME is unset; run *", "where": "both", "count": 3},
   {"reason": "the temporary volume is case-sensitive", "where": "both", "count": 2},
   {"reason": "the checkout's filesystem is case sensitive", "where": "both", "count": 1},

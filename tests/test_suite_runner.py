@@ -1135,6 +1135,13 @@ class AllowedSkipsTest(RunnerCase):
                 suite_runner.main(["--jobs", "1", member])
             self.assertEqual(refused.exception.code, 2)
 
+    def test_the_committed_list_allows_the_110_browser_skips_of_a_run_without_playwright_or_chromium(self):
+        # Issue 2584 added a browser test, so CI's join saw 110 "playwright is not installed" skips against an allowance of 109.
+        committed = allowed_skips.load()
+        for reason in ("playwright is not installed", "no Chromium to launch: no executable"):
+            with self.subTest(reason=reason):
+                self.assertEqual([], allowed_skips.judge([{"reason": reason, "count": 110}], committed, "online"))
+
     def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):
         committed = allowed_skips.load()
         self.assertTrue(committed)
