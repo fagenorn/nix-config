@@ -2331,6 +2331,18 @@ class ReadNameTest(GuestCase):
         self.assertNotIn(b"other-goal-zq7", body)
         self.assertIn(b"other-goal-zq7", svc.guest_view_bytes(COLLEAGUE))
 
+    def test_an_in_flight_state_read_keeps_the_access_that_admitted_it_when_only_access_widens(self):
+        self.seed()
+        svc = self.start()
+        svc.state_goal("owner/p00", "other-goal-zq7")
+        svc.state_goal("owner/p01", "own-goal-zq8")
+        self.in_flight(svc, lambda: svc.set_colleague(COLLEAGUE, ("owner/p01", "owner/p00")))
+        status, _, body = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertIn(b"own-goal-zq8", body)
+        self.assertNotIn(b"other-goal-zq7", body)
+        self.assertIn(b"other-goal-zq7", svc.guest_view_bytes(COLLEAGUE))
+
     def test_an_in_flight_picture_read_keeps_the_policy_that_admitted_it(self):
         self.seed()
         svc = self.start()
