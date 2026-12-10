@@ -90,7 +90,7 @@ def records(**over) -> dict:
         "root": P_ROOT, "events": EVENTS, "spend": SPEND,
         "live_runs": frozenset({("s-1", "wf_b")}),
         "sprint_states": {P_SPRINT: sprint(P_SPRINT, P, 1), O_SPRINT: sprint(O_SPRINT, O, 2)},
-        "inbox": {}, "written_at": at(30)}
+        "inbox": {}, "written_at": at(30), "spend_state": "read"}
     arguments.update(over)
     return question_records.project_records(P, **arguments)
 
@@ -333,7 +333,7 @@ class ProjectRecordsTest(unittest.TestCase):
 
     def test_each_section_reads_alone_by_its_offset_and_limit(self):
         r = records()
-        expected = set(r) - {"project_id", "written_at", "transcripts"}
+        expected = set(r) - {"project_id", "written_at", "transcripts", "spend_state", "spend_state_note"}
         self.assertIsNone(r["transcripts"])
         text = question_records.encode(r)
         index = question_records.section_lines(text)
@@ -409,7 +409,8 @@ class TranscriptsPartTest(unittest.TestCase):
     def test_without_transcripts_the_part_is_null(self):
         r = records()
         self.assertIsNone(r["transcripts"])
-        self.assertEqual(set(r), {"project_id", "written_at", "transcripts", *question_records.SECTIONS})
+        self.assertEqual(set(r), {"project_id", "written_at", "transcripts", "spend_state", "spend_state_note",
+                                  *question_records.SECTIONS})
 
     def test_the_transcripts_part_has_its_own_lines(self):
         r = records(transcripts=[RUN_A, RUN_B])

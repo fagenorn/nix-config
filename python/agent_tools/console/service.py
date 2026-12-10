@@ -2051,9 +2051,9 @@ and `console: engine_poll_failed <Type>: <message>`.
 Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
 `spend_seconds` (`SPEND_SECONDS`), the first poll `spend_first_seconds` after `start()` (default 0.0, so the
 first read starts at once and not a minute later, #2606); construction never
-reads a transcript, so the view's `spend` is null until that poll; a question job that finds no view runs
-one spend read itself (#1357), the spend loop, that read and a direct `poll_spend()` hold one lock so they
-never read at once, and a job that finds a view once it holds the lock reads nothing. The view's `spend_state` (#2606), held in memory only, is `reading` from construction until a read publishes
+reads a transcript, so the view's `spend` is null until that poll; a question job runs
+no spend read of its own (#2606, ADR-console-128: it answers with `_spend_view` as it stands and the records say `spend_state`); the spend loop and a direct `poll_spend()` hold one lock so they
+never read at once, and a deeper answer's after-read takes that lock only when it is free and is skipped while a read runs (ADR-console-101 D4). The view's `spend_state` (#2606), held in memory only, is `reading` from construction until a read publishes
 (and again on every process start), `read` once `poll_spend` has published a view, and `unreadable` when a cold read finds every
 transcript root unlistable (the state is set and published under the ingest lock before `poll_spend` raises); a warm service
 that loses its roots keeps `read` and its view. `close()` joins that thread for at
@@ -6869,7 +6869,7 @@ class ConsoleService(ActionPermit):
                     project_question.FAILED, reason=project_question.STOPPED_TEXT)
             self._record_project_answer(question_id, project_id, outcome)
             if deep:
-                self._spend_step()  # the deeper session's own spend shows now, not at the next poll
+                self._spend_step(wait=False)  # the deeper session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
 
     def _holds_checkout(self, project_id: str, root: str) -> bool:
         """Whether, now and under the ingest lock, `project_id` is registered with `root` as its checkout."""
@@ -6884,9 +6884,10 @@ class ConsoleService(ActionPermit):
         that finishes while the records are gathered shows either before or after, never half of each.
         That section also rechecks that `project_id` still holds `root`: a checkout path taken by another
         project since the question was admitted would put the next owner's activations after the cutoff,
-        so the gathering raises and the question is a failed answer. A question asked before the first
-        spend poll reads the spend view first through the console's own poll (#1357, ADR-console-089),
-        and spend stays null only when that read failed. A `deep` question also reads its project's own
+        so the gathering raises and the question is a failed answer. The spend is the view as it stands, read
+        without the spend lock and never forced or waited for (ADR-console-128, #2606): null while no read has landed,
+        and the records' `spend_state` (`reading`, `read` or `unreadable`) says why, so a null spend is never read
+        as nothing spent. A `deep` question also reads its project's own
         delivery transcripts, aggregated (`transcript_digest.project_runs`, #1274, ADR-console-101), from the
         later of the spend window's first day and the day the project began to hold `root`, outside the lock,
         mapped by a copy of the states taken in the section; a read that raises (every root unreadable
@@ -6896,14 +6897,13 @@ class ConsoleService(ActionPermit):
         answer of an earlier one. `_run_project_question` checks once more, just before the session starts,
         that the project still holds `root` (`project_question.CHECKOUT_MOVED`).
         """
-        if self._spend_view is None:
-            self._spend_step(only_without_view=True)
         with self._ingest:
             held_state = self._states.get(project_id)
             if held_state is None or held_state.root != root:
                 raise RuntimeError(project_question.CHECKOUT_MOVED)
             events = self.log.events()
-            spend_view, sprint_states, inbox = self._spend_view, self._sprints, self._inbox
+            spend_view, spend_state = self._spend_view, self._spend_state
+            sprint_states, inbox = self._sprints, self._inbox
             states = dict(self._states) if deep else None
             live_runs = {
                 key for key in self._deliveries
@@ -6924,7 +6924,7 @@ class ConsoleService(ActionPermit):
                     raise RuntimeError(
                         "the projects' checkouts changed while the transcripts were read")
         return question_records.encode(question_records.project_records(
-            project_id, root=root, events=events, spend=spend_view, live_runs=live_runs,
+            project_id, root=root, events=events, spend=spend_view, spend_state=spend_state, live_runs=live_runs,
             sprint_states=sprint_states, inbox=inbox, transcripts=runs,
             written_at=self._now().isoformat(timespec="seconds")))
 
@@ -12559,14 +12559,17 @@ class ConsoleService(ActionPermit):
             self._spend_state = "read"
             self._publish(cause="poll_spend")
 
-    def _spend_step(self, *, only_without_view: bool = False) -> None:
+    def _spend_step(self, *, wait: bool = True) -> None:
+        """One spend read under the spend lock; with `wait` false it is skipped when a read already holds the lock."""
+        if not self._spend_lock.acquire(blocking=wait):
+            return
         try:
-            with self._spend_lock:
-                if not (only_without_view and self._spend_view is not None):
-                    self._poll_spend()
+            self._poll_spend()
         except Exception as error:
             print(f"console: spend_poll_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
+        finally:
+            self._spend_lock.release()
 
     def _spend_loop(self) -> None:
         wait = self._spend_first_seconds
