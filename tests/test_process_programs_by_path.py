@@ -13,6 +13,11 @@ so they pass on `main` by design, and they keep the scan from going blind or fro
 `test_no_test_module_skips_for_a_shell_that_cannot_see_or_signal_processes` (#2566) is the case that fails without the
 removal of the sandbox skip: it reads the text of every module under `tests/` (this one excluded) and names each that
 still carries a removed probe helper or the phrase of its skip reason. It parses nothing.
+
+`test_no_test_module_starts_ps_lsof_or_pgrep_by_bare_name` (#2566) is the case that fails without the switch of the two test
+helpers to the system ps: it refuses the list or tuple argv form under `tests/` (this module excluded), and parses only the
+modules whose text holds a quoted `ps`, `lsof` or `pgrep`, since every such argv holds one. It skips the `which` form because
+`tests/test_engine_process_tables.py` asserts `shutil.which("ps")` to show that its fake ps stands first on PATH.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import ast
 import re
 import unittest
+import warnings
 from pathlib import Path
 
 TIER = "fast"
@@ -42,6 +48,7 @@ shutil.which("pgrep", path="/bin")
 PLANTED_LINES = [5, 6, 7, 8, 9, 10]
 
 TESTS_ROOT = REPO_ROOT / "tests"
+QUOTED_NAME = re.compile(r"""(['"])(?:ps|lsof|pgrep)\1""")
 REMOVED_PROBE_TEXT = re.compile(r"\b(?:require_process_visibility|require_process_tables|processes_visible|"
                                 r"process_tables_answer)\b|cannot see or signal processes")
 
@@ -50,18 +57,27 @@ def _is_name(node: ast.AST | None) -> bool:
     return isinstance(node, ast.Constant) and node.value in NAMES
 
 
-def offences(source: str) -> list[int]:
-    """The lines of `source` that start `ps`, `lsof` or `pgrep` by bare name or look one up with `which`."""
+def argv_lines(source: str) -> list[int]:
+    """The lines of `source` with a list or tuple argv that starts `ps`, `lsof` or `pgrep` by bare name."""
+    return sorted(node.lineno for node in ast.walk(ast.parse(source))
+                  if isinstance(node, (ast.List, ast.Tuple)) and node.elts and _is_name(node.elts[0]))
+
+
+def which_lines(source: str) -> list[int]:
+    """The lines of `source` that look `ps`, `lsof` or `pgrep` up with `which`."""
     found = []
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, (ast.List, ast.Tuple)) and node.elts and _is_name(node.elts[0]):
-            found.append(node.lineno)
-        elif isinstance(node, ast.Call) and node.args and _is_name(node.args[0]):
+        if isinstance(node, ast.Call) and node.args and _is_name(node.args[0]):
             function = node.func
             if (isinstance(function, ast.Attribute) and function.attr == "which") or (
                     isinstance(function, ast.Name) and function.id == "which"):
                 found.append(node.lineno)
     return sorted(found)
+
+
+def offences(source: str) -> list[int]:
+    """The lines of `source` that start `ps`, `lsof` or `pgrep` by bare name or look one up with `which`."""
+    return sorted(argv_lines(source) + which_lines(source))
 
 
 class ProcessProgramsByPathTest(unittest.TestCase):
@@ -79,8 +95,23 @@ class ProcessProgramsByPathTest(unittest.TestCase):
                  for hit in REMOVED_PROBE_TEXT.finditer(path.read_text(encoding="utf-8"))]
         self.assertEqual(found, [], "a test reads a process state through process_alive and never skips for a shell")
 
+    def test_no_test_module_starts_ps_lsof_or_pgrep_by_bare_name(self):
+        modules = sorted(path for path in TESTS_ROOT.rglob("*.py") if path != Path(__file__).resolve())
+        self.assertTrue(modules, "no module found under tests/")
+        found = []
+        for path in modules:
+            text = path.read_text(encoding="utf-8")
+            if not QUOTED_NAME.search(text):  # every counted argv holds such a literal, so the rest cannot offend
+                continue
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", SyntaxWarning)
+                found.extend(f"{path.relative_to(REPO_ROOT)}:{line}" for line in argv_lines(text))
+        self.assertEqual(found, [], "these start ps, lsof or pgrep by name; use the system ps (ADR-system-008)")
+
     def test_the_scan_refuses_a_planted_module_with_each_form(self):
         self.assertEqual(offences(PLANTED), PLANTED_LINES)
+        self.assertEqual(argv_lines(PLANTED), [5, 6, 7])
+        self.assertEqual(which_lines(PLANTED), [8, 9, 10])
 
     def test_the_scan_leaves_an_absolute_path_and_a_constant_alone(self):
         source = 'import subprocess\nsubprocess.run(["/bin/ps", "-A"])\nsubprocess.run([PS, "-A"])\nwhich(name)\n'
