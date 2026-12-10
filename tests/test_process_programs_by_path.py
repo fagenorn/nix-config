@@ -12,12 +12,25 @@ so they pass on `main` by design, and they keep the scan from going blind or fro
 
 `test_no_test_module_skips_for_a_shell_that_cannot_see_or_signal_processes` (#2566) is the case that fails without the
 removal of the sandbox skip: it reads the text of every module under `tests/` (this one excluded) and names each that
-still carries a removed probe helper or the phrase of its skip reason. It parses nothing.
+still carries a removed probe helper, the phrase of its skip reason or the old name of the suite runner's reason test
+(`tests/test_suite_runner_results.py` now skips with a reason of its own: the runner knows no sandbox reason). It parses nothing.
 
 `test_no_test_module_starts_ps_lsof_or_pgrep_by_bare_name` (#2566) is the case that fails without the switch of the two test
 helpers to the system ps: it refuses the list or tuple argv form under `tests/` (this module excluded), and parses only the
 modules whose text holds a quoted `ps`, `lsof` or `pgrep`, since every such argv holds one. It skips the `which` form because
 `tests/test_engine_process_tables.py` asserts `shutil.which("ps")` to show that its fake ps stands first on PATH.
+
+The case that must fail without the change is
+`test_a_ps_first_on_path_that_drops_the_state_letter_leaves_a_sleeping_and_a_stopped_child_alive_and_a_zombie_dead` in
+`tests/test_process_liveness.py`: a fake ps first on PATH drops the state letter, and `process_alive` still judges a sleeping
+and a stopped child alive and a zombie dead. It fails on `main`, whose `tests/process_liveness.py` runs a bare `ps`, and
+passes with the change. The process tests that read a state through `process_alive` (`tests/test_engine_slots.py`) or the
+stub's system ps (`tests/fixtures/engine-session/claude_stub.py`) rely on that case.
+
+The cases that pass on `main` and stay: each is "unskipped or switched to the system ps: a regression guard that must run in
+every shell". #2576 already moved the engine onto `/bin/ps`, so on `main`, in the proof's shell, they run and pass; the change
+removes their skips (the removed probe helpers) or points their helper at the system ps, and adds no engine behaviour. None
+is weakened or dropped.
 """
 
 from __future__ import annotations
@@ -50,7 +63,7 @@ PLANTED_LINES = [5, 6, 7, 8, 9, 10]
 TESTS_ROOT = REPO_ROOT / "tests"
 QUOTED_NAME = re.compile(r"""(['"])(?:ps|lsof|pgrep)\1""")
 REMOVED_PROBE_TEXT = re.compile(r"\b(?:require_process_visibility|require_process_tables|processes_visible|"
-                                r"process_tables_answer)\b|cannot see or signal processes")
+                                r"process_tables_answer)\b|cannot see or signal processes|shell_cannot_see_processes")
 
 
 def _is_name(node: ast.AST | None) -> bool:

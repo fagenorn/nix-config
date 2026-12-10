@@ -150,24 +150,24 @@ class SuiteRunnerResultsTests(unittest.TestCase):
         plain = self.run_runner("--jobs", "1", "skipped.py::Skipped")
         self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
 
-    def test_a_case_skipped_because_the_shell_cannot_see_processes_is_unmeasured_with_that_reason(self):
-        (self.directory / "sandboxed.py").write_text(
-            "import unittest\n\n\nclass Sandboxed(unittest.TestCase):\n"
+    def test_a_case_skipped_with_a_reason_of_its_own_is_unmeasured_with_that_reason(self):
+        (self.directory / "skipping.py").write_text(
+            "import unittest\n\n\nclass Skipping(unittest.TestCase):\n"
             f"    def test_one(self):\n        self.skipTest({SKIP_REASON!r})\n", encoding="utf-8")
         for jobs in ("1", "2"):
             with self.subTest(jobs=jobs):
                 self.run_runner("--jobs", jobs, "--results", "out/results.json",
-                                "sandboxed.py::Sandboxed", "good.py")
+                                "skipping.py::Skipping", "good.py")
                 path = self.directory / "out" / "results.json"
                 rows = {row["name"]: row for row in json.loads(path.read_text(encoding="utf-8"))["tests"]}
-                row = rows["sandboxed.py::Sandboxed"]
+                row = rows["skipping.py::Skipping"]
                 self.assertEqual({key: row[key] for key in ("passed", "ran", "reason")},
                                  {"passed": False, "ran": False, "reason": SKIP_REASON})
                 self.assertNotIn("ran", rows["good.py"])
                 self.assertNotIn("reason", rows["good.py"])
-                read = fail_proof.read_form(path.read_bytes(), "the run", 1, ["sandboxed.py"])
-                self.assertEqual(fail_proof.no_test_ran(["sandboxed.py::Sandboxed"], read),
-                                 f"no test ran in sandboxed.py::Sandboxed: {SKIP_REASON}")
+                read = fail_proof.read_form(path.read_bytes(), "the run", 1, ["skipping.py"])
+                self.assertEqual(fail_proof.no_test_ran(["skipping.py::Skipping"], read),
+                                 f"no test ran in skipping.py::Skipping: {SKIP_REASON}")
 
     def test_a_serial_measured_run_does_not_wait_for_a_leftover_process_that_holds_the_members_stderr(self):
         pidfile = self.directory / "leftover.pid"
