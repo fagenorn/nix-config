@@ -39,6 +39,18 @@ class FlakyTest(unittest.TestCase):
             raise TimeoutError("Page.goto: Timeout 30000ms exceeded")
 '''
 
+STUCK = '''\
+import unittest
+
+from tests.console_browser import chromium_or_skip
+
+
+class StuckTest(unittest.TestCase):
+    def test_it(self):
+        chromium_or_skip(self)
+        raise TimeoutError("Page.goto: Timeout 30000ms exceeded")
+'''
+
 WRONG = '''\
 import unittest
 
@@ -93,7 +105,8 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(report["retries"], 1)
         self.assertEqual([(r["file"], r["passed"], r["retried"], r["retry_reason"]) for r in report["files"]],
                          [("tests/test_console_flaky.py", True, True, "TimeoutError")])
-        self.assertEqual(set(report["files"][0]), {"file", "passed", "seconds", "retried", "retry_reason"})
+        self.assertEqual(set(report["files"][0]), {"file", "passed", "seconds", "retried", "retry_reason", "flaky"})
+        self.assertTrue(report["files"][0]["flaky"])
 
     def test_a_file_failing_on_an_assertion_runs_once_and_fails_the_tier(self):
         code, out, report, _ = self.tier(wrong=WRONG)
@@ -102,6 +115,24 @@ class RetryTest(unittest.TestCase):
         self.assertEqual(report["retries"], 0)
         self.assertEqual([(r["passed"], r["retried"], r["retry_reason"]) for r in report["files"]],
                          [(False, False, None)])
+        self.assertFalse(report["files"][0]["flaky"])
+
+    def test_a_file_failing_on_both_tries_is_failing_and_never_counted_toward_a_flaky_filing_while_one_passing_on_its_retry_is(self):
+        code, out, report, _ = self.tier(flaky=FLAKY, stuck=STUCK)
+        self.assertEqual(code, 1, out)
+        stuck, flaky = sorted(report["files"], key=lambda row: row["file"] != "tests/test_console_stuck.py")
+        self.assertEqual((stuck["passed"], stuck["retried"], stuck["flaky"]), (False, True, False))
+        self.assertEqual((flaky["passed"], flaky["retried"], flaky["flaky"]), (True, True, True))
+        self.assertIn("browser-tier: failing tests/test_console_stuck.py: failed on both tries", out)
+        self.assertNotIn("failing tests/test_console_flaky.py", out)
+        with tempfile.TemporaryDirectory() as tmp:
+            kept, history = Path(tmp) / "report.json", Path(tmp) / "history.json"
+            kept.write_text(json.dumps(report))
+            for _ in range(3):
+                self.assertEqual(browser_tier.main(["history", "--report", str(kept), "--history", str(history)]), 0)
+            runs = browser_tier.read_history(history)
+            self.assertEqual(runs, [["tests/test_console_flaky.py"]] * 3)
+            self.assertEqual(browser_tier.repeated(runs), ["tests/test_console_flaky.py"])
 
 
 A_FILE = "tests/test_console_a.py"
@@ -157,9 +188,9 @@ class FlakyTest(unittest.TestCase):
             report, history = Path(tmp) / "report.json", Path(tmp) / "kept" / "history.json"
             for retried in ([A_FILE], [], [B_FILE], [A_FILE, B_FILE]):
                 report.write_text(json.dumps({"retries": len(retried), "files": [
-                    {"file": A_FILE, "passed": True, "seconds": 1, "retried": A_FILE in retried,
+                    {"file": A_FILE, "passed": True, "seconds": 1, "retried": A_FILE in retried, "flaky": A_FILE in retried,
                      "retry_reason": None},
-                    {"file": B_FILE, "passed": True, "seconds": 1, "retried": B_FILE in retried,
+                    {"file": B_FILE, "passed": True, "seconds": 1, "retried": B_FILE in retried, "flaky": B_FILE in retried,
                      "retry_reason": None}]}))
                 self.assertEqual(browser_tier.main(["history", "--report", str(report),
                                                     "--history", str(history)]), 0)

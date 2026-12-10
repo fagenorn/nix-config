@@ -10,17 +10,19 @@
 
 A failed file whose output shows a playwright launch error (`BrowserType.launch`) or a timeout
 (`TimeoutError`) runs once more, and the runner prints `browser-tier: retry <file>: <reason>`. No other
-failure is ever retried, and no file runs a third time. `--report` writes JSON:
+failure is ever retried, and no file runs a third time. A file that fails its retry too prints
+`browser-tier: failing <file>: failed on both tries`. `--report` writes JSON:
 
-    {"retries": 1, "files": [{"file", "passed", "seconds", "retried", "retry_reason"}]}
+    {"retries": 1, "files": [{"file", "passed", "seconds", "retried", "retry_reason", "flaky"}]}
 
-`passed` is the file's final result. The exit status is 1 when a file still fails, else 0.
+`passed` is the file's final result. `flaky` is true only for a file that failed, was retried and then passed on
+its retry; a file that fails both tries is failing, not flaky. The exit status is 1 when a file still fails, else 0.
 
-`history` appends the files a report retried to the retry history, a JSON file
+`history` appends the flaky files of a report to the retry history, a JSON file
 `{"runs": [[file, ...], ...]}` with one list per main push, and keeps the last `HISTORY_RUNS` runs. A history
 file that does not exist is empty (an evicted cache restarts the count). CI keeps it in the Actions cache.
 
-`flaky` reads that history. A file retried in each of `HISTORY_RUNS` runs in a row that no open issue names
+`flaky` reads that history. A file flaky (failed, then passed on its retry) in each of `HISTORY_RUNS` runs in a row that no open issue names
 gets one issue, filed through `cleanup_issue.GitHubTracker` as `job_time` files its own. An open issue names a
 file when its body holds the line `MARKER_FORMAT` for it, written by a trusted author. Stdout is one JSON line,
 `{"files": [{"file", "action": "filed" | "open", "issue"}]}`. A filer that would not be trusted, a `ForgeError`
@@ -86,9 +88,12 @@ def run(root: Path, report: Path | None = None) -> int:
         seconds = round(time.monotonic() - started, 2)
         if not passed:
             print(output, end="")
+            if reason:
+                print(f"browser-tier: failing {file}: failed on both tries", flush=True)
         print(f"browser-tier: {'passed' if passed else 'failed'} {file} {seconds}s", flush=True)
         rows.append({"file": file, "passed": passed, "seconds": seconds,
-                     "retried": reason is not None, "retry_reason": reason})
+                     "retried": reason is not None, "retry_reason": reason,
+                     "flaky": reason is not None and passed})
     if report is not None:
         report.write_text(json.dumps({"retries": sum(row["retried"] for row in rows), "files": rows},
                                      indent=2) + "\n", encoding="utf-8")
@@ -96,7 +101,7 @@ def run(root: Path, report: Path | None = None) -> int:
 
 
 def read_history(path: Path) -> list[list[str]]:
-    """The runs a history file keeps, each the files that run retried; none when the file is absent."""
+    """The runs a history file keeps, each the flaky files of that run; none when the file is absent."""
     if not path.exists():
         return []
     try:
@@ -110,13 +115,13 @@ def read_history(path: Path) -> list[list[str]]:
 
 
 def record_history(report: Path, history: Path) -> list[list[str]]:
-    """Append the files `report` retried to the history at `history` and keep its last `HISTORY_RUNS` runs."""
+    """Append the flaky files of `report` (retried, then passed) to `history`, keeping its last `HISTORY_RUNS` runs."""
     try:
         rows = json.loads(report.read_text(encoding="utf-8"))["files"]
-        retried = [row["file"] for row in rows if row["retried"]]
+        flaky = [row["file"] for row in rows if row["flaky"]]
     except (OSError, ValueError, KeyError, TypeError):
         raise Refusal(f"unreadable tier report: {report}") from None
-    runs = (read_history(history) + [retried])[-HISTORY_RUNS:]
+    runs = (read_history(history) + [flaky])[-HISTORY_RUNS:]
     history.parent.mkdir(parents=True, exist_ok=True)
     history.write_text(json.dumps({"runs": runs}, indent=2) + "\n", encoding="utf-8")
     return runs
@@ -131,7 +136,7 @@ class Tracker(Protocol):
 
 
 def repeated(runs: Sequence[Sequence[str]]) -> list[str]:
-    """The files every one of the last `HISTORY_RUNS` runs retried, in the order the newest run lists them."""
+    """The files every one of the last `HISTORY_RUNS` runs recorded as flaky, in the order the newest run lists them."""
     if len(runs) < HISTORY_RUNS:
         return []
     last = runs[-HISTORY_RUNS:]
@@ -145,11 +150,11 @@ def open_flaky(issues: Iterable[Issue], file: str) -> int | None:
 
 
 def draft(file: str) -> tuple[str, str]:
-    title = f"Flaky console browser test: {file} needed its retry on the last {HISTORY_RUNS} main runs"
+    title = f"Flaky console browser test: {file} failed, then passed on its retry, on the last {HISTORY_RUNS} main runs"
     body = (
         f"{MARKER_FORMAT.format(file=file)}\n"
-        f"The console browser tier retried {file} after a playwright launch or timeout error on each of "
-        f"the last {HISTORY_RUNS} push runs of Console Browser Tests on main.\n"
+        f"The console browser tier saw {file} fail with a playwright launch or timeout error and then pass on its "
+        f"retry on each of the last {HISTORY_RUNS} push runs of Console Browser Tests on main.\n"
         "\n## What to change\n\n"
         f"Find why {file} times out or fails to launch and fix it, so it passes on its first run. "
         "A retry hides the fault; this issue is the signal.\n"
@@ -160,7 +165,7 @@ def draft(file: str) -> tuple[str, str]:
 
 
 def file_flaky(tracker: Tracker, runs: Sequence[Sequence[str]]) -> list[dict]:
-    """File one issue for each file retried in the last runs that no open flaky issue names."""
+    """File one issue for each file flaky in the last runs that no open flaky issue names."""
     found = repeated(runs)
     if not found:
         return []
@@ -183,10 +188,10 @@ def parser() -> argparse.ArgumentParser:
     runner = commands.add_parser("run", help="run the console browser test files")
     runner.add_argument("--root", type=Path, default=Path.cwd())
     runner.add_argument("--report", type=Path)
-    kept = commands.add_parser("history", help="append this run's retried files to the retry history")
+    kept = commands.add_parser("history", help="append this run's flaky files to the retry history")
     kept.add_argument("--report", type=Path, required=True)
     kept.add_argument("--history", type=Path, required=True)
-    filer = commands.add_parser("flaky", help="file an issue for each file retried on every kept run")
+    filer = commands.add_parser("flaky", help="file an issue for each file flaky on every kept run")
     filer.add_argument("--repo", required=True)
     filer.add_argument("--history", type=Path, required=True)
     return top
