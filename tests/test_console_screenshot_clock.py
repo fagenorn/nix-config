@@ -248,7 +248,7 @@ class FixedPicturesTest(unittest.TestCase):
         for out in (a, b):
             with mock.patch.object(tempfile, "tempdir", tempfile.mkdtemp(dir=base)):
                 shots.capture(out)
-        names = sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.WIDTHS)
+        names = sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.state_widths(s))
         self.assertEqual(sorted(p.name for p in a.iterdir()), names)
         self.assertEqual(sorted(p.name for p in b.iterdir()), names)
         self.assertEqual([n for n in names if (a / n).read_bytes() != (b / n).read_bytes()], [])

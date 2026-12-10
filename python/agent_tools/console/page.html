@@ -292,6 +292,7 @@ summary { min-height: 24px; }
 .sprint-detail ul:not(.sprint-checks) { margin-top: 2px; padding: 0 0 0 16px; }
 .sprint-detail li { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--sub0); }
 .sprint-detail p { color: var(--sub0); }
+.sprint-detail p.sp-spend { color: var(--ov2); }
 .sprint-detail .tracker { display: inline-flex; align-items: center; min-height: 24px; color: var(--lav); text-underline-offset: 3px; }
 .sprint-sessions { flex: 1 0 100%; list-style: none; padding: 0 0 0 16px; }
 .sprint-session { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
@@ -591,6 +592,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 }
 @media (max-width: 900px) {
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
+  /* The lead card bleeds 8px past the inbox's edges; the inbox's own padding holds that bleed, so it is inside the inbox and does not scroll it sideways. */
+  #inbox { margin-inline: -8px; padding-inline: 8px; max-width: calc(44rem + 16px); }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   .side { margin-top: 48px; }
@@ -598,6 +601,15 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .statement .sub { font-size: 1rem; }
 }
 @media (max-width: 480px) {
+  /* A phone draws the legend, axis and biggest-wait sentence (#1795) under the running rows, so the first row, not the key, is what a
+     phone shows below the owner's cards (#1806: one whole row within the first 900 px). The DOM keeps the key above the rows. */
+  #projects { display: flex; flex-direction: column; }
+  #projects > * { min-width: 0; }
+  #projects > .lane-top { order: 1; }
+  #projects > .sprint-blocks ~ * { order: 2; }
+  #digest { margin-top: 24px; }
+  .side { margin-top: 24px; }
+  .turn-count { margin-top: 8px; font-size: .875rem; }
   .lane-tick:not(.lane-mark-first):not(.lane-mark-middle):not(.lane-mark-last) { display: none; }
   .sp-head .sp-lane { min-width: 0; }
   .pic-pair { flex-direction: column; align-items: stretch; }

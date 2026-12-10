@@ -3250,6 +3250,12 @@ class _Serve:
         self._thread.join()
 
 
+def state_widths(state: str, widths: Sequence[int] = WIDTHS) -> tuple[int, ...]:
+    """The widths `state` is shot at: the console-faults and project-run-lines states keep their own `WIDTHS` when `widths` is the default (#2528, #2453)."""
+    own = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS}
+    return tuple(own.get(state, widths)) if tuple(widths) == WIDTHS else tuple(widths)
+
+
 def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = WIDTHS, *,
             read: tuple[str, str] = (READ_QUESTION, READ_ANSWER), sheets: bool = False, home: Path | None = None,
             mutate: bool = False, composite: str | None = None, now: float = shot_clock.READING) -> list[Shot]:
@@ -3272,8 +3278,8 @@ def capture(out: Path, states: Sequence[str] = STATES, widths: Sequence[int] = W
         try:
             for state in states:
                 # A state that clicks changes its console for good, so each width gets its own.
-                state_widths = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS}.get(state, widths) if tuple(widths) == WIDTHS else widths
-                groups = [(width,) for width in state_widths] if state in CLICKED_STATES else [tuple(state_widths)]
+                at_widths = state_widths(state, widths)
+                groups = [(width,) for width in at_widths] if state in CLICKED_STATES else [at_widths]
                 shot_paths = []
                 for group in groups:
                     with shot_clock.fixture_dirs(home) as tmp, \
