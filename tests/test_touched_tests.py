@@ -29,7 +29,7 @@ from agent_tools.delivery.never_rise import Snapshot
 from agent_tools.delivery.suite_runner import REPORT_ENV, suite_members
 from agent_tools.delivery.touched_tests import (
     BASE_ENV, MEMBERS_ENV, SELECTION_ENV, build_trigger, default_capture, default_execute, main,
-    parse_assignments, compare, select, selection, unmatched_globs, without_online_only)
+    online_only_budget, parse_assignments, compare, select, selection, unmatched_globs, without_online_only)
 from agent_tools.delivery.dotnet_format_lint import Refusal, child_env
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.touched_tests import (
@@ -739,6 +739,21 @@ class FixtureRepoCase(unittest.TestCase):
             code = main(["--root", str(self.root), *args], execute=execute or self.stub(),
                         capture=capture or self.capturing())
         return code, out.getvalue(), err.getvalue()
+
+
+class OnlineOnlyBudgetTest(unittest.TestCase):
+    def test_selected_online_only_files_fill_the_budget_fastest_first_after_the_edited_ones(self):
+        edited = "tests/test_edited.py"
+        members = [edited, "tests/test_b30.py", "tests/test_a30.py", "tests/test_c40.py",
+                   "tests/test_plain.py", "tests/test_unlisted.py"]
+        timings = {edited: 550.0, "tests/test_b30.py": 30.0, "tests/test_a30.py": 30.0,
+                   "tests/test_c40.py": 40.0, "tests/test_plain.py": 0.0}
+        selected = [*members, "tests/test_pair_target.py"]
+        run, left_out = online_only_budget(
+            selected, members, ["tests/test_[abce]*.py"], [edited], timings, budget=600)
+        self.assertEqual(run, [edited, "tests/test_a30.py", "tests/test_plain.py",
+                               "tests/test_unlisted.py", "tests/test_pair_target.py"])
+        self.assertEqual(left_out, [("tests/test_b30.py", 30.0), ("tests/test_c40.py", 40.0)])
 
 
 class OnlineOnlyTest(FixtureRepoCase):

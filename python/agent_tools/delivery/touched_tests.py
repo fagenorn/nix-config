@@ -249,6 +249,7 @@ SELECTION_ENV = "VERIFIED_TREE_SELECTION"
 BASE_ENV = "VERIFIED_TREE_BASE"
 MEMBERS_ENV = "VERIFIED_TREE_MEMBERS"
 OVERRIDE_ENVS = (SELECTION_ENV, BASE_ENV, MEMBERS_ENV)
+ONLINE_ONLY_BUDGET_SECONDS = 600
 SHARED_BUILD_FILES = ("Directory.Build.props", "Directory.Packages.props",
                       "packages.lock.json", "deps.json", "BannedSymbols.txt",
                       ".editorconfig")
@@ -904,6 +905,34 @@ def without_online_only(selected: Sequence[str], online_only: Sequence[str], mem
     suite = set(members)
     return [m for m in selected
             if m not in suite or not any(fnmatch.fnmatchcase(m, g) for g in online_only)]
+
+
+def online_only_budget(selected: Sequence[str], members: Sequence[str], online_only: Sequence[str],
+                       edited: Collection[str], timings: Mapping[str, float],
+                       budget: float = ONLINE_ONLY_BUDGET_SECONDS) -> tuple[list[str], list[tuple[str, float]]]:
+    """Split `selected` into the members that run, in selection order, and the left-out online-only members.
+
+    A path outside the suite `members` (a `--pair` target) and a member no `online_only` glob (`fnmatch`) names always
+    run. A selected online-only member in `edited` runs too, and its seconds count first against `budget`; the other
+    selected online-only members are taken fastest first (ties by path) while the total stays within `budget`.
+    The rest are left out, each as `(path, seconds)`, in selection order. A member with no row in `timings` counts
+    0 s, as `local_suite.recorded_total` does.
+    """
+    suite = set(members)
+    online = [m for m in dict.fromkeys(selected)
+              if m in suite and any(fnmatch.fnmatchcase(m, g) for g in online_only)]
+    edited_set = set(edited)
+    total = sum(timings.get(m, 0.0) for m in online if m in edited_set)
+    kept = {m for m in online if m in edited_set}
+    for m in sorted((m for m in online if m not in edited_set), key=lambda m: (timings.get(m, 0.0), m)):
+        if total + timings.get(m, 0.0) > budget:
+            break
+        total += timings.get(m, 0.0)
+        kept.add(m)
+    online_set = set(online)
+    run = [m for m in selected if m not in online_set or m in kept]
+    left_out = [(m, timings.get(m, 0.0)) for m in online if m not in kept]
+    return run, left_out
 
 
 def dotnet_target_list(root: Path, exact: Sequence[str],
