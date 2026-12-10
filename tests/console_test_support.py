@@ -374,6 +374,7 @@ SYNC_REBUILD = {"rebuild_dispatch": lambda job: job(), "rebuild_interval": 0}  #
 
 def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, profile_dirs=(),
             **kwargs):
+    standing_reader = kwargs.pop("standing_reader", True)  # False: no reader, so a stored change causes no pass (ADR-console-126)
     kwargs.setdefault("branch_pattern_of", lambda repo: "issue-<num>-<slug>")
     kwargs.setdefault("dispatch", lambda job: job())
     own_seam = "rebuild_dispatch" in kwargs
@@ -387,8 +388,10 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
     svc = console_service.ConsoleService(
         store, registry, port=0, session_dirs=lambda: list(session_dirs),
         profile_dirs=lambda: list(profile_dirs), repo_of=repo_of, **kwargs)
-    if not own_seam:
+    if not own_seam and standing_reader:  # without a reader a write waits for no pass
         settle_writes(svc)
+    if standing_reader:
+        svc.open_reader()  # the suite reads the view right after a write, so every write draws (ADR-console-126)
     svc.start()
     test.addCleanup(svc.close)
     return svc

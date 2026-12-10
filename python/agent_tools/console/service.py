@@ -36,7 +36,10 @@ stale and no pass pending, hands the passes to `rebuild_dispatch`. The default s
 folded. A pass starts at once when none has run yet or the last one ended `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.5 s)
 ago on `monotonic` (`_last_pass_end`, set when a pass ends drawn, skipped or failed, ADR-console-126), else it waits out the rest through `rebuild_wait` (default `_stop.wait`). After the stop the dispatch runs
 the pass on the releasing thread, the thread skips the wait and drains every stale mark, and `close` joins it before the log
-closes. The pass
+closes. A pass is claimed only while the view is stale and a reader is connected (`open_reader` and `close_reader`
+around each owner and guest `/api/stream`) or a call asked for one (`need_view`, used by `GET /api/state`, a guest state read, a
+stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask); with
+neither, stored changes, hooks and poll rounds (their forced `clock` marks too) only mark the view stale (ADR-console-126). The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
 to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
 `copy.deepcopy` of the derive arguments taken under the lock, and a derive runs under the lock only when both fail. The key is pickled
@@ -4304,6 +4307,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._send(200, "text/html; charset=utf-8", SPEND_PAGE,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
+            self.server.console.need_view()  # drawn from every stored change (ADR-console-126)
             self._send(200, "application/json", self.server.console.view_bytes)
         elif route == STREAM_PATH:
             console = self.server.console
@@ -4358,6 +4362,14 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         """
         console = self.server.console
         self.close_connection = True
+        console.open_reader()  # a connected reader keeps passes running; released when the connection ends (ADR-console-126)
+        try:
+            self._write_stream(console, wait, delivered)
+        finally:
+            console.close_reader()
+
+    def _write_stream(self, console: "ConsoleService", wait: Callable[[int], tuple[int, bytes | None] | None],
+                      delivered: Callable[[int], None] | None):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -4366,6 +4378,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         seen = -1
         try:
+            console.need_view()  # the first frame is drawn from every stored change
             while not console.closing:
                 change = wait(seen)
                 if change is None:
@@ -4450,7 +4463,8 @@ class GuestHandler(ConsoleHandler):
             self._send(200, "text/html; charset=utf-8", console.guest_page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
-            view = snapshot.views.get(login)
+            console.need_view()  # drawn from every stored change (ADR-console-126)
+            view = console.guest_snapshot.views.get(login)
             if view is None:
                 return self._refuse(403, guest.NOT_SHARED_TEXT)
             self._send(200, "application/json", view)
@@ -5330,6 +5344,8 @@ class ConsoleService(ActionPermit):
         self._rebuilding = False  # a pass is pending or running
         self._starting = True  # `__init__` has not built the first view: no pass is handed to the dispatch seam until it has
         self._failed_guests: bool | None = None  # a pass failed after its plan: the guests it was to derive, carried into the next mark
+        self._readers = 0  # the owner and guest streams open now (ADR-console-126); set under `_ingest`
+        self._asked = False  # a call needs the page drawn: a pass is due though no reader is connected; cleared by the plan
         self._marked = 0  # the writes that marked the view stale so far
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
@@ -5762,11 +5778,38 @@ class ConsoleService(ActionPermit):
             self._stale[2] = self._stale[2] or forced
 
     def _claim_rebuild(self) -> Callable[[], None] | None:
-        """The job that runs the pending passes, when the view is stale and no pass is pending; `_ingest` held."""
-        if self._stale is None or self._rebuilding or self._starting:
+        """The job that runs the pending passes, when the view is stale, wanted and no pass is pending; `_ingest` held."""
+        if not self._wanted() or self._rebuilding or self._starting:
             return None
         self._rebuilding = True
         return lambda: self._rebuild_dispatch(self._run_passes)
+
+    def _wanted(self) -> bool:
+        """True when the view is stale and a reader is connected or a call asked for a pass (ADR-console-126); `_ingest` held."""
+        return self._stale is not None and (self._readers > 0 or self._asked)
+
+    def open_reader(self) -> None:
+        """Count one connected reader (an owner or guest stream); passes run for the stale view while one is."""
+        with self._ingest:
+            self._readers += 1
+
+    def close_reader(self) -> None:
+        """Release one reader's count when its connection ends."""
+        with self._ingest:
+            self._readers = max(0, self._readers - 1)
+
+    def need_view(self) -> None:
+        """Return once the published view covers every write stored before this call (ADR-console-126).
+
+        A stale view asks for a pass, which runs though no reader is connected; the wait holds no lock and ends on
+        the `_drawn` mark of that pass (or a close), so the page a caller reads is drawn from every stored change.
+        """
+        with self._ingest:
+            if self._stale is not None:
+                self._asked = True
+            target = self._marked
+        with self._published:
+            self._published.wait_for(lambda: self._drawn >= target or self._closing)
 
     def _build_first_view(self) -> None:
         """Build the first view on this thread, so no request is answered an empty one (ADR-console-125).
@@ -5830,7 +5873,7 @@ class ConsoleService(ActionPermit):
                         self._last_pass_end = self._monotonic()  # drawn, skipped or failed (ADR-console-126)
                 except Exception as error:
                     with self._ingest:
-                        if self._stale is None:
+                        if not self._wanted():
                             self._rebuilding = False
                             done = True
                     if done:
@@ -5838,7 +5881,7 @@ class ConsoleService(ActionPermit):
                     print(f"console: rebuild_failed {type(error).__name__}", file=sys.stderr)
                     continue
                 with self._ingest:
-                    if self._stale is None:
+                    if not self._wanted():
                         self._rebuilding = False
                         done = True
                         return
@@ -5863,6 +5906,7 @@ class ConsoleService(ActionPermit):
             with self._ingest:
                 first, guests, forced = self._stale
                 self._stale = None
+                self._asked = False
                 covered = self._marked
                 cause = "clock" if forced else first
                 last = self._last_rebuild
@@ -7515,10 +7559,7 @@ class ConsoleService(ActionPermit):
         from every write stored before the cancel (#2537, ADR-console-125): the answer is the one a
         synchronous rebuild gives, and no refusal is added.
         """
-        with self._ingest:
-            target = self._marked
-        with self._published:
-            self._published.wait_for(lambda: self._drawn >= target or self._closing)
+        self.need_view()
         with self._ingest:
             latest = self._cancellable(root)
             failed = self._failed_applies(root)
