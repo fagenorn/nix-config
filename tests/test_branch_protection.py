@@ -1683,8 +1683,13 @@ class ConsoleBrowserWorkflowTest(unittest.TestCase):
         touched = ["python/agent_tools/console/page.html", "python/agent_tools/console/deliveries.py",
                    "tests/test_console_goal_box.py", "tests/console_browser.py",
                    "python/agent_tools/delivery/browser_tier.py", "justfile",
-                   ".github/workflows/console-browser.yaml"]
-        untouched = ["README.md", "python/agent_tools/delivery/suite_runner.py", "tests/test_branch_protection.py",
+                   ".github/workflows/console-browser.yaml",
+                   # What the browser files import or run on: the browser pin, the shared fixtures, and the
+                   # packages the console pages import across (issue 2599 review).
+                   "flake.lock", "flake.nix", "tests/accounts_sandbox.py", "tests/forge_world.py",
+                   "python/agent_tools/hosts/host_alerts_panel.py", "python/agent_tools/project_contract/derived_values.py",
+                   "python/agent_tools/delivery/engine_ledger.py", "python/agent_tools/canonical.py"]
+        untouched = ["README.md", "python/agent_tools/skill_lint.py", "tests/test_branch_protection.py",
                      ".github/workflows/ci.yaml", "home/common/claude-code/default.nix"]
         for path in touched + untouched:
             with self.subTest(path=path), tempfile.TemporaryDirectory() as root:

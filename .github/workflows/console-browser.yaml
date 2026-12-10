@@ -1,8 +1,11 @@
 # Runs every console browser test file, each in its own process, with a Chromium required (issues 2586, 2599).
 # `just console-browser-tests` builds the playwright Python and Chromium and runs agent_tools.delivery.browser_tier,
 # which sets CONSOLE_REQUIRE_CHROMIUM=1 so a missing browser fails a test rather than skips it. It runs on every push
-# to main and on a pull request that touches a console page (python/agent_tools/console/), a console test
-# (tests/test_console_*.py, tests/console_*.py), the browser tier runner, the justfile or this file. A path-filtered
+# to main and on a pull request that touches what a browser file runs on: the console pages and the packages they import
+# (python/agent_tools/{claims,console,delivery,guard,hosts,project_contract,release,system,verification}/, canonical.py),
+# a console test or helper (tests/test_console_*.py, tests/console_*.py, tests/accounts_sandbox.py, tests/forge_world.py,
+# tests/test_forge_owner_action.py), the flake (flake.lock pins the Chromium and playwright the justfile builds), the
+# justfile or this file. A path-filtered
 # job reports nothing on a pull request outside its paths, so it cannot be required itself: the workflow has no `paths:`
 # filter, `Console Browser Changes` reads the pull request's diff, the tests job runs only when it found a console path,
 # and `Console Browser Gate` always reports: green when the tests passed, or were not due because no console path
@@ -49,7 +52,7 @@ jobs:
             exit 0
           fi
           files=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
-          if printf '%s\n' "$files" | grep -Eq '^(python/agent_tools/console/|tests/test_console_[^/]*\.py$|tests/console_[^/]*\.py$|python/agent_tools/delivery/browser_tier\.py$|justfile$|\.github/workflows/console-browser\.yaml$)'; then
+          if printf '%s\n' "$files" | grep -Eq '^(python/agent_tools/(claims|console|delivery|guard|hosts|project_contract|release|system|verification)/|python/agent_tools/canonical\.py$|tests/test_console_[^/]*\.py$|tests/console_[^/]*\.py$|tests/(accounts_sandbox|forge_world|test_forge_owner_action)\.py$|flake\.(lock|nix)$|justfile$|\.github/workflows/console-browser\.yaml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
