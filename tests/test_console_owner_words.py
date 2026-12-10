@@ -148,8 +148,12 @@ def stop_names():
     return sorted({n for f in PROCEDURES.glob("*.json") for n in json.loads(f.read_text(encoding="utf-8")).get("stops", {})})
 
 
-def stopped_line(name):
-    return engine_runs.line_text(dataclasses.replace(engine_state("verifying"), stop={"name": name, "need": "owner-decision"}))
+def built_run_lines():
+    """The line of a run stopped at each built-in stop, whichever need and answer it declares, and of a moving run."""
+    stops = [{"name": name, "need": need, **extra} for name in stop_names() for need in procedure_check.NEEDS
+             for extra in ({}, {"answerable": False})]
+    return ([engine_runs.line_text(dataclasses.replace(engine_state("verifying"), stop=stop)) for stop in stops]
+            + [engine_runs.line_text(engine_state("verifying"))])
 
 
 def none_refusal(field):
@@ -170,7 +174,7 @@ def built_words():
                ("integration-branch", "lint-command", "test-command", contract_draft.ENVIRONMENT_FIELD)]
             + [none_refusal("lint-command"), none_refusal("test-command")]
             + [refusal(field) for field in (*contract_draft.FIELDS, *contract_draft.PROPOSED)]
-            + [stopped_line(name) for name in stop_names()])
+            + list(engine_runs.WHO_TEXT.values()) + built_run_lines())
 
 
 def console_words():
@@ -403,8 +407,8 @@ class FixedWordsTest(unittest.TestCase):
     def test_a_run_line_and_a_delivery_summary_show_the_stage_in_plain_words(self):
         self.assertEqual(deliveries.run_summary([deliveries.IssueStage(1, "landing")], "quiet for 45 min"),
                          "1 issue in delivery: 1 going in, quiet for 45 min")
-        self.assertEqual(engine_runs.line_text(engine_state("verifying")), "testing, moving")
-        self.assertEqual(engine_runs.line_text(engine_state("landing")), "going in, moving")
+        self.assertEqual(engine_runs.line_text(engine_state("verifying")), "its manager is working on it, testing")
+        self.assertEqual(engine_runs.line_text(engine_state("landing")), "its manager is working on it, going in")
 
     def test_the_stage_values_on_the_wire_are_unchanged(self):
         self.assertEqual((deliveries.VERIFYING, deliveries.LANDING, sprints.LANDED), ("verifying", "landing", "landed"))
@@ -429,7 +433,7 @@ class FixedWordsTest(unittest.TestCase):
         scanned = console_words()
         for text in (plan_questions.REMOVE_THEN_REGISTER, checkout_remote.HAS_CHANGES, checkout_remote.DIVERGED,
                      permission.NOT_ENFORCED, permission.POLICY_UNREADABLE, service.ACTIVATE_MOVED,
-                     service.ACTIVATE_UNREADABLE, none_refusal("lint-command"), stopped_line("verify")):
+                     service.ACTIVATE_UNREADABLE, none_refusal("lint-command"), engine_runs.WHO_TEXT["manager"]):
             self.assertIn(text, scanned)
 
     def test_the_refusal_of_none_for_a_command_names_the_house_rule_checks_in_plain_words(self):
@@ -437,15 +441,18 @@ class FixedWordsTest(unittest.TestCase):
                          "Every project has a command that runs the house-rule checks: type that command.")
         self.assertEqual(none_refusal("test-command"), "Every project has a command that runs the tests: type that command.")
 
-    def test_every_built_in_stop_reads_in_plain_words(self):
+    def test_every_who_statement_and_built_run_line_reads_in_plain_words(self):
         names = stop_names()
         self.assertGreaterEqual(len(names), 30)
         self.assertIn("verify-fix-review", names)
-        for name in names:
-            with self.subTest(stop=name):
-                self.assertEqual(sprint.words_found(stopped_line(name)), [])
-        self.assertEqual(stopped_line("verify"), "stopped at testing the change, with its manager")
-        self.assertEqual(stopped_line("claim-lost"), "stopped at claim lost, with its manager")
+        lines = built_run_lines()
+        self.assertGreaterEqual(len(lines), len(names))
+        for text in [*engine_runs.WHO_TEXT.values(), *lines]:
+            with self.subTest(text=text):
+                self.assertEqual(sprint.words_found(text), [])
+                self.assertNotRegex(text.lower(), "continue|retry")
+                for name in names:
+                    self.assertNotIn(name, text)
 
     def test_the_adoption_and_registration_texts_are_among_the_scanned_words(self):
         scanned = console_words()

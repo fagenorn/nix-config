@@ -3396,13 +3396,6 @@ def derive_view(
                       key=lambda r: (r.waiting_since, r.item["key"], r.item["project_id"]))
     stale_projects = sorted(p for p in registered if p in health and not health[p].ok)
     engine_states = list(engine_runs or ())
-    lines = engine_runs_module.project_lines(engine_states, now_ms, spend) if engine_lines else {}
-    for project_id, closed in (closed_issues or {}).items():
-        kept = [e for e in lines.get(project_id, ()) if not (e["reading"] == "stopped" and e["issue"] in closed)]
-        if kept:
-            lines[project_id] = kept
-        else:
-            lines.pop(project_id, None)
     drafted: dict[str, list[SprintState]] = {}
     finished: dict[str, list[SprintState]] = {}
     for sprint in sorted((sprints or {}).values(), key=lambda s: (-s.stated_seq, s.sprint_id)):
@@ -3543,8 +3536,6 @@ def derive_view(
     owned_gone = [r for r in (owner_time(r) for r in gone) if r is not None]
     closed_runs = {run.run for run in (*engine_states, *engine_earlier)
                    if engine_runs_module.reading(run) == "stopped" and run.issue in (closed_issues or {}).get(run.project, ())}
-    active = _order(s for s in states if is_active(s))
-    quiet = _order(s for s in states if not is_active(s))
     open_by_project: dict[str, list[InboxRecord]] = {}
     for record in open_items:
         open_by_project.setdefault(record.item["project_id"], []).append(record)
@@ -3566,6 +3557,27 @@ def derive_view(
     unwakeable_cards = [address(_unwakeable_entry(s, since)) for since, s in unwakeable]
     prompt_cards = [address(card) for card in prompts]
     question_cards = [address(_question_entry(s, q)) for s, q in asked]
+    # A run stopped for the owner's look reads "needs you" only while a card for its issue is open for the viewer: a
+    # tracker card, a check on the daily card, or a look question (`engine_runs.who`).
+    carded: dict[str, set[int]] = {}
+    for record in placed:
+        carded.setdefault(record.item["project_id"], set()).add(record.item.get("issue"))
+    for card in check_cards:
+        for member in card.members:
+            if member.to is None:
+                carded.setdefault(card.project_id, set()).add(member.record.item.get("issue"))
+    for card in question_cards:
+        if card["look"] is not None and not theirs(card):
+            carded.setdefault(card["project_id"], set()).add(card["look"]["issue"])
+    lines = engine_runs_module.project_lines(engine_states, now_ms, spend, carded) if engine_lines else {}
+    for project_id, closed in (closed_issues or {}).items():
+        kept = [e for e in lines.get(project_id, ()) if not (e["reading"] == "stopped" and e["issue"] in closed)]
+        if kept:
+            lines[project_id] = kept
+        else:
+            lines.pop(project_id, None)
+    active = _order(s for s in states if is_active(s))
+    quiet = _order(s for s in states if not is_active(s))
     # A sprint whose every card is addressed to its starter reads "waits on <login>" (`turns.sprint_turn`, #2402); the
     # held sprint is quiet, nobody's turn, so it is no part of the row.
     addressees: dict[str, set[str | None]] = {}

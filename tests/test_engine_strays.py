@@ -20,7 +20,6 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_process_events, engine_session, engine_strays
-from tests.process_liveness import require_process_visibility
 from tests.test_process_wait_allowance import PROCESS_WAIT_SECONDS
 from tests.test_engine_deliver_on_dotnet import STANDIN, EngineProject, step
 from tests.test_engine_session import (
@@ -156,9 +155,6 @@ class StrayStatusTest(WorktreeRunTest):
 
 
 class SessionEndedFromOutsideTest(WorktreeRunTest):
-    def setUp(self):
-        require_process_visibility(self)
-
     def agent_step_leader_ended(self) -> None:
         project, running, hold = self.started_run(CLAUDE_STUB_ORPHANS="own-group,new-session")
         leader, in_group, in_session = (int(word) for word in hold.read_text(encoding="utf-8").split())

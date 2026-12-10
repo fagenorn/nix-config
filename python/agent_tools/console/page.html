@@ -406,6 +406,7 @@ summary { min-height: 24px; }
 .line.project > details { flex: 1 1 0; min-width: 0; }
 .line-acts { flex: none; margin-left: auto; display: inline-flex; gap: 8px; }
 .run-sum { font-size: .8125rem; color: var(--sub0); }
+.who-you, .run .stage.who-you { color: var(--peach); }
 .line .root { display: block; margin-top: 4px; font-size: .8125rem; color: var(--ov2); overflow-wrap: anywhere; }
 .line .qw { display: inline-flex; align-items: baseline; gap: 6px; }
 .notice-list { margin-top: 4px; }
@@ -789,6 +790,10 @@ function engineUntil(run) {
 function testsNote(run) {
   return run.tests_measured === false ? [el("span", "tests-note", "tests not measured: " + (run.tests_reason || ""))] : [];
 }
+// Who acts on an engine run (ADR-console-127), as a class on its phrase: only `who-you` is drawn in the waiting-on-you colour.
+function whoClass(run) {
+  return typeof run.who === "string" ? " who-" + run.who : "";
+}
 function lineFold(key, nameNode, words, outside, root, engineRuns) {
   const fold = el("details");
   fold.dataset.key = key;
@@ -796,13 +801,29 @@ function lineFold(key, nameNode, words, outside, root, engineRuns) {
   for (const node of [nameNode, ...words]) summary.appendChild(node);
   if (outside.sessions.length > 0) summary.appendChild(el("span", "sess-sum", outside.summary));
   for (const run of outside.sessions.flatMap((session) => session.deliveries || [])) summary.appendChild(runSummary(run));
-  for (const run of engineRuns) summary.appendChild(phrase("span", "run-sum", "#" + run.issue + " " + run.text, ...engineUntil(run)));
+  const doneRuns = engineRuns.filter((run) => run.who === "done");
+  const openRuns = engineRuns.filter((run) => run.who !== "done");
+  const doneCount = doneRuns.length + " done";
+  for (const run of openRuns) summary.appendChild(phrase("span", "run-sum" + whoClass(run), "#" + run.issue + " " + run.text, ...engineUntil(run)));
+  if (doneRuns.length > 0) summary.appendChild(el("span", "run-sum who-done", doneCount));
   fold.appendChild(summary);
   fold.appendChild(el("span", "root", root));
   if (engineRuns.length > 0) {
+    const engineItem = (run) => phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage" + whoClass(run), run.text, ...engineUntil(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null));
     const engineList = el("ul");
-    for (const run of engineRuns) engineList.appendChild(phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage", run.text, ...engineUntil(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null)));
-    fold.appendChild(phrase("div", "outside", el("h3", "", "Work running outside a sprint"), engineList));
+    for (const run of openRuns) engineList.appendChild(engineItem(run));
+    const outsideBox = phrase("div", "outside", el("h3", "", "Work running outside a sprint"), engineList);
+    if (doneRuns.length > 0) {
+      // The finished runs sit behind one closed fold, kept open across a redraw by its own key like every other fold.
+      const doneFold = el("details");
+      doneFold.dataset.key = key + ":done";
+      doneFold.appendChild(el("summary", "", doneCount));
+      const doneList = el("ul");
+      for (const run of doneRuns) doneList.appendChild(engineItem(run));
+      doneFold.appendChild(doneList);
+      outsideBox.appendChild(doneFold);
+    }
+    fold.appendChild(outsideBox);
   }
   if (outside.sessions.length === 0) return fold;
   const list = el("ul");
