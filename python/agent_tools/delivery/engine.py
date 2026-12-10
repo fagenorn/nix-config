@@ -119,7 +119,7 @@ continue already left, a run at a `retry` or `nothing` stop and a stop recorded 
 are exit 2 with nothing written (`engine_shell` is the contract).
 
 `--grant lead|owner` (issue 2573, ADR-delivery-045; it needs `--answer`, else a usage error) is a self-asserted grant of one fix round at a landing stop: the run
-copy's `grant` member (`procedure_check`) lists the stops that take it and the stage whose `stopped-by-request` stop does, and `engine_rounds.refuse_grant` refuses it elsewhere, with nothing
+copy's `grant` member (`procedure_check`; `default`, `outline` and `deliver` each declare it) lists the stops that take it and the stage whose `stopped-by-request` stop does, and `engine_rounds.refuse_grant` refuses it elsewhere, with nothing
 written. The continue appends one `run_continued {step: <grant.step>, answer, grant: {by}}` with no visit, after ending the leftover process group and resuming nothing, so the answer and the grant are recorded
 together or the call is a `Fault`; the core takes it as `granted` (`engine_core`). The walk then runs the `land-answer` round (an implementer session whose brief is the answer, a review of its commit), the
 verification, the look gate and the land gate, and a new land attempt takes the land lock and lands. A kill during the round resumes the same child in place with no new continue; a plain continue, or an answer

@@ -33,16 +33,16 @@ def granted(by: str) -> dict:
 
 
 class LandGrantRefusalTest(unittest.TestCase):
-    def seeded(self, *events: dict, copy: dict | None = None) -> Path:
+    def seeded(self, *events: dict, copy: dict | None = None, entry: str = "deliver") -> Path:
         tmp = Path(tempfile.mkdtemp(prefix="land-grant-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         run = engine_ledger.create_run(
-            project="project", issue=7, procedure="deliver", procedures_dir=PROCEDURES, platform_revision="revision",
-            host="host", inputs=INPUTS, now=datetime(2026, 12, 2, tzinfo=timezone.utc), token="abcd", root=tmp / "deliver")
+            project="project", issue=7, procedure=entry, procedures_dir=PROCEDURES, platform_revision="revision",
+            host="host", inputs=INPUTS, now=datetime(2026, 12, 2, tzinfo=timezone.utc), token="abcd", root=tmp / entry)
         for event in events:
             engine_ledger.append_event(run, event)
         if copy is not None:
-            (run / "procedure" / "deliver.json").write_text(json.dumps(copy), encoding="utf-8")
+            (run / "procedure" / f"{entry}.json").write_text(json.dumps(copy), encoding="utf-8")
         return run
 
     def refused(self, run: Path, answer: str | None, grant: str | None) -> str:
@@ -97,6 +97,20 @@ class LandGrantRefusalTest(unittest.TestCase):
         for open_runs, replaced in (([], None), ([old], old)):
             with self.assertRaises(engine_runs.Refused):
                 engine_rounds.refuse_grant(open_runs, replaced, "x", "lead")
+
+    def test_every_entry_of_a_delivery_takes_a_grant_at_its_landing_stops_not_only_the_blueprint_route(self):
+        # `engine deliver <issue>` with no `--plan` runs `default`, a planned issue `outline`, and `--plan blueprint` `deliver`.
+        shipped = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))["grant"]
+        for entry in ("default", "outline", "deliver"):
+            with self.subTest(entry):
+                copy = json.loads((PROCEDURES / f"{entry}.json").read_text("utf-8"))
+                self.assertEqual(copy["grant"], shipped)
+                self.assertEqual(copy["stops"]["land-answer"]["reenter"], shipped["step"])
+                for name in ("land", "head-moved", "checks"):
+                    run = self.seeded(stop(name, answerable=False), entry=entry)
+                    self.assertIsNone(engine_rounds.refuse_grant([run], None, "fix it", "owner"))
+                spent = self.seeded(stop("checks"), granted("owner"), stop("land", answerable=False), entry=entry)
+                self.assertIn("--grant lead|owner", self.refused(spent, "again", None))
 
     def test_a_grant_without_an_answer_or_outside_lead_and_owner_is_a_usage_error(self):
         for granter in ("lead", "owner"):
