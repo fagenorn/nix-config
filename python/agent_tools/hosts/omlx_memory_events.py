@@ -150,10 +150,10 @@ def _started(text: str) -> datetime:
 
 
 def verify_events(runs: list[dict]) -> list[dict]:
-    """One `verify_run` per run that held a slot, in the order given."""
+    """One `verify_run` per verify-slot run that held a slot, in the order given; a `build-slot` hold is no verify run."""
     events = []
     for run in runs:
-        if run["held_seconds"] is None:
+        if run["held_seconds"] is None or verify_history.runner(run) != verify_history.VERIFY_RUNNER:
             continue
         try:
             held_from = _started(run["started"]) + timedelta(seconds=run["waited_seconds"])
