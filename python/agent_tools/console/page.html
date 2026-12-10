@@ -245,6 +245,7 @@ summary { min-height: 24px; }
 .lane-lead { background: #c6a0f6; }
 .lane-idle { background: var(--s2); }
 .lane-owner { background: var(--peach); }
+.lane-colleague { background: #ecd96a; } /* a colleague's wait: a yellow no orange, green or blue lane tone sits within 25 ΔE of (#2458) */
 .lane-stretch.lane-pause, .lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 3px, var(--s0) 3px 6px); color: var(--text); }
 .lane-pause > .lane-label, .lane-pause > .lane-end { background: var(--s0); border-radius: 3px; padding: 0 3px; margin: 0 -3px; } /* margin cancels padding: fit is unchanged */
 .sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
@@ -1161,7 +1162,7 @@ function nowWords(text, acts) {
 // The sprint lanes (#1795): drawn only while the view carries `time`, from `lane` of each running sprint. One shared axis runs over the same 24 hours the server places (`LANE_HOURS` in view.py) up to now, its marks on local multiples of six hours; a stretch is placed on it by its from and to, and time no stretch covers stays empty.
 const LANE_FAMILY = {
   "working-build": "lane-work lane-build", "working-review": "lane-work lane-review", "working-checks": "lane-work lane-checks",
-  "merge-line": "lane-merge", owner: "lane-owner", lead: "lane-lead", idle: "lane-idle", pause: "lane-pause",
+  "merge-line": "lane-merge", owner: "lane-owner", lead: "lane-lead", idle: "lane-idle", pause: "lane-pause", colleague: "lane-colleague",
 };
 const LANE_HOURS = 24;
 const LANE_TICK_HOURS = 6;
