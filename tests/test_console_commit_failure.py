@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -345,6 +346,67 @@ class ReconciledEnvironmentTest(CommitFailureCase):
         self.assertEqual(self.steps(), ["applied", "opened"])
         self.assertTrue((self.parent / "hook-passed").exists())
         self.assertFalse((self.parent / "devenv-calls").exists())
+
+
+class ParkingCondition(threading.Condition):
+    """A `Condition` that sets `parked` when a waiter enters `wait` (`wait_for` waits through it)."""
+
+    def __init__(self):
+        super().__init__()
+        self.parked = threading.Event()
+
+    def wait(self, timeout=None):
+        self.parked.set()
+        return super().wait(timeout)
+
+
+class CancelReadsTheCoveringViewTest(CancelChecks, CommitFailureCase):
+    """A cancel answers from the view drawn after the rebuild that covers the failed commit's rows (#2537)."""
+
+    def setUp(self):
+        super().setUp()
+        self.deferring, self.deferred = False, []
+        self.hooked(CHATTY)
+        self.deferring = True
+        self.run_approval("opened", "apply_failed", plan_id=self.shown["plan_id"])
+        self.assertEqual(len(self.deferred), 1)  # the commit failure is stored; its pass has not run
+        self.assertLess(self.svc._drawn, self.svc._marked)  # stored in the log, not drawn yet
+
+    def start(self, fake, **kwargs):
+        kwargs["rebuild_dispatch"] = lambda job: self.deferred.append(job) if self.deferring else job()
+        return super().start(fake, **kwargs)
+
+    def run_deferred_pass(self):
+        while self.deferred:
+            self.deferred.pop()()
+
+    def test_a_cancel_after_a_failed_commits_evidence_is_stored_reads_the_view_after_the_covering_rebuild(self):
+        svc = self.svc
+        svc._published = parking = ParkingCondition()
+        self.assertIsNone(svc._evidence_card)  # the stale view has no card yet
+        answers = []
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            thread = threading.Thread(target=lambda: answers.append(self.cancel({"root": str(self.repo)})))
+            thread.start()
+            self.addCleanup(thread.join, 30)
+            self.assertTrue(parking.parked.wait(10), "the cancel never waited for the covering pass")
+            self.assertFalse(svc._ingest.locked())  # it waits holding no lock
+            self.assertEqual(answers, [])
+            self.run_deferred_pass()
+            thread.join(30)
+        self.assertEqual(len(answers), 1)
+        status, _, answer = answers[0]
+        self.assertEqual((status, answer), (409, register.CANCEL_UNSEEN.encode() + b"\n"))
+        self.assertIn(f"console: register_cancel_refused {register.CANCEL_UNSEEN}", errors.getvalue())
+        self.assertTrue(Path(approve.retained(self.shown["plan_id"])["worktree"]).is_dir())
+        self.assertEqual(self.rows("registration.cancelled"), [])
+
+    def test_a_cancel_of_a_card_delivered_after_the_covering_rebuild_goes_through(self):
+        self.run_deferred_pass()
+        self.svc.delivered(self.svc.version)
+        self.assertEqual(self.cancel({"root": str(self.repo)})[::2], (204, b""))
+        self.assertEqual(len(self.rows("registration.cancelled")), 1)
 
 
 class CancelUntilShownTest(CancelChecks, CommitFailureCase):

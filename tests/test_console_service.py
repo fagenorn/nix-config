@@ -2639,8 +2639,9 @@ class MovementTest(Case):
             branch_pattern_of=lambda repo: "issue-<num>-<slug>", dispatch=lambda job: job(),
             clock=lambda: self.now, slug_of=lambda root: "owner/p00", pull_reader=reader,
             local_reader=local_reader, write_sleep=lambda seconds: None,
-            monotonic=lambda: 0.0, **kwargs)
+            monotonic=lambda: 0.0, **support.SYNC_REBUILD, **kwargs)
         self.addCleanup(svc.close)
+        support.settle_writes(svc)
         return svc
 
     def running_sprint(self, svc):
