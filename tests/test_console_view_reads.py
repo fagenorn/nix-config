@@ -45,11 +45,26 @@ def view_byte_reads(source: str) -> list[int]:
                   if isinstance(node, ast.Attribute) and node.attr == "view_bytes")
 
 
+def _call_name(call: ast.Call):
+    return getattr(call.func, "attr", getattr(call.func, "id", None))
+
+
 def _unwaited(node: ast.FunctionDef) -> list[int]:
-    waits = [call.lineno for call in ast.walk(node) if isinstance(call, ast.Call)
-             and getattr(call.func, "attr", getattr(call.func, "id", None)) in WAITS]
-    return sorted(read.lineno for read in ast.walk(node) if isinstance(read, ast.Attribute) and read.attr == "view_bytes"
-                  and not any(wait < read.lineno for wait in waits))
+    """The line of each `.view_bytes` read whose latest completed call before it is not a wait.
+
+    A read straight after a wait is the drawn view; a call between them (a poll, a write, an action) may have marked a
+    pass the wait did not cover, so the read needs a wait of its own after it.
+    """
+    calls = [call for call in ast.walk(node) if isinstance(call, ast.Call)]
+    unwaited = []
+    for read in ast.walk(node):
+        if not (isinstance(read, ast.Attribute) and read.attr == "view_bytes"):
+            continue
+        before = [call for call in calls if (call.end_lineno, call.end_col_offset) <= (read.lineno, read.col_offset)]
+        last = max(before, key=lambda call: (call.end_lineno, call.end_col_offset), default=None)
+        if last is None or _call_name(last) not in WAITS:
+            unwaited.append(read.lineno)
+    return sorted(unwaited)
 
 
 def unwaited_view_reads(source: str, function: str) -> list[int]:
@@ -90,6 +105,9 @@ class ViewReadLintTest(unittest.TestCase):
         planted = "def f(svc):\n    svc.poll_spend()\n    return svc.view_bytes\n"
         self.assertEqual(unwaited_view_reads(planted, "f"), [3])
         self.assertEqual(unwaited_view_reads(planted.replace("    return", "    support.wait_drawn(svc)\n    return"), "f"), [])
+        late = "def f(svc):\n    support.wait_drawn(svc)\n    svc.poll_spend()\n    return svc.view_bytes\n"
+        self.assertEqual(unwaited_view_reads(late, "f"), [4])  # a wait before the poll does not cover the read after it
+        self.assertEqual(unwaited_view_reads(late.replace("    return", "    support.wait_drawn(svc)\n    return"), "f"), [])
         unwaited = {}
         for name, functions in LISTED.items():
             source = (TESTS / name).read_text(encoding="utf-8")

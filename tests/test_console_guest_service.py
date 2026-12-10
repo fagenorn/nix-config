@@ -1069,6 +1069,23 @@ class ScopedReadTest(GuestCase):
         self.assertEqual(guest.read_numbers(self.store.with_name(guest.NUMBERS_FILE)), {})
 
 
+class GuestFirstViewTest(GuestCase):
+    def test_a_guest_read_does_not_wait_for_the_first_spend_read(self):
+        """A guest view carries no spend, so neither its state read nor its stream's first frame waits for that read (#2594)."""
+        self.seed()
+        release = threading.Event()
+        real = service.ConsoleService._poll_spend
+        with mock.patch.object(service.ConsoleService, "_poll_spend",
+                               lambda svc: (release.wait(30), real(svc))[1]):
+            svc = self.start(state_wait=0.3, view_wait=0.3)
+            self.addCleanup(release.set)  # runs before the service closes, which joins the held spend thread
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                self.assertEqual(self.guest(svc, "GET", "/api/state")[0], 200)
+                self.assertTrue(next_frame(self.open_stream(svc)).startswith(b"event: view\ndata: "))
+        self.assertNotIn("view_wait_expired", errors.getvalue())
+
+
 class OwnAccountServiceTest(GuestCase):
     def numbers(self):
         return guest.read_numbers(self.store.with_name(guest.NUMBERS_FILE))

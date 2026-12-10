@@ -3053,6 +3053,40 @@ class SpendServiceTest(Case):
         frame = next(line for line in iter(response.readline, b"") if line.startswith(b"data: "))
         self.assertEqual(json.loads(frame[len(b"data: "):])["spend"]["days"][-1]["total"]["input"], 42)
 
+    def test_a_start_that_fails_before_the_spend_thread_leaves_no_first_read_pending(self):
+        """The mark is set as the thread that clears it starts: a start that raises earlier leaves no wait that never ends (#2594)."""
+        built = []
+
+        def failing(svc):
+            built.append(svc)
+            raise RuntimeError("settle failed")
+
+        with mock.patch.object(service.ConsoleService, "_settle_looks", failing):
+            with self.assertRaises(RuntimeError):
+                self.begin()
+        self.addCleanup(built[0].close)
+        self.assertFalse(built[0]._spend_first_pending)
+
+    def test_a_waiter_whose_bound_is_spent_on_the_first_spend_read_does_not_wait_for_ingest(self):
+        """A drawn view and a spent bound answer False at once, though a writer holds `_ingest` (#2594)."""
+        release = threading.Event()
+        real = service.ConsoleService._poll_spend
+        with mock.patch.object(service.ConsoleService, "_poll_spend",
+                               lambda svc: (release.wait(30), real(svc))[1]):
+            svc = self.begin()
+            try:
+                self.assertTrue(svc._stale is None and svc._drawn >= svc._marked)  # nothing is undrawn; only the first spend read is pending
+                answers = []
+                with contextlib.redirect_stderr(io.StringIO()):
+                    with svc._ingest:  # a writer holds it for the whole call
+                        waiter = threading.Thread(target=lambda: answers.append(svc.need_view(0.2)), daemon=True)
+                        waiter.start()
+                        waiter.join(5)
+                        self.assertFalse(waiter.is_alive(), "the waiter blocked on `_ingest` with its bound spent")
+            finally:
+                release.set()
+        self.assertEqual(answers, [False])
+
     def test_a_cancel_is_not_refused_for_a_first_spend_read_that_outlasts_the_bound(self):
         """The card a cancel reads has no spend: a slow first spend read leaves every stored write drawn, so it is no refusal (#2594)."""
         release = threading.Event()

@@ -4372,22 +4372,23 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self._send(200, "image/png", data, cache="private")
 
     def _stream(self, wait: Callable[[int], tuple[int, bytes | None] | None],
-                delivered: Callable[[int], None] | None = None):
+                delivered: Callable[[int], None] | None = None, *, spend: bool = True):
         """Write views as they publish; `delivered` hears each version once written.
 
         Only the owner's stream passes it: a guest view never carries the evidence card, so a frame
-        written to a colleague shows the owner nothing (ADR-console-071).
+        written to a colleague shows the owner nothing (ADR-console-071). A guest view never carries spend either,
+        so the guest's stream passes `spend=False` and its first frame does not wait for the first spend read (ADR-console-128).
         """
         console = self.server.console
         self.close_connection = True
         console.open_reader()  # a connected reader keeps passes running; released when the connection ends (ADR-console-126)
         try:
-            self._write_stream(console, wait, delivered)
+            self._write_stream(console, wait, delivered, spend)
         finally:
             console.close_reader()
 
     def _write_stream(self, console: "ConsoleService", wait: Callable[[int], tuple[int, bytes | None] | None],
-                      delivered: Callable[[int], None] | None):
+                      delivered: Callable[[int], None] | None, spend: bool = True):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -4396,7 +4397,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         seen = -1
         try:
-            console.need_view()  # the first frame is drawn from every stored change
+            console.need_view(spend=spend)  # the first frame is drawn from every stored change
             while not console.closing:
                 change = wait(seen)
                 if change is None:
@@ -4481,7 +4482,7 @@ class GuestHandler(ConsoleHandler):
             self._send(200, "text/html; charset=utf-8", console.guest_page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
-            console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            console.need_view(console.state_wait, spend=False)  # a guest view carries no spend (ADR-console-128)
             fresh = console.guest_snapshot  # drawn from the writes just waited for, but only under the policy that admitted this read
             kept = (fresh.policy.access == snapshot.policy.access and fresh.policy.name == snapshot.policy.name
                     and fresh.epoch == snapshot.epoch)  # the tailnet addresses move with a pass and are no part of what admitted it
@@ -4490,7 +4491,7 @@ class GuestHandler(ConsoleHandler):
                 return self._refuse(403, guest.NOT_SHARED_TEXT)
             self._send(200, "application/json", view)
         elif route == STREAM_PATH:
-            self._stream(self._readmitting(snapshot, login, hosts, forwarded_hosts, logins))
+            self._stream(self._readmitting(snapshot, login, hosts, forwarded_hosts, logins), spend=False)
         elif route.startswith(PICTURE_PREFIX):
             self._guest_picture(route, policy.name, snapshot.pictures.get(login, frozenset()))
         else:
@@ -5847,8 +5848,10 @@ class ConsoleService(ActionPermit):
             with self._published:
                 # the first spend read comes first: the view drawn after it carries spend (ADR-console-128)
                 read = self._published.wait_for(lambda: not self._spend_first_pending or self._closing, wait)
-        if read and self._stale is None and self._drawn >= self._marked:
-            return True  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
+        if self._stale is None and self._drawn >= self._marked:
+            if not read:
+                print(f"console: view_wait_expired {wait:g}", file=sys.stderr)  # the bound is spent: no `_ingest` is waited for
+            return read  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
         with self._ingest:
             if self._stale is not None:
                 self._page_asked = True
@@ -13547,8 +13550,6 @@ class ConsoleService(ActionPermit):
                 self._apply(self.log.append(rows))
 
     def start(self) -> None:
-        with self._published:
-            self._spend_first_pending = True  # a reader's first view waits for it (ADR-console-128)
         self._settle_looks()
         self._resume_activation()
         self._watcher = threading.Thread(target=self._watch, name=WATCH_THREAD, daemon=True)
@@ -13587,6 +13588,8 @@ class ConsoleService(ActionPermit):
         self._digest_thread.start()
         self._spend_thread = threading.Thread(
             target=self._spend_loop, name=SPEND_THREAD, daemon=True)
+        with self._published:
+            self._spend_first_pending = True  # set as the thread starts, so a failed start leaves no mark only it clears (ADR-console-128)
         self._spend_thread.start()
         if self._prober is not None or self._signin_reader is not None:
             self._probe_thread = threading.Thread(
