@@ -1,6 +1,7 @@
 """`pass_cost`: what one rebuild pass of the console costs, by stage and by read, over a copy of the store (#2590).
 
-`python -m agent_tools.console.pass_cost [--store PATH] [--registry PATH] [--passes N] [--until ISO]` copies the
+`python -m agent_tools.console.pass_cost [--store PATH] [--registry PATH] [--passes N] [--until ISO]
+[--store-only]` copies the
 console's event log with SQLite's backup API from a source opened `mode=ro`, and the registry (a JSON file, so its
 bytes) into a temporary directory. It builds a `ConsoleService` over the copy that starts no server and no poll
 thread (its listening sockets are bound and never served), connects one reader, and makes `--passes` (default 5) full
@@ -17,15 +18,18 @@ Output is markdown, in three parts:
   sections `derive_view` builds, `pass: <name>`), and `pass (rest)`, the time of none of them. A row's seconds are its
   own, never those of a function it calls that has a row, so `median pass s` is the pass that took the median total
   and its rows sum to `pass total`. `median s` is the median of that row over all passes.
-- `## Reads`: each file read (`open`, `stat`, `listdir`, `scandir`), process wait (`run`) and store read (`store`)
-  made inside a pass, by the nearest caller in `agent_tools`, with its count and seconds in the median pass. These
-  seconds are inside the stage rows, not beside them.
+- `## Reads`: each file read (`open`, `stat`, `listdir`, `scandir`), child process (`run`, its `communicate`) and
+  store read (`store`) made inside a pass, by the nearest caller in `agent_tools`, with its count and seconds in the
+  median pass. These seconds are inside the stage rows, not beside them.
 - `## Store facts`: `events` replayed, `sprints`, and `key bytes`, the size of the pickled input key.
 
+`--store-only` leaves the live host's session directories, profile directories, engine runs and ping log out, so the
+run reads the store and the registry alone. Without it the scratch service reads them as the console does, and the
+difference between the two runs is what the host itself adds to a pass.
+
 `--until <ISO>` replays only the events at or before that time: the later rows are deleted from the copy (its
-append-only triggers dropped there), the service's clock and its log's clock stand at that time, and the live
-host's session directories, profile directories, engine runs and ping log are left out, so the run reads the store
-and the registry alone and a before-measure is not mixed with what is running now.
+append-only triggers dropped there) and the service's clock and its log's clock stand at that time. It implies
+`--store-only`, since the host's directories hold the present, not that time.
 
 A stage is timed by wrapping the functions the pass names (the callees of `_rebuild_pass`, `_plan`, `_view_inputs`,
 `_next_numbers`, `_derive`, `_publish_derived` and `derive_view`, read from their code) for the length of the run and
@@ -183,7 +187,9 @@ def read_of(meter: Meter, kind: str, function: Callable) -> Callable:
 
 
 def callees(function: Callable, module: types.ModuleType, cls: type | None = None) -> Iterator[tuple[object, str]]:
-    """`(owner, name)` for each function of this package that `function`'s code names: a method of `cls`, a function or a module's function."""
+    """`(owner, name)` for each function of this package that `function`'s code names.
+
+    That is a method of `cls`, a function of `module`, or a function of a package module that `module` imports."""
     names = set(function.__code__.co_names)
     for name in sorted(names):
         if cls is not None and isinstance(cls.__dict__.get(name), types.FunctionType):
@@ -311,8 +317,8 @@ def install_libraries(meter: Meter, patches: Patches) -> None:
             kind = {"open": "open", "stat": "stat", "lstat": "stat", "listdir": "listdir", "scandir": "scandir",
                     "readlink": "stat"}[name]
             patches.set(module, name, read_of(meter, kind, getattr(module, name)))
-    for name in ("communicate", "wait"):
-        patches.set(subprocess.Popen, name, read_of(meter, "run", subprocess.Popen.__dict__[name]))
+    patches.set(subprocess.Popen, "communicate",
+                read_of(meter, "run", subprocess.Popen.__dict__["communicate"]))  # one count per child that is waited for
     patches.set(event_log.EventLog, "events", read_of(meter, "store", event_log.EventLog.__dict__["events"]))
 
 
@@ -371,7 +377,8 @@ class Measure:
     order: list[str] = field(default_factory=list)
 
 
-def measure(store: Path, registry: Path, passes: int, until: datetime | None = None) -> Measure:
+def measure(store: Path, registry: Path, passes: int, until: datetime | None = None,
+            store_only: bool = False) -> Measure:
     """Copy the store and registry, run `passes` full passes over the copy and return what each cost."""
     with tempfile.TemporaryDirectory(prefix="console-pass-cost-") as directory:
         scratch = Path(directory)
@@ -384,11 +391,12 @@ def measure(store: Path, registry: Path, passes: int, until: datetime | None = N
             trim_events(copied, until_text)
         result = Measure(events=count_events(copied))
         seams: dict = {}
-        if until is not None:
-            seams = dict(clock=lambda: until.timestamp(), log_clock=lambda: until_text, session_dirs=lambda: [],
-                         profile_dirs=lambda: [], ping_log=lambda: None)
+        if store_only or until is not None:
+            seams = dict(session_dirs=lambda: [], profile_dirs=lambda: [], ping_log=lambda: None)
         else:
             seams = dict(engine_runs_root=engine_ledger.runs_root())
+        if until is not None:
+            seams.update(clock=lambda: until.timestamp(), log_clock=lambda: until_text)
         meter, patches = Meter(), Patches()
         with contextlib.ExitStack() as cleanup:
             if shares(copied):  # a socket path is short: its folder is made under /tmp, and deleted with the copy
@@ -447,7 +455,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--store", type=Path, default=None, help="the console event log (default: the console's)")
     parser.add_argument("--registry", type=Path, default=None, help="the project registry (default: the console's)")
     parser.add_argument("--passes", type=int, default=DEFAULT_PASSES, help="full passes to make (default: %(default)s)")
-    parser.add_argument("--until", default=None, metavar="ISO", help="replay only the events at or before this time")
+    parser.add_argument("--until", default=None, metavar="ISO",
+                        help="replay only the events at or before this time (implies --store-only)")
+    parser.add_argument("--store-only", action="store_true",
+                        help="leave out the host's session and profile directories, engine runs and ping log")
     return parser
 
 
@@ -465,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
     store = service.default_store() if args.store is None else args.store
     registry = service.default_registry() if args.registry is None else args.registry
     try:
-        result = measure(Path(store), Path(registry), args.passes, until)
+        result = measure(Path(store), Path(registry), args.passes, until, args.store_only)
     except (sqlite3.Error, OSError) as error:
         print(f"pass_cost: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
