@@ -16,6 +16,10 @@ entries, plus the target of each `--pair SOURCE=TARGET` that is not a member (th
 ceiling and the total cover every file a local check runs.
 `recorded_total(timings, members)` is the sum of the recorded times of `members` (a member with no row adds nothing);
 `TOTAL_SECONDS` is the ceiling of that sum, 3,000 s.
+`needless_online_only(timings, members, entries, local)` is the `(entry, seconds)` pairs of the `entries` that match no member
+recorded over the ceiling and whose matched members' recorded total, added to `recorded_total(timings, local)`, stays at or
+under the total: bringing that entry back local would break neither limit (an entry matching nothing, or only unrecorded
+members, weighs 0 s).
 `platform_skipped(root, entries, members)` is the `members` that an `entries` glob leaves out of the local run and that hold
 a `skipIf`/`skipUnless` (a decorator or a call) whose condition reads `sys.platform` or `platform.system()`, directly, through
 a module-level constant bound to such a read (here or in a helper of `tests/`) or through a decorator a helper binds (imported
@@ -59,6 +63,19 @@ def over_ceiling(timings: Mapping[str, float], members: Sequence[str], ceiling: 
 def recorded_total(timings: Mapping[str, float], members: Sequence[str]) -> float:
     """The sum of the recorded seconds of `members`; a member with no row adds nothing."""
     return sum(timings[m] for m in members if m in timings)
+
+
+def needless_online_only(timings: Mapping[str, float], members: Sequence[str], entries: Sequence[str],
+                         local: Sequence[str]) -> list[tuple[str, float]]:
+    """The `(entry, seconds)` of each `entries` glob that matches no member over `CEILING_SECONDS` and whose matched members, added to `local`'s recorded total, stay at or under `TOTAL_SECONDS`."""
+    base = recorded_total(timings, local)
+    needless = []
+    for entry in entries:
+        matched = [m for m in members if fnmatch.fnmatchcase(m, entry)]
+        seconds = recorded_total(timings, matched)
+        if not over_ceiling(timings, matched, CEILING_SECONDS) and base + seconds <= TOTAL_SECONDS:
+            needless.append((entry, seconds))
+    return needless
 
 
 TOUCHED_RECIPE = "test-touched:"

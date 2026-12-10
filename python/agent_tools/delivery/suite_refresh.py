@@ -14,6 +14,17 @@ directory) is the checkout that decides whether a member's file still exists.
   the form of `suite_record.dump_timings`.
 - `overlay --base COMMITTED --over REFRESHED --out OUT` writes the rows of REFRESHED plus every row of COMMITTED for a
   member REFRESHED lacks, minus the rows whose file is gone.
+- `schedule --committed C --cache DIR --out OUT` writes the timings a run schedules from, into OUT. With no record in
+  DIR (missing or empty) it copies C to `OUT/timings.json`. With a record that `load_record` and `read_timings` accept
+  it writes the overlay of DIR's `timings.json` on C to `OUT/timings.json` and copies DIR to `OUT/suite-refresh`. With
+  a record they refuse (a `UsageError`, `OSError` or `ValueError`) it prints `suite-refresh: warning: the refresh cache
+  DIR cannot be used (<reason>); using the committed timings`, copies C and no record, and exits 0, so this
+  run's `drift --main` sees no record and prints `NO_RECORD`. A C that cannot be read is a usage error. CI's `Write the
+  schedule` step runs it over the `suite-refresh-<sha>` cache a green main push saved (issue 2574).
+- `base --committed C --cache DIR --out FILE` writes the timings the main refresh starts from: DIR's `timings.json`
+  when DIR holds a record `load_record` accepts, else C, with the same warning as `schedule` when the record is
+  refused. CI's `Refresh the timings and record the run` step runs it, so a corrupt cache heals on the next green main
+  push, because `record` then rewrites the whole record (issue 2574).
 - `record --base IN --report R... --timings REFRESHED --out DIR` writes the main record of a green main run into DIR:
   `base.json` (the timings the refresh started from), `reports/<n>.json` (the run's joined reports, n from 1) and
   `timings.json` (the refreshed result). CI stores that directory as the cache `suite-refresh-<sha>`.
@@ -150,17 +161,17 @@ def say(text: str) -> None:
     print(f"suite-refresh: {text}")
 
 
-def load_record(directory: Path) -> tuple[dict[str, float], list[dict[str, float]]] | None:
-    """The base timings and reports of the main record in `directory`; none when there is no record, a UsageError
-    when it is malformed."""
+def load_record(directory: Path) -> tuple[dict[str, float], dict[str, float], list[dict[str, float]]] | None:
+    """The base timings, refreshed timings and reports of the main record in `directory`; none when there is no
+    record, a UsageError when it is malformed."""
     if not directory.is_dir() or not any(directory.iterdir()):
         return None
     base = read_timings(directory / "base.json", "main record base")
-    read_timings(directory / "timings.json", "main record timings")
+    timings = read_timings(directory / "timings.json", "main record timings")
     paths = sorted((directory / "reports").glob("*.json"))
     if not paths:
         raise UsageError(f"main record {directory}: no reports")
-    return base, [read_report(path) for path in paths]
+    return base, timings, [read_report(path) for path in paths]
 
 
 def main_lines(directory: Path, exists: Callable[[str], bool], refresh_with: Refresh) -> list[str] | None:
@@ -170,7 +181,7 @@ def main_lines(directory: Path, exists: Callable[[str], bool], refresh_with: Ref
     if record is None:
         say(NO_RECORD)
         return None
-    base, reports = record
+    base, _, reports = record
     result = refresh_with(base, reports, exists)
     measured = {member: seconds for report in reports for member, seconds in report.items()}
     kept = {member: seconds for member, seconds in measured.items() if exists(file_of(member))}
@@ -213,6 +224,14 @@ def build_parser() -> argparse.ArgumentParser:
     recording.add_argument("--report", action="append", required=True)
     recording.add_argument("--timings", required=True)
     recording.add_argument("--out", required=True)
+    scheduling = commands.add_parser("schedule", parents=[common])
+    scheduling.add_argument("--committed", required=True)
+    scheduling.add_argument("--cache", required=True)
+    scheduling.add_argument("--out", required=True)
+    basing = commands.add_parser("base", parents=[common])
+    basing.add_argument("--committed", required=True)
+    basing.add_argument("--cache", required=True)
+    basing.add_argument("--out", required=True)
     drifting = commands.add_parser("drift", parents=[common])
     drifting.add_argument("--timings", required=True)
     drifting.add_argument("--report", action="append", required=True)
@@ -239,6 +258,36 @@ def record(args: argparse.Namespace) -> None:
         write(out / "reports" / f"{number}.json", Path(path).read_text(encoding="utf-8"))
 
 
+def usable_timings(cache: Path) -> dict[str, float] | None:
+    """The refreshed timings of the main record in `cache`; none, with a warning when the record is unreadable, when
+    there is none. `schedule` and `base` share this decision."""
+    try:
+        record = load_record(cache)
+    except (UsageError, OSError, ValueError) as error:
+        say(f"warning: the refresh cache {cache} cannot be used ({error}); using the committed timings")
+        return None
+    return None if record is None else record[1]
+
+
+def base(args: argparse.Namespace) -> None:
+    committed = Path(args.committed)
+    read_timings(committed, "committed timings")
+    over = usable_timings(Path(args.cache))
+    write(Path(args.out), committed.read_text(encoding="utf-8") if over is None else dump_timings(over))
+
+
+def schedule(args: argparse.Namespace, exists: Callable[[str], bool]) -> None:
+    committed = Path(args.committed)
+    rows = read_timings(committed, "committed timings")
+    cache, out = Path(args.cache), Path(args.out)
+    over = usable_timings(cache)
+    if over is None:
+        write(out / "timings.json", committed.read_text(encoding="utf-8"))
+        return
+    write(out / "timings.json", dump_timings(overlay(rows, over, exists)))
+    shutil.copytree(cache, out / "suite-refresh", dirs_exist_ok=True)
+
+
 def main(argv: Sequence[str] | None = None, *, refresh: Refresh = refresh) -> int:
     """Run one command; `refresh` is the refresh `drift` re-runs over the record."""
     args = build_parser().parse_args(argv)
@@ -254,6 +303,10 @@ def main(argv: Sequence[str] | None = None, *, refresh: Refresh = refresh) -> in
                 read_timings(Path(args.over), "refreshed timings"), exists)))
         elif args.command == "record":
             record(args)
+        elif args.command == "base":
+            base(args)
+        elif args.command == "schedule":
+            schedule(args, exists)
         else:
             return drift(args, refresh)
     except UsageError as error:

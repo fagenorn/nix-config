@@ -713,22 +713,14 @@ DOTNET_PARITY_REPLAY = "\n".join([
 REFRESH_MODULE = "PYTHONPATH=python python3 -m agent_tools.delivery.suite_refresh"
 SCHEDULE_WRITE = "\n".join([
     "mkdir suite-schedule",
-    "if [ -f suite-refresh/timings.json ]; then",
-    f"  {REFRESH_MODULE} overlay --base python/agent_tools/delivery/suite_timings.json "
-    "--over suite-refresh/timings.json --out suite-schedule/timings.json",
-    "  cp -R suite-refresh suite-schedule/suite-refresh",
-    "else",
-    "  cp python/agent_tools/delivery/suite_timings.json suite-schedule/timings.json",
-    "fi",
+    f"{REFRESH_MODULE} schedule --committed python/agent_tools/delivery/suite_timings.json "
+    "--cache suite-refresh --out suite-schedule",
 ])
 MAIN_REPORTS = ("--report suite-timing/plain/suite-timing.json --report suite-timing/dotnet/dotnet-joined.json")
 REFRESH_AND_RECORD = "\n".join([
-    "if [ -f suite-refresh/timings.json ]; then",
-    '  cp suite-refresh/timings.json "$RUNNER_TEMP/base.json"',
-    "else",
-    '  cp python/agent_tools/delivery/suite_timings.json "$RUNNER_TEMP/base.json"',
-    "fi",
     "export PYTHONPATH=python",
+    "python3 -m agent_tools.delivery.suite_refresh base --committed python/agent_tools/delivery/suite_timings.json "
+    '--cache suite-refresh --out "$RUNNER_TEMP/base.json"',
     "python3 -m agent_tools.delivery.suite_refresh refresh --timings \"$RUNNER_TEMP/base.json\" "
     f"{MAIN_REPORTS} --out \"$RUNNER_TEMP/refreshed.json\"",
     "python3 -m agent_tools.delivery.suite_refresh record --base \"$RUNNER_TEMP/base.json\" "
@@ -797,7 +789,7 @@ CI_STEP_CLASSES = {
     ("ci.yaml", "suite-schedule", "actions/cache/restore@v4"):
         ("not-lint", "restores the newest main refresh"),
     ("ci.yaml", "suite-schedule", SCHEDULE_WRITE):
-        ("not-lint", "overlays the main refresh on the committed timings, or copies the committed file"),
+        ("not-lint", "overlays the main refresh on the committed timings, or copies the committed file when the cache is missing or unusable"),
     ("ci.yaml", "suite-schedule", "actions/upload-artifact@v4"):
         ("not-lint", "uploads the run's schedule and the restored main record"),
     ("ci.yaml", "suite-timings-refresh", CHECKOUT): SETUP,
