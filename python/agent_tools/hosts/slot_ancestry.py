@@ -2,8 +2,8 @@
 
 An engine installed before 2493 holds one slot for its whole run and passes its checks neither the descriptor nor
 `AGENT_BUILD_SLOT`, so a wrapped recipe below it would wait for a second slot and exit 75. `held_by_ancestor(directory)` has two routes.
-The table route is first (below). The name route (#2561) answers only when the tables cannot be read (no ancestor can be listed,
-or lsof does not show this process its own open file): it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
+The table route is first (below). The name route (#2561) answers only when the tables cannot be read (no ancestor can be listed, a ps
+read of the ancestry times out or fails partway, or an lsof of a slot file gives no answer, and no locked slot file is shown held by the ancestors found so far, or lsof does not show this process its own open file): it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
 `AGENT_BUILD_SLOT=<file>:<descriptor>` names a regular `slot-<i>.lock` (no link) of `directory` that a fresh shared probe finds
 locked. A whole-run engine hands the name down, and Claude Code's Bash tool closes the descriptor but keeps the variable, so
 a session's shell has the name and no descriptor, and in a sandboxed shell ps and lsof answer nothing. Where the tables do
@@ -79,6 +79,8 @@ def locked(path: Path) -> bool:
 
 
 def _linux_ancestors() -> list[int]:
+    """The ancestor pids from /proc. A read that fails partway (an ancestor exiting between two reads) ends the walk with
+    the pids listed so far: unlike ps, /proc does not time out, and `_linux_holding` still reads the listed pids' descriptors."""
     pids: list[int] = []
     pid = os.getppid()
     while pid > 1 and len(pids) < MAX_DEPTH:
@@ -122,24 +124,39 @@ def _linux_holding(files: list[Path]) -> list[Path] | None:
 
 
 def _run(argv: list[str]) -> str | None:
+    done = _completed(argv)
+    return None if done is None else done.stdout
+
+
+def _completed(argv: list[str]) -> subprocess.CompletedProcess[str] | None:
     try:
-        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TABLE_SECONDS,
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=TABLE_SECONDS,
                               check=False)
     except (OSError, subprocess.SubprocessError):
         return None
-    return done.stdout
 
 
-def _macos_ancestors() -> list[int]:
+def _ps_parent(pid: int) -> int | None:
+    """The parent pid of `pid` from one ps read; None when ps timed out, raised, exited non-zero (whatever it printed) or
+    printed no pid. Only ps checks the exit status: lsof exits 1 when nothing is open, which is a readable answer."""
+    done = _completed([PS, "-o", "ppid=", "-p", str(pid)])
+    if done is None or done.returncode != 0 or not done.stdout.strip().isdigit():
+        return None
+    return int(done.stdout.strip())
+
+
+def _macos_ancestors() -> tuple[list[int], bool]:
+    """The ancestor pids read so far, and whether the walk reached the top; a ps read that times out, fails, exits non-zero or
+    prints no pid cuts the walk, as does the depth cap, and a list cut there can only miss a holder above the cut."""
     pids: list[int] = []
     pid = os.getppid()
     while pid > 1 and len(pids) < MAX_DEPTH:
         pids.append(pid)
-        text = _run([PS, "-o", "ppid=", "-p", str(pid)])
-        if text is None or not text.strip().isdigit():
-            break
-        pid = int(text.strip())
-    return pids
+        parent = _ps_parent(pid)
+        if parent is None:
+            return pids, False
+        pid = parent
+    return pids, pid <= 1  # a walk stopped by MAX_DEPTH did not reach the top either
 
 
 def _lsof(pids: list[int], path: Path) -> bool | None:
@@ -153,8 +170,11 @@ def _lsof(pids: list[int], path: Path) -> bool | None:
 def _macos_holding(files: list[Path]) -> list[Path] | None:
     """The files of `files` that an ancestor has open (one `lsof` per file, limited to the ancestor pids); None when
     the tables cannot be read: no ancestor listed, or lsof does not show this process its own open file (a sandboxed
-    shell's lsof answers nothing, which is no answer that nobody holds)."""
-    pids = _macos_ancestors()
+    shell's lsof answers nothing, which is no answer that nobody holds). When a ps read cut the walk, or an lsof of an
+    ancestor and a file gave no answer, what was already shown is still an answer: a locked held file is a holder, and only
+    a read that found none locked is unreadable, because the holder may sit above the cut or in the file not answered: a
+    listed ancestor's unlocked leftover open file is no holder, and the name route then decides."""
+    pids, complete = _macos_ancestors()
     if not pids:
         return None
     try:
@@ -166,7 +186,16 @@ def _macos_holding(files: list[Path]) -> list[Path] | None:
             return None
     finally:
         os.close(control)
-    return [path for path in files if _lsof(pids, path)]
+    held: list[Path] = []
+    answered = True
+    for path in files:  # every file is asked, so a holder is found whatever the listing order
+        answer = _lsof(pids, path)
+        if answer is None:  # no answer (timed out or raised) is no answer that nobody holds
+            answered = False
+        elif answer:
+            held.append(path)
+    # a locked holder shown is a holder; otherwise only a complete walk with every file answered is readable
+    return held if (complete and answered) or any(locked(path) for path in held) else None
 
 
 def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:
