@@ -953,6 +953,12 @@
 
 "tests/test_engine_tool_denied_on_dotnet.py": 30.98451011200001,
 
+"tests/test_engine_trial_report.py": 0.15023134400000515,
+
+"tests/test_engine_trial_switch.py": 4.7619338209999995,
+
+"tests/test_engine_trial_switch_on_dotnet.py": 103.86870712800001,
+
 "tests/test_engine_update_continue_on_dotnet.py": 294.497432561,
 
 "tests/test_engine_update_reload_on_dotnet.py": 303.341060197,
@@ -1148,6 +1154,8 @@
 "tests/test_outline_record.py": 0.37702978000000087,
 
 "tests/test_owner_services_units.py": 2.951397444999998,
+
+"tests/test_owner_stops.py": 0.06997743799999512,
 
 "tests/test_pinned_file.py": 0.2967017969999972,
 
