@@ -29,7 +29,8 @@ RULE = ("Never change a check's rule to make the check pass, neither its number 
         "list in a lint, layout or size table, no lines joined or rewritten only to pass a line count, and no code "
         "moved or imports changed only so that code still in use drops out of what a check measures; when the only "
         "way to pass is such a change, change nothing for it, return status blocked and name which rule and why in "
-        "notes, and the run stops for the owner; a change the issue's acceptance criteria ask for is allowed.")
+        "notes, and the run stops for the owner; a change the issue's acceptance criteria or the owner's answer ask "
+        "for is allowed.")
 
 # A review brief asks for a finding on a test that costs more than the fault needs.
 COSTLY_TEST = ("Report a test that costs more than the fault needs, of kind costly-test: one at the wrong level, "

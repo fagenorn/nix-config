@@ -248,7 +248,7 @@ class DirectProcedureTest(unittest.TestCase):
                 args = [(word, "x") for word in re.findall(r"\{\{([^}]+)\}\}", text)]
                 self.assertIn(rule, engine_session.render_prompt(text, args).splitlines())
         for needle in ("cap", "pin", "exception", "allowed list", "line count", "drops out of what a check measures",
-                       "blocked", "notes", "acceptance criteria"):
+                       "blocked", "notes", "acceptance criteria", "owner's answer"):
             with self.subTest(needle):
                 self.assertIn(needle, rule)
 
