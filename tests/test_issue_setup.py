@@ -45,6 +45,7 @@ OPEN_PULLS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/pulls?state=open&pe
 COMMENTS = ["api", "--paginate", "--slurp", f"repos/{SLUG}/issues/7/comments?per_page=100"]
 PR_LIST = ["pr", "list", "--repo", SLUG, "--state", "all", "--search", "7", "--json",
            "number,state,headRefName,closingIssuesReferences"]
+HEAD_LIST = ["pr", "list", "--repo", SLUG, "--head", "issue-7-add-a-greeting", "--state", "open", "--json", "number,baseRefName"]
 
 
 def gh_only(forge: ForgeWorld, directory: Path) -> Path:
@@ -309,8 +310,9 @@ class ForgeCommandTest(unittest.TestCase):
             env.pop(name, None)
         self.env = env
 
-    def register_reads(self, issue, pulls=()):
+    def register_reads(self, issue, pulls=(), headed=(), branch="issue-7-add-a-greeting"):
         self.forge.respond_json("gh", ISSUE_READ, issue)
+        self.forge.respond_json("gh", [*HEAD_LIST[:5], branch, *HEAD_LIST[6:]], list(headed))
         self.forge.respond_json("gh", OPEN_PULLS, [[]])
         self.forge.respond_json("gh", PR_LIST, list(pulls))
         self.forge.respond_json("gh", COMMENTS, [[]])
@@ -327,6 +329,17 @@ class ForgeCommandTest(unittest.TestCase):
         self.assertTrue(report["worktree_path"].endswith("/.worktrees/worktree-issue-7-add-a-greeting"))
         self.assertEqual(report["integration_branch"], "main")
         self.assertIn("Say hi.", report["issue_text"])
+
+    def test_preflight_reports_the_open_pull_request_headed_at_the_issue_branch_as_published(self):
+        issue = {"number": 7, "title": "Add a greeting", "body": "Say hi.", "state": "open", "labels": []}
+        for headed, published in (([{"number": 21, "baseRefName": "main"}], 21),
+                                  ([], None),
+                                  ([{"number": 22, "baseRefName": "release"}], None)):
+            with self.subTest(headed=headed):
+                self.register_reads(issue, headed=headed)
+                code, report = self.preflight()
+                self.assertEqual((code, report["verdict"]), (0, "clear"), (report, self.forge.calls()))
+                self.assertEqual(report["published"], published)
 
     def routing_world(self, *, bar=True, shard=True, worktree=True):
         """Write or leave out the platform bar and python shard and the issue worktree."""
@@ -400,7 +413,7 @@ class ForgeCommandTest(unittest.TestCase):
         hint.write_text("hint\n", encoding="utf-8")
         own = {"number": 11, "state": "OPEN", "headRefName": "issue-7-earlier-title",
                "closingIssuesReferences": []}
-        self.register_reads(self.issue("Fix `src/a.py`."), pulls=[own])
+        self.register_reads(self.issue("Fix `src/a.py`."), pulls=[own], branch="issue-7-earlier-title")
         code, report = self.plan_preflight(adopted_tree, branch="issue-7-earlier-title")
         self.assertEqual((code, report["verdict"]), (0, "clear"), (report, self.forge.calls()))
         self.assertEqual((report["branch"], report["worktree_path"]),

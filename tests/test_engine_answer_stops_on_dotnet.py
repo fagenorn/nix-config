@@ -132,7 +132,10 @@ class AnswerStopsTest(Scenario):
 
                     self.assertIn("takes no answer", str(refused.exception))
                     refused_at += 1
-        self.assertEqual(refused_at, 107)
+        # 107 and the eight stops of the landing fix round (issue 2573), each refused a plain answer because only `--grant lead|owner`
+        # starts or continues a round: default, deliver and outline `land-answer`; the `land-answer` child's claim-lost,
+        # pull-stopped, unreleased-lock, fix-stopped and review-stopped.
+        self.assertEqual(refused_at, 115)
 
     def test_an_answer_at_a_retry_or_nothing_stop_is_still_refused(self):
         run = self.run_of("direct")
@@ -445,8 +448,8 @@ class AnswerStopsTest(Scenario):
         first = project.deliver(procedures)
         self.assertEqual(first.returncode, 3, first.stdout + first.stderr)
         (run,) = project.runs()
-        shown = console_runs.line_text(engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False))
-        self.assertNotIn("your instruction was not read by any step", shown)
+        shown = console_runs.engine_entry(engine_ledger.fold(engine_ledger.read_run(run), project.events(run), lambda pid, started: False), None)
+        self.assertIsNone(shown["unread"])
         path = project.tmp / "answer.txt"
         path.write_text(ANSWER, encoding="utf-8")
         argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
@@ -462,7 +465,8 @@ class AnswerStopsTest(Scenario):
         self.assertEqual(state.answer_unread, "checks")
         self.assertEqual(state.as_json()["answer_unread"], "checks")
         entry = console_runs.engine_entry(state, None)
-        self.assertIn("your instruction was not read by any step", entry["text"])
+        self.assertEqual(entry["unread"], "an answer given to it was not taken up")
+        self.assertNotIn("an answer given to it was not taken up", entry["text"])
         self.assertTrue(entry["text"].startswith("its manager is working on it"), entry["text"])
 
 

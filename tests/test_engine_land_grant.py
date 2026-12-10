@@ -1,0 +1,150 @@
+"""The gate a landing grant passes before anything is written (issue 2573).
+
+`engine deliver --answer <file> --grant lead|owner` buys one fix round at a landing stop; `engine_rounds.refuse_grant` reads the
+run's ledger and the copy's `grant` member and raises `Refused` before any write. A plain `--answer` is refused, naming the
+grants already spent, only where no answer is taken today, and a plain continue of the `land-answer` stop is refused."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from agent_tools.delivery import engine, engine_core, engine_ledger, engine_rounds, engine_runs, engine_shell
+from tests.engine_procedure_copies import PROCEDURES
+
+TIER = "fast"  # a seeded ledger and the shipped copy of deliver, read in this process; no engine child runs
+
+INPUTS = {"holder": "host/run", "issue": 7, "repo": "owner/repo", "repo_root": "/work"}
+STAMP = "2026-12-02T00:00:00Z"
+
+
+def stop(name: str, step: str = "landing", need: str = "owner-decision", **members) -> dict:
+    return {"event": "stop_reached", "at": STAMP, "step": step, "stop": name, "need": need, **members}
+
+
+def granted(by: str) -> dict:
+    return {"event": "run_continued", "at": STAMP, "step": "answer-round", "answer": "fix it", "grant": {"by": by}}
+
+
+class LandGrantRefusalTest(unittest.TestCase):
+    def seeded(self, *events: dict, copy: dict | None = None, entry: str = "deliver") -> Path:
+        tmp = Path(tempfile.mkdtemp(prefix="land-grant-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        run = engine_ledger.create_run(
+            project="project", issue=7, procedure=entry, procedures_dir=PROCEDURES, platform_revision="revision",
+            host="host", inputs=INPUTS, now=datetime(2026, 12, 2, tzinfo=timezone.utc), token="abcd", root=tmp / entry)
+        for event in events:
+            engine_ledger.append_event(run, event)
+        if copy is not None:
+            (run / "procedure" / f"{entry}.json").write_text(json.dumps(copy), encoding="utf-8")
+        return run
+
+    def refused(self, run: Path, answer: str | None, grant: str | None) -> str:
+        before = {path: path.read_bytes() for path in run.rglob("*") if path.is_file()}
+        with self.assertRaises(engine_runs.Refused) as refusal:
+            engine_rounds.refuse_grant([run], None, answer, grant)
+        self.assertEqual({path: path.read_bytes() for path in run.rglob("*") if path.is_file()}, before)
+        return str(refusal.exception)
+
+    def test_a_second_answer_without_a_new_grant_is_refused_and_a_plain_continue_behaves_as_today(self):
+        spent = self.seeded(stop("checks"), granted("owner"), stop("land", answerable=False))
+        reason = self.refused(spent, "again", None)
+        for text in ("takes no answer", "owner", "--grant lead|owner"):
+            self.assertIn(text, reason)
+        self.assertIn("land", reason)
+        # A grant buys one more round at the same stop.
+        self.assertIsNone(engine_rounds.refuse_grant([spent], None, "again", "lead"))
+        # A plain continue at `land` passes, and the core re-enters `verification` from it.
+        self.assertIsNone(engine_rounds.refuse_grant([spent], None, None, None))
+        procedure = json.loads((spent / "procedure" / "deliver.json").read_text("utf-8"))
+        self.assertEqual(procedure["stops"]["land"]["reenter"], "verification")
+        again = self.seeded(stop("checks"), granted("owner"), stop("land-answer", answerable=False))
+        self.assertIn("land-answer", self.refused(again, None, None))
+        self.assertIn("--grant lead|owner", self.refused(again, "again", None))
+        # A plain answer at an answerable stop is taken as today.
+        self.assertIsNone(engine_rounds.refuse_grant([self.seeded(stop("checks"))], None, "x", None))
+        for name in ("head-moved", "restack-land"):
+            with self.subTest(name):
+                self.assertIn("takes no answer", self.refused(self.seeded(stop(name, answerable=False)), "x", None))
+                self.assertIsNone(engine_rounds.refuse_grant([self.seeded(stop(name, answerable=False))], None, "x", "owner"))
+
+    def test_a_grant_is_accepted_at_a_declared_stop_or_a_request_in_the_landing_and_refused_elsewhere(self):
+        request = stop("stopped-by-request", need="retry")
+        self.assertIsNone(engine_rounds.refuse_grant([self.seeded(request)], None, "x", "lead"))
+        plain = self.refused(self.seeded(request), "x", None)  # no answer is taken at a request stop today
+        self.assertIn("takes no answer", plain)
+        self.assertIn("--grant lead|owner", plain)
+        for name, events in (("a pinned stop", (stop("merge", answerable=False),)),
+                             ("a non-landing stop", (stop("verify"),)),
+                             ("a request outside the landing", (stop("stopped-by-request", "verification", "retry"),)),
+                             ("a run not at a stop", (stop("land", answerable=False), granted("lead")))):
+            with self.subTest(name):
+                self.assertIn(events[0]["stop"] if name != "a run not at a stop" else "--grant", self.refused(self.seeded(*events), "x", "owner"))
+        bare = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))
+        del bare["grant"]
+        old = self.seeded(stop("land", answerable=False), copy=bare)
+        self.assertIn("--grant", self.refused(old, "x", "owner"))
+        self.assertIsNone(engine_rounds.refuse_grant([old], None, "x", None))  # a copy with no grant continues as today
+        with self.assertRaisesRegex(engine_runs.Refused, "takes no answer, continue it without one"):
+            engine_rounds.refuse_answer([old], None)
+        self.assertIsNone(engine_rounds.refuse_grant([old], None, None, None))
+        for open_runs, replaced in (([], None), ([old], old)):
+            with self.assertRaises(engine_runs.Refused):
+                engine_rounds.refuse_grant(open_runs, replaced, "x", "lead")
+
+    def test_every_entry_of_a_delivery_takes_a_grant_at_its_landing_stops_not_only_the_blueprint_route(self):
+        # `engine deliver <issue>` with no `--plan` runs `default`, a planned issue `outline`, and `--plan blueprint` `deliver`.
+        shipped = json.loads((PROCEDURES / "deliver.json").read_text("utf-8"))["grant"]
+        for entry in ("default", "outline", "deliver"):
+            with self.subTest(entry):
+                copy = json.loads((PROCEDURES / f"{entry}.json").read_text("utf-8"))
+                self.assertEqual(copy["grant"], shipped)
+                self.assertEqual(copy["stops"]["land-answer"]["reenter"], shipped["step"])
+                for name in ("land", "head-moved", "checks"):
+                    run = self.seeded(stop(name, answerable=False), entry=entry)
+                    self.assertIsNone(engine_rounds.refuse_grant([run], None, "fix it", "owner"))
+                spent = self.seeded(stop("checks"), granted("owner"), stop("land", answerable=False), entry=entry)
+                self.assertIn("--grant lead|owner", self.refused(spent, "again", None))
+
+    def test_a_grant_without_an_answer_or_outside_lead_and_owner_is_a_usage_error(self):
+        for granter in ("lead", "owner"):
+            parsed = engine.build_parser().parse_args(["deliver", "7", "--answer", "a.txt", "--grant", granter])
+            self.assertEqual(parsed.grant, granter)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(engine.main(["deliver", "7", "--grant", "lead"]), 2)
+        self.assertIn("--grant needs --answer", err.getvalue())
+        with self.assertRaisesRegex(engine.UsageError, "invalid choice: 'stranger'"):
+            engine.build_parser().parse_args(["deliver", "7", "--answer", "a.txt", "--grant", "stranger"])
+
+
+class GrantReachesTheCoreOnlyThroughTheBuilderTest(unittest.TestCase):
+    """The core reads `granted` as given; `core_events` is where a grant's shape is checked (issue 2573)."""
+
+    def events(self, **members) -> list[dict]:
+        ledger = [{"event": "run_continued", "at": STAMP, "step": "answer-round", "answer": "fix it", **members}]
+        return engine_shell.core_events(Path("unused"), ledger)
+
+    def test_a_grant_by_lead_or_owner_with_no_visit_is_a_granted_continue(self):
+        for by in ("lead", "owner"):
+            self.assertEqual(self.events(grant={"by": by}),
+                             [{"type": "continued", "step": "answer-round", "visit": None, "granted": True}])
+        self.assertEqual(self.events(visit=2), [{"type": "continued", "step": "answer-round", "visit": 2}])
+
+    def test_a_grant_with_a_visit_or_by_no_grantor_is_refused_before_the_core_sees_it(self):
+        for name, members in (("a visit", {"grant": {"by": "owner"}, "visit": 1}),
+                              ("a stranger", {"grant": {"by": "stranger"}}),
+                              ("no grantor", {"grant": {}}),
+                              ("a grant that is no object", {"grant": "owner"})):
+            with self.subTest(name), self.assertRaises(engine_core.CoreError):
+                self.events(**members)
+
+
+if __name__ == "__main__":
+    unittest.main()

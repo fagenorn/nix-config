@@ -69,7 +69,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-answer", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))
@@ -557,6 +557,14 @@ CASES = [
         ("empty_object", {}, "invalid_field"),
         ("empty_member_list", {"drafted": []}, "invalid_field"),
         ("not_an_object", ["summary"], "invalid_field"))),
+    *(Case(f"refuse_{name}", editing("toy", _set(lambda toy: step(toy, "draft"), "refuse", rule)),
+           [("toy", "draft", defect)]) for name, rule, defect in (
+        ("outcome_outside_the_enum", {"nope": ["run.issue"]}, "invalid_reply"),
+        ("path_not_in_the_steps_in", {"stuck": ["run.range"]}, "invalid_reply"),
+        ("empty_object", {}, "invalid_field"),
+        ("empty_path_list", {"stuck": []}, "invalid_field"),
+        ("repeated_path", {"stuck": ["run.issue", "run.issue"]}, "invalid_field"),
+        ("not_an_object", ["run.issue"], "invalid_field"))),
     Case("unknown_grader",
          editing("toy", _set(lambda toy: step(toy, "tally"), "grader", "nope")),
          [("toy", "tally", "unknown_grader")]),
@@ -932,6 +940,69 @@ class ToyProcedureTest(unittest.TestCase):
             editing("toy", lambda toy: toy["stops"]["needs-owner"].update(again=["draft"])))
         code, out = check(str(directory))
         self.assertEqual((code, out), (0, SHIPPED_OK))
+
+
+class ProcedureCheckTest(unittest.TestCase):
+    @staticmethod
+    def granting(**grant: object) -> Callable[[Path], None]:
+        """The toy with a `call` step nothing reaches (`granted`) and a `grant` member, `grant` overriding its members."""
+        def change(toy: dict) -> None:
+            toy["steps"].append({"id": "granted", "stage": "landing", "kind": "call", "procedure": "toy-child",
+                                 "holds": "live", "in": ["run.issue"], "mutates": True,
+                                 "on": {"done": "done", "child-stop": "needs-owner", "claim-lost": "claim-lost"}})
+            toy["grant"] = {"step": "granted", "stage": "landing", "stops": ["needs-owner"], **grant}
+        return editing("toy", change)
+
+    @classmethod
+    def granting_before_a_reader(cls, stop: str) -> Callable[[Path], None]:
+        """`granting` at `stop`, its step followed by `after`, which reads `draft.summary`; the new stop `late` is entered
+        only by `children`, after the draft ran, and `needs-owner` is entered by `scope` before it."""
+        def change(toy: dict) -> None:
+            toy["stops"]["late"] = {"need": "owner-decision", "reenter": "draft"}
+            step(toy, "children")["on"]["child-stop"] = "late"
+            step(toy, "granted")["on"]["done"] = "after"
+            toy["steps"].append({"id": "after", "stage": "landing", "kind": "command", "command": "diff-scope",
+                                 "holds": "run", "in": ["draft.summary"],
+                                 "on": {"ok": "done", "failed": "needs-owner", "refused": "needs-owner"}})
+        return lambda directory: (cls.granting(stops=[stop])(directory), editing("toy", change)(directory))
+
+    def refusals(self, mutate: Callable[[Path], None]) -> list[tuple[str, str | None, str]]:
+        code, out = check(str(broken_copy(mutate)))
+        document = json.loads(out)
+        self.assertEqual(code, 0 if document["verdict"] == "ok" else 1)
+        return [(r["procedure"], r["step"], r["defect"]) for r in document.get("refusals", ())]
+
+    def test_a_declared_grant_step_is_an_entry_and_must_name_a_call_step_of_its_stage(self):
+        self.assertEqual(self.refusals(self.granting()), [])
+        # Without the grant member the same step is the orphan nothing reaches.
+        self.assertEqual(self.refusals(lambda directory: (self.granting()(directory),
+                                                          editing("toy", lambda toy: toy.pop("grant"))(directory))),
+                         [("toy", "granted", "unreachable_step")])
+        for name, grant, want in (
+                ("an absent step", {"step": "nope"}, "unknown_target"),
+                ("a non-call step", {"step": "scope", "stage": "setup"}, ["invalid_field", "unreachable_step"]),
+                ("a step of another stage", {"stage": "setup"}, "invalid_field"),
+                ("a stage outside STAGES", {"stage": "testing"}, "unknown_stage"),
+                ("an undeclared stop", {"stops": ["nope"]}, "unknown_target"),
+                ("no stops", {"stops": []}, "invalid_field"),
+                ("a repeated stop", {"stops": ["needs-owner", "needs-owner"]}, "invalid_field"),
+                ("a member it does not define", {"extra": 1}, "undefined_field"),
+        ):
+            with self.subTest(name):
+                refused = self.refusals(self.granting(**grant))
+                self.assertEqual(sorted(defect for _, _, defect in refused), [want] if isinstance(want, str) else want)
+        pinned = self.refusals(lambda directory: (
+            self.granting()(directory), editing("toy", lambda toy: toy["stops"]["needs-owner"].update(pinned=True))(directory)))
+        self.assertEqual([defect for _, _, defect in pinned], ["invalid_field"])
+        self.assertEqual(self.refusals(lambda directory: (
+            self.granting()(directory), editing("toy", lambda toy: toy.update(grant="x"))(directory))),
+            [("toy", None, "invalid_field")])
+
+    def test_a_grant_step_dominates_only_what_runs_before_its_granting_stops(self):
+        # `late` is entered only after `draft` produced `summary`; `needs-owner` is also entered by `scope`, before it.
+        self.assertEqual(self.refusals(self.granting_before_a_reader("late")), [])
+        self.assertEqual(self.refusals(self.granting_before_a_reader("needs-owner")),
+                         [("toy", "after", "unproduced_input")])
 
 
 class NoReplyOutcomeTest(unittest.TestCase):
@@ -1377,7 +1448,7 @@ SHIPPED_MEMBERS = {
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
     **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": "", **extra},)
-       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main"}), ("plan-preflight", {}))},
+       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main", "published": None}), ("plan-preflight", {}))},
     "plan": ({"evidence": "p", "task_numbers": [1], "tasks": [PLAN_TASK]},
              {"evidence": "p", "task_numbers": [1], "tasks": [{"n": 1, "title": "t", "file": "task-1.md"}]}),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},
@@ -1430,13 +1501,17 @@ CONTINUE_ENTERED = (*((step, outcome) for step in ("reverified", "look-reverifie
                     *(("continue-sync", outcome)
                       for outcome in ("stacked", "current", "merged", "behind", "unreviewed", "error", "refused",
                                     "exhausted")))
+# `answer-round` is entered only by a granted continue (`grant`, issue 2573) from a landing stop, which no walk from the start
+# is; `tests/test_engine_land_answer.py` replays it from a granted continue to each of its outcomes.
+GRANT_ENTERED = tuple(("answer-round", outcome) for outcome in (
+    "done", "claim-lost", "pull-stopped", "unreleased-lock", "fix-stopped", "review-stopped"))
 # The fail proof's answer route (issue 2139) is entered only by a run continued from the stop `test-passes` or
 # `prove-unresolved` (`run.stopped`), which no walk from the start is; `tests/test_engine_fail_proof_stop_on_dotnet.py` replays it
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
 UNREACHABLE_EXHAUSTED = {
-    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, ("stack-sync-verify", "exhausted"),
+    "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
     "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (

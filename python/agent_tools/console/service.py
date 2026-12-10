@@ -2059,10 +2059,17 @@ logs only the ending of a run (`engine_run.ended`, once per run, see `engine_run
 and `console: engine_poll_failed <Type>: <message>`.
 
 Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
-`spend_seconds` (`SPEND_SECONDS`), the first poll `spend_seconds` after `start()`; construction never
-reads a transcript, so the view's `spend` is null until that poll; a question job that finds no view runs
-one spend read itself (#1357), the spend loop, that read and a direct `poll_spend()` hold one lock so they
-never read at once, and a job that finds a view once it holds the lock reads nothing. `poll_spend()` reads the session,
+`spend_seconds` (`SPEND_SECONDS`), the first poll `spend_first_seconds` after `start()` (default 0.0, so the
+first read starts at once and not a minute later, #2606); construction never
+reads a transcript, so the view's `spend` is null until that poll; a question job runs
+no spend read of its own (#2606, ADR-console-128: it answers with `_spend_view` as it stands and the records say `spend_state`); the spend loop and a direct `poll_spend()` hold one lock so they
+never read at once, and a deeper answer's after-read takes that lock only when it is free and is skipped while a read runs (ADR-console-101 D4). The view's `spend_state` (#2606), held in memory only, is `reading` from construction until a read publishes
+(and again on every process start), `read` once `poll_spend` has published a view, and `unreadable` when a cold read finds every
+transcript root unlistable (the state is set and published under the ingest lock before `poll_spend` raises); a warm service
+that loses its roots keeps `read` and its view. `close()` joins that thread for at
+most `SPEND_CLOSE_SECONDS` (2.0): the read is given `self._stop.is_set` and stops between files, a stopped read publishes
+nothing, `_poll_spend` checks the stop under the ingest lock before it sets the view or publishes, and a thread still alive
+after the bound is left behind with `console: spend_read_unstopped <seconds>` on stderr (#2606). `poll_spend()` reads the session,
 session-subagent and workflow agent transcripts under the `projects` directory beside each of
 `session_dirs()` and the run ledgers under `engine_runs_root` that attribute an engine session (see `spend.py`), and on darwin the keepalive ping log (`ping_log()`), outside the
 ingest lock, then builds the spend view and publishes it under that lock; it appends nothing to the
@@ -2458,6 +2465,7 @@ RETENTION_THREAD = "console-retention"
 DIGEST_SECONDS = 60.0
 DIGEST_THREAD = "console-digest"
 SPEND_SECONDS = 60.0
+SPEND_CLOSE_SECONDS = 2.0  # how long `close()` waits for the spend thread before it goes on (#2606)
 SPEND_THREAD = "console-spend"
 SERVE_SECONDS = 60.0
 SERVE_THREAD = "console-serve-poll"
@@ -5102,6 +5110,7 @@ class ConsoleService(ActionPermit):
                  retention_seconds: float = RETENTION_SECONDS,
                  digest_seconds: float = DIGEST_SECONDS,
                  spend_seconds: float = SPEND_SECONDS,
+                 spend_first_seconds: float = 0.0,
                  ping_log: Callable[[], Path | None] = spend.default_ping_log,
                  log_clock: Callable[[], str] = utc_now,
                  token_path: Path | None = None,
@@ -5329,6 +5338,7 @@ class ConsoleService(ActionPermit):
         self._use = manager.ProfileUse({}, {})
         self._spend = spend.SpendReader(repo_of=repo_of)
         self._spend_view: dict | None = None
+        self._spend_state = "reading"  # in memory only: `reading` again on every process start (#2606)
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
@@ -5406,6 +5416,7 @@ class ConsoleService(ActionPermit):
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
         self._spend_seconds = spend_seconds
+        self._spend_first_seconds = spend_first_seconds
         self._serve_reader = serve_reader
         self._status_reader = status_reader
         self._tailnet_name: str | None = None
@@ -5792,7 +5803,7 @@ class ConsoleService(ActionPermit):
             owner_notices=self._owner_notices,
             project_questions=self._project_questions,
             digest=digest.digest(self._moments, self._looked, self._now()),
-            spend=self._spend_view,
+            spend=self._spend_view, spend_state=self._spend_state,
             capacity=cap, activation=self._shown_activation(),
             activation_run=self._activation_run,
             signin_runs=self._signin_view(), accounts_added=self._accounts_added,
@@ -6989,7 +7000,7 @@ class ConsoleService(ActionPermit):
                     project_question.FAILED, reason=project_question.STOPPED_TEXT)
             self._record_project_answer(question_id, project_id, outcome)
             if deep:
-                self._spend_step()  # the deeper session's own spend shows now, not at the next poll
+                self._spend_step(wait=False)  # the deeper session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
 
     def _holds_checkout(self, project_id: str, root: str) -> bool:
         """Whether, now and under the ingest lock, `project_id` is registered with `root` as its checkout."""
@@ -7004,9 +7015,10 @@ class ConsoleService(ActionPermit):
         that finishes while the records are gathered shows either before or after, never half of each.
         That section also rechecks that `project_id` still holds `root`: a checkout path taken by another
         project since the question was admitted would put the next owner's activations after the cutoff,
-        so the gathering raises and the question is a failed answer. A question asked before the first
-        spend poll reads the spend view first through the console's own poll (#1357, ADR-console-089),
-        and spend stays null only when that read failed. A `deep` question also reads its project's own
+        so the gathering raises and the question is a failed answer. The spend is the view as it stands, read
+        without the spend lock and never forced or waited for (ADR-console-128, #2606): null while no read has landed,
+        and the records' `spend_state` (`reading`, `read` or `unreadable`) says why, so a null spend is never read
+        as nothing spent. A `deep` question also reads its project's own
         delivery transcripts, aggregated (`transcript_digest.project_runs`, #1274, ADR-console-101), from the
         later of the spend window's first day and the day the project began to hold `root`, outside the lock,
         mapped by a copy of the states taken in the section; a read that raises (every root unreadable
@@ -7016,14 +7028,13 @@ class ConsoleService(ActionPermit):
         answer of an earlier one. `_run_project_question` checks once more, just before the session starts,
         that the project still holds `root` (`project_question.CHECKOUT_MOVED`).
         """
-        if self._spend_view is None:
-            self._spend_step(only_without_view=True)
         with self._ingest:
             held_state = self._states.get(project_id)
             if held_state is None or held_state.root != root:
                 raise RuntimeError(project_question.CHECKOUT_MOVED)
             events = self.log.events()
-            spend_view, sprint_states, inbox = self._spend_view, self._sprints, self._inbox
+            spend_view, spend_state = self._spend_view, self._spend_state
+            sprint_states, inbox = self._sprints, self._inbox
             states = dict(self._states) if deep else None
             live_runs = {
                 key for key in self._deliveries
@@ -7044,7 +7055,7 @@ class ConsoleService(ActionPermit):
                     raise RuntimeError(
                         "the projects' checkouts changed while the transcripts were read")
         return question_records.encode(question_records.project_records(
-            project_id, root=root, events=events, spend=spend_view, live_runs=live_runs,
+            project_id, root=root, events=events, spend=spend_view, spend_state=spend_state, live_runs=live_runs,
             sprint_states=sprint_states, inbox=inbox, transcripts=runs,
             written_at=self._now().isoformat(timespec="seconds")))
 
@@ -12665,31 +12676,46 @@ class ConsoleService(ActionPermit):
                 projects_dirs.append(projects)
         today = datetime.fromtimestamp(self._clock(), timezone.utc).date()
         since = (today - timedelta(days=spend.WINDOW_DAYS - 1)).isoformat()
-        self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root)
+        self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root,
+                         stop=self._stop.is_set)
+        if self._spend.stopped:
+            return  # a stopped read publishes nothing
         if self._spend.roots_unreadable and self._spend_view is None:
             # A cold start whose only transcript roots cannot be listed knows no spend: publishing the empty totals
-            # would show 30 zero days, so the view stays absent and the records' spend stays null.
+            # would show 30 zero days, so the view stays absent and the records' spend stays null; the state says why.
+            with self._ingest:
+                if not self._stop.is_set():
+                    self._spend_state = "unreadable"
+                    self._publish(cause="poll_spend")
             raise OSError("the transcript directories cannot be listed")
         snapshot = self._spend.snapshot()
         with self._ingest:
+            if self._stop.is_set():
+                return  # a read that outlives close never publishes into a closed service
             self._spend_view = spend.spend_view(
                 snapshot, today=today.isoformat(),
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
+            self._spend_state = "read"
             self._publish(cause="poll_spend")
 
-    def _spend_step(self, *, only_without_view: bool = False) -> None:
+    def _spend_step(self, *, wait: bool = True) -> None:
+        """One spend read under the spend lock; with `wait` false it is skipped when a read already holds the lock."""
+        if not self._spend_lock.acquire(blocking=wait):
+            return
         try:
-            with self._spend_lock:
-                if not (only_without_view and self._spend_view is not None):
-                    self._poll_spend()
+            self._poll_spend()
         except Exception as error:
             print(f"console: spend_poll_failed {type(error).__name__}: {error}",
                   file=sys.stderr)
+        finally:
+            self._spend_lock.release()
 
     def _spend_loop(self) -> None:
-        while not self._stop.wait(self._spend_seconds):
+        wait = self._spend_first_seconds
+        while not self._stop.wait(wait):
             self._spend_step()
+            wait = self._spend_seconds
 
     def poll_tracker(self) -> None:
         """One refresh of the inbox of every active project; see the module docstring."""
@@ -13742,10 +13768,14 @@ class ConsoleService(ActionPermit):
             self._published.notify_all()
         with self._ingest:  # a worker registers under this lock and not once the stop is set
             activate = self._activate_thread
+        if self._spend_thread is not None:
+            self._spend_thread.join(SPEND_CLOSE_SECONDS)  # a read in a file may outlive the stop; close goes on without it
+            if self._spend_thread.is_alive():
+                print(f"console: spend_read_unstopped {SPEND_CLOSE_SECONDS}", file=sys.stderr)
         for thread in (
             self._watcher, self._session_poller, self._presence_poller, self._tracker_thread, self._activation_thread, activate,
             self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
-            self._spend_thread, self._serve_thread, self._probe_thread, self._signin_thread,
+            self._serve_thread, self._probe_thread, self._signin_thread,
             self._trust_start_thread,
         ):
             if thread is not None:

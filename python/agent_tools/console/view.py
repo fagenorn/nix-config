@@ -79,6 +79,7 @@ Wire format, one object:
      "console_faults": [{"kind": "listing_unreadable" | "copy_standing", "text"}, ...],
      "activation": <activation line> | null,
      "spend": <spend view> | null,
+     "spend_state": "reading" | "read" | "unreadable" | null,
      "host_time": {"legend": [...], "today": <span>, "week": <span>} | null,
      "host_alerts": {"token_set": <bool>, "chat_id": "<id>" | null, "enabled": <bool>, "problem": "<text>" | null} | null,
      "sharing": {"shared": <bool>, "tailnet": <this host's read name> | null,
@@ -119,6 +120,9 @@ or `stale`.
 
 `spend` is the `spend.spend_view` the caller passes (members defined in `spend.py`), null when none;
 it is a reading beside the statement, never counted in `inbox_items` (#1134).
+`spend_state` (#2606) is the service's word for why `spend` is null or not: `reading` (no read has landed yet, the
+state at every process start), `read` (a spend view was published) or `unreadable` (a cold read found every transcript
+root unlistable); the caller passes it, and it is null on a guest's view, where spend is not shown.
 
 `digest` is what changed since the owner last looked (see `digest.py`):
 `{"since": <last look> | null, "first_visit": <bool>, "recent": [<moment>, ...],
@@ -3374,7 +3378,7 @@ def derive_view(
     movement: Mapping[str, ProjectMovement] | None = None,
     activation: Activation | None = None, activation_run: LastRun | None = None,
     owner_notices: Mapping[str, tuple[Notice, ...]] | None = None,
-    spend: Mapping | None = None,
+    spend: Mapping | None = None, spend_state: str | None = None,
     project_questions: Mapping[str, Sequence[project_question.AskedQuestion]] | None = None,
     sharing: Mapping | None = None, moves: Mapping[str, MoveNote] | None = None,
     engine_runs: Iterable[engine_runs_module.RunState] | None = None, engine_lines: bool = True,
@@ -3824,7 +3828,8 @@ def derive_view(
                 key=lambda p: (p.failed_at, p.sprint_id))],
         "console_faults": _console_fault_entries(console_faults, sprints or {}),
         "activation": _activation_line(activation, activation_run, now_ms),
-        "spend": dict(spend) if spend is not None else None, "host_alerts": dict(host_alerts) if host_alerts is not None else None,
+        "spend": dict(spend) if spend is not None else None, "spend_state": spend_state,
+        "host_alerts": dict(host_alerts) if host_alerts is not None else None,
         "sharing": _sharing_copy(SHARING_OFF if sharing is None else sharing), "host": host,
     }
 

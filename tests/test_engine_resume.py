@@ -168,6 +168,22 @@ class SupersededTest(unittest.TestCase):
         self.assertEqual((old / "events.jsonl").read_bytes(), b"")
         self.assertEqual(project.runs(), [old])
 
+    def test_a_copy_that_does_not_parse_is_refused_the_same_way_when_a_grant_is_given(self):
+        project = EngineProject(self)
+        procedures = project.procedures([step("a", "standin-record", "done")])
+        old = seed(project, procedures, "aaaa")
+        (old / "procedure/deliver.json").write_bytes(b"not json")
+        answer = project.tmp / "answer.md"
+        answer.write_text("fix it", encoding="utf-8")
+        argv, options = project.command("deliver", "1512", "--procedures", str(procedures), "--plan", "blueprint",
+                                        "--answer", str(answer), "--grant", "lead")
+        done = subprocess.run(argv, capture_output=True, timeout=PROCESS_WAIT_SECONDS, **options)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)  # a refusal, not a crash (exit 1)
+        self.assertIn(("unreadable_procedure", "deliver"),
+                      [(r["defect"], r["procedure"]) for r in json.loads(done.stdout)["refusals"]])
+        self.assertEqual((old / "events.jsonl").read_bytes(), b"")
+        self.assertEqual(project.runs(), [old])
+
 
 class LeftoverTest(unittest.TestCase):
     def hung_run(self):
@@ -953,7 +969,8 @@ class UnchangedReadTest(unittest.TestCase):
     PROCEDURE = {"format": 1, "inputs": ["issue"], "stops": {},
                  "steps": [{"id": "r", "stage": "setup", "kind": "command", "command": "c", "holds": "read",
                             "in": ["run.issue"], "on": {"clear": "done", "failed": "done", "refused": "done"}}]}
-    STORED = {"verdict": "clear", "issue_text": "the issue as first read", "branch": "issue-1-a"}
+    STORED = {"verdict": "clear", "issue_text": "the issue as first read", "branch": "issue-1-a",
+              "published": None}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1006,6 +1023,12 @@ class UnchangedReadTest(unittest.TestCase):
         self.assertTrue(again(text.format(7)))
         self.assertFalse(again(text.format(7).replace("Body", "Edited body")))
         self.assertFalse(again(text.format(7).replace("branch=issue-1-a", "branch=issue-1-b")))
+
+    def test_a_read_whose_published_pull_request_is_the_only_change_is_unchanged(self):
+        """Fault caught: the run's own publication of its draft changes `published`, so every continue after it
+        (an answer at `direct-fix`) was rewound to preflight instead of re-entering the `again` step (issue 2523)."""
+        self.assertTrue(self.read_again({**self.STORED, "published": 7}))
+        self.assertFalse(self.read_again({**self.STORED, "published": 7, "branch": "issue-1-b"}))
 
     def test_a_read_that_changes_its_outcome_is_changed(self):
         self.assertFalse(self.read_again(dict(self.STORED), outcome="failed"))

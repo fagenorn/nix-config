@@ -6380,6 +6380,9 @@ class PageSprintBlockTest(unittest.TestCase):
                         body=html, content_type="text/html"))
                     page.goto("http://console.test/")
                     page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
+                    # Since #1806 Tell sits in the row's fold and a closed row hides it (#1794: a second tap closes it again),
+                    # so the owner opens the row by tapping its head first.
+                    page.click("#projects li.sprint .title-line")
                     page.click("button.tell-open")
                     got = page.evaluate(measure)
                     words, field, hint = got["words"], got["field"], got["hint"]
@@ -11749,6 +11752,28 @@ class PageSpendFigureTest(unittest.TestCase):
         (ended,) = figures(of_class(snap["projects"], "li", "finished-line")[0])
         self.assertEqual(full(ended), "about $1,234.50")
         self.assertEqual(ended["href"], "/spend#sprint=" + "d" * 16)
+
+    def test_the_desk_says_by_the_spend_link_that_spend_is_being_read(self) -> None:
+        page = PAGE.read_text(encoding="utf-8")
+        shown = {}
+        for name, state in (("reading", "reading"), ("unreadable", "unreadable"), ("read", "read"),
+                            ("guest", None)):
+            frame = {**view([]), "spend": None, "spend_state": state}
+            (snap,) = render([START, {"frame": frame}, {"snapshot": "page"}])
+            ids = [c for c in snap["page"]["children"] if has_class(c, "spend-note")]
+            self.assertEqual(len(ids), 1)
+            shown[name] = "" if ids[0]["hidden"] else full(ids[0])
+            self.assertFalse(snap["spend_link"]["hidden"])
+        self.assertEqual(shown["reading"], "Spend is being read")
+        self.assertEqual(shown["unreadable"], "Spend cannot be read")
+        self.assertEqual((shown["read"], shown["guest"]), ("", ""))
+        header = page[page.index('<header class="top">'):page.index("</header>")]
+        self.assertIn('id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span>',
+                      header)
+        self.assertIn(".spend-note { color: var(--ov2);", page)
+        self.assertRegex(page, r"@media \(max-width: 480px\) \{[^@]*?\.spend-note \{ flex-basis: 100%; \}")
+        owner_parts = re.search(r"const OWNER_PARTS = \[([^\]]*)\]", page).group(1)
+        self.assertIn('"spend-note"', owner_parts)
 
     def test_an_approximate_figure_says_so_in_its_title(self) -> None:
         days = [SPEND_DAYS[0], spend_day("2026-11-11", {

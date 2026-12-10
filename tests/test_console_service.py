@@ -153,7 +153,7 @@ class StateTest(Case):
         self.assertEqual(
             body, encode_view(derive_view(
                 project_states(svc.log.events()).values(),
-                managers=False, host=signin_run.default_host(),
+                managers=False, host=signin_run.default_host(), spend_state="reading",
                 digest=digest.digest([], None, datetime.fromtimestamp(1_800_000_000.0, timezone.utc)))))
         rows = support.log_rows(self.store)
         self.assertEqual([row[2] for row in rows], ["project.registered"] * 3)
@@ -3041,6 +3041,35 @@ class SpendServiceTest(Case):
         svc = self.begin()
         self.assertIsNone(self.spend_of(svc))
 
+    def test_the_view_says_reading_then_read_and_unreadable_when_the_roots_cannot_be_listed(self):
+        svc = self.begin()
+        shown = json.loads(svc.view_bytes)
+        self.assertEqual(shown["spend_state"], "reading")
+        self.assertIsNone(shown["spend"])
+        svc.poll_spend()
+        shown = json.loads(svc.view_bytes)
+        self.assertEqual(shown["spend_state"], "read")
+        self.assertEqual(len(shown["spend"]["days"]), 30)
+
+        def denied(directory):
+            raise PermissionError(13, "denied")
+
+        fresh = self.begin()
+        fresh._spend = spend.SpendReader(scandir=denied)
+        with self.assertRaises(OSError):
+            fresh.poll_spend()
+        shown = json.loads(fresh.view_bytes)
+        self.assertEqual(shown["spend_state"], "unreadable")
+        self.assertIsNone(shown["spend"])
+
+        warm = self.begin()
+        warm.poll_spend()
+        warm._spend = spend.SpendReader(scandir=denied)
+        warm.poll_spend()
+        shown = json.loads(warm.view_bytes)
+        self.assertEqual(shown["spend_state"], "read")
+        self.assertIsNotNone(shown["spend"])
+
     def test_poll_spend_publishes_todays_spend(self):
         svc = self.begin()
         before = svc.version
@@ -3129,6 +3158,25 @@ class SpendServiceTest(Case):
         self.assertTrue(wait_until(lambda: self.spend_of(svc) is not None))
         self.assertEqual(self.spend_of(svc)["days"][-1]["total"]["input"], 42)
 
+    def test_the_first_spend_read_starts_at_the_start(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def held(reader, *args, **kwargs):
+            entered.set()
+            release.wait(30)
+
+        self.write_transcript()
+        with mock.patch.object(spend.SpendReader, "read", autospec=True, side_effect=held):
+            svc = service.ConsoleService(  # the constructor's own default for spend_first_seconds
+                self.store, self.registry, port=0, session_dirs=lambda: [self.sessions],
+                repo_of=lambda cwd: cwd, peer_reader=support.OWNER_PEER,
+                guest_socket=support.guest_socket_path(self), ping_log=lambda: None,
+                clock=lambda: self.NOW, session_poll_seconds=3600)
+            self.addCleanup(svc.close)
+            self.addCleanup(release.set)
+            svc.start()
+            self.assertTrue(entered.wait(5), "the first spend read waited instead of starting")
+
     def test_a_failed_iteration_is_followed_by_a_successful_one(self):
         original = spend.SpendReader.read
         calls = []
@@ -3146,18 +3194,113 @@ class SpendServiceTest(Case):
                 self.assertTrue(wait_until(lambda: self.spend_of(svc) is not None))
         self.assertEqual(captured.getvalue().count("console: spend_poll_failed OSError: boom\n"), 1)
 
-    def test_close_joins_the_spend_thread(self):
-        entered = threading.Event()
+    def held_service(self):
+        """A started service whose spend thread reads at once; the caller fixes the reader before `start`."""
+        svc = service.ConsoleService(
+            self.store, self.registry, port=0, session_dirs=lambda: [self.sessions],
+            repo_of=lambda cwd: cwd, peer_reader=support.OWNER_PEER,
+            guest_socket=support.guest_socket_path(self), ping_log=lambda: None,
+            clock=lambda: self.NOW, session_poll_seconds=3600)
+        self.addCleanup(svc.close)
+        return svc
 
-        def slow_log():
+    def test_close_is_bounded_and_a_held_read_stops_between_files(self):
+        # First case: the real reader is held inside its first file; the stop reaches it before the second.
+        first = self.write_transcript()
+        second = first.with_name("00000000-0000-4000-8000-0000000000bb.jsonl")
+        second.write_bytes(first.read_bytes())
+        entered, opened = threading.Event(), []
+        svc = self.held_service()
+
+        def opener(path):
+            opened.append(path)
             entered.set()
-            time.sleep(1.5)
+            svc._stop.wait(30)
+            return open(path, "rb")
 
-        svc = self.start(spend_seconds=0.01, ping_log=slow_log)
-        self.assertIn(service.SPEND_THREAD, {t.name for t in threading.enumerate()})
-        self.assertTrue(entered.wait(5))
-        svc.close()
+        svc._spend = spend.SpendReader(opener=opener, repo_of=lambda cwd: cwd)
+        captured = io.StringIO()
+        with contextlib.redirect_stderr(captured):
+            svc.start()
+            self.assertTrue(entered.wait(5))
+            svc.close()
+        self.assertEqual(len(opened), 1)
+        self.assertTrue(svc._spend.stopped)
+        self.assertIsNone(svc._spend_view)
+        self.assertNotIn("spend_read_unstopped", captured.getvalue())
         self.assertNotIn(service.SPEND_THREAD, {t.name for t in threading.enumerate()})
+
+        # Second case: a read that never sees the stop; close gives up at its bound and says so once.
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def stuck(reader, *args, **kwargs):
+            entered.set()
+            release.wait(30)
+
+        with mock.patch.object(service, "SPEND_CLOSE_SECONDS", 0.2), \
+                mock.patch.object(spend.SpendReader, "read", autospec=True, side_effect=stuck):
+            svc = self.held_service()
+            captured = io.StringIO()
+            with contextlib.redirect_stderr(captured):
+                svc.start()
+                self.assertTrue(entered.wait(5))
+                began = time.monotonic()
+                svc.close()
+                took = time.monotonic() - began
+        self.assertLess(took, 0.2 + 3.0)
+        self.assertEqual(captured.getvalue().count("console: spend_read_unstopped 0.2\n"), 1)
+        release.set()
+        svc._spend_thread.join(5)
+
+
+    def test_a_held_first_spend_read_holds_no_view_and_hides_no_stored_write(self):
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def held(reader, *args, **kwargs):
+            entered.set()
+            release.wait(30)
+
+        items = support.entries(3)
+        support.write_registry(self.registry, items[:1])
+        with mock.patch.object(spend.SpendReader, "read", autospec=True, side_effect=held):
+            svc = self.held_service()
+            svc.start()
+            self.assertTrue(entered.wait(5), "the first spend read did not start")
+            errors = io.StringIO()
+            listed = lambda shown: sorted(e["project_id"] for e in shown["entries"] if e["type"] == "project")  # noqa: E731
+            with contextlib.redirect_stderr(errors):
+                began = time.monotonic()
+                status, _, body = support.get_page(svc.address, "/api/state")
+                self.assertEqual(status, 200)
+                self.assertLess(time.monotonic() - began, service.STATE_WAIT_SECONDS)
+                shown = [json.loads(body)]
+                self.assertEqual(len(listed(shown[0])), 1)
+                support.write_registry(self.registry, items)
+                svc.refresh()
+                for _ in range(3):
+                    began = time.monotonic()
+                    status, _, body = support.get_page(svc.address, "/api/state")
+                    self.assertEqual(status, 200)
+                    self.assertLess(time.monotonic() - began, service.STATE_WAIT_SECONDS)
+                    shown.append(json.loads(body))
+                    self.assertEqual(len(listed(shown[-1])), 3)
+                connection = http.client.HTTPConnection(*svc.address, timeout=service.VIEW_WAIT_SECONDS)
+                self.addCleanup(connection.close)
+                began = time.monotonic()
+                connection.request("GET", "/api/stream")
+                response = connection.getresponse()
+                self.assertTrue(response.fp.readline().startswith(b"event: view"))
+                frame = json.loads(response.fp.readline().decode().removeprefix("data: "))
+                self.assertLess(time.monotonic() - began, service.VIEW_WAIT_SECONDS)
+                response.close()
+            self.assertFalse(release.is_set())  # every read above came while the first spend read was still held
+            shown.append(frame)
+            self.assertEqual([one["spend_state"] for one in shown], ["reading"] * 5)
+            self.assertEqual(len(listed(frame)), 3)
+            self.assertNotIn("view_wait_expired", errors.getvalue())
+            release.set()
 
 
 class ConsoleServiceTest(Case):

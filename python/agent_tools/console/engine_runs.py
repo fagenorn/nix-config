@@ -35,8 +35,11 @@ needs a reading of the process table that a console poll does not take. The rule
   the card, `held on request` for the engine's `stopped-by-request`, `waiting for its turn` for a stop in `TURN_STOPS` and for a waiting
   run, `its manager is working on it` for every other stop (answerable or not, issue 2331, which the page's heading never counts as the
   owner's) and for a moving run. A stopped or done run reads that statement alone, never its stop's
-  name, `continue` or `retry`; a moving or waiting run reads the statement, then its stage words. It shows on its project's run line only
-  and is not counted in the heading (#2303, ADR-console-111).
+  name, `continue` or `retry`; a moving or waiting run reads the statement, then the words of `STAGE_LINE_WORDS` (planning, building, testing, going in; a stage with none, such as awaiting look, leaves the statement alone). It shows on its project's run line only
+  and is not counted in the heading (#2303, ADR-console-111). When `now_ms` is known, a run that reads stopped with `who` `manager`
+  and whose last event is older than `STOPPED_SINCE_MS` (one day) reads `stopped, with its manager, since` and carries the stamp as
+  `since`, which the page draws as a day; its `who` stays `manager`, so it keeps its colour and the heading counts nothing. Every
+  other entry has `since` null and its words.
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
   issues are its engine sessions. A run of the project whose `starter` (the session id in `run.json`) is the sprint's
@@ -55,7 +58,8 @@ needs a reading of the process table that a console poll does not take. The rule
   a run already hidden a day after it ended is never logged.
 
 - P12. A run whose last answer no agent step read (`RunState.answer_unread`, from the ledger's `answer_unread`, cleared by
-  the next answered continue) ends its line, in every reading, with `; your instruction was not read by any step`.
+  the next answered continue) carries `an answer given to it was not taken up` as the entry's `unread` (null otherwise), in every
+  reading, and the page ends the line with it after `; `, after any `since` day and until time; `text` and `line_text` never hold it.
 
 - P13. A run's `tests_measured` and `tests_reason` (issue 2139; not in `as_json`, which is the engine's own status) are the `measured`
   and `reason` of the latest stored result of a `prove` step in the run's family (the root run and its child runs; the
@@ -116,7 +120,17 @@ WHO_TEXT = {"request": "held on request", "turn": "waiting for its turn", "you":
 TURN_STOPS = frozenset({"land-contended", "sync-contention", "checks-pending", "look-checks-pending", "blocker-unlanded",
                         "main-red", "claim", procedure_terms.QUOTA_WAIT, procedure_terms.ENGINE_UPDATED})
 ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
+# How long a run stopped with its manager goes unmoved before its line says since when (P8).
+STOPPED_SINCE_MS = 24 * 60 * 60 * 1000
+STOPPED_SINCE_TEXT = "stopped, with its manager, since"
 EVENTS_NAME = "events.jsonl"
+
+
+# The words a moving or waiting run's line carries after its statement, one key for every engine stage; None leaves the
+# statement alone. The sprint rows and `stage_text` keep `stage_words`.
+STAGE_LINE_WORDS: dict[str, str | None] = {
+    "setup": None, "planning": "planning", "plan review": None, "building": "building", "final review": None,
+    "verifying": "testing", "awaiting look": None, "landing": "going in", "closing out": None, "done": None}
 
 
 def stage_text(state: RunState) -> str | None:
@@ -142,16 +156,15 @@ def wait_text(state: RunState) -> str | None:
     return WAIT_TEXT[state.wait["wait"]] if reading(state) == "waiting" else None  # type: ignore[index]
 
 
-UNREAD_TEXT = "your instruction was not read by any step"
+UNREAD_TEXT = "an answer given to it was not taken up"
 
 
 def line_text(state: RunState, card: bool = True) -> str:
     """The run's one line; the run has a stage, or it stopped. `card` is whether a card for its issue is open (see `who`).
 
-    It ends with `UNREAD_TEXT` while the run's answer was read by no step.
+    It is the statement alone, without `UNREAD_TEXT`, which the entry carries as `unread`.
     """
-    text = _line_reading(state, card)
-    return f"{text}; {UNREAD_TEXT}" if state.answer_unread else text
+    return _line_reading(state, card)
 
 
 def who(state: RunState, card: bool = True) -> str:
@@ -180,7 +193,9 @@ def _line_reading(state: RunState, card: bool) -> str:
     kind = reading(state)
     if kind in ("done", "stopped"):
         return statement
-    stage = stage_text(state)
+    stage = STAGE_LINE_WORDS[state.stage] if state.stage else None
+    if stage == "building" and state.fanout:
+        stage = f"building task {state.fanout['task']} of {state.fanout['tasks']}"
     return statement if stage is None else f"{statement}, {stage}"
 
 
@@ -254,8 +269,14 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
         last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000  # type: ignore[arg-type]
         if clock_due.reaches(now_ms, last_ms, ENDED_SHOWN_MS):
             return None
+    text, since = line_text(state, card), None
+    if now_ms is not None and kind == "stopped" and who(state, card) == "manager" and state.last_event:
+        last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000
+        if now_ms - last_ms > STOPPED_SINCE_MS:
+            text, since = STOPPED_SINCE_TEXT, state.last_event
     return {"run_id": state.run, "issue": state.issue, "stage": state.stage,
-            "stage_text": stage_text(state), "reading": kind, "text": line_text(state, card), "who": who(state, card),
+            "stage_text": stage_text(state), "reading": kind, "text": text, "since": since,
+            "unread": UNREAD_TEXT if state.answer_unread else None, "who": who(state, card),
             "wait_until": state.wait["until"] if kind == "waiting" and state.wait else None,
             "need": state.stop["need"] if kind == "stopped" else None,  # type: ignore[index]
             "last_event_at": state.last_event,

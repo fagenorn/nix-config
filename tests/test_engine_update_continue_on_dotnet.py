@@ -171,7 +171,7 @@ class EngineUpdateContinueTest(Scenario):
         self.assertEqual(len(migrated), 1)
         self.assertEqual(migrated[0]["from"], started_on)
         self.assertEqual(migrated[0]["to"], source_digest(PROCEDURES))
-        self.assertEqual(migrated[0]["changed"], ["land-attempt/find-pull", "land-attempt/opened",
+        self.assertEqual(migrated[0]["changed"], ["land-answer/pull", "land-attempt/find-pull", "land-attempt/opened",
                                                   "look/find-pull", "look/opened", "publish/find-pull"])
         self.assertEqual(sums_digest(root / "procedure"), migrated[0]["to"])
         self.assertEqual(sums_digest(root / f"procedure-{started_on}"), started_on)

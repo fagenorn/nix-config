@@ -239,6 +239,31 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(self.totals(reader), self.totals(alone))
         self.assertEqual(self.opener.calls, 2)
 
+    def test_a_read_stops_between_files_once_the_stop_is_set(self):
+        stop = []
+
+        def opener(path):
+            stop.append(path)
+            return self.opener(path)
+
+        reader = spend.SpendReader(opener=opener)
+        later = self.transcript("s2", assistant("B", DAY, sid="s2", input=2))
+        reader.read([self.projects], SINCE)
+        stop.clear()
+        appended = assistant("C", DAY, sid="s2", input=4)
+        with open(later, "ab") as handle:
+            handle.write(appended)
+        self.transcript("s1", assistant("A", DAY, input=1))
+        calls = self.opener.calls
+        reader.read([self.projects], SINCE, stop=lambda: bool(stop))
+        self.assertEqual(self.opener.calls - calls, 1)
+        self.assertTrue(reader.stopped)
+        before = self.opener.bytes
+        reader.read([self.projects], SINCE)
+        self.assertFalse(reader.stopped)
+        self.assertEqual(self.opener.bytes - before, len(appended))
+        self.assertEqual(sum(t.input for t in self.totals(reader).values()), 7)
+
     def test_second_read_costs_only_the_appended_line(self):
         path = self.transcript("s1", assistant("A", DAY, input=1), assistant("B", DAY, input=2))
         reader = self.reader()

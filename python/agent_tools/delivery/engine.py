@@ -30,7 +30,7 @@ and whether it lives. It writes nothing and creates no directory:
 - exit 2, stdout empty and one stderr line: a usage error, an issue that is not an integer of 1 or more, runs of several
   projects with no `--project`, an unreadable `run.json`, or an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>] [--batch <dir>]` runs `<dir>/default.json`,
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file> [--grant lead|owner]] [--batch <dir>]` runs `<dir>/default.json`,
 `<dir>/deliver.json` with `--plan blueprint` or `<dir>/outline.json` with `--plan outline`, the entry procedure a new
 run records in its `run.json` (`--plan` absent is `default`; any other value is a usage error). With no --plan, a small
 issue runs the small route and a planned issue the outline route: the default entry's lane step sends a small issue to
@@ -118,6 +118,13 @@ among their `in` (a plan-refused run's `open-findings` then revise step, a split
 continue already left, a run at a `retry` or `nothing` stop and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
 
+`--grant lead|owner` (issue 2573, ADR-delivery-046; it needs `--answer`, else a usage error) is a self-asserted grant of one fix round at a landing stop: the run
+copy's `grant` member (`procedure_check`; `default`, `outline` and `deliver` each declare it) lists the stops that take it and the stage whose `stopped-by-request` stop does, and `engine_rounds.refuse_grant` refuses it elsewhere, with nothing
+written. The continue appends one `run_continued {step: <grant.step>, answer, grant: {by}}` with no visit, after ending the leftover process group and resuming nothing, so the answer and the grant are recorded
+together or the call is a `Fault`; the core takes it as `granted` (`engine_core`). The walk then runs the `land-answer` round (an implementer session whose brief is the answer, a review of its commit), the
+verification, the look gate and the land gate, and a new land attempt takes the land lock and lands. A kill during the round resumes the same child in place with no new continue; a plain continue, or an answer
+without a grant, never reuses a spent grant, so a failed round (its stop `land-answer`) needs a new grant. `engine status` prints each grant (`grants`: `by`, the stop it answered, `at`).
+
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
 one line of compact sorted-key JSON. The running `engine deliver` ends its current step's process group and exits 3 at
@@ -189,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="the route of a new run. With no --plan, a small issue runs the small route and a planned issue "
              "the outline route; blueprint runs the blueprint route")
     deliver_parser.add_argument("--answer", type=Path)
+    deliver_parser.add_argument("--grant", choices=engine_ledger.GRANTERS)  # issue 2573: needs --answer
     deliver_parser.add_argument("--batch", type=Path)  # internal: the batch directory whose slots the run shares
     batch_parser = commands.add_parser(
         "batch", help="run several issues as child deliver runs that share the host's agent slots")
@@ -249,7 +257,9 @@ def _stop_run(issue: int, project: str | None) -> int:
 
 
 def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path | None = None,
-             batch: Path | None = None) -> int:
+             batch: Path | None = None, grant: str | None = None) -> int:
+    if grant is not None and answer is None:
+        return _usage("--grant needs --answer: a grant starts one fix round that answers the lead's or the owner's finding")
     text = None
     if answer is not None:
         try:
@@ -263,7 +273,7 @@ def _deliver(issue: int, procedures: Path | None, plan: str | None, answer: Path
     try:
         entry = DEFAULT_ENTRY if plan is None else PLAN_ENTRIES[plan]
         code, line = engine_shell.deliver(issue, procedures or PROCEDURES_DIR, entry=entry, answer=text,
-                                         batch=batch)
+                                         batch=batch, grant=grant)
     except engine_shell.ProcedureRefused as error:
         sys.stdout.write(compact(error.document))
         return engine_shell.EXIT_REFUSED
@@ -315,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stop":
         return _stop_run(args.issue, args.project)
     if args.command == "deliver":
-        return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch)
+        return _deliver(args.issue, args.procedures, args.plan, args.answer, args.batch, args.grant)
     if args.command == "batch":
         return _batch(args.issues, args.label, args.unattended, args.needs_file)
     if not args.procedures.is_dir():

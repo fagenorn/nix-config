@@ -51,7 +51,7 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 
 
 def fixture_paths(fixture):
-    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting", "reading")
+    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting", "reading", "spend_unread")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
                            else list(fixture.projects))
              if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
@@ -1139,7 +1139,7 @@ class ScreenshotsTest(unittest.TestCase):
 
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 80)
+        self.assertEqual(len(shots.STATES), 82)
         self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
         self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
@@ -1178,6 +1178,33 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE))
         self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
+
+    def test_the_spend_reading_state_seeds_a_console_whose_first_read_has_not_landed(self) -> None:
+        # One seeded fixture, listed twice: the desk and the /spend page both draw the reading state (#2606).
+        self.assertEqual((shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE), ("spend-reading", "spend-reading-page"))
+        self.assertIn(shots.SPEND_READING_STATE, shots.STATES)
+        self.assertIn(shots.SPEND_READING_PAGE_STATE, shots.STATES)
+        self.assertEqual(shots.STATES.index(shots.SPEND_READING_PAGE_STATE), shots.STATES.index(shots.SPEND_READING_STATE) + 1)
+        for state in (shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
+                now_s = time.time()
+                fixture = shots.build_fixture(Path(tmp).resolve(), state, now_s)
+                svc = shots.start_service(fixture, now_s)
+                try:
+                    view = support.published_view(svc)
+                finally:
+                    svc.close()
+            self.assertIsNone(view["spend"])
+            self.assertEqual(view["spend_state"], "reading")
+        with tempfile.TemporaryDirectory() as tmp:
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), "spend-page", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                view = support.published_view(svc)
+            finally:
+                svc.close()
+        self.assertEqual(view["spend_state"], "read")
 
     def test_the_accounts_reads_state_holds_a_running_a_failed_and_an_unread_account(self) -> None:
         self.assertIn("accounts-reads", shots.STATES)
@@ -3134,6 +3161,26 @@ class ScreenshotFixtureTest(unittest.TestCase):
             finally:
                 svc.close()
 
+    def test_the_fixture_service_leaves_every_spend_read_to_the_fixture(self) -> None:
+        """The service's own spend thread would read at once and race the fixture's passes; the fixture marks spend itself (#2606)."""
+        read_on = threading.Event()  # the service's own spend thread began a read
+        real = service.ConsoleService._poll_spend
+
+        def poll_spend(svc):
+            if threading.current_thread().name == service.SPEND_THREAD:
+                read_on.set()
+            return real(svc)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(service.ConsoleService, "_poll_spend", poll_spend):
+            now_s = time.time()
+            fixture = shots.build_fixture(Path(tmp).resolve(), "live-several", now_s)
+            svc = shots.start_service(fixture, now_s)
+            try:
+                self.assertFalse(read_on.wait(1.0), "the service's spend thread read on its own at start")
+                self.assertEqual(support.published_view(svc)["spend_state"], "read")
+            finally:
+                svc.close()
+
     def test_start_service_hands_back_a_drawn_view(self) -> None:
         """A pass in flight on another thread leaves the spend mark to its own next loop; the fixture waits for the draw (#2594)."""
         main = threading.current_thread()
@@ -3459,7 +3506,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     self.assertEqual(running, [])
                     self.assertTrue(all(p.get("quiet") for p in entries_of(view)))
                 days = (view["spend"] or {"days": []})["days"]
-                self.assertIsNotNone(view["spend"])
+                if state in (shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE):
+                    self.assertIsNone(view["spend"])  # the first read has not landed, by design (#2606)
+                else:
+                    self.assertIsNotNone(view["spend"])
                 if state == "desk-spend":
                     self.assertEqual(len(running), 1)
                     self.assertGreaterEqual(len(ended), 1)
@@ -3483,6 +3533,8 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     spent = next(s for s in running if s["title"] == "Add resumable uploads")
                     self.assertIn(spent["sprint_id"],
                                   set().union(*(d["sprint"] for d in days[-7:])))
+                elif state in (shots.SPEND_READING_STATE, shots.SPEND_READING_PAGE_STATE):
+                    self.assertEqual(days, [])
                 elif state in shots.DEEPER_STATES:
                     self.assertGreater(days[-1]["total"]["dollars"], 0)
                 else:
@@ -4115,10 +4167,11 @@ class ScreenshotStyleTest(unittest.TestCase):
             name = f"pics-pair-direction-{at}"
             with self.subTest(at=at):
                 self.assertEqual(self.on_the_page(body, [name], width=at), ())
+                # The column rule is added as a media rule of its own, so the breaking mutation does not
+                # depend on where the 480px block's rules sit (#1795 put the lane rules first in it).
                 self.assertEqual(
-                    self.on_the_page(body, [name], width=at, change=((
-                        "@media (max-width: 480px) {\n  .pic-pair {",
-                        "@media (max-width: 1180px) {\n  .pic-pair {"),)),
+                    self.on_the_page(body, [name], width=at,
+                                     extra="@media (max-width: 1180px) { .pic-pair { flex-direction: column; } }"),
                     (f"{name}: .pic-pair flex-direction is column",))
 
     def test_the_brief_row_is_read_on_all_four_sides_of_its_padding(self) -> None:
@@ -4265,12 +4318,24 @@ class ScreenshotStyleTest(unittest.TestCase):
 
 
 class ScreenshotCaptureTest(unittest.TestCase):
+    def test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480(self) -> None:
+        # `capture` runs each state at its own widths by default (the console-faults and project-run-lines states
+        # keep 1440 and 390, #2528 and #2453), so the issue's "no sideways scroll at 1440, 480 or 390" is pinned
+        # here: given widths override every state's own, so each state, those two included, is shot at 390 and 480.
+        chromium_or_skip(self)
+        with tempfile.TemporaryDirectory() as tmp:
+            taken = shots.capture(Path(tmp) / "out", widths=(390, 480), home=Path(tmp) / "home")
+            self.assertEqual({s.width for s in taken}, {390, 480})
+            self.assertEqual({(s.state, s.width) for s in taken},
+                             {(state, width) for state in shots.STATES for width in (390, 480)})
+            self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
+
     def test_the_command_writes_a_png_per_state_and_width_and_nothing_scrolls_sideways(self) -> None:
         chromium_or_skip(self)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "out"
             taken = shots.capture(out, home=Path(tmp) / "home")
-            self.assertEqual([s for s in taken if s.width == 480 and s.scroll_width > 480], [])
+            self.assertEqual([s.path.name for s in taken if s.scroll_width > s.width], [])
             self.assertEqual([s for s in taken if s.squeezed], [])
             self.assertEqual([s for s in taken if s.jargon], [])
             self.assertEqual([(s.path.name, s.scroll_y) for s in taken if s.scroll_y != 0], [])
@@ -4304,8 +4369,7 @@ class ScreenshotCaptureTest(unittest.TestCase):
             self.assertEqual(shots.main(["--out", str(out)]), 0)
             names = sorted(p.name for p in out.iterdir())
             self.assertEqual(
-                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.WIDTHS))
-            self.assertEqual(len(names), 2 * len(shots.STATES))
+                names, sorted(f"{s}-{w}.png" for s in shots.STATES for w in shots.state_widths(s)))
             for path in out.iterdir():
                 self.assertEqual(path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 

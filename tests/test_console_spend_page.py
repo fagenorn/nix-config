@@ -402,15 +402,23 @@ class SpendRenderTest(unittest.TestCase):
         (today,) = find(snap["summary"], "div", "figure")[:1]
         self.assertEqual(find(today, "span", "usd")[0]["text"], "~$1,234.50")
 
-    def test_no_spend_yet_reads_a_sentence(self) -> None:
-        fx = spend_view_fixture()
-        fx["spend"] = None
-        (snap,) = render_spend([{"frame": fx}, {"snapshot": True}])["snapshots"]
-        self.assertEqual(
-            snap["summary"]["text"], "Spend shows once the console has read the transcripts.")
-        self.assertEqual(snap["trend"]["children"], [])
-        self.assertEqual(snap["breakdowns"]["children"], [])
-        self.assertEqual(snap["note"]["text"], "")
+    def test_reading_and_unreadable_read_different_sentences(self) -> None:
+        reading = "Reading the transcripts. Spend shows when the first read finishes."
+        unreadable = "The transcripts could not be read, so spend is unknown."
+        older = spend_view_fixture()
+        older["spend"] = None
+        older.pop("spend_state", None)
+        sentences = []
+        for fx, expected in ((dict(older, spend_state="reading"), reading),
+                             (dict(older, spend_state="unreadable"), unreadable),
+                             (older, reading)):
+            (snap,) = render_spend([{"frame": fx}, {"snapshot": True}])["snapshots"]
+            self.assertEqual(snap["summary"]["text"], expected)
+            self.assertEqual(snap["trend"]["children"], [])
+            self.assertEqual(snap["breakdowns"]["children"], [])
+            self.assertEqual(snap["note"]["text"], "")
+            sentences.append(snap["summary"]["text"])
+        self.assertNotEqual(sentences[0], sentences[1])
 
     def test_no_raw_date_is_shown(self) -> None:
         fx = spend_view_fixture()

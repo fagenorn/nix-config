@@ -67,6 +67,7 @@
 | Fix change | Delivery |
 | Goal | Console |
 | Grader | Delivery |
+| Grant | Delivery |
 | Guest | Console |
 | Handover | Claims |
 | Held issue | Verification |
