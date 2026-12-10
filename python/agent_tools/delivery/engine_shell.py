@@ -151,9 +151,8 @@ last entered step, its copy untouched and every later continue trying again; a c
 continues a run whose last stop is `engine-updated` appends `run_reloaded {from, to}` after the continue (`from` the `engine_reloading` event's fingerprint, `to` this process's),
 which clears the folded stop.
 
-A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, so a
-fresh run of the same host and sprint is handed it); a failed park is logged and never changes the stop. A `forge-claim acquire`
-step whose result reports a handover (`takeover.reason`) appends `claim_handover {claim, holder}` to the run walking it.
+A root run that ends at a stop of need `owner-decision` parks its claim (`engine_runs.park_claim`: `forge-claim park`, which
+marks it `stopped=<stop>`); a failed park is logged and never changes the stop.
 The leftover rule, the start sweep and the process events a step leaves: see `engine_process_events`.
 
 A stop that declares `round` is continued by the engine itself, in the same walk (`engine_rounds`, which derives the ledger inputs `answers` and `rounds`).
@@ -1150,10 +1149,6 @@ def _grade_command(run_dir: Path, step: dict, name: str, visit: int,
     if ran.outcome == procedure_terms.OUT_OF_BOUNDS:  # only the engine grades a fired bound
         raise Fault(f"step {name} has no mapping for the outcome {ran.outcome}")
     _graded(run_dir, step, visit, ran.outcome, member=member)
-    taken = ran.result.get("takeover") if isinstance(ran.result, dict) else None
-    if (step.get("command"), step.get("subcommand")) == ("forge-claim", "acquire") and isinstance(taken, dict) \
-            and taken.get("reason") == "handover" and isinstance(taken.get("claim"), int):
-        _record(run_dir, "claim_handover", claim=taken["claim"], holder=taken.get("holder"))
 
 
 def _member(run_dir: Path, table: CommandTable, step: dict,

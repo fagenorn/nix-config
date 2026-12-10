@@ -51,7 +51,6 @@ EVENT_MEMBERS = {
     "procedure_reentered": ("from", "to", "step", "stood"),
     "engine_reloading": ("from", "to"),
     "run_reloaded": ("from", "to"),
-    "claim_handover": ("claim", "holder"),
     "review_round": ("stop", "findings"),
     "issue_read": ("state", "digest"),
     "answer_unread": ("stop",),
