@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, fetch_race
+from agent_tools.delivery import engine_ledger, issue_branch
 from agent_tools.verification import verified_tree
 
 STACK_FILE = "stack.json"
@@ -190,8 +190,8 @@ def _remote_tip(root: Path, branch: str) -> str | None:
         raise StackError(f"git ls-remote failed: {done.stderr.strip()}")
     if _rev(root, f"{first[0]}^{{commit}}") is None:
         fetched = _git(root, "fetch", "origin", f"refs/heads/{branch}")
-        if fetched.returncode != 0 and fetch_race.lost_race(fetched.stderr):
-            time.sleep(fetch_race.FETCH_RETRY_PAUSE)  # lost a race for the tracking ref to the blocker run's own fetch
+        if fetched.returncode != 0 and issue_branch.lost_race(fetched.stderr):
+            time.sleep(issue_branch.FETCH_RETRY_PAUSE)  # lost a race for the tracking ref to the blocker run's own fetch
             fetched = _git(root, "fetch", "origin", f"refs/heads/{branch}")
         if fetched.returncode != 0:
             raise StackError(f"git fetch failed: {fetched.stderr.strip()}")
