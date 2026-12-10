@@ -381,6 +381,29 @@ class RequestTimingTest(Case):
         self.assertIn(HEADS_UP["text"], json.dumps(support.published_view(svc)))
         self.assertEqual(len(svc._last_rebuild[0]), 32)  # the key is kept as a SHA-256 digest
 
+    def test_a_withdraw_of_an_ended_notice_is_refused_while_the_ingest_lock_is_held(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start()
+        sid, secret = self.started(svc)
+        withdrawn = svc.post_notice(sid, secret, HEADS_UP)
+        svc.withdraw_notice(sid, secret, withdrawn)
+        self.drawn(svc)
+        body = json.dumps({"sprint_id": sid, "secret": secret, "notice": withdrawn}).encode()
+        answered, answer = threading.Event(), {}
+
+        def post():
+            answer["answer"] = support.post_page(svc.address, service.WITHDRAW_NOTICE_PATH, JSON, body)
+            answered.set()
+
+        poster = threading.Thread(target=post)
+        with contextlib.redirect_stderr(io.StringIO()):
+            with svc._ingest:  # held by this thread until the refusal has come back (ADR-console-126)
+                poster.start()
+                self.assertTrue(answered.wait(5), "the refusal waited for the ingest lock")
+            self.assertIsNone(poster.join(5))
+        status, _, text = answer["answer"]
+        self.assertEqual((status, text.decode()), (409, "this notice has ended\n"))
+
     def test_writes_arriving_during_one_rebuild_cause_one_further_rebuild_that_shows_them_all(self):
         support.write_registry(self.registry, support.entries(2))
         mono, waits = [0.0], []
