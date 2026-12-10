@@ -2643,6 +2643,7 @@ function noticeField(projectId) {
 // A redraw of the Work column that keeps every open fold open, as `render` does around its own redraw.
 function redrawNotices() {
   if (lastView === null) return;
+  if (chatUi !== null) chatUi.drawn = null;
   if (guestDoor) {
     renderGuest(lastView);
     return;
@@ -2968,15 +2969,23 @@ function syncChat() {
   const sending = state !== null && state.phase === "sending";
   const waiting = open !== null
     && (open.thread.follow_up !== true || followOutstanding(followKey(open.project, open.thread.id), open.thread).length > 0);
+  // Each write is made only when it changes something, so a frame that changes nothing here mutates nothing.
   if (chatUi.field.value !== words) chatUi.field.value = words;
-  chatUi.picker.value = chosen === null ? "" : chosen;
-  chatUi.picker.disabled = open !== null;
-  chatUi.about.textContent = open !== null ? (waiting ? "Waiting for the answer in " : "Following up in ") + chosen
+  const pick = chosen === null ? "" : chosen;
+  if (chatUi.picker.value !== pick) chatUi.picker.value = pick;
+  if (chatUi.picker.disabled !== (open !== null)) chatUi.picker.disabled = open !== null;
+  const about = open !== null ? (waiting ? "Waiting for the answer in " : "Following up in ") + chosen
     : chosen !== null ? "Asking about " + chosen
     : chatList.length === 0 ? "No project to ask about" : "Choose the project this is about";
-  chatUi.send.disabled = sending || waiting || chosen === null || words.trim() === "";
-  markBusy(chatUi.send, sending);
-  chatUi.reason.textContent = state !== null && state.phase === "failed" ? state.reason : "";
+  if (chatUi.about.textContent !== about) chatUi.about.textContent = about;
+  const blocked = sending || waiting || chosen === null || words.trim() === "";
+  if (chatUi.send.disabled !== blocked) chatUi.send.disabled = blocked;
+  if (chatUi.busy !== sending) {
+    chatUi.busy = sending;
+    markBusy(chatUi.send, sending);
+  }
+  const reason = state !== null && state.phase === "failed" ? state.reason : "";
+  if (chatUi.reason.textContent !== reason) chatUi.reason.textContent = reason;
 }
 async function postChat() {
   const open = chatOpenThread();
@@ -3186,7 +3195,7 @@ function buildChat(section) {
   acts.appendChild(send);
   acts.appendChild(reason);
   section.replaceChildren(actionButton("chat-close btn-quiet", "Close", closeChatOverlay), el("p", "chat-title", "Ask a question"), picker, about, threads, conversation, field, acts);
-  return { picker, field, send, reason, about, threads, conversation, listed: null };
+  return { picker, field, send, reason, about, threads, conversation, listed: null, drawn: null, busy: false };
 }
 // The chat box, drawn from the projects the view carries (a guest's view carries only theirs): its controls once and kept in place by later frames, its past threads and open conversation redrawn.
 function renderChat(view) {
@@ -3211,8 +3220,15 @@ function renderChat(view) {
     }));
   }
   const open = chatOpenThread();
-  chatUi.threads.replaceChildren(...chatThreads().map((entry) => chatThreadItem(entry.project, entry.thread, open)));
-  drawChatConversation(open);
+  // The box is redrawn only when the question records it draws, the questions still working in it or the thread it has open change; `redrawNotices` (an action of the owner's) clears the signature.
+  const signature = JSON.stringify([
+    chatList.map((project) => [project.project_id, askThreads(project), askOutstanding(project.project_id, project)]),
+    chatOpen, open === null ? [] : followOutstanding(followKey(open.project, open.thread.id), open.thread)]);
+  if (chatUi.drawn !== signature) {
+    chatUi.drawn = signature;
+    chatUi.threads.replaceChildren(...chatThreads().map((entry) => chatThreadItem(entry.project, entry.thread, open)));
+    drawChatConversation(open);
+  }
   syncChat();
 }
 function answerBlocks(text) {

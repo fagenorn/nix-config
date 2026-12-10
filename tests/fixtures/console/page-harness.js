@@ -113,6 +113,10 @@
 // fake Blob of that type whose bytes are the file's png (base64, default its data) and whose size is png_size
 // (default the byte length). A blob URL made for such a blob records picture: undefined in made. btoa is the
 // page's global. A snapshot also has goal_landed, the length of the page's draft.landed list (the blobs the goal draft retains).
+// {observe: "<id>"} starts a MutationObserver-like count on the id'd element's subtree (the element itself included; none throws):
+// each appendChild, replaceChildren, remove, textContent set, setAttribute, removeAttribute of a present attribute, and each
+// set of disabled or hidden (a reflected attribute, recorded even when the value is unchanged) on a node under it adds 1. A
+// snapshot adds mutations: {<id>: count} of the observed elements, {} before any observe step.
 // Prints a JSON list of snapshots on stdout; any failure exits 1 with the
 // error on stderr. A selector the fake DOM does not support throws, so a
 // test cannot pass on a stub.
@@ -138,6 +142,15 @@ function loseFocus(removed) {
   }
 }
 
+// The elements {observe} watches, each {id, node, count}; a mutation of a node under one adds 1 to it.
+const observed = [];
+function noteMutation(node) {
+  if (observed.length === 0) return;
+  for (let n = node; n; n = n.parentNode) {
+    for (const watch of observed) if (watch.node === n) watch.count += 1;
+  }
+}
+
 const COLLECTION = { [Symbol.iterator]: Array.prototype[Symbol.iterator], item(i) { return this[i] || null; } };
 
 class Elem {
@@ -151,13 +164,17 @@ class Elem {
     this.listeners = {};
     this.open = false;
     this.value = "";
-    this.disabled = false;
-    this.hidden = false;
+    this._disabled = false;
+    this._hidden = false;
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.kids = [];
     this.parentNode = null;
   }
+  get disabled() { return this._disabled; }
+  set disabled(value) { this._disabled = value; noteMutation(this); }
+  get hidden() { return this._hidden; }
+  set hidden(value) { this._hidden = value; noteMutation(this); }
   // The node's elements as an HTMLCollection holds them: indexed and iterable, no array methods, no text nodes.
   get children() {
     return Object.setPrototypeOf(this.kids.filter((c) => !c.isText), COLLECTION);
@@ -165,6 +182,7 @@ class Elem {
   remove() {
     if (!this.parentNode) return;
     loseFocus(this);
+    noteMutation(this.parentNode);
     this.parentNode.kids = this.parentNode.kids.filter((c) => c !== this);
     this.parentNode = null;
   }
@@ -173,9 +191,11 @@ class Elem {
   }
   setAttribute(name, value) {
     this.attributes[name] = String(value);
+    noteMutation(this);
     if (name === "disabled") this.disabled = true;
   }
   removeAttribute(name) {
+    if (name in this.attributes) noteMutation(this);
     delete this.attributes[name];
     if (name === "disabled") this.disabled = false;
   }
@@ -212,16 +232,19 @@ class Elem {
   _adopt(node) {
     if (node.parentNode) {
       loseFocus(node);
+      noteMutation(node.parentNode);
       node.parentNode.kids = node.parentNode.kids.filter((c) => c !== node);
     }
     node.parentNode = this;
   }
   appendChild(node) {
+    noteMutation(this);
     this._adopt(node);
     this.kids.push(node);
     return node;
   }
   replaceChildren(...nodes) {
+    noteMutation(this);
     for (const old of this.kids) {
       loseFocus(old);
       old.parentNode = null;
@@ -579,6 +602,10 @@ async function run() {
       if (!fold) throw new Error("no details with key " + step.close);
       fold.open = false;
       for (const fn of fold.listeners.toggle || []) fn({ type: "toggle", target: fold });
+    } else if ("observe" in step) {
+      const node = root.kids.find((n) => n.id === step.observe);
+      if (!node) throw new Error("no element with id " + step.observe);
+      observed.push({ id: step.observe, node, count: 0 });
     } else if ("stream_break" in step) {
       sources[0].onerror();
     } else if ("stream_open" in step) {
@@ -696,6 +723,7 @@ async function run() {
         promoted: byId("promoted") ? node(byId("promoted")) : null,
         reading: byId("reading") ? node(byId("reading")) : null,
         viewer: byId("viewer") ? node(byId("viewer")) : null,
+        mutations: Object.fromEntries(observed.map((watch) => [watch.id, watch.count])),
         object_urls: { made: object_urls.made.slice(), revoked: object_urls.revoked.slice() },
         goal_landed: vm.runInContext("draft.landed.length", pageContext),
         active: state.active && attached(root).includes(state.active) ? state.active.className : null,

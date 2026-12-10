@@ -1751,6 +1751,33 @@ class PageChatTest(unittest.TestCase):
         self.assertEqual(full(self.role(snap, "chat-for")), "Asking about owner/p01")
         self.assertIs(self.role(snap, "chat-send")["disabled"], False)
 
+    def test_a_frame_whose_question_records_did_not_change_does_not_redraw_the_chat_box(self) -> None:
+        newer = ask(id="q20", question="what is live on p01?", asked_at=utc(10000), state="answered",
+                    state_text="Answered", answered_at=utc(5000), answer="Nothing yet.")
+
+        def frame(headline: str, sessions: list, *older: dict) -> dict:
+            carried = view([asking(project(0, sessions), thread(ASK_ANSWERED, *older)),
+                            asking(project(1, []), thread(newer))])
+            return {"frame": {**carried, "statement": {**carried["statement"], "headline": headline}}}
+
+        answer = ask(id="q8", question="and darwin?", state="answered", state_text="Answered",
+                     answered_at=utc(1000), answer="Darwin is built too.")
+        steps = [self.begin, frame("Nothing needs you", []), {"click": "chat-thread", "nth": 1},
+                 {"observe": "chat"}, {"snapshot": "page"}]
+        for number in range(3):  # the question records stay equal, the other members change
+            steps += [frame(f"{number + 2} things need you", [session(f"s{number}", "working", "Working")]),
+                      {"snapshot": "page"}]
+        steps += [frame("Nothing needs you", [], answer), {"snapshot": "page"}]
+        for number in range(2):
+            steps += [frame(f"{number + 2} things need you", [session("s9", "working", "Working")], answer),
+                      {"snapshot": "page"}]
+        start, *equal, redrawn, again, last = render(steps)
+        self.assertEqual([snap["mutations"]["chat"] for snap in (start, *equal)], [0, 0, 0, 0])
+        self.assertGreater(redrawn["mutations"]["chat"], 0)
+        self.assertEqual([snap["mutations"]["chat"] for snap in (again, last)],
+                         [redrawn["mutations"]["chat"]] * 2)
+        self.assertIn("Darwin is built too.", json.dumps(self.chat(last)))
+
 
 class PageChatChromiumTest(unittest.TestCase):
     """The chat box's narrow and phone layouts, which only a real browser computes (#2625, ADR-console-130)."""
