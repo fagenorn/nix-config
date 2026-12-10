@@ -644,6 +644,21 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         self.assertEqual(self.finish(self.start("c", "--wait-limit", "1"))[0], 0)
         self.assertTrue(self.mark("c", "start").exists())
 
+    def test_a_build_run_starts_its_command_with_the_dotnet_compiler_server_off_and_a_plain_run_does_not(self):
+        # A .NET build under the held slot would leave a VBCSCompiler holding its descriptor (#2511, 9 Dec).
+        self.declare(build_slots=1)
+        outer = {name: value for name, value in os.environ.items() if name not in build_slot.DOTNET_ENV}
+        patched = mock.patch.dict(os.environ, outer, clear=True)  # a suite run inside a slot carries the values itself
+        patched.start()
+        self.addCleanup(patched.stop)
+        probe = ("import os, sys; open(sys.argv[1], 'w').write("
+                 "','.join(os.environ.get(k, '-') for k in ('UseSharedCompilation', 'MSBUILDDISABLENODEREUSE')))")
+        for name, opts, expected in [("build", ("--build",), "false,1"), ("plain", (), "-,-")]:
+            out = Path(self.home) / f"{name}.env"
+            code, err = self.finish(self.start(name, *opts, argv=[sys.executable, "-c", probe, str(out)]))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out.read_text(), expected, name)
+
     def hold_build_slot(self, count=1):
         """A holder process of another account, its ready file written once it holds the slot."""
         other = Path(self.home) / "other-account"
