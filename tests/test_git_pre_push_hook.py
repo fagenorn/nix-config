@@ -428,3 +428,17 @@ class LfsFallbackTest(unittest.TestCase):
         self.lfs_repository()  # after the commit, which would itself run post-commit
         self.assertNotEqual(self.repo.git("push", "origin", "main", extra_env=AGENT).returncode, 0)
         self.assertFalse(self.calls.exists())
+
+
+class KeyFilePushTest(Refusals, unittest.TestCase):
+    def test_a_compiled_policy_that_does_not_load_refuses_the_push(self):
+        world = PrePushWorld(self)
+        world.policy.write_text("[]", encoding="utf-8")
+        repo = world.fixture(OWN)
+        repo.git("switch", "-q", "-c", "issue-1-topic")
+        repo.commit("topic")
+        result = repo.git("push", "origin", "issue-1-topic", extra_env=AGENT)
+        self.refused(result, "the compiled policy does not load: ")
+        self.assertIn(f"{world.policy}: expected an object with exactly the keys", result.stderr)
+        self.assertIn("repair: run claude-guard-policy", result.stderr)
+        self.assertIsNone(repo.remote_ref(OWN, "refs/heads/issue-1-topic"))

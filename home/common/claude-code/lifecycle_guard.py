@@ -505,9 +505,11 @@ the ids of `FORM_TABLE["push"]`) and judges them through the predicates the text
 row check, so no push rule is written twice: a branch deleted is `delete`, a branch created or fast-forwarded is
 `branch`, a tag created is `tag` (its tag object is the pushed sha), and a forced update, a moved or deleted tag and
 any other ref namespace match no form and are refused. The order is standing authorization, then the push URL, then
-each ref line in the order git handed them, and the first refusal wins; empty stdin admits once the repository checks
-pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64, or that
-lacks its newline is refused as `cannot read the refs git handed the pre-push hook`.
+the compiled policy, then each ref line in the order git handed them. A compiled policy that does not load (missing,
+unreadable or malformed) refuses the push whatever the repository, with the loader's reason and `repair: run
+claude-guard-policy`, instead of checking nothing. The first refusal wins; empty stdin admits once the repository
+checks pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64,
+or that lacks its newline is refused as `cannot read the refs git handed the pre-push hook`.
 
 The hook judges only an agent session, one whose environment holds a non-empty `CLAUDECODE` (Claude Code exports it to
 every Bash child); outside one it judges nothing and no compiled policy or row check is read. git exports
@@ -5659,9 +5661,9 @@ def pre_push_form(remote_ref, local_sha, remote_sha, cwd, context):
 def judge_pre_push(args, base, url, lines, cwd):
     """Judge one push in `cwd`: 0 when admitted, else the first refusal's status (1).
 
-    The order is the text mode's: standing authorization, the push URL, then each
-    ref line in the order git handed them. `lines` are (local_ref, local_sha,
-    remote_ref, remote_sha) tuples.
+    The order is the text mode's: standing authorization, the push URL, a compiled
+    policy that loads, then each ref line in the order git handed them. `lines` are
+    (local_ref, local_sha, remote_ref, remote_sha) tuples.
     """
     deadline = time.monotonic() + INVOCATION_DEADLINE_SECONDS
     try:
@@ -5669,6 +5671,9 @@ def judge_pre_push(args, base, url, lines, cwd):
         problem = ownership_problem(context)
         if problem is None:
             problem = push_url_slug_problem(url, context.repository)
+        if problem is None and context.compiled_problem is not None:
+            problem = (f"the compiled policy does not load: {context.compiled_problem}"
+                       "; repair: run claude-guard-policy")
         if problem is not None:
             return pre_push_refuse(problem)
         for _local_ref, local_sha, remote_ref, remote_sha in lines:
