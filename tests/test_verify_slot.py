@@ -26,7 +26,7 @@ from agent_tools.hosts import build_slot
 from agent_tools.delivery.verify_slot import (
     NO_SLOT_EXIT, NO_SLOT_LINE, PLACE_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE,
     SLOT_DIR_ENV, WAITING_LINE)
-from .process_liveness import process_alive
+from .process_liveness import process_alive, require_process_visibility
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMMITTED_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declaration.json"
@@ -117,6 +117,7 @@ class SlotHarness:
     """The scratch slot directory and the run helpers both test classes share."""
 
     def setUp(self):
+        require_process_visibility(self)  # every slot test reaps through `process_alive`
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.home = scratch.name

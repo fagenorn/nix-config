@@ -4,6 +4,7 @@
 Run: just agent-workflow-tests
 """
 import contextlib
+import importlib
 import os
 import signal
 import subprocess
@@ -131,6 +132,55 @@ class ProcessProbeTest(unittest.TestCase):
             self.assertFalse(answer)
             self.assertLess(seconds, 2 + 5)
             self.assertReaped(child)
+
+
+PROCESS_GROUP_TESTS = (
+    ("tests.test_engine_commands",
+     "GradeTest.test_a_timed_out_command_whose_group_refuses_the_kill_still_returns_the_timeout"),
+    ("tests.test_engine_strays", "SessionEndedFromOutsideTest"),
+    ("tests.test_engine_session",
+     "DeliverSessionTest.test_a_session_past_a_shortened_wall_bound_ends_with_its_child_as_out_of_bounds"),
+    ("tests.test_verify_slot", "VerifySlotTest"),
+    ("tests.test_verify_slot", "VerifySlotReportTest"),
+    ("tests.test_console_bypass_proof",
+     "BypassProofRunTest.test_a_timed_out_session_ends_its_whole_process_group"),
+    ("tests.test_console_bypass_proof",
+     "BypassProofRunTest.test_the_group_assertion_fails_while_a_child_of_the_group_is_alive"),
+)
+
+
+class ProbeGateTest(unittest.TestCase):
+    def setUp(self):
+        process_liveness.processes_visible.cache_clear()
+        self.addCleanup(process_liveness.processes_visible.cache_clear)
+
+    def test_with_the_probe_saying_cannot_each_process_group_test_is_skipped_with_the_reason_and_the_run_passes(self):
+        loader = unittest.TestLoader()  # loaded by id here, so this module does not collect their classes
+        suites = []
+        for module_name, name in PROCESS_GROUP_TESTS:
+            module = importlib.import_module(module_name)
+            suite = loader.loadTestsFromName(name, module)
+            self.assertGreater(suite.countTestCases(), 0, name)
+            suites.append(suite)
+        everything = unittest.TestSuite(suites)
+        result = unittest.TestResult()
+        with mock.patch("tests.process_liveness.processes_visible", return_value=False):
+            everything.run(result)
+        self.assertEqual(result.testsRun, everything.countTestCases())
+        self.assertEqual(len(result.skipped), everything.countTestCases(), result.skipped[:3])
+        self.assertEqual({reason for _, reason in result.skipped}, {process_liveness.SANDBOXED})
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+
+    def test_with_the_probe_saying_can_the_gate_does_not_skip_and_consults_the_probe(self):
+        class Standin(unittest.TestCase):
+            def runTest(self):
+                process_liveness.require_process_visibility(self)
+
+        with mock.patch("tests.process_liveness.processes_visible", return_value=True) as probe:
+            result = unittest.TestResult()
+            Standin().run(result)
+        self.assertEqual((result.testsRun, result.skipped, result.wasSuccessful()), (1, [], True))
+        probe.assert_called_once_with()
 
 
 if __name__ == "__main__":
