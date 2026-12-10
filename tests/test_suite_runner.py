@@ -1149,6 +1149,48 @@ class AllowedSkipsTest(RunnerCase):
             with self.subTest(text=text), self.assertRaises(allowed_skips.AllowedSkipsError):
                 allowed_skips.parse(text)
 
+    def test_each_unset_variable_has_its_own_reachable_entry_no_wildcard_hides_a_subject_and_a_no_chromium_skip_is_refused(self):
+        def entry(reason: str, where: str, count: int = 1) -> dict:
+            return {"reason": reason, "where": where, "count": count}
+
+        for case, rows in (
+                ("a wildcard for the whole subject", [entry("* is unset; run *", "local")]),
+                ("a wildcard inside a subject", [entry("A or * is unset", "local")]),
+                ("a later entry an earlier one already matches",
+                 [entry("A *", "both"), entry("A is unset; run *", "local")]),
+                ("a later entry an earlier one of a shared place matches",
+                 [entry("A *", "online"), entry("A is unset; run *", "both")])):
+            with self.subTest(case), self.assertRaises(allowed_skips.AllowedSkipsError):
+                allowed_skips.parse(json.dumps(rows))
+        allowed_skips.parse(json.dumps([entry("A *", "online"), entry("A is unset; run *", "local")]))
+        allowed_skips.parse(json.dumps([entry("A is unset; run *", "local"), entry("A or B is unset; run *", "local")]))
+
+        committed = allowed_skips.load()
+        for place in allowed_skips.PLACES:
+            with self.subTest(place=place, case="no Chromium"):
+                self.assertEqual(["no Chromium to launch: boom: not allowed at " + place],
+                                 allowed_skips.judge([{"reason": "no Chromium to launch: boom", "count": 1, "members": []}],
+                                                     committed, place))
+        recipe = "`just agent-installed-skill-tests`"
+        for phrase, tail in (
+                ("CLAUDE_SETTINGS_PATH", "to check the settings the Nix build generates"),
+                ("CLAUDE_CODE_PACKAGE", "to check the package the Nix build installs"),
+                ("AGENT_SKILLS_INSTALLED_HOME or CLAUDE_SETTINGS_PATH", "to check the hooks the Nix build installs"),
+                ("AGENT_SKILLS_INSTALLED_HOME", "")):
+            reason = f"{phrase} is unset; run {recipe} {tail}".strip()
+            own = [known for known in committed
+                   if known.applies_at("local") and known.reason.startswith(f"{phrase} is unset;")]
+            with self.subTest(phrase=phrase):
+                self.assertEqual(1, len(own), own)
+                self.assertEqual("local", own[0].where)
+                at = lambda count: [{"reason": reason, "count": count, "members": []}]  # noqa: E731
+                self.assertEqual([], allowed_skips.judge(at(own[0].count), committed, "local"))
+                self.assertEqual([f"{own[0].reason}: {own[0].count + 1} skipped, {own[0].count} allowed"],
+                                 allowed_skips.judge(at(own[0].count + 1), committed, "local"))
+        online = [known for known in committed
+                  if known.applies_at("online") and known.reason.startswith("AGENT_SKILLS_INSTALLED_HOME is unset;")]
+        self.assertEqual([("online", 3)], [(known.where, known.count) for known in online])
+
 
 class EmittedReasonsTest(RunnerCase):
     """The allowance holds only reasons a test file can emit (issue 2598)."""
@@ -1180,6 +1222,17 @@ class EmittedReasonsTest(RunnerCase):
         self.assertEqual(["a fixture reason: no test file emits this reason",
                           "a reason outside the tests: no test file emits this reason",
                           "the disk is not full: no test file emits this reason"],
+                         allowed_skips.unemitted(allowed, root))
+
+    def test_an_fstring_naming_a_module_constant_emits_that_constants_text(self):
+        root = self.tree({
+            "tests/test_a.py": 'import unittest\nENV = "WIDGET_HOME"\n\n\nclass A(unittest.TestCase):\n'
+                               '    def test_x(self):\n'
+                               '        self.skipTest(f"{ENV} is unset; run `just widgets` to check")\n',
+        })
+        allowed = [allowed_skips.Allowance("WIDGET_HOME is unset; run *", "local", 1),
+                   allowed_skips.Allowance("OTHER_HOME is unset; run *", "local", 1)]
+        self.assertEqual(["OTHER_HOME is unset; run *: no test file emits this reason"],
                          allowed_skips.unemitted(allowed, root))
 
     def test_the_committed_list_holds_no_reason_the_tests_stopped_emitting(self):
