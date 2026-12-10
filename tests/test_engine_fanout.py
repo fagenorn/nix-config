@@ -978,7 +978,7 @@ class GroupQuotaTest(unittest.TestCase):
         reply = canned_result()
         returned, published = threading.Semaphore(0), []
 
-        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def fake(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             name = "ra" if argv[-1].endswith("ra.1.system.md") else "rb"
             on_start(os.getpid())
             answer = Path(env[engine_session.ANSWER_ENV])
@@ -1061,7 +1061,7 @@ class ScopeTest(unittest.TestCase):
         Path(env[engine_session.ANSWER_ENV]).write_text(json.dumps(document))
 
     def test_a_child_that_ends_at_quota_wait_makes_the_call_stop_there_after_the_child_recorded_its_own(self):
-        def launch(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def launch(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             on_start(os.getpid())
             self.answer(env, {"all_out": True, "resumes_at": None})
             return engine_session.Launched(engine_session.ALL_OUT_EXIT, b"", b"", 0.0)
@@ -1081,7 +1081,7 @@ class ScopeTest(unittest.TestCase):
     def test_a_stop_published_while_a_child_runs_ends_the_child_and_the_call_once_and_leaves_no_request(self):
         published = []
 
-        def launch(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def launch(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             on_start(os.getpid())
             (root,) = roots(self.project)
             published.append(engine_shell.request_stop(root))
@@ -1109,7 +1109,7 @@ class ScopeTest(unittest.TestCase):
         both = threading.Barrier(2, timeout=30)
         counted = threading.Barrier(2, timeout=30)
 
-        def launch(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None):
+        def launch(argv, cwd, prompt, *, on_start, timeout=None, env=None, stop=None, slot=None):
             on_start(os.getpid())
             member = argv[-1].endswith(("ra.1.system.md", "rb.1.system.md"))
             if member:
