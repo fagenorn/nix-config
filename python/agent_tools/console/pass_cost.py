@@ -5,11 +5,13 @@
 console's event log with SQLite's backup API from a source opened `mode=ro`, and the registry (a JSON file, so its
 bytes) into a temporary directory. It builds a `ConsoleService` over the copy that starts no server and no poll
 thread (its listening sockets are bound and never served), connects one reader, and makes `--passes` (default 5) full
-passes by marking the view stale with the `clock` cause, which a pass never skips. The copy lives in the temporary
+passes by marking the view stale with the `due` cause, which a pass never skips (its inputs count as changed, so plan,
+derive, encode and publish all run), then `--passes` passes over unchanged inputs by marking it stale with the `clock`
+cause, which the signature compare skips. The copy lives in the temporary
 directory and is deleted when the command exits; nothing is written to the source store or the registry, and nothing
 is kept between runs.
 
-Output is markdown, in three parts:
+Output is markdown, in four parts:
 
 - `## Stages`: one row per stage, `stage | median s | median pass s`. The rows are the pass's own steps
   (`_plan (rest)`, `_next_numbers`, `pickle`, `digest`, `unpickle`, `derive_view [owner]`, `derive_view [guests]`,
@@ -18,6 +20,8 @@ Output is markdown, in three parts:
   sections `derive_view` builds, `pass: <name>`), and `pass (rest)`, the time of none of them. A row's seconds are its
   own, never those of a function it calls that has a row, so `median pass s` is the pass that took the median total
   and its rows sum to `pass total`. `median s` is the median of that row over all passes.
+- `## Unchanged pass`: the same table for a pass over inputs the last pass drew, which is the signature compare
+  (`pass: _input_signature`, `pass: service._same_signature`) and `pass (rest)`; it is the cost of a pass that draws nothing.
 - `## Reads`: each file read (`open`, `stat`, `listdir`, `scandir`), child process (`run`, its `communicate`) and
   store read (`store`) made inside a pass, by the nearest caller in `agent_tools`, with its count and seconds in the
   median pass. These seconds are inside the stage rows, not beside them.
@@ -375,6 +379,7 @@ class Measure:
     sprints: int = 0
     key_bytes: int = 0
     order: list[str] = field(default_factory=list)
+    unchanged: list[tuple[float, dict[str, float], dict[tuple[str, str], tuple[int, float]]]] = field(default_factory=list)
 
 
 def measure(store: Path, registry: Path, passes: int, until: datetime | None = None,
@@ -413,16 +418,17 @@ def measure(store: Path, registry: Path, passes: int, until: datetime | None = N
             console.open_reader()
             install_stages(meter, patches)
             install_libraries(meter, patches)
-            for _ in range(passes):
-                meter.begin()
-                started = time.perf_counter()
-                try:
-                    console._publish(cause="clock")
-                finally:
-                    total = time.perf_counter() - started
-                    meter.end()
-                reads = {key: (count, seconds) for key, (count, seconds) in meter.reads.items()}
-                result.passes.append((total, dict(meter.seconds), reads))
+            for cause, into in (("due", result.passes), ("clock", result.unchanged)):  # forced, then skipped by the signature
+                for _ in range(passes):
+                    meter.begin()
+                    started = time.perf_counter()
+                    try:
+                        console._publish(cause=cause)
+                    finally:
+                        total = time.perf_counter() - started
+                        meter.end()
+                    reads = {key: (count, seconds) for key, (count, seconds) in meter.reads.items()}
+                    into.append((total, dict(meter.seconds), reads))
             result.sprints, result.key_bytes = len(console._sprints), meter.key_bytes
     return result
 
@@ -432,21 +438,30 @@ def median_pass(result: Measure):
     return ordered[(len(ordered) - 1) // 2]
 
 
-def render(result: Measure) -> str:
-    total, seconds, reads = median_pass(result)
-    labels = list(NAMED)
-    for _, found, _ in result.passes:
+def stage_table(heading: str, passes: list, named: tuple[str, ...]) -> list[str]:
+    """The markdown table of `passes`' stages: the `named` rows, then the others in the order first seen, then the rest."""
+    total, seconds, _ = sorted(passes, key=lambda entry: entry[0])[(len(passes) - 1) // 2]
+    labels = list(named)
+    for _, found, _ in passes:
         labels += [label for label in found if label not in labels and label != REST]
-    lines = ["## Stages", "", "| stage | median s | median pass s |", "|---|---|---|"]
+    lines = [f"## {heading}", "", "| stage | median s | median pass s |", "|---|---|---|"]
     for label in (*labels, REST):
-        median = statistics.median(found.get(label, 0.0) for _, found, _ in result.passes)
+        median = statistics.median(found.get(label, 0.0) for _, found, _ in passes)
         lines.append(f"| {label} | {median:.6f} | {seconds.get(label, 0.0):.6f} |")
-    lines.append(f"| {TOTAL} | {statistics.median(entry[0] for entry in result.passes):.6f} | {total:.6f} |")
+    lines.append(f"| {TOTAL} | {statistics.median(entry[0] for entry in passes):.6f} | {total:.6f} |")
+    return lines
+
+
+def render(result: Measure) -> str:
+    _, _, reads = median_pass(result)
+    lines = stage_table("Stages", result.passes, NAMED)
+    lines += ["", *stage_table("Unchanged pass", result.unchanged, ())]
     lines += ["", "## Reads", "", "| caller | read | count | seconds |", "|---|---|---|---|"]
     for (caller, kind), (count, taken) in sorted(reads.items(), key=lambda item: -item[1][1]):
         lines.append(f"| {caller} | {kind} | {count} | {taken:.6f} |")
     lines += ["", "## Store facts", "", f"- events: {result.events}", f"- sprints: {result.sprints}",
-              f"- key bytes: {result.key_bytes}", f"- passes: {len(result.passes)}"]
+              f"- key bytes: {result.key_bytes}", f"- passes: {len(result.passes)}",
+              f"- unchanged passes: {len(result.unchanged)}"]
     return "\n".join(lines) + "\n"
 
 

@@ -25,6 +25,7 @@ TIER = "fast"  # a local service on a free port and its sqlite log
 PASSES = 3
 NAMED_STAGES = ("_next_numbers", "pickle", "digest", "unpickle", "derive_view [owner]", "derive_view [guests]",
                 "encode_view", "publish", "pass total")
+UNCHANGED_STAGES = ("pass: _input_signature", "pass: service._same_signature", "pass (rest)", "pass total")
 MEMBERS = ("view_inputs: capacity.capacity_view", "view_inputs: digest.digest", "view_inputs: _gone_sprints",
            "derive [owner]: held_checks.daily_cards")
 
@@ -107,6 +108,17 @@ class PassCostTest(Case):
         parts = [float(row[2]) for row in stages if row[0] != "pass total"]
         self.assertAlmostEqual(sum(parts), pass_total, delta=1e-4)
         self.assertGreater(pass_total, 0)
+
+        unchanged = table(output, "Unchanged pass")  # a pass over inputs the last pass drew: the signature compare alone
+        unchanged_names = [row[0] for row in unchanged]
+        for name in UNCHANGED_STAGES:
+            self.assertIn(name, unchanged_names)
+        for name in ("derive_view [owner]", "encode_view", "publish", "pickle"):
+            self.assertNotIn(name, unchanged_names, "an unchanged pass planned, derived or published")
+        unchanged_total = float(next(row for row in unchanged if row[0] == "pass total")[2])
+        self.assertAlmostEqual(sum(float(row[2]) for row in unchanged if row[0] != "pass total"), unchanged_total,
+                               delta=1e-4)
+        self.assertGreater(unchanged_total, 0)
 
         reads = {(row[0], row[1]): (int(row[2]), float(row[3])) for row in table(output, "Reads")}
         count, seconds = reads[("service.ConsoleService._view_inputs", "open")]
