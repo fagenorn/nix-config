@@ -34,7 +34,8 @@ from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
 from tests.test_engine_check import step as check_step
 from tests.test_engine_deliver_on_dotnet import EngineProject, step
 from tests.test_engine_session import (
-    DRAFT_REPLY, RESULT_NORMAL, canned_result, copy_roles, install_stub, standards_suffix,
+    DRAFT_REPLY, RESULT_API_ERROR, RESULT_NORMAL, canned_result, copy_roles, install_answers, install_stub,
+    standards_suffix,
 )
 from tests.test_engine_slots import held_slots
 
@@ -1197,15 +1198,45 @@ class SigtermTest(unittest.TestCase):
             with self.subTest(run=run):
                 self.held_join_run()
 
+    def start_held(self, project: EngineProject, directory: Path) -> subprocess.Popen:
+        argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
+        launcher = [*argv[:1], "-c", HELD_JOIN, *argv[3:]]  # argv is `python -m module words`
+        engine = subprocess.Popen(launcher, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+        self.addCleanup(self.reap, engine)
+        return engine
+
+    def test_a_sigterm_during_a_members_api_retry_pause_exits_143_at_once(self):
+        """Each member's first answer is an API error, so both sit in the retry pause (`API_RETRY_SECONDS`) when the
+        SIGTERM comes, taken by a thread other than the held main thread. The pause watches `ending()` and the engine
+        exits 143 within `END_SECONDS`, long before the pause would end; no resumed attempt is launched."""
+        project = EngineProject(self)
+        project.env.pop("CLAUDE_ACCOUNT", None)
+        copy_roles(project, "reviewer", "reviewer-lite")
+        failing = {"stdout": str(RESULT_API_ERROR), "exit": 1, "account": "p1"}
+        log = install_answers(project, [failing, failing, {"stdout": str(RESULT_NORMAL), "exit": 0, "account": "p1"}])
+        directory = with_session_files(project.procedures(REVIEWS()))
+        engine = self.start_held(project, directory)
+        run = wait_for_run(project, children=False)
+        limit = time.monotonic() + 30
+        while time.monotonic() < limit:  # both members' first answers are in: each is now in its pause
+            answered = [e for e in project.events(run) if e["event"] == "session_answered"]
+            if len(answered) >= 2:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("both members did not answer within 30s")
+        begun = time.monotonic()
+        os.kill(engine.pid, signal.SIGTERM)
+        engine.communicate(timeout=engine_stop.END_SECONDS + HELD_SLACK_SECONDS)
+        self.assertEqual(engine.returncode, 143)
+        self.assertLess(time.monotonic() - begun, engine_shell.API_RETRY_SECONDS / 2)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)  # no resumed attempt was launched
+
     def held_join_run(self) -> None:
         project = session_project(self, hold=60)
         directory = with_session_files(project.procedures(REVIEWS()))
         pids: list[int] = []
-        argv, options = project.command("deliver", "1517", "--procedures", str(directory), "--plan", "blueprint")
-        launcher = [*argv[:1], "-c", HELD_JOIN, *argv[3:]]  # argv is `python -m module words`
-        engine = subprocess.Popen(launcher,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
-        self.addCleanup(self.reap, engine)
+        engine = self.start_held(project, directory)
         try:
             pids = started(project, wait_for_run(project, children=False), {"ra", "rb"}, 2)
             os.kill(engine.pid, signal.SIGTERM)

@@ -69,7 +69,8 @@ limit and is removed from every launch after it, so the launcher chooses the nex
 the result is stored. The run ends at the engine's own stop `quota-wait` (need `retry`, exit 3, the wait left open) when
 the launcher answers that every account is out (the wait then carries the resume time), or when an account that already
 hit a limit in this visit hits one again; the engine opens no connection of its own for this. Any other API error is
-retried once in the visit, after `API_RETRY_SECONDS`, the same way (`--resume`, no new visit); a usage limit never
+retried once in the visit, after `API_RETRY_SECONDS`, the same way (`--resume`, no new visit; that pause also ends at once
+on `engine_session.ending()`, raising `SystemExit(128 + SIGTERM)` and not `Stopped`, so a member in it never records a stop request); a usage limit never
 consumes that retry and an API error never opens a wait, and a retried API error leaves an open `usage-limit` wait open,
 so every `quota-wait` stop has one open. A second API error in the visit is the outcome `no-reply`: the stored result is
 `{}` and the step's `on` must map it, else the run is a `Fault`.
@@ -191,6 +192,7 @@ import hashlib
 import os
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -1553,7 +1555,22 @@ def _launch_until_answered(
                 no_reply = True
                 break
             retried, attempt = True, attempt + 1
-            engine_stop.pause(API_RETRY_SECONDS, stop)
+            signalled: list[bool] = []
+
+            def pausing() -> bool:  # built for the pause only: `stop` stays free of `ending()`, which takes `_registry`
+                if stop():
+                    return True
+                if engine_session.ending():
+                    signalled.append(True)
+                    return True
+                return False
+
+            try:
+                engine_stop.pause(API_RETRY_SECONDS, pausing)
+            except engine_stop.Stopped:
+                if signalled:  # the engine is ending on a SIGTERM: the end of a signal, not a stop request
+                    raise SystemExit(128 + signal.SIGTERM) from None
+                raise
             continue
         if reading.api_failure != engine_session.USAGE_LIMIT:
             if engine_session.is_miss(reading) and engine_session.reading_problem(schema, reading, *rule) is not None:
