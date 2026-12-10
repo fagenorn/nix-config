@@ -70,8 +70,8 @@ if TYPE_CHECKING:
 
 DEFAULT_SLOT_DIR = "/tmp/agent-build-slots"
 DIR_ENV = "BUILD_SLOT_DIR"
-ENV = "AGENT_BUILD_SLOT"
-HANDED_ENV = "AGENT_BUILD_SLOT_HANDED"
+ENV = slot_ancestry.ENV
+HANDED_ENV = slot_ancestry.HANDED_ENV
 LIVE_MARKER = "live-waiting.lock"
 POLL_SECONDS = 0.2
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
@@ -429,9 +429,13 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
          key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[Slot | None]:
     """Take one of the host's `count` build slots for the block, waiting in line for a free one, and yield it.
 
-    Yields None at once when `count` is None (no bound) or when a process above the caller holds a slot and handed nothing
-    down (`slot_ancestry`, applied only when the environment carries no `HANDED_ENV`: the 2493 engine sets it on everything
-    it starts, so only the engine installed before it, which holds one slot for its whole run, is taken for a holder), and
+    Yields None at once when `count` is None (no bound) or when an ancestor holds a slot it handed no descriptor down
+    (`slot_ancestry`, applied only when the environment carries no `HANDED_ENV`: the 2493 engine sets it on everything
+    it starts, so only the engine installed before it, which holds one slot for its whole run, is taken for a holder). Two
+    routes: `AGENT_BUILD_SLOT` naming a regular slot file of the directory that is locked now (a session's shell, where the
+    Bash tool closed the descriptor and kept the name; no process table is read), else the process tables (ps and lsof, or
+    /proc), which answer false when they cannot be read. A leftover that inherited the name is admitted while that slot is
+    locked. Otherwise the caller waits in line; and
     the inherited `Slot` (`inherited` true) at once when the environment names a descriptor that holds a slot. It never writes to `os.environ`, so threads of one process each
     take a slot of their own. Waiters are granted slots in arrival order (`join`, `try_admit`, `leave`), a `live` one
     first. `key` names the waiter in the line (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,

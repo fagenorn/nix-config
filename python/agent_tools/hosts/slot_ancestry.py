@@ -1,9 +1,15 @@
-"""Whether a process above the caller holds a build slot it did not hand down (#2511, ADR-delivery-042).
+"""Whether a process above the caller holds a build slot it did not hand down (#2511, #2561, ADR-delivery-042).
 
 An engine installed before 2493 holds one slot for its whole run and passes its checks neither the descriptor nor
-`AGENT_BUILD_SLOT`, so a wrapped recipe below it would wait for a second slot and exit 75. `held_by_ancestor(directory)` is
-true when an ancestor of this process has a `slot-<i>.lock` of `directory` open (the same device and inode) and that file
-is locked (a fresh `LOCK_SH|LOCK_NB` probe is refused). The ancestry is read from the kernel's tables on each call and
+`AGENT_BUILD_SLOT`, so a wrapped recipe below it would wait for a second slot and exit 75. `held_by_ancestor(directory)` has two routes.
+The name route (#2561) reads no process table: it is true when the environment carries no `AGENT_BUILD_SLOT_HANDED` and
+`AGENT_BUILD_SLOT=<file>:<descriptor>` names a regular `slot-<i>.lock` (no link) of `directory` that a fresh shared probe finds
+locked. A whole-run engine hands the name down, and Claude Code's Bash tool closes the descriptor but keeps the variable, so
+a session's shell has the name and no descriptor, and in a sandboxed shell ps and lsof answer nothing. A leftover process
+that inherited the name is admitted too while that slot is locked, by anyone.
+The table route is true when an ancestor of this process has a `slot-<i>.lock` of `directory` open (the same device and
+inode) and that file is locked (a fresh `LOCK_SH|LOCK_NB` probe is refused), for a holder that hands nothing down. The
+ancestry is read from the kernel's tables on each call and
 nothing is written or cached: on Linux `/proc/<pid>/stat` for the parent pid and `/proc/<pid>/fd`; on macOS the absolute
 `/bin/ps` and `/usr/sbin/lsof`, limited to the ancestor pids and the slot files. When the tables cannot be read the answer
 is false, so the caller waits in line as before. An ancestor that merely probes a slot file while another holds it counts
@@ -22,12 +28,15 @@ import re
 import stat
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 PS = "/bin/ps"
 LSOF = "/usr/sbin/lsof"
 TABLE_SECONDS = 10
 MAX_DEPTH = 64
+ENV = "AGENT_BUILD_SLOT"  # `<file>:<descriptor>`; `build_slot.ENV` is this
+HANDED_ENV = "AGENT_BUILD_SLOT_HANDED"  # set by the engine on everything it starts; `build_slot.HANDED_ENV` is this
 SLOT_FILE = "slot-{index}.lock"  # the one definition of a slot file's name; `build_slot` takes it from here
 SLOT_NAME = re.compile(r"slot-\d+\.lock")
 
@@ -141,8 +150,28 @@ def _macos_holding(files: list[Path]) -> list[Path]:
     return held
 
 
+def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:
+    """The name route: no `HANDED_ENV`, and `ENV` names a regular slot file of `directory` that is locked now."""
+    value = environ.get(ENV)
+    if HANDED_ENV in environ or not value or ":" not in value:
+        return False
+    name, number = value.rsplit(":", 1)
+    path = Path(name)
+    if not number.isdecimal() or str(path.parent) != str(directory) or not SLOT_NAME.fullmatch(path.name):
+        return False
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+    except OSError:
+        return False
+    return locked(path)
+
+
 def held_by_ancestor(directory: Path) -> bool:
-    """True when a process above the caller has a slot file of `directory` open and that very file is locked."""
+    """True when the environment names a locked slot file of `directory` and `HANDED_ENV` is absent (no table is read),
+    or when a process above the caller has a slot file of `directory` open and that very file is locked."""
+    if _named_and_locked(directory, os.environ):
+        return True
     files = _slot_files(directory)
     if not files:
         return False

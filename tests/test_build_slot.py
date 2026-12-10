@@ -17,6 +17,7 @@ from unittest import mock
 
 from agent_tools.delivery import size_caps
 from agent_tools.hosts import build_slot
+from tests.process_liveness import require_process_visibility
 
 TIER = "fast"  # standard library only; the holders are small child processes
 
@@ -87,15 +88,20 @@ class BuildSlotTest(unittest.TestCase):
         second_file = second_value.rsplit(":", 1)[0]
         self.assertEqual({Path(first_file).name, Path(second_file).name}, {"slot-0.lock", "slot-1.lock"})
 
-        # This process is no descendant of either holder: their exported values grant it nothing, so a third build
-        # that carries one still waits, and gives up, while both slots are held.
+        # This process is no descendant of either holder: their exported values name no descriptor of its own, so
+        # `inherited` is false. A build that carries one and is marked handed (the 2493 engine marks what it starts) still
+        # waits, and gives up, while both slots are held. One with no marker is admitted by the name route (#2561, ADR-delivery-042)
+        # while that slot is locked, and takes none.
         self.assertFalse(build_slot.inherited({}))
         for value in (first_value, second_value):
             self.assertFalse(build_slot.inherited({build_slot.ENV: value}))
-            with mock.patch.dict(os.environ, {build_slot.ENV: value}):
+            with mock.patch.dict(os.environ, {build_slot.ENV: value, build_slot.HANDED_ENV: "1"}):
                 with self.assertRaises(build_slot.NoBuildSlot):
                     with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
-                        self.fail("a process that carries a holder's value skipped admission")
+                        self.fail("a process that carries a holder's value and the handed marker skipped admission")
+            with mock.patch.dict(os.environ, {build_slot.ENV: value}):
+                with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3) as slot:
+                    self.assertIsNone(slot)
 
         # A third build waits, once, and gets a slot only after one holder is SIGKILLed.
         events: list[str] = []
@@ -609,6 +615,14 @@ except build_slot.NoBuildSlot:
     print("no-slot")
 """
 
+# The same probe with every process-table reader answering nothing, as ps does in a sandboxed shell: only the name route can answer.
+PROBE_BLIND = """
+from agent_tools.hosts import slot_ancestry
+slot_ancestry._linux_ancestors = slot_ancestry._macos_ancestors = lambda: []
+slot_ancestry._linux_holding = slot_ancestry._macos_holding = lambda files: []
+slot_ancestry._run = lambda argv: None
+""" + PROBE_TAKE
+
 
 class AncestorHolderTest(unittest.TestCase):
     """A holder that hands nothing down (the engine installed before 2493) is an ancestor's slot (#2511, ADR-delivery-042)."""
@@ -638,6 +652,7 @@ class AncestorHolderTest(unittest.TestCase):
         self.assertTrue(condition(), message)
 
     def test_a_take_under_an_ancestor_holder_that_hands_nothing_down_takes_none_and_one_marked_handed_or_unrelated_waits(self) -> None:
+        require_process_visibility(self)  # only the process tables can answer a holder that hands nothing down
         unrelated = self.tmp / "ready-unrelated"
         self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(unrelated)], env=self.env))
         self.wait_for(unrelated.exists, "the unrelated holder never held a slot")
@@ -659,6 +674,39 @@ class AncestorHolderTest(unittest.TestCase):
         self.wait_for(second.exists, "the second holder never held a slot")
         alone = subprocess.run(probe, env=self.env, capture_output=True, text=True, timeout=60)
         self.assertEqual(alone.stdout.strip(), "no-slot")
+
+    def test_a_take_under_a_holder_that_hands_down_only_the_slots_name_takes_none_even_when_the_process_tables_answer_nothing(self) -> None:
+        unrelated = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(unrelated)], env=self.env))  # slot-0
+        self.wait_for(unrelated.exists, "the unrelated holder never held a slot")
+        probe = [sys.executable, "-c", PROBE_BLIND]
+
+        def under_holder(env: dict[str, str]) -> str:
+            holder = subprocess.Popen([sys.executable, str(HOLDER), "--hand-name-only", "2", str(self.tmp / "ready-name"), *probe],
+                                      env=env, stdout=subprocess.PIPE, text=True)
+            self.procs.append(holder)
+            output, _ = holder.communicate(timeout=60)
+            return output.strip()
+
+        self.assertEqual(under_holder(self.env), "none")
+        self.assertEqual(under_holder({**self.env, build_slot.HANDED_ENV: "1"}), "no-slot")
+        # Both slots held, so a probe that no holder started waits unless its own environment names a locked regular slot file.
+        second = self.tmp / "ready-second"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(second)], env=self.env))  # slot-1
+        self.wait_for(second.exists, "the second holder never held a slot")
+        slots = self.tmp / "slots"
+        (slots / "slot-2.lock").touch()  # a slot file of the directory that nobody holds
+        (slots / "slot-3.lock").symlink_to(slots / "slot-1.lock")  # a link to a locked slot is no slot file
+
+        def alone(name: str, **extra: str) -> str:
+            env = {**self.env, build_slot.ENV: f"{slots}/{name}:5", **extra}
+            return subprocess.run(probe, env=env, capture_output=True, text=True, timeout=60).stdout.strip()
+
+        self.assertEqual(alone("slot-1.lock"), "none")
+        self.assertEqual(alone("slot-1.lock", **{build_slot.HANDED_ENV: "1"}), "no-slot")
+        self.assertEqual(alone("slot-2.lock"), "no-slot")
+        self.assertEqual(alone("slot-3.lock"), "no-slot")
+        self.assertEqual(alone("../elsewhere/slot-1.lock"), "no-slot")
 
     def test_an_ancestor_with_a_free_slot_file_open_is_no_holder_while_an_unrelated_run_holds_another_slot(self) -> None:
         ready = self.tmp / "ready-unrelated"
