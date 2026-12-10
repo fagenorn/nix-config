@@ -43,7 +43,8 @@ shows, so it is a count of candidates for the lead's look, not a verdict.
 
 `merges(lines)` is the merge instant of each issue the lines hold (the latest line ended `done`), which `trial-faults` reads.
 
-Nothing here reads the forge or a repository: the faults and the diffs are the caller's files."""
+Nothing here reads the forge or a repository: the faults and the diffs are the caller's files. `--faults` is produced by
+`trial-faults` (#2485), which reads the forge for the reverts and follow-ups of each merged issue."""
 
 from __future__ import annotations
 

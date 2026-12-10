@@ -340,6 +340,7 @@
   "sprint": null,
   "standards-lint": null,
   "suite-upkeep": null,
+  "trial-faults": null,
   "trial-report": null,
   "verified-tree": {
     "subcommands": {
