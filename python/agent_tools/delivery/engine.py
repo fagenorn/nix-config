@@ -30,7 +30,7 @@ and whether it lives. It writes nothing and creates no directory:
 - exit 2, stdout empty and one stderr line: a usage error, an issue that is not an integer of 1 or more, runs of several
   projects with no `--project`, an unreadable `run.json`, or an event file the ledger refuses.
 
-`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file>] [--batch <dir>]` runs `<dir>/default.json`,
+`engine deliver <issue> [--procedures <dir>] [--plan blueprint|outline] [--answer <file> [--grant lead|owner]] [--batch <dir>]` runs `<dir>/default.json`,
 `<dir>/deliver.json` with `--plan blueprint` or `<dir>/outline.json` with `--plan outline`, the entry procedure a new
 run records in its `run.json` (`--plan` absent is `default`; any other value is a usage error). With no --plan, a small
 issue runs the small route and a planned issue the outline route: the default entry's lane step sends a small issue to
@@ -117,6 +117,13 @@ the file's UTF-8 text: the continue records it with the one `run_continued` it a
 among their `in` (a plan-refused run's `open-findings` then revise step, a split-slice run's planner, the fix and re-review steps) read it. An answer no step reads is allowed: a continue whose route has no reader stops at `unread-answer` first, and a plain continue goes on. An unreadable or blank file, an issue with no open run, a run not at such a stop (a run an answered
 continue already left, a run at a `retry` or `nothing` stop and a stop recorded `answerable: false`, which a continue without `--answer` takes, included) and a call that replaces the open run
 are exit 2 with nothing written (`engine_shell` is the contract).
+
+`--grant lead|owner` (issue 2573, ADR-delivery-045; it needs `--answer`, else a usage error) is a self-asserted grant of one fix round at a landing stop: the run
+copy's `grant` member (`procedure_check`) lists the stops that take it and the stage whose `stopped-by-request` stop does, and `engine_rounds.refuse_grant` refuses it elsewhere, with nothing
+written. The continue appends one `run_continued {step: <grant.step>, answer, grant: {by}}` with no visit, after ending the leftover process group and resuming nothing, so the answer and the grant are recorded
+together or the call is a `Fault`; the core takes it as `granted` (`engine_core`). The walk then runs the `land-answer` round (an implementer session whose brief is the answer, a review of its commit), the
+verification, the look gate and the land gate, and a new land attempt takes the land lock and lands. A kill during the round resumes the same child in place with no new continue; a plain continue, or an answer
+without a grant, never reuses a spent grant, so a failed round (its stop `land-answer`) needs a new grant. `engine status` prints each grant (`grants`: `by`, the stop it answered, `at`).
 
 `engine stop <issue> [--project <slug>]` asks the run of the issue that is running on this host to stop: it writes the
 run's `stop-request` file naming the lock holder, signals no process, appends no event, waits for nothing, and prints
