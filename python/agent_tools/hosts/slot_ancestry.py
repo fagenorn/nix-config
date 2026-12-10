@@ -147,7 +147,7 @@ def _ps_parent(pid: int) -> int | None:
 
 def _macos_ancestors() -> tuple[list[int], bool]:
     """The ancestor pids read so far, and whether the walk reached the top; a ps read that times out, fails, exits non-zero or
-    prints no pid cuts the walk, and a list cut there can only miss a holder above the cut."""
+    prints no pid cuts the walk, as does the depth cap, and a list cut there can only miss a holder above the cut."""
     pids: list[int] = []
     pid = os.getppid()
     while pid > 1 and len(pids) < MAX_DEPTH:
@@ -156,7 +156,7 @@ def _macos_ancestors() -> tuple[list[int], bool]:
         if parent is None:
             return pids, False
         pid = parent
-    return pids, True
+    return pids, pid <= 1  # a walk stopped by MAX_DEPTH did not reach the top either
 
 
 def _lsof(pids: list[int], path: Path) -> bool | None:
@@ -172,7 +172,8 @@ def _macos_holding(files: list[Path]) -> list[Path] | None:
     the tables cannot be read: no ancestor listed, an lsof of an ancestor and a file that gave no answer, or lsof does not
     show this process its own open file (a sandboxed shell's lsof answers nothing, which is no answer that nobody holds).
     When a ps read cut the walk, the pids already listed are still asked: a holder among them is an answer, and only a
-    cut walk that finds none is unreadable, because the holder may sit above the cut."""
+    cut walk that finds none that is locked is unreadable, because the holder may sit above the cut: a listed ancestor's
+    unlocked leftover open file is no holder, and the name route then decides."""
     pids, complete = _macos_ancestors()
     if not pids:
         return None
@@ -192,7 +193,7 @@ def _macos_holding(files: list[Path]) -> list[Path] | None:
             return None
         if answer:
             held.append(path)
-    return held if complete or held else None
+    return held if complete or any(locked(path) for path in held) else None
 
 
 def _named_and_locked(directory: Path, environ: Mapping[str, str]) -> bool:

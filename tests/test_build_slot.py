@@ -767,6 +767,42 @@ class ProcessTablesUnreadableTest(unittest.TestCase):
             self.assertEqual(slot_ancestry._macos_holding([self.path]), [self.path])
             self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
 
+    def _run_with_ps(self, ps_parent: object, holds: Path | None) -> object:
+        """A stub of subprocess.run: ps answers by `ps_parent(read number)`; lsof shows the ancestor open on `holds` only."""
+        def run(argv: list[str], **_: object) -> types.SimpleNamespace:
+            if argv[0] == slot_ancestry.PS:
+                run.ps_reads += 1
+                answer = ps_parent(run.ps_reads)
+                if answer is None:
+                    raise subprocess.TimeoutExpired(argv, slot_ancestry.TABLE_SECONDS)
+                return types.SimpleNamespace(stdout=f"{answer}\n", returncode=0)
+            asked = argv[argv.index("-p") + 1]
+            shown = f"p{os.getpid()}\n" if asked == str(os.getpid()) else (f"p{self.ANCESTOR}\n" if argv[-1] == str(holds) else "")
+            return types.SimpleNamespace(stdout=shown, returncode=0)
+        run.ps_reads = 0
+        return types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError,
+                                     TimeoutExpired=subprocess.TimeoutExpired)
+
+    def test_a_ps_read_cut_with_a_listed_ancestor_that_holds_the_file_unlocked_leaves_the_tables_unreadable(self) -> None:
+        other = self.slots / "slot-2.lock"
+        other.touch()
+        fake_subprocess = self._run_with_ps(lambda read: self.ANCESTOR if read == 1 else None, self.path)
+        environment = {build_slot.DIR_ENV: str(self.slots), slot_ancestry.ENV: f"{other}:5"}
+        with open(other, "rb") as engine, mock.patch.object(slot_ancestry, "sys", types.SimpleNamespace(platform="darwin")), \
+                mock.patch.object(slot_ancestry, "subprocess", fake_subprocess), mock.patch.dict(os.environ, environment):
+            os.environ.pop(slot_ancestry.HANDED_ENV, None)
+            fcntl.flock(engine, fcntl.LOCK_EX)  # the whole-run engine above the cut holds slot-2; slot-0 is open, unlocked
+            self.assertIsNone(slot_ancestry._macos_holding([self.path, other]))
+            self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
+
+    def test_a_walk_stopped_by_the_depth_cap_has_not_reached_the_top(self) -> None:
+        fake_subprocess = self._run_with_ps(lambda read: self.ANCESTOR + read, None)
+        with mock.patch.object(slot_ancestry, "sys", types.SimpleNamespace(platform="darwin")), \
+                mock.patch.object(slot_ancestry, "subprocess", fake_subprocess):
+            pids, complete = slot_ancestry._macos_ancestors()
+        self.assertEqual(len(pids), slot_ancestry.MAX_DEPTH)
+        self.assertFalse(complete)
+
 
 class AncestorHolderTest(unittest.TestCase):
     """A holder that hands nothing down (the engine installed before 2493) is an ancestor's slot (#2511, ADR-delivery-042)."""
