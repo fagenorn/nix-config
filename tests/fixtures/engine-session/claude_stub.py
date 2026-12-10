@@ -97,6 +97,15 @@ def invocations(log: str) -> int:
         return sum(1 for _ in handle)
 
 
+# The system ps by absolute path (ADR-system-008): the procps ps first on PATH drops the state letter. This stub is a
+# stdlib-only script with no package path, so it spells the path as tests/test_engine_process_tables.py does.
+if sys.platform == "darwin":
+    PS = "/bin/ps"
+else:
+    PS = next((path for path in ("/run/current-system/sw/bin/ps", "/usr/bin/ps", "/bin/ps") if os.path.exists(path)),
+              "/bin/ps")
+
+
 def alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -104,7 +113,7 @@ def alive(pid: int) -> bool:
         return False
     except PermissionError:
         pass
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
+    state = subprocess.run([PS, "-o", "stat=", "-p", str(pid)], capture_output=True, text=True,
                            check=False).stdout.strip()
     return bool(state) and not state.startswith("Z")
 
