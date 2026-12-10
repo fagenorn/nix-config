@@ -591,6 +591,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 }
 @media (max-width: 900px) {
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
+  /* The lead card bleeds 8px past the inbox's edges; the inbox's own padding holds that bleed, so it is inside the inbox and does not scroll it sideways. */
+  #inbox { margin-inline: -8px; padding-inline: 8px; max-width: calc(44rem + 16px); }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   .side { margin-top: 48px; }
