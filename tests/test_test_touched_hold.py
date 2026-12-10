@@ -1,6 +1,6 @@
 """The `test-touched-hold` check: the median slot hold of `just test-touched` runs whose head changes the justfile or the command table.
 
-Runs `agent_tools.delivery.test_touched_hold` and its committed wrapper as children over a fixture verify-slot history
+Runs `agent_tools.delivery.touched_hold` and its committed wrapper as children over a fixture verify-slot history
 and a fixture git repository: which runs count, the median it prints, and the met, not met and not yet verdicts.
 Run: just agent-workflow-tests
 """
@@ -87,7 +87,7 @@ class TestTouchedHoldTest(unittest.TestCase):
         return {**os.environ, "PYTHONPATH": str(ROOT / "python")}
 
     def run_check(self, *argv):
-        return subprocess.run([sys.executable, "-m", "agent_tools.delivery.test_touched_hold", *argv],
+        return subprocess.run([sys.executable, "-m", "agent_tools.delivery.touched_hold", *argv],
                               capture_output=True, text=True, env=self.env(), cwd=self.scratch)
 
     def three_runs(self):
