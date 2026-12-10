@@ -683,6 +683,9 @@ class RequestTimingTest(Case):
 
     def test_a_service_hands_out_no_request_an_empty_view_while_its_first_pass_is_deferred(self):
         deferred = []
+        spend_read = mock.patch.object(service.ConsoleService, "_poll_spend")  # its start read would mark a pass
+        spend_read.start()
+        self.addCleanup(spend_read.stop)  # undone after the service closes
         svc = self.start(rebuild_dispatch=deferred.append)
         self.assertEqual(deferred, [])  # the first view is built before the service answers, not handed to a thread
         self.assertNotEqual(svc.view_bytes, b"")

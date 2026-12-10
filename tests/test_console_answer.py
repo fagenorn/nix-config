@@ -363,6 +363,7 @@ class AnswerServiceTest(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 svc = self.open(Scripted([ITEM]))
                 svc.poll_tracker()
+                support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
                 rows, version = support.log_rows(self.store), svc.version
                 self.raise_ = error
                 with self.assertRaises(type(error)):
@@ -706,6 +707,7 @@ class CheckAnswerServiceTest(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 svc = self.open(Scripted([ASK7]))
                 svc.poll_tracker()
+                support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
                 rows, version = support.log_rows(self.store), svc.version
                 self.raise_ = error
                 with self.assertRaises(type(error)):

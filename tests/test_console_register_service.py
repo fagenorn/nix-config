@@ -359,6 +359,7 @@ class RegisterGuardTest(Case):
         own = f"http://127.0.0.1:{svc.address[1]}"
         token = self.token_file.read_text().strip()
         before = support.log_rows(self.store)
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         version = svc.version
         for headers, text in (
                 ({"Origin": own, **json_type}, b"token refused\n"),
@@ -1147,6 +1148,7 @@ class PlanAnswerGuardTest(Case):
         own = f"http://127.0.0.1:{svc.address[1]}"
         token = self.token_file.read_text().strip()
         before = support.log_rows(self.store)
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         version = svc.version
         for headers, text in (
                 ({"Origin": own, **json_type}, b"token refused\n"),

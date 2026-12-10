@@ -153,8 +153,9 @@ class StateTest(Case):
         self.assertEqual(
             body, encode_view(derive_view(
                 project_states(svc.log.events()).values(),
-                managers=False, host=signin_run.default_host(),
+                managers=False, host=signin_run.default_host(), spend=view["spend"],  # the first view carries spend
                 digest=digest.digest([], None, datetime.fromtimestamp(1_800_000_000.0, timezone.utc)))))
+        self.assertIsNotNone(view["spend"])
         rows = support.log_rows(self.store)
         self.assertEqual([row[2] for row in rows], ["project.registered"] * 3)
 
@@ -3037,9 +3038,18 @@ class SpendServiceTest(Case):
     def spend_of(svc):
         return json.loads(svc.view_bytes)["spend"]
 
-    def test_view_spend_is_null_until_the_first_poll(self):
-        svc = self.begin()
-        self.assertIsNone(self.spend_of(svc))
+    def test_the_first_view_served_after_start_carries_spend(self):
+        """Neither the first `/state` answer nor the stream's first frame waits `spend_seconds` for spend (#2594)."""
+        svc = self.begin()  # the default `spend_seconds`: 60 s
+        status, _, body = support.request(svc.address, "GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["spend"]["days"][-1]["total"]["input"], 42)
+        connection = http.client.HTTPConnection(*svc.address, timeout=3)
+        self.addCleanup(connection.close)
+        connection.request("GET", "/api/stream")
+        response = connection.getresponse()
+        frame = next(line for line in iter(response.readline, b"") if line.startswith(b"data: "))
+        self.assertEqual(json.loads(frame[len(b"data: "):])["spend"]["days"][-1]["total"]["input"], 42)
 
     def test_poll_spend_publishes_todays_spend(self):
         svc = self.begin()

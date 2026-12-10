@@ -491,6 +491,7 @@ class StopServiceTest(Case):
             "summary": "All landed", "issues": [], "differently": "nothing"})
         reported = self.running(svc, "s-3cccccccc")
         svc.send_report(reported, self.secret(reported), {**REPORT, "phase": "done"})
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         rows, version = support.log_rows(self.store), svc.version
         cases = [
             (self.stop(svc, "0123456789abcdef"), 409, b"this sprint is not open\n"),

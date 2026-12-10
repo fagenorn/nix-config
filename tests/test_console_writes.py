@@ -57,6 +57,7 @@ class Case(unittest.TestCase):
                 "X-Console-Token": self.token(), **headers}
 
     def assert_unchanged(self, svc, action):
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         rows, version = support.log_rows(self.store), svc.version
         result = action()
         self.assertEqual(support.log_rows(self.store), rows)

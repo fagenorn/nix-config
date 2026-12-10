@@ -2048,9 +2048,13 @@ root with `engine_runs.EngineRuns` outside the ingest lock (none without `engine
 logs only the ending of a run (`engine_run.ended`, once per run, see `engine_runs.py` P10) and publishes. Stderr lines: `console: engine_run_unreadable <run> <reason>` (once, until it reads again)
 and `console: engine_poll_failed <Type>: <message>`.
 
-Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, calls `poll_spend()` every
-`spend_seconds` (`SPEND_SECONDS`), the first poll `spend_seconds` after `start()`; construction never
-reads a transcript, so the view's `spend` is null until that poll; a question job that finds no view runs
+Spend (#1134): the thread named `SPEND_THREAD`, started by `start()`, reads spend at once and then every
+`spend_seconds` (`SPEND_SECONDS`); construction never reads a transcript. `start()` marks the first read
+pending and the loop's first step clears the mark under `_published` with a notify, whether the read
+succeeded or failed; `need_view` (its fast path included) waits for that mark within its own bound and then
+for the drawn mark of the spend publish, so the first view a reader is served carries spend (#2594,
+ADR-console-128). When the read fails (`spend_poll_failed`, a retry at `spend_seconds`) or the bound passes
+(`view_wait_expired`) the view is served with `spend` null, and a service never started does not wait. A question job that finds no view runs
 one spend read itself (#1357), the spend loop, that read and a direct `poll_spend()` hold one lock so they
 never read at once, and a job that finds a view once it holds the lock reads nothing. `poll_spend()` reads the session,
 session-subagent and workflow agent transcripts under the `projects` directory beside each of
@@ -5348,6 +5352,7 @@ class ConsoleService(ActionPermit):
         self._retention_thread: threading.Thread | None = None
         self._digest_thread: threading.Thread | None = None
         self._spend_thread: threading.Thread | None = None
+        self._spend_first_pending = False  # set by `start()`, cleared by the spend loop's first step
         self._looked: str | None = None
         self._moments: list[digest.Moment] = []
         self._tracker_thread: threading.Thread | None = None
@@ -5831,17 +5836,25 @@ class ConsoleService(ActionPermit):
         the `_drawn` mark of that pass (or a close), so the page a caller reads is drawn from every stored change.
         The wait is always bounded, by `wait` seconds or else `view_wait`: when the bound passes it writes
         `console: view_wait_expired <seconds>` to stderr and returns False, and the pass goes on. A state read is then
-        answered from the published view rather than outlast its caller's timeout.
+        answered from the published view rather than outlast its caller's timeout. On a started service the first spend
+        read counts in the same bound: the wait ends once its publish is drawn (ADR-console-128).
         """
         wait = self.view_wait if wait is None else wait
-        if self._stale is None and self._drawn >= self._marked:
+        end = time.monotonic() + wait
+        read = True
+        if self._spend_first_pending:
+            with self._published:
+                # the first spend read comes first: the view drawn after it carries spend (ADR-console-128)
+                read = self._published.wait_for(lambda: not self._spend_first_pending or self._closing, wait)
+        if read and self._stale is None and self._drawn >= self._marked:
             return True  # nothing is undrawn: answered without `_ingest`, so a writer that holds it is not waited for
         with self._ingest:
             if self._stale is not None:
                 self._page_asked = True
             target = self._marked
         with self._published:
-            drawn = self._published.wait_for(lambda: self._drawn >= target or self._closing, wait)
+            drawn = self._published.wait_for(
+                lambda: self._drawn >= target or self._closing, max(0.0, end - time.monotonic())) and read
         if not drawn:
             print(f"console: view_wait_expired {wait:g}", file=sys.stderr)
         return drawn
@@ -12548,6 +12561,12 @@ class ConsoleService(ActionPermit):
                   file=sys.stderr)
 
     def _spend_loop(self) -> None:
+        try:
+            self._spend_step()  # at once, so the first view served carries spend (ADR-console-128)
+        finally:
+            with self._published:
+                self._spend_first_pending = False  # whether the read succeeded or failed
+                self._published.notify_all()
         while not self._stop.wait(self._spend_seconds):
             self._spend_step()
 
@@ -13527,6 +13546,8 @@ class ConsoleService(ActionPermit):
                 self._apply(self.log.append(rows))
 
     def start(self) -> None:
+        with self._published:
+            self._spend_first_pending = True  # a reader's first view waits for it (ADR-console-128)
         self._settle_looks()
         self._resume_activation()
         self._watcher = threading.Thread(target=self._watch, name=WATCH_THREAD, daemon=True)

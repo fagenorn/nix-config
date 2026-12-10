@@ -2787,6 +2787,7 @@ class QuestionRecordsServiceTest(QuestionCase):
     def arrange(self, with_spend=True, **kwargs):
         self.seed()
         svc = self.start(**kwargs)
+        support.wait_drawn(svc)  # the start's spend read is over: a cold service's reads are counted from here
 
         def sprint(sprint_id, project, goal, seq):
             return sprints.SprintState(sprint_id, project, goal, seq, f"2026-11-17T08:00:0{seq}+00:00")
@@ -2800,6 +2801,7 @@ class QuestionRecordsServiceTest(QuestionCase):
                         "0000000000000000": sprint("0000000000000000", "owner/p00", "g0. More.", 2)}
         svc._inbox = {("owner/p01", "owner/p01#7/1"): held("owner/p01", 7),
                       ("owner/p00", "owner/p00#9/1"): held("owner/p00", 9)}
+        svc._spend_view = None  # a cold service has no spend: the start read found none
         if with_spend:
             tokens = lambda n: spend.Tokens(input=n).wire()
             svc._spend_view = {"approximate": False, "days": [{

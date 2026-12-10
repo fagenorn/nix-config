@@ -236,6 +236,7 @@ class GuestCase(unittest.TestCase):
         return state
 
     def unchanged(self, svc, action):
+        support.wait_drawn(svc)  # the start's spend read is drawn first, so only `action` can change the view
         rows, view = support.log_rows(self.store), self.without_reading(svc.view_bytes)
         result = action()
         self.assertEqual(support.log_rows(self.store), rows)
@@ -1824,6 +1825,7 @@ class ReadingServiceTest(GuestCase):
         got = self.reading(svc)
         self.assertEqual((got["forwarded_host_form"], got["reason"], got["forwarded_host"]),
                          ("with_port", "host", TAILNET + ":443"))
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         version = svc.version
         self.guest(svc, "GET", "/", forwarded_host=TAILNET + ":443")
         self.assertEqual(svc.version, version)
@@ -2103,6 +2105,7 @@ class ReadingServiceTest(GuestCase):
         now = [time.time()]
         self.seed()
         svc = self.start(clock=lambda: now[0])
+        support.wait_drawn(svc)  # the start's spend read is drawn: a late one would redraw at the moved clock
         svc.state_goal("owner/p01", "own-goal-zq8")
         before = svc.guest_view_bytes(COLLEAGUE)
         self.assertIn(b"own-goal-zq8", before)

@@ -607,6 +607,7 @@ class ActivationServiceTest(Trees):
     def test_a_matching_reading_clears_the_line(self):
         svc = self.opened(Fake(CHANGED, CHANGED, Activation("/srv/p00", (), "a" * 40)))
         svc.poll_activation()
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         rows, version = support.log_rows(self.store), svc.version
         svc.poll_activation()
         self.assertEqual(svc.version, version)
@@ -823,6 +824,7 @@ class ActivationServiceTest(Trees):
         svc = self.opened(reader_for(self.package_root, revision=lambda: next(revisions)))
         svc.poll_activation()
         self.assertEqual(shown(svc)["root"], str(self.checkout))
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         version = svc.version
         captured = io.StringIO()
         with contextlib.redirect_stderr(captured):
@@ -859,6 +861,7 @@ class ActivationServiceTest(Trees):
         svc = self.opened(reader_for(self.package_root, revision=lambda: self.built))
         svc.poll_activation()
         self.assertEqual(shown(svc)["root"], str(self.checkout))
+        support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
         version = svc.version
         (self.checkout / ".git").rename(self.checkout / ".git-away")
         captured = io.StringIO()

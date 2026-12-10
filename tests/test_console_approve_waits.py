@@ -16,6 +16,7 @@ from unittest import mock
 from agent_tools.console import approve, service
 
 from . import approve_case_support as case_support
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1052)
 from .approve_case_support import PENDING, awaited, reconciled
 from . import test_console_approve_service as approve_service
@@ -224,6 +225,7 @@ class PublishWaitTest(ApproveCase):
         The pass that draws them is held until the view read waits for it (ADR-console-125).
         """
         self.opened()
+        support.wait_drawn(self.svc)  # the start's spend read is drawn: the one wait below is the read's
         held, passes, waits = [], [], []
 
         class Waiting(threading.Condition):

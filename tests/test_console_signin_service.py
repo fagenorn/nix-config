@@ -166,6 +166,7 @@ class SigninWriteTest(Case):
                                  self.own()["X-Console-Token"], **json_type}, 403,
                      b"origin refused\n")):
                 with self.subTest(path=path, case=name):
+                    support.wait_drawn(svc)  # the start's spend read is drawn before the baseline
                     rows, version = support.log_rows(self.store), svc.version
                     got = self.post(path, headers=headers)
                     self.assertEqual((got[0], got[2]), (status, text))
