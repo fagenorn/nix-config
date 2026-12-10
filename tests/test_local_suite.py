@@ -125,6 +125,38 @@ class PlatformSkipTest(unittest.TestCase):
         self.assertEqual(["tests/test_call.py", "tests/test_imported.py", "tests/test_sys.py"],
                          self.platform_skipped(files, ["tests/test_*.py"]))
 
+    def test_a_platform_condition_bound_to_a_constant_or_skipped_in_the_body_is_found(self):
+        helper = ("import sys\nimport unittest\n\n"
+                  "IS_MAC = sys.platform == 'darwin'\n"
+                  "ON_LINUX = unittest.skipIf(sys.platform != 'linux', 'linux only')\n")
+        body = "class T(unittest.TestCase):\n    def test_it(self):\n"
+        files = {
+            "tests/helper.py": helper,
+            "tests/test_const.py": "import platform\nimport unittest\n\nDARWIN = platform.system() == 'Darwin'\n\n\n"
+                                   "@unittest.skipUnless(DARWIN, 'needs darwin')\nclass T:\n    pass\n",
+            "tests/test_chain.py": "import sys\nfrom unittest import skipIf\n\nBASE = sys.platform\n"
+                                   "OTHER = BASE.startswith('linux')\n\n\n@skipIf(OTHER, 'r')\nclass T:\n    pass\n",
+            "tests/test_imported_const.py": "import unittest\nfrom .helper import IS_MAC\n\n\n"
+                                            "@unittest.skipUnless(IS_MAC, 'r')\nclass T:\n    pass\n",
+            "tests/test_skip_test.py": "import sys\nimport unittest\n\n\n" + body +
+                                       "        if sys.platform != 'darwin':\n            self.skipTest('needs darwin')\n",
+            "tests/test_raise.py": "import platform\nimport unittest\n\nDARWIN = platform.system() == 'Darwin'\n\n\n" + body +
+                                   "        if not DARWIN:\n            raise unittest.SkipTest('needs darwin')\n",
+            "tests/test_module.py": "from . import helper\n\n\nclass T:\n    @helper.ON_LINUX\n"
+                                    "    def test_it(self):\n        pass\n",
+            "tests/test_dotted.py": "import tests.helper\n\n\nclass T:\n    @tests.helper.ON_LINUX\n"
+                                    "    def test_it(self):\n        pass\n",
+            "tests/test_plain_constant.py": "import unittest\n\nFAST = True\n\n\n@unittest.skipUnless(FAST, 'r')\nclass T:\n    pass\n",
+            "tests/test_other_condition.py": "import os\nimport unittest\n\n\n" + body +
+                                             "        if os.environ.get('X'):\n            self.skipTest('r')\n",
+            "tests/test_platform_branch.py": "import sys\nimport unittest\n\n\n" + body +
+                                             "        if sys.platform == 'darwin':\n            return\n",
+        }
+        self.assertEqual(["tests/test_chain.py", "tests/test_const.py", "tests/test_dotted.py",
+                          "tests/test_imported_const.py", "tests/test_module.py", "tests/test_raise.py",
+                          "tests/test_skip_test.py"],
+                         self.platform_skipped(files, ["tests/test_*.py"]))
+
 
 if __name__ == "__main__":
     unittest.main()
