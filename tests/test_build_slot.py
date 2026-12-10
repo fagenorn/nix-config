@@ -184,6 +184,26 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=30):
             pass
 
+    def test_a_slot_is_free_when_the_block_that_took_it_ends_whatever_a_detached_child_kept_open(self) -> None:
+        # The owner's answer (#2511): a slot is released when the run or command that took it ends, for `take` (the
+        # engine's heavy steps, `verify-slot run --build`) and `hold` (`fail-proof`) alike.
+        for taker in (build_slot.take, build_slot.hold):
+            with self.subTest(taker=taker.__name__):
+                with taker(1, on_wait=lambda: None, on_waited=lambda: None) as slot:
+                    descriptors = (slot.descriptor,) if slot is not None else build_slot.fds()  # `hold` yields None
+                    self.assertEqual(len(descriptors), 1)
+                    server = subprocess.Popen(
+                        [sys.executable, "-c", "import time; time.sleep(120)"], pass_fds=descriptors,
+                        start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                    self.holders.append(server)
+                try:
+                    with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                        pass
+                except build_slot.NoBuildSlot:
+                    self.fail("the slot stayed held after the block that took it ended")
+                self.assertIsNone(server.poll())  # the child outlived the block, holding the descriptor
+
     @staticmethod
     def alive(pid: int) -> bool:
         try:

@@ -14,8 +14,9 @@ their own, and the caller passes the slot to the one process that needs it. `hol
 `AGENT_BUILD_SLOT=<file>:<descriptor>` for its descendants while it holds, for a caller that is one process
 (`verify-slot`, `fail-proof`).
 The lock belongs to the open file description, so every process that inherits the descriptor (a spawn passes it with
-`pass_fds=fds()`) shares it: the slot frees only when the holder and every descendant that kept it have ended, and a
-killed holder's surviving work keeps its slot. A process counts as already holding a slot (`inherited`) only when the
+`pass_fds=fds()`) shares it, and a block that took a slot unlocks it as the block ends (#2511), so the slot is free the moment the
+run or command that took it ends, whatever a detached child kept open; a holder that is killed never reaches that, so its
+surviving work keeps its slot. A process counts as already holding a slot (`inherited`) only when the
 descriptor the variable names, in its own table, is that very file and still carries the lock, so a nested start never
 takes a second slot or waits on its parent, and nothing readable in the files or the environment lets another process
 skip admission: a same-valued variable in a process that never inherited the descriptor names a descriptor of its own,
@@ -80,7 +81,6 @@ DOTNET_ENV = {"UseSharedCompilation": "false", "MSBUILDDISABLENODEREUSE": "1", "
 QUEUE_RETRY_SECONDS = 0.01
 ARRIVING = "arriving-{live:1d}-{stamp:020d}-{pid}.lock"
 _ARRIVING = re.compile(r"arriving-([01])-(\d{20})-\d+\.lock")
-_SLOT_NAME = re.compile(r"slot-\d+\.lock")
 
 
 class NoBuildSlot(Exception):
@@ -139,7 +139,7 @@ def inherited(environ: Mapping[str, str]) -> bool:
     name, number = value.rsplit(":", 1)
     directory = os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR
     path = Path(name)
-    if not number.isdecimal() or str(path.parent) != str(Path(directory)) or not _SLOT_NAME.fullmatch(path.name):
+    if not number.isdecimal() or str(path.parent) != str(Path(directory)) or not slot_ancestry.SLOT_NAME.fullmatch(path.name):
         return False
     try:
         named, held = os.lstat(path), os.fstat(int(number))
@@ -161,7 +161,7 @@ def fds() -> tuple[int, ...]:
 def _take(directory: Path, count: int) -> tuple[Path, int] | None:
     """`(file, descriptor)` of the first slot of `count` that is free, else None."""
     for index in range(count):
-        path = directory / f"slot-{index}.lock"
+        path = directory / slot_ancestry.SLOT_FILE.format(index=index)
         descriptor = verify_queue.open_shared(path)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -498,7 +498,10 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
             on_waited()
         yield Slot(path, descriptor, False)
     finally:
-        os.close(descriptor)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
+        finally:
+            os.close(descriptor)
 
 
 @contextlib.contextmanager

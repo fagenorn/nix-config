@@ -8,7 +8,10 @@ nothing is written or cached: on Linux `/proc/<pid>/stat` for the parent pid and
 `/bin/ps` and `/usr/sbin/lsof`, limited to the ancestor pids and the slot files. When the tables cannot be read the answer
 is false, so the caller waits in line as before. An ancestor that merely probes a slot file while another holds it counts
 as holding; the whole-run engine waits before it starts anything, and the 2493 engine marks what it starts
-(`build_slot.HANDED_ENV`, which `build_slot.take` checks first), so neither case arises.
+(`build_slot.HANDED_ENV`, which `build_slot.take` checks first), so neither case arises. The check is by path, not by the
+ancestor's own descriptor (not possible across processes, unlike `build_slot.inherited`), so a long-lived leftover of a
+wrapped command that kept a slot file open after `build-slot run` unlocked it (a daemon, a tmux server) counts as holding
+while anyone else holds that slot; a descendant of such a leftover that carries no `HANDED_ENV` runs without a slot then.
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ PS = "/bin/ps"
 LSOF = "/usr/sbin/lsof"
 TABLE_SECONDS = 10
 MAX_DEPTH = 64
-_SLOT_NAME = re.compile(r"slot-\d+\.lock")
+SLOT_FILE = "slot-{index}.lock"  # the one definition of a slot file's name; `build_slot` takes it from here
+SLOT_NAME = re.compile(r"slot-\d+\.lock")
 
 
 def _slot_files(directory: Path) -> list[Path]:
@@ -36,7 +40,7 @@ def _slot_files(directory: Path) -> list[Path]:
     except OSError:
         return found
     for name in names:
-        if not _SLOT_NAME.fullmatch(name):
+        if not SLOT_NAME.fullmatch(name):
             continue
         try:
             if stat.S_ISREG(os.lstat(directory / name).st_mode):

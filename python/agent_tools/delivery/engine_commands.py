@@ -364,8 +364,7 @@ def _refused(reason: str, started: float, ended: tuple[int, ...] = ()) -> Ran:
 def run(table: CommandTable, command: str, subcommand: str | None,
         args: Sequence[tuple[str, object]], *, guard: engine_guard.Hook | engine_guard.Unavailable,
         on_start: Callable[[int], None], timeout: float | None = None,
-        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset(),
-        slot: build_slot.Slot | None = None) -> Ran:
+        stop: Callable[[], bool] | None = None, model: frozenset[str] = frozenset(), slot: build_slot.Slot | None = None) -> Ran:
     """Run one command step to its end once the guard allows it; `on_start(pid)` is called once, before waiting. Only a `slot` (the heavy step's) reaches the process (`build_slot.with_slot`)."""
     started = time.monotonic()
     try:

@@ -26,7 +26,6 @@ Nothing is kept between runs: the queue ticket and arrival files exist only duri
 from __future__ import annotations
 
 import argparse
-import fcntl
 import os
 import signal
 import subprocess
@@ -74,18 +73,14 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
             signal.signal(number, handler)
         previous.clear()
 
-    handed_in = bool(build_slot.fds())  # a slot the caller holds is the caller's to free
     try:
+        # `hold` unlocks a slot it took as the block ends, whatever a detached child kept open; a slot the caller handed in stays its own
         with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True):
             try:
                 code = subprocess.run(argv, pass_fds=build_slot.fds(), env=build_slot.dotnet_off(os.environ)).returncode
             except OSError as error:
                 _say(f"build-slot: cannot start {argv[0]}: {error}")
                 return CANNOT_START_EXIT
-            finally:
-                if not handed_in:
-                    for descriptor in build_slot.fds():  # a detached child that kept the descriptor shares this lock
-                        fcntl.flock(descriptor, fcntl.LOCK_UN)
     except build_slot.NoBuildSlot:
         _say(NO_SLOT_LINE.format(limit=wait_limit))
         return NO_SLOT_EXIT
