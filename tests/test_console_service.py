@@ -3039,20 +3039,98 @@ class SpendServiceTest(Case):
     def spend_of(svc):
         return json.loads(svc.view_bytes)["spend"]
 
+    def read_during_the_first_spend_read(self, read):
+        """Start a service whose first spend read is held, run `read(svc)` on a thread and return what it got.
+
+        The read is released once the handler has waited in `need_view` for it; a handler whose `need_view` returns
+        while the read is held is answered before the release, so a wait that is missing hands the reader no spend."""
+        release, entered, returned, got = threading.Event(), threading.Event(), threading.Event(), []
+        main = threading.current_thread()
+        real_spend, real_need = service.ConsoleService._poll_spend, service.ConsoleService.need_view
+
+        def held_spend(svc):
+            release.wait(30)
+            return real_spend(svc)
+
+        def noting(svc, *args, **kwargs):
+            if threading.current_thread() is main:  # the start's own waits are not the reader's
+                return real_need(svc, *args, **kwargs)
+            entered.set()
+            try:
+                return real_need(svc, *args, **kwargs)
+            finally:
+                returned.set()
+
+        with mock.patch.object(service.ConsoleService, "_poll_spend", held_spend), \
+                mock.patch.object(service.ConsoleService, "need_view", noting):
+            svc = self.begin(await_spend=False)  # the default `spend_seconds`: 60 s
+            try:
+                reader = threading.Thread(target=lambda: got.append(read(svc)), daemon=True)
+                reader.start()
+                self.assertTrue(entered.wait(10), "the handler never asked for the view")
+                if returned.wait(0.3):  # no wait held the handler: it answers with the read still held
+                    reader.join(10)
+                release.set()  # the handler waited for the read; the read now ends
+                reader.join(10)
+            finally:
+                release.set()
+        self.assertEqual(len(got), 1, "the reader got no answer")
+        return got[0]
+
     def test_the_first_view_served_after_start_carries_spend(self):
-        """Neither the first `/state` answer nor the stream's first frame waits `spend_seconds` for spend (#2594)."""
-        svc = self.begin()  # the default `spend_seconds`: 60 s
-        status, _, body = support.request(svc.address, "GET", "/api/state")
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["spend"]["days"][-1]["total"]["input"], 42)
-        # a service of its own: the state read above has already waited for the spend read of `svc`
-        streamed = self.begin()
-        connection = http.client.HTTPConnection(*streamed.address, timeout=3)
-        self.addCleanup(connection.close)
-        connection.request("GET", "/api/stream")
-        response = connection.getresponse()
-        frame = next(line for line in iter(response.readline, b"") if line.startswith(b"data: "))
-        self.assertEqual(json.loads(frame[len(b"data: "):])["spend"]["days"][-1]["total"]["input"], 42)
+        """A reader connected during the start's first spend read is handed a view that carries it (#2594)."""
+        def state(svc):
+            status, _, body = support.request(svc.address, "GET", "/api/state")
+            return status, json.loads(body)["spend"]
+
+        def first_frame(svc):
+            connection = http.client.HTTPConnection(*svc.address, timeout=10)
+            try:
+                connection.request("GET", "/api/stream")
+                response = connection.getresponse()
+                frame = next(line for line in iter(response.readline, b"") if line.startswith(b"data: "))
+                return 200, json.loads(frame[len(b"data: "):])["spend"]
+            finally:
+                connection.close()
+
+        for name, read in (("state", state), ("stream", first_frame)):
+            with self.subTest(name):
+                status, spend_view = self.read_during_the_first_spend_read(read)
+                self.assertEqual(status, 200)
+                self.assertEqual(spend_view["days"][-1]["total"]["input"], 42)
+
+    def test_a_close_after_the_stop_does_not_start_a_spend_walk(self):
+        """The first spend step is skipped once the stop is set, and the mark is still cleared (#2594)."""
+        svc = self.begin()
+        reads = []
+        real = service.ConsoleService._poll_spend
+        with mock.patch.object(service.ConsoleService, "_poll_spend", lambda s: (reads.append(1), real(s))[1]):
+            svc._stop.set()
+            svc._spend_first_pending = True
+            svc._spend_loop()
+        self.assertEqual(reads, [])
+        self.assertFalse(svc._spend_first_pending)
+
+    def test_a_spend_thread_that_cannot_start_leaves_no_first_read_pending(self):
+        """A start that raises at the spend thread's own start clears the mark and leaves nothing for `close` to join (#2594)."""
+        built = []
+        real_settle, real_start = service.ConsoleService._settle_looks, threading.Thread.start
+
+        def noting(svc):
+            built.append(svc)
+            return real_settle(svc)
+
+        def start(thread):
+            if thread.name == service.SPEND_THREAD:
+                raise RuntimeError("can't start new thread")
+            return real_start(thread)
+
+        with mock.patch.object(service.ConsoleService, "_settle_looks", noting), \
+                mock.patch.object(threading.Thread, "start", start):
+            with self.assertRaises(RuntimeError):
+                self.begin()
+        self.assertFalse(built[0]._spend_first_pending)
+        self.assertIsNone(built[0]._spend_thread)
 
     def test_a_start_that_fails_before_the_spend_thread_leaves_no_first_read_pending(self):
         """The mark is set as the thread that clears it starts: a start that raises earlier leaves no wait that never ends (#2594)."""

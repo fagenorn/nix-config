@@ -3154,6 +3154,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
             return drawn
 
         def poll_spend(svc):
+            # the start's own spend read has drawn and its thread is idle: no pass of the service's is running, so the holder's
+            # mark claims the pass it parks in, whatever the spend thread is doing (#2594)
+            support.wait_first_spend(svc)
             # put a pass in flight on another thread, as the service's own poll threads do, before the fixture marks spend
             thread = threading.Thread(target=svc._publish, kwargs={"cause": "held"}, daemon=True)
             holder.append(thread)

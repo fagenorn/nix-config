@@ -12567,7 +12567,8 @@ class ConsoleService(ActionPermit):
 
     def _spend_loop(self) -> None:
         try:
-            self._spend_step()  # at once, so the first view served carries spend (ADR-console-128)
+            if not self._stop.is_set():  # a close right after the start does not wait for a whole walk
+                self._spend_step()  # at once, so the first view served carries spend (ADR-console-128)
         finally:
             with self._published:
                 self._spend_first_pending = False  # whether the read succeeded or failed
@@ -13591,7 +13592,14 @@ class ConsoleService(ActionPermit):
             target=self._spend_loop, name=SPEND_THREAD, daemon=True)
         with self._published:
             self._spend_first_pending = True  # set as the thread starts, so a failed start leaves no mark only it clears (ADR-console-128)
-        self._spend_thread.start()
+        try:
+            self._spend_thread.start()
+        except BaseException:
+            self._spend_thread = None  # never started: `close` has nothing to join
+            with self._published:
+                self._spend_first_pending = False  # no thread will clear it
+                self._published.notify_all()
+            raise
         if self._prober is not None or self._signin_reader is not None:
             self._probe_thread = threading.Thread(
                 target=self._probe_loop, name=PROBE_LOOP_THREAD, daemon=True)
