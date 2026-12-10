@@ -720,12 +720,14 @@ class ScopedReadTest(GuestCase):
         a = self.root / "accounts/profiles/a-zq1"
         a.mkdir(parents=True)
         support.sign_in(self.store, "a-zq1")
-        svc = self.start(profile_dirs=[a])
+        now = [time.time()]
+        svc = self.start(profile_dirs=[a], clock=lambda: now[0], session_poll_seconds=3600)
         svc.poll_sessions()
         self.assertTrue(path.is_dir())
         path.rmdir()
         svc.poll_sessions()
-        svc.poll_clock()
+        now[0] += 3600  # a numbers write that did not land is tried again one poll period on
+        svc.poll_due()
         support.wait_drawn(svc)  # the pass that writes the numbers may run on another thread (ADR-console-125)
         self.assertEqual(guest.read_numbers(path), {"a-zq1": 1})
 

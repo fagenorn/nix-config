@@ -2,7 +2,8 @@
 
 Command. `status_command()` is `claude-account run auth status --json`. The client answers with one
 JSON object on stdout and exits 0 when signed in, 1 when not. The client's own login answers;
-nothing here reads a credential, and nothing reads a clock (`now` is an argument).
+nothing here reads a credential, and nothing reads a clock (`now` is an argument; `profile_signin` names the instants its
+comparisons next flip to `clock_due`, #2590).
 
 Environment. `status_environment(profile, environ)` is `manager.client_environment(profile,
 environ)` without `ANTHROPIC_BASE_URL`, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`, and with
@@ -95,7 +96,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from agent_tools.console import manager, probe
+from agent_tools.console import clock_due, manager, probe
 from agent_tools.console.event_log import SIGNIN_READING, Event
 
 READING = SIGNIN_READING
@@ -300,6 +301,9 @@ def profile_signin(signin: SignIn | None, now: float) -> dict:
                 "since": None, "ever_signed_in": ever}
     end = _offset_time(signin.ends_at).timestamp()
     ask = end - now <= ASK_SECONDS
+    clock_due.passes(now * 1000, (end - ASK_SECONDS) * 1000)  # the ask begins just after the three days before the end
+    if end > now:  # `days_left` drops by one just after each whole day before the end
+        clock_due.passes(now * 1000, (end - int((end - now) // 86400) * 86400) * 1000)
     since = datetime.fromtimestamp(end - ASK_SECONDS, timezone.utc).isoformat() if ask else None
     return {"state": "signed_in", "ends_at": signin.ends_at,
             "days_left": max(0, int((end - now) // 86400)), "ask": ask, "since": since,

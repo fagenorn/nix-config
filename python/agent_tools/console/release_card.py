@@ -62,11 +62,11 @@ import sqlite3
 import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import event_log
+from agent_tools.console import clock_due, event_log
 from agent_tools.console.event_log import Event
 from agent_tools.release import release_profile
 
@@ -196,15 +196,25 @@ def inbox_entries(cards: Mapping[int, Card]) -> list[dict]:
             if card.state == OPEN]
 
 
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
 def cutoff(now: datetime) -> str:
     """The `at` string before which a row is past retention, as `EventLog.retain` compares it."""
     return (now - event_log.RETENTION).astimezone(timezone.utc).isoformat(timespec="microseconds")
 
 
 def live(cards: Mapping[int, Card], now: datetime) -> dict[int, Card]:
-    """The cards posted inside the retention window ending at `now`."""
+    """The cards posted inside the retention window ending at `now`; each one's leaving of it is named to `clock_due` (#2590)."""
     oldest = cutoff(now)
-    return {number: card for number, card in cards.items() if card.at >= oldest}
+    found = {number: card for number, card in cards.items() if card.at >= oldest}
+    for card in found.values():  # a card is live up to its last millisecond of retention, then it is not
+        try:
+            leaves = datetime.fromisoformat(card.at) + event_log.RETENTION
+        except ValueError:
+            continue
+        clock_due.passes(now.timestamp() * 1000, (leaves - EPOCH) / timedelta(milliseconds=1))
+    return found
 
 
 def host_store() -> Path:

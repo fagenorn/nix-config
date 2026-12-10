@@ -304,7 +304,7 @@ class RequestTimingTest(Case):
             held.clear()
             before = svc.view_bytes
             now[0] += 60
-            svc.poll_clock()
+            svc.poll_due()
             self.assertTrue(held)
             self.assertNotEqual(svc.view_bytes, before)
             self.assertEqual(held, [False] * len(held))
@@ -325,9 +325,9 @@ class RequestTimingTest(Case):
         withdrawn = svc.post_notice(sid, secret, HEADS_UP)
         with svc._ingest:  # the live shape: 26 sprints carry 52 frozensets, which a `fast` pickler's key cannot hold (ADR-console-126)
             mine = svc._sprints[sid]
-            for number in range(26):
-                svc._sprints[f"live{number:02d}"] = dataclasses.replace(
-                    mine, sprint_id=f"live{number:02d}", pictures=frozenset({f"pic-{number}"}), delivered=frozenset({number}))
+            svc._sprints = {**svc._sprints, **{f"live{number:02d}": dataclasses.replace(  # replaced, as a fold does: the pass compares inputs by identity
+                mine, sprint_id=f"live{number:02d}", pictures=frozenset({f"pic-{number}"}), delivered=frozenset({number}))
+                for number in range(26)}}
             svc._publish()
         self.drawn(svc)
         entered, release = threading.Event(), threading.Event()
@@ -716,7 +716,7 @@ class RequestTimingTest(Case):
         def publish():
             while not stop.is_set():
                 with svc._ingest:
-                    svc._publish(cause="clock")
+                    svc._publish(cause="due")
 
         real_derive = service.derive_view
         with mock.patch.object(service, "derive_view", slow):

@@ -105,20 +105,23 @@ class ViewLanesTest(unittest.TestCase):
         self.assertEqual(lane_of(got[IDS["a"]]), [
             ("working-build", shown(12), shown(11), "building", "building 1 h 00"),
             ("working-review", shown(11), shown(9 + 50 / 60), "in review", "in review 1 h 10"),
-            ("owner", shown(9 + 50 / 60), shown(0), "waiting on you", "waiting on you 9 h 50")])
+            ("owner", shown(9 + 50 / 60), None, "waiting on you", None)])
         self.assertEqual(lane_of(got[IDS["b"]]), [
             ("working-build", shown(9), shown(8), "building", "building 1 h 00"),
             ("owner", shown(8), shown(6), "waiting on you", "waiting on you 2 h 00"),
             ("working-build", shown(6), shown(4), "building", "building 2 h 00"),
             ("merge-line", shown(4), shown(3.5), "in line to merge", None),
             ("working-build", shown(3.5), shown(3), "building", None),
-            ("lead", shown(3), shown(0), "waiting on the lead", "waiting on the lead 3 h 00")])
+            ("lead", shown(3), None, "waiting on the lead", None)])
         self.assertEqual(lane_of(got[IDS["c"]]), [
             ("working-build", shown(8), shown(2), "building", "building 6 h 00"),
-            ("idle", shown(2), shown(0), "idle or stuck", "idle or stuck 2 h 00")])
+            ("idle", shown(2), None, "idle or stuck", None)])
         self.assertEqual(lane_of(got[IDS["d"]]), [
             ("working-build", shown(3), shown(2), "building", "building 1 h 00"),
-            ("pause", shown(2), shown(0), "paused", "paused 2 h 00")])
+            ("pause", shown(2), None, "paused", None)])
+        for sprint in got.values():  # the stretch that runs to now is open: its end and length are the page's, from its clock (#2590)
+            self.assertEqual([p["open"] for p in sprint["lane"]["stretches"]],
+                             [False] * (len(sprint["lane"]["stretches"]) - 1) + [True])
         self.assertEqual([[p["until"] for p in sprint["lane"]["stretches"]][-1] for sprint in got.values()],
                          [None, None, None, shown(-3)], "a usage-limit pause keeps the deadline its stretch ends before")
         for sprint in got.values():
@@ -213,10 +216,10 @@ class ViewLanesTest(unittest.TestCase):
         got = sprints_of(view)
         self.assertEqual(lane_of(got[IDS["a"]]), [
             ("working-checks", shown(5), shown(3), "checking", "checking 2 h 00"),
-            ("idle", shown(3), shown(0), "idle or stuck", "idle or stuck 3 h 00")])
+            ("idle", shown(3), None, "idle or stuck", None)])
         self.assertEqual(lane_of(got[IDS["b"]]), [
             ("working-checks", shown(5), shown(3), "checking", "checking 2 h 00"),
-            ("owner", shown(3), shown(0), "waiting on you", "waiting on you 3 h 00")])
+            ("owner", shown(3), None, "waiting on you", None)])
 
     def test_a_stop_in_the_awaiting_look_stage_and_a_blocked_unanswered_record_draw_idle_not_owner(self):
         sprints = {IDS["a"]: running(IDS["a"], 1, 22)}
@@ -225,13 +228,13 @@ class ViewLanesTest(unittest.TestCase):
         blocked = record(22, "k22", 3)
         blocked = dataclasses.replace(blocked, item={**blocked.item, "blocked_by": [99]})
         cases = {
-            "no card at all": ({}, [("owner", shown(6), shown(3)), ("idle", shown(3), shown(0))]),
+            "no card at all": ({}, [("owner", shown(6), shown(3)), ("idle", shown(3), None)]),
             "a card the tracker blocks": ({("p00", "k22"): blocked},
-                                          [("owner", shown(6), shown(3)), ("idle", shown(3), shown(0))]),
-            "an open card": ({("p00", "k22"): record(22, "k22", 3)}, [("owner", shown(6), shown(0))]),
+                                          [("owner", shown(6), shown(3)), ("idle", shown(3), None)]),
+            "an open card": ({("p00", "k22"): record(22, "k22", 3)}, [("owner", shown(6), None)]),
             "a card answered after the stop": (
                 {("p00", "k22"): record(22, "k22", 3, answered_hours=2)},
-                [("owner", shown(6), shown(2)), ("idle", shown(2), shown(0))]),
+                [("owner", shown(6), shown(2)), ("idle", shown(2), None)]),
         }
         for name, (records, expected) in cases.items():
             with self.subTest(name):
@@ -250,7 +253,7 @@ class ViewLanesTest(unittest.TestCase):
                           engine_events=events)
         self.assertEqual(lane_of(sprints_of(got)[IDS["a"]]), [
             ("working-checks", shown(5), shown(3), "checking", "checking 2 h 00"),
-            ("idle", shown(3), shown(0), "idle or stuck", "idle or stuck 3 h 00")])
+            ("idle", shown(3), None, "idle or stuck", None)])
 
     def test_a_childs_run_done_leaves_the_sprints_lane_running_to_now_when_the_root_continues(self):
         family = {**EVENTS, RUNS[0].run: (*EVENTS[RUNS[0].run], ev("run_done", 10))}
@@ -259,7 +262,7 @@ class ViewLanesTest(unittest.TestCase):
                          "with no root events kept, the last decisive event ends the run")
         view = derive_view([state("p00", 1)], RECORDS, sprints=SPRINTS, now_ms=NOW, engine_runs=RUNS, engine_events=family,
                            engine_roots={RUNS[0].run: EVENTS[RUNS[0].run]})
-        self.assertEqual((ends(view)["bucket"], ends(view)["to"]), ("owner", shown(0)))
+        self.assertEqual((ends(view)["bucket"], ends(view)["to"]), ("owner", None))
 
     def test_an_answered_check_the_tracker_stopped_listing_still_counts_as_the_owners_time(self):
         check = {**item("p00", "k2"), "issue": 11}
@@ -319,7 +322,7 @@ class ViewLanesTest(unittest.TestCase):
         (stretches,) = [s["lane"]["stretches"] for s in sprints_of(view).values()]
         self.assertEqual([(p["bucket"], p["from"], p["to"]) for p in stretches], [
             ("working-build", shown(12), shown(11)), ("idle", shown(11), shown(10)), ("pause", shown(10), shown(6)),
-            ("lead", shown(6), shown(0))])
+            ("lead", shown(6), None)])
 
     def test_a_sprint_waiting_on_its_colleague_draws_that_persons_time_open_or_ended_and_the_owners_after_handover(self):
         login = "c1@example.com"
@@ -353,9 +356,9 @@ class ViewLanesTest(unittest.TestCase):
             ("working-checks", shown(17), shown(12), "checking"), ("colleague", shown(12), shown(11.5), who),
             ("working-checks", shown(11.5), shown(7), "checking"), ("idle", shown(7), shown(6), "idle or stuck"),
             ("colleague", shown(6), shown(5), who), ("idle", shown(5), shown(2), "idle or stuck"),
-            ("colleague", shown(2), shown(0), who)], "the handed-over check's later time is the owner's, the rest the colleague's")
+            ("colleague", shown(2), None, who)], "the handed-over check's later time is the owner's, the rest the colleague's")
         self.assertEqual([(b, f, t) for b, f, t, _, _ in lane_of(got[IDS["b"]])], [
-            ("owner", shown(22), shown(17)), ("working-checks", shown(17), shown(7)), ("idle", shown(7), shown(0))],
+            ("owner", shown(22), shown(17)), ("working-checks", shown(17), shown(7)), ("idle", shown(7), None)],
             "the owner's own sprint has no colleague time")
         self.assertIn(("colleague", "waiting on a colleague"), [(e["bucket"], e["words"]) for e in view["time"]["legend"]])
 
@@ -409,7 +412,7 @@ class ViewLanesTest(unittest.TestCase):
         view = derive_view([state("p00", 1)], {}, sprints=sprints, now_ms=NOW, engine_runs=runs, engine_events=events)
         self.assertEqual([(b, f, t) for b, f, t, _, _ in lane_of(sprints_of(view)[IDS["a"]])], [
             ("working-checks", shown(22), shown(7)), ("idle", shown(7), shown(6)), ("colleague", shown(6), shown(5)),
-            ("idle", shown(5), shown(0))])
+            ("idle", shown(5), None)])
         (row,) = view["host_time"]["week"]["rows"]
         self.assertEqual(row["buckets"]["colleague"], 60)
 
