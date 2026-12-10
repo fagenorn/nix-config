@@ -134,7 +134,7 @@ class FixedReadingTest(unittest.TestCase):
         fixture = shots.build_fixture(own_tempdir(self) / "fixture", "accounts-panel", JANUARY)
         service = shots.start_service(fixture, JANUARY)
         try:
-            view = json.loads(service.view_bytes)
+            view = support.published_view(service)
         finally:
             service.close()
         resets = {p["profile"]: p["next_reset"] and datetime.fromisoformat(p["next_reset"]).timestamp()
@@ -162,7 +162,7 @@ class FixedReadingTest(unittest.TestCase):
         mtimes = {os.lstat(Path(d) / n).st_mtime for d, ds, fs in os.walk(fixture.root) for n in ds + fs}
         service = shots.start_service(fixture, FUTURE)
         try:
-            days = json.loads(service.view_bytes)["spend"]["days"]
+            days = support.published_view(service)["spend"]["days"]
         finally:
             service.close()
         self.assertEqual(mtimes, {FUTURE})

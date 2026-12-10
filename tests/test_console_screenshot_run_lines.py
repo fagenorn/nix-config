@@ -4,13 +4,13 @@ The stand-in tracker reads every one of those issues open, so the started consol
 before and after look: a base console draws the old "stopped at ..." lines.
 Run: just agent-workflow-tests
 """
-import json
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
 from . import console_screenshot_run_lines as run_lines, console_screenshots as shots
+from . import console_test_support as support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
 TIER = "integration"  # a fixture console started over a seeded engine-runs root
@@ -29,7 +29,7 @@ class RunLinesShotTest(unittest.TestCase):
             now_s = time.time()
             svc = shots.start_service(shots.build_fixture(Path(tmp), "project-run-lines", now_s), now_s, [])
             try:
-                derived = json.loads(svc.view_bytes)
+                derived = support.published_view(svc)
             finally:
                 svc.close()
         (web,) = [e for e in derived["entries"] if e["project_id"] == shots.PROJECTS[0]]

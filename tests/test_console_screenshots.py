@@ -1187,7 +1187,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             with redirect_stderr(StringIO()) as err:
                 svc = shots.start_service(fixture, now_s)
                 try:
-                    view = json.loads(svc.view_bytes)
+                    view = support.published_view(svc)
                 finally:
                     svc.close()
         reads = {e["profile"]: e["read"] for e in view["capacity"]["profiles"]}
@@ -1219,7 +1219,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 log.close()
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         self.assertEqual(sorted(ledgers), [31, 32, 33, 51], "three runs of the busy sprint and one of the idle one")
@@ -1251,7 +1251,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 log.close()
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         self.assertEqual(runs, [["step_entered"]], "one engine run, moving: entered a step and stopped at none")
@@ -1275,7 +1275,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             svc = shots.start_service(
                 fixture, now_s, guest_dir=support.guest_socket_path(self).parent.parent)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
                 guest = json.loads(svc.guest_view_bytes(shots.COLLEAGUE))
             finally:
                 svc.close()
@@ -1434,7 +1434,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             fixture = shots.build_fixture(Path(tmp), "desk-row-open", now_s)
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         (sprint,) = [s for s in all_sprints(view) if s["ended_at"] is None]
@@ -1467,7 +1467,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 4)
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
@@ -1493,7 +1493,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             self.assertEqual(len(sorted(fixture.engine_runs.glob("*/events.jsonl"))), 2)
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
@@ -1538,7 +1538,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             self.assertEqual([engine_ledger.lock_holder(path.parent)["pid"] for path in ledgers], [os.getpid()] * 2)
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         sprints = {s["title"]: s for s in all_sprints(view) if s["ended_at"] is None}
@@ -2291,7 +2291,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 read=("Q?", "Answer: plain\nQuestion for you: none"))
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         web = next(p for p in entries_of(view) if p["project_id"] == "owner/web")
@@ -2310,7 +2310,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 fixture = shots.build_fixture(Path(tmp), state, now_s)
                 svc = shots.start_service(fixture, now_s)
                 try:
-                    view = json.loads(svc.view_bytes)
+                    view = support.published_view(svc)
                 finally:
                     svc.close()
                 web = next(p for p in entries_of(view) if p["project_id"] == "owner/web")
@@ -2680,7 +2680,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             fixture = shots.build_fixture(Path(tmp), "sprint-goal-picture", now_s)
             svc = shots.start_service(fixture, now_s)
             try:
-                (sprint,) = all_sprints(json.loads(svc.view_bytes))
+                (sprint,) = all_sprints(support.published_view(svc))
                 pictures_dir = svc.pictures_dir
             finally:
                 svc.close()
@@ -2691,7 +2691,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
             base = shots.build_fixture(Path(tmp), "sprint-fold-open", now_s)
             again = shots.start_service(base, now_s)
             try:
-                (plain,) = all_sprints(json.loads(again.view_bytes))
+                (plain,) = all_sprints(support.published_view(again))
             finally:
                 again.close()
         self.assertEqual(plain["goal_pictures"], [])
@@ -3089,7 +3089,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     mock.patch.object(sys, "platform", "darwin"):
                 svc = shots.start_service(fixture, now_s)
             try:
-                days = json.loads(svc.view_bytes)["spend"]["days"]
+                days = support.published_view(svc)["spend"]["days"]
             finally:
                 svc.close()
             self.assertEqual([d["total"]["dollars"] for d in days if d["total"]["dollars"]], [])
@@ -3101,7 +3101,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 fixture = shots.build_fixture(Path(tmp), state, now_s)
                 svc = shots.start_service(fixture, now_s)
                 try:
-                    view = json.loads(svc.view_bytes)
+                    view = support.published_view(svc)
                     pictures_dir = svc.pictures_dir
                 finally:
                     svc.close()
@@ -3118,12 +3118,12 @@ class ScreenshotFixtureTest(unittest.TestCase):
             fixture = shots.build_fixture(Path(tmp), "adoption-failed", now_s)
             svc = shots.start_service(fixture, now_s)
             try:
-                (card,) = json.loads(svc.view_bytes)["inbox"]["open"]
+                (card,) = support.published_view(svc)["inbox"]["open"]
                 with self.assertRaises(sprints.Refused) as refused:
                     svc.merge_adoption(shots.REGISTER_PLAN_ID, card["number"], card["commit"])
                 self.assertEqual(str(refused.exception), approve.MERGED_ELSEWHERE)
                 self.assertEqual(
-                    [i for i in json.loads(svc.view_bytes)["inbox"]["open"]
+                    [i for i in support.published_view(svc)["inbox"]["open"]
                      if i["reason"] == "adoption"], [])
             finally:
                 svc.close()
@@ -3162,7 +3162,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     mock.patch.object(service.ConsoleService, "poll_spend", poll_spend):
                 svc = shots.start_service(fixture, now_s)
                 try:
-                    view = json.loads(svc.view_bytes)
+                    view = support.published_view(svc)
                 finally:
                     released.set()
                     svc.close()
@@ -3176,7 +3176,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 launches: list = []
                 svc = shots.start_service(fixture, now_s, launches)
                 try:
-                    view = json.loads(svc.view_bytes)
+                    view = support.published_view(svc)
                 finally:
                     svc.close()
                 sprints = all_sprints(view)
@@ -3300,7 +3300,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
                     try:
                         self.assertEqual(
                             [s["title"] for s in running],
-                            [s["title"] for s in all_sprints(json.loads(again.view_bytes))])
+                            [s["title"] for s in all_sprints(support.published_view(again))])
                     finally:
                         again.close()
                 elif state == "inbox-card":
