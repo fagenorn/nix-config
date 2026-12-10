@@ -416,19 +416,20 @@ def named_sentence(named: Sequence[Mapping]) -> str:
     return " " + "; ".join(f"{n['finding']} restates {n['restates']}" for n in named) + "." if named else ""
 
 
-NOTES_EXCERPT = 400  # the characters of a blocked fix reply's `notes` a stop's detail carries
-FIX_REPLY = "direct-fix.reply.json"  # the reply schema every fix step answers with
+NOTES_EXCERPT = 400  # the characters of a blocked implementer reply's `notes` a stop's detail carries
 
 
 def _blocked_notes(run_dir: Path, ledger: Sequence[Mapping], procedure: Mapping) -> str:
-    """` The <step> step reported it is blocked: <notes>` when the last reply stored since the last `stop_reached` of
-    `ledger` is a fix step's (`FIX_REPLY`) and is `blocked` with notes (an excerpt of `NOTES_EXCERPT` characters,
-    whitespace collapsed), else empty: a reply of an earlier stop is never quoted."""
+    """` The <step> step reported it is blocked: <notes>` when the last implementer step (a builder or a fixer, whatever
+    its reply schema) that stored a reply since the last `stop_reached` of `ledger` answered `blocked` with notes (an
+    excerpt of `NOTES_EXCERPT` characters, whitespace collapsed), else empty: a reply of an earlier stop is never
+    quoted, and the command steps between the fixer and the stop (`merge-fixed`, `ci-fixed`) are passed over."""
     last = next((i for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "stop_reached"), -1)
-    stored = next((e for e in reversed(ledger[last + 1:]) if e["event"] == "result_stored"), None)
-    fix = stored is not None and any(s["id"] == stored["step"] and s.get("reply") == FIX_REPLY
-                                     for s in procedure["steps"])
-    held = engine_runs.load(Path(run_dir) / stored["result"]) if fix else {}
+    roles = {s["id"]: s.get("role") for s in procedure["steps"]}
+    stored = next((e for e in reversed(ledger[last + 1:])
+                   if e["event"] == "result_stored" and roles.get(e["step"]) == "implementer"), None)
+    held = engine_runs.load(Path(run_dir) / stored["result"]) if stored is not None else {}
+    held = held if isinstance(held, Mapping) else {}
     notes = " ".join(str(held.get("notes", "")).split())
     if held.get("status") != "blocked" or not notes:
         return ""

@@ -103,8 +103,10 @@ class ReviewStopsTest(DirectWalk):
         self.assertIn(("lite-fixed", "done"), edges_of(unfixed))
         self.assertEqual((type(unfixed.action), unfixed.action.step), (engine_core.RunCall, "lite-repush"))
 
-    def blocked_runs(self, reply: dict) -> tuple[Path, Path]:
-        """A `direct` run whose `lite-fix` stored `reply`, and a `default` run whose `build` call named it as child."""
+    def blocked_runs(self, reply: dict, procedure: str = "direct", fixer: str = "lite-fix",
+                     then: str | None = None) -> tuple[Path, Path]:
+        """A `procedure` run whose `fixer` stored `reply` (then the command step `then` stored its own result, as
+        `merge-fixed` and `ci-fixed` do), and a `default` run whose `build` call named it as child."""
         base = Path(tempfile.mkdtemp(prefix="blocked-stop-"))
         self.addCleanup(shutil.rmtree, base, ignore_errors=True)
         patch = mock.patch.object(engine_ledger, "runs_root", return_value=base)
@@ -115,13 +117,19 @@ class ReviewStopsTest(DirectWalk):
         child, root = (engine_ledger.create_run(
             project="project", issue=7, procedure=name, procedures_dir=PROCEDURES, platform_revision="revision",
             host="host", inputs=inputs, now=now, token=token, root=base, parent=parent)
-            for name, token, parent in (("direct", "cd34", None), ("default", "ab12", None)))
+            for name, token, parent in ((procedure, "cd34", None), ("default", "ab12", None)))
         stamp = "2026-12-02T00:00:0%dZ"
-        engine_ledger.append_event(child, {"event": "step_entered", "at": stamp % 1, "step": "lite-fix", "visit": 1,
+        engine_ledger.append_event(child, {"event": "step_entered", "at": stamp % 1, "step": fixer, "visit": 1,
                                            "stage": "final review"})
-        engine_ledger.store_result(child, step="lite-fix", visit=1, result=reply, at=stamp % 2, wall_seconds=1.0,
+        engine_ledger.store_result(child, step=fixer, visit=1, result=reply, at=stamp % 2, wall_seconds=1.0,
                                    turns=1, tokens=dict.fromkeys(engine_ledger.TOKEN_COUNTS, 0), spend_usd=0.0,
                                    outcome="blocked")
+        if then:
+            engine_ledger.append_event(child, {"event": "step_entered", "at": stamp % 2, "step": then, "visit": 1,
+                                               "stage": "final review"})
+            engine_ledger.store_result(child, step=then, visit=1, result={"status": "not-done"}, at=stamp % 2,
+                                       wall_seconds=0.0, turns=0, tokens=dict.fromkeys(engine_ledger.TOKEN_COUNTS, 0),
+                                       spend_usd=0, outcome="not-done")
         engine_ledger.append_event(child, {"event": "stop_reached", "at": stamp % 3, "step": "lite-fixed",
                                            "stop": "direct-fix", "need": "owner-decision"})
         engine_ledger.append_event(root, {"event": "step_entered", "at": stamp % 3, "step": "build", "visit": 1,
@@ -155,6 +163,24 @@ class ReviewStopsTest(DirectWalk):
         self.assertNotIn("lite-rereview", {step for step, _ in edges_of(replay)})
         self.assertIn(reason, own)
         self.assertIn(reason, called)
+
+    def test_a_blocked_builder_or_fixer_of_any_procedure_names_its_rule_through_the_command_step_after_it(self):
+        """The landing and look fixers (`ci-fix` then the command step `ci-fixed`), the verify and prove fixers (their own
+        reply schemas) and the direct builder (`implement`, then `prove`) all name the rule in the stop's detail."""
+        reason = "size cap PACKAGE_LINES must rise"
+        blocked = fixed(commit="", start_head=SHA, status="blocked", notes=reason)
+        cases = (("land-attempt", "ci-fix", "ci-fixed"), ("land-attempt", "merge-fix", "merge-fixed"),
+                 ("look", "owner-fix", "owner-fixed"), ("look", "answer-fix", "answer-fixed"),
+                 ("verify", "fix", "fixed"), ("outline-build", "prove-fix", None), ("direct", "implement", "prove"))
+        for name, fixer, then in cases:
+            with self.subTest(procedure=name, fixer=fixer):
+                child, _ = self.blocked_runs(blocked, name, fixer, then)
+                document = json.loads((PROCEDURES / f"{name}.json").read_text(encoding="utf-8"))
+
+                sentence = engine_rounds.blocked_sentence(child, engine_ledger.replay(child / "events.jsonl")[:-1],
+                                                          document, Transition(then or fixer, "blocked", "stop", 1))
+
+                self.assertEqual(sentence, f" The {fixer} step reported it is blocked: {reason}")
 
     def test_a_blocked_fix_with_long_notes_puts_a_bounded_excerpt_in_the_stop_detail(self):
         notes = "size cap PACKAGE_LINES must rise " + "x" * 2000
