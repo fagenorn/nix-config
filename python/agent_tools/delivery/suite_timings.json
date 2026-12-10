@@ -1,1 +1,1383 @@
-{"tests/test_engine_stubbed_landing_on_dotnet.py": 5.2, "tests/test_engine_land_lock_on_dotnet.py": 27.3, "tests/test_engine_land_lock_wait_on_dotnet.py": 15.3, "tests/test_engine_land_sync_verified_on_dotnet.py": 113.0, "tests/test_engine_outline_on_dotnet.py": 19.3, "tests/test_engine_stubbed_landing_stops_on_dotnet.py": 1.8, "tests/test_engine_look_sync.py": 1.8, "tests/test_landing.py": 38.8, "tests/test_engine_verify_fix_review.py": 0.7, "tests/test_engine_check.py": 22.8, "tests/test_engine_outline_build.py": 125.1, "tests/test_engine_verify_retest_on_dotnet.py": 27.2, "tests/test_engine_stubbed_run_on_dotnet.py": 25.9, "tests/test_closing.py": 19.3, "tests/test_engine_stubbed_planned_on_dotnet.py": 82.5, "tests/test_engine_verify_rounds.py": 0.6, "tests/test_engine_stubbed_planned_stops.py": 72.2, "home/common/agent-skills/tests/test_conformance.py": 23.7, "tests/test_console_bypass_proof_wakes.py": 16.5, "tests/test_verified_tree.py": 58.4, "tests/test_verify_pending_owner.py": 54.0, "tests/test_console_sprint_command.py": 53.4, "tests/test_release_driver_on_dotnet.py": 52.4, "tests/test_release_lock.py": 51.0, "tests/test_release_sync_on_dotnet.py": 50.5, "tests/test_engine_stubbed_world.py": 50.4, "tests/test_guard_policy.py": 49.2, "tests/test_console_capacity_check.py": 47.3, "home/common/agent-skills/tests/test_conformance_registry.py": 47.1, "tests/test_verify_slot.py": 45.7, "tests/test_engine_fanout.py": 44.4, "tests/test_verify_checks.py": 42.4, "tests/test_host_readings.py": 41.8, "tests/test_console_page.py": 39.8, "tests/test_verify_pending.py": 37.5, "tests/test_engine_outline_refusal_on_dotnet.py": 37.0, "tests/test_engine_default_entry_on_dotnet.py": 85.9, "tests/test_engine_default_entry_continue.py": 116.7, "tests/test_engine_look_on_dotnet.py": 42.8, "home/common/agent-skills/tests/test_node_lint.py": 36.1, "tests/test_console_approve_service.py": 34.4, "tests/test_release_crash_matrix_on_dotnet.py": 34.3, "tests/test_engine_stubbed_close_out_continue_on_dotnet.py": 34.1, "tests/test_claude_account_routing.py": 32.6, "tests/test_engine_stubbed_close_out_on_dotnet.py": 31.7, "tests/test_engine_session.py": 31.3, "tests/test_engine_verify_rounds_stops_on_dotnet.py": 31.2, "tests/test_engine_land_red_check_on_dotnet.py": 29.9, "home/common/agent-skills/tests/test_adopt_apply.py": 29.5, "tests/test_engine_stubbed_review_fixes_on_dotnet.py": 29.4, "tests/test_engine_deliver_on_dotnet.py": 27.6, "tests/test_console_commit_failure.py": 27.0, "tests/test_console_bypass_proof.py": 26.6, "home/common/agent-skills/tests/test_deliver_standard_program.py": 25.9, "tests/test_console_activation.py": 25.6, "tests/test_cache_keepalive.py": 25.1, "tests/test_console_register_service.py": 24.6, "tests/test_forge_adapter.py": 24.1, "home/common/agent-skills/tests/test_conformance_checks.py": 23.0, "tests/test_actions_health_adapter.py": 22.9, "tests/test_engine_fixture.py": 22.7, "tests/test_console_screenshots.py": 22.6, "tests/test_engine_stop.py": 22.3, "tests/test_look_approval.py": 21.8, "tests/test_look_approval_judge.py": 1.0, "tests/test_console_revive_check.py": 21.8, "tests/test_console_manager_service.py": 21.6, "tests/test_omlx_memory_watch.py": 20.2, "tests/test_cache_proxy.py": 20.2, "tests/test_console_stops.py": 20.1, "tests/test_console_guest_account.py": 19.4, "tests/test_docs_tree.py": 18.7, "tests/test_touched_tests.py": 18.3, "tests/test_release_command_on_dotnet.py": 18.2, "tests/test_landing_look.py": 17.7, "tests/test_console_service.py": 16.5, "tests/test_engine_slots.py": 16.4, "tests/test_engine_resume.py": 16.0, "tests/test_console_register_check.py": 16.0, "tests/test_railway_deploy_adapter.py": 15.5, "tests/test_engine_commands.py": 15.3, "home/common/agent-skills/tests/test_program_harness.py": 15.3, "tests/test_console_signin_service.py": 14.6, "tests/test_console_pictures.py": 14.2, "tests/test_transaction_core_sweep.py": 14.2, "tests/test_console_message_check.py": 14.0, "tests/test_console_manager_check.py": 13.4, "tests/test_suite_runner.py": 13.1, "tests/test_console_controls.py": 12.8, "tests/test_look_gate_end_to_end.py": 12.7, "tests/test_engine_keep_alive.py": 12.1, "tests/test_console_checkout_remote.py": 12.0, "tests/test_console_guest_service.py": 11.9, "tests/test_engine_continue.py": 11.8, "tests/test_console_look_answer.py": 11.7, "tests/test_console_signin_run.py": 11.3, "tests/test_verify_block.py": 11.0, "home/common/agent-skills/tests/test_host_readiness.py": 10.5, "tests/test_console_accounts_sandbox.py": 10.5, "tests/test_console_project_question.py": 10.5, "tests/test_issue_setup.py": 10.2, "tests/test_git_pre_push_hook.py": 9.9, "tests/test_decision_record_wording.py": 9.8, "tests/test_console_hook_cost.py": 9.8, "tests/test_omlx_restart.py": 9.5, "tests/test_omlx_memory_records.py": 9.4, "tests/test_promotion_lifecycle.py": 9.3, "tests/test_forge_owner_action.py": 2.0, "tests/test_console_messages.py": 8.6, "home/common/agent-skills/tests/test_deliver_batch_program.py": 8.5, "home/common/agent-skills/tests/test_adopt_conformance_apply.py": 8.5, "home/common/agent-skills/tests/test_adopt_project.py": 8.4, "tests/test_console_credential_timing.py": 8.0, "tests/test_console_stream.py": 8.0, "tests/test_engine_housekeeping.py": 7.8, "tests/test_release_dispose.py": 7.5, "tests/test_console_bypass_proof_checks.py": 7.5, "tests/test_console_guest_page.py": 7.4, "tests/test_codesigned_artifact_adapter.py": 7.2, "tests/test_host_alerts.py": 7.2, "tests/test_launchd_agent_adapter.py": 7.0, "tests/test_module_docstring_wording.py": 6.9, "home/common/agent-skills/tests/test_eval_cases.py": 6.8, "tests/test_console_tracker.py": 6.7, "home/common/agent-skills/tests/test_adopt_verify.py": 6.7, "tests/test_omlx_memory_fseventsd.py": 6.4, "tests/test_issue_branch.py": 6.4, "tests/test_console_account_service.py": 6.4, "tests/test_promotion_deployment.py": 6.2, "home/common/agent-skills/evals/tests/test-run-eval-tree.sh": 5.8, "home/common/agent-skills/tests/test_artifact_budget.py": 5.8, "tests/test_citation_lint.py": 5.7, "tests/test_console_idle_service.py": 5.6, "home/common/agent-skills/tests/test_resolve_project.py": 5.6, "tests/test_engine_caps.py": 5.5, "tests/test_program_copies.py": 5.1, "tests/test_engine_rounds.py": 5.1, "home/common/agent-skills/tests/test_adopt_hook_install.py": 5.0, "home/common/agent-skills/tests/test_adopt_entries.py": 5.0, "tests/test_independent_review.py": 4.7, "tests/test_console_peer_service.py": 4.6, "tests/test_console_writes.py": 4.6, "tests/test_console_account_add.py": 4.5, "tests/test_verification_command.py": 4.4, "tests/test_engine_session_limits.py": 4.4, "tests/test_verify_pending_interrupted.py": 4.3, "tests/test_omlx_memory_events.py": 4.2, "tests/test_fallback_audit.py": 4.2, "tests/test_ruff_lint.py": 4.2, "tests/test_promotion_documents.py": 4.2, "tests/test_forge_markers.py": 4.1, "tests/test_transaction_proof.py": 4.0, "tests/test_agent_gate_bundle.py": 3.9, "tests/test_release_verification.py": 3.8, "tests/test_standards_lint.py": 3.7, "tests/test_console_account_remove_service.py": 3.5, "tests/test_adr_number.py": 3.5, "tests/test_release_adapter_core.py": 3.5, "tests/test_console_answer.py": 3.5, "tests/test_engine_guard.py": 3.3, "tests/test_never_rise.py": 3.3, "tests/test_console_revive_service.py": 3.2, "tests/test_console_questions.py": 3.2, "tests/test_console_contract_draft.py": 3.1, "home/common/agent-skills/tests/test_instruction_surface_lint.py": 3.1, "tests/test_console_probe.py": 3.0, "tests/test_verify_answer.py": 3.0, "tests/test_console_guest_actions.py": 2.9, "home/common/agent-skills/tests/test_adopt_apply_formatting.py": 2.8, "tests/test_transaction_core.py": 2.8, "tests/test_console_folder_trust.py": 2.8, "tests/test_engine_stubbed_review.py": 2.7, "tests/test_suppressions.py": 2.6, "home/common/agent-skills/tests/test_fleet_preflight.py": 2.5, "tests/test_console_prompt_card_service.py": 2.5, "home/common/agent-skills/tests/test_adopt_conformance.py": 2.5, "tests/test_console_engine_runs.py": 2.5, "tests/test_engine_look_land_on_dotnet.py": 2.4, "home/common/agent-skills/tests/test_diff_scope.py": 2.4, "tests/test_engine_ledger.py": 2.4, "home/common/agent-skills/tests/test_conformance_suppressions.py": 2.3, "tests/test_verify_pending_pass.py": 2.3, "tests/test_console_reports.py": 2.3, "tests/test_console_register.py": 2.2, "tests/test_look_lint.py": 2.2, "home/common/agent-skills/tests/test_resolve_schema_three.py": 2.2, "tests/test_console_notices.py": 2.1, "tests/test_console_nudge.py": 2.1, "tests/test_release_merge.py": 2.1, "tests/test_console_approve.py": 2.0, "tests/test_omlx_memory_census.py": 1.9, "tests/test_plan_amend.py": 1.8, "tests/test_console_own_reads_wiring.py": 1.8, "tests/test_console_trust_start.py": 1.8, "home/common/agent-skills/tests/test_conformance_records.py": 1.7, "home/common/agent-skills/tests/test_resolve_platform.py": 1.7, "tests/test_cleanup_issue.py": 1.7, "home/common/agent-skills/tests/test_workflow_skill_contracts.py": 1.7, "tests/test_console_manager.py": 1.7, "tests/test_agent_tools_layout.py": 1.7, "tests/test_engine_look_red_check.py": 1.7, "tests/test_console_goal_box.py": 1.6, "tests/test_console_approve_waits.py": 1.6, "tests/test_transaction_disposition.py": 1.6, "tests/test_verify_rounds.py": 4.8, "tests/test_transaction_recovery.py": 1.6, "tests/test_engine_land_red_check_stops.py": 1.6, "tests/test_engine_land_unrelated_rerun.py": 0.7, "tests/test_engine_land_conflict_on_dotnet.py": 1.6, "tests/test_engine_land_sweep_on_dotnet.py": 1.5, "tests/test_engine_land_conflict_review.py": 1.5, "tests/test_console_session_start.py": 1.4, "tests/test_omlx_memory_day.py": 1.4, "tests/test_retired_surfaces.py": 1.4, "home/common/agent-skills/tests/test_instruction_load.py": 1.4, "tests/test_release_cutover.py": 1.4, "home/common/agent-skills/tests/test_adopt_project_boundaries.py": 1.4, "tests/test_engine_land_recovery_on_dotnet.py": 1.4, "home/common/agent-skills/tests/test_eval_sandboxes.py": 1.3, "home/common/agent-skills/tests/test_deliver_standard_landing.py": 1.3, "tests/test_transaction_recovery_settle.py": 1.3, "home/common/agent-skills/tests/test_adopt_migrate.py": 1.3, "tests/test_console_serve_probe_check.py": 1.3, "tests/test_console_sprint_action.py": 1.3, "tests/test_suite_timing.py": 1.3, "tests/test_console_briefs.py": 1.2, "tests/test_console_bypass_proof_github.py": 1.2, "tests/test_comment_lint.py": 1.2, "tests/test_transaction_receipt.py": 1.2, "tests/test_engine_look_moves.py": 1.2, "tests/test_engine_look_closed.py": 1.2, "tests/test_console_permit_wire.py": 1.1, "tests/test_console_prompt_card.py": 1.1, "tests/test_console_approved_action.py": 1.1, "home/common/agent-skills/tests/test_conformance_ruff.py": 1.1, "tests/test_engine_outline_route_steps.py": 0.2, "tests/test_console_hooks_missing.py": 1.0, "home/common/agent-skills/tests/test_attempt_budget.py": 1.0, "tests/test_console_question_check.py": 1.0, "home/common/agent-skills/tests/test_conformance_lint_times.py": 1.0, "tests/test_router.py": 1.0, "home/common/agent-skills/tests/test_deliver_standard_before_pull_request.py": 0.9, "tests/test_console_activation_check.py": 0.9, "tests/test_transaction_invocation.py": 0.9, "home/common/agent-skills/tests/test_deliver_batch_landing.py": 0.9, "tests/test_console_draft_register_check.py": 0.9, "tests/test_omlx_memory_census_day.py": 0.9, "tests/test_console_release_card_service.py": 0.8, "tests/test_console_release_card.py": 0.8, "home/common/agent-skills/tests/test_agnostic_lint.py": 0.8, "tests/test_memory_budget.py": 0.8, "tests/test_console_launch_profile_check.py": 0.8, "tests/test_console_page_account_check.py": 0.8, "tests/test_console_release_rerun_check.py": 0.8, "tests/test_memory_floor_check.py": 0.7, "tests/test_console_permission_shots.py": 0.7, "tests/test_context_map_lint.py": 0.7, "tests/test_engine_reaping.py": 0.7, "tests/test_console_spend_page.py": 0.7, "tests/test_console_quota_move.py": 0.7, "tests/test_console_permit_rerun_service.py": 0.7, "tests/test_console_long_permission_card.py": 0.7, "tests/test_console_takeover_merge_check.py": 0.7, "tests/test_forge_issue_runtime_check.py": 0.7, "tests/test_engine_look_stops.py": 0.6, "tests/test_console_transcript_digest.py": 0.6, "tests/test_console_approved_action_check.py": 0.6, "tests/test_interrupted_reruns_check.py": 0.6, "tests/test_suite_tiers.py": 0.6, "tests/test_console_close.py": 0.6, "tests/test_platform_package_hosts.py": 0.6, "tests/test_verify_slot_timeouts.py": 0.6, "tests/test_console_account_remove.py": 0.6, "tests/test_console_movement.py": 0.6, "tests/test_console_register_draft_service.py": 0.6, "tests/test_engine_stubbed_close_out_checks.py": 0.6, "tests/test_engine_stubbed_review_stops.py": 0.6, "tests/test_github_runners.py": 0.5, "home/common/agent-skills/tests/test_codex_review_effort.py": 0.5, "tests/test_console_draft_facts.py": 0.5, "tests/test_console_look_check.py": 0.5, "tests/test_console_look_kept_check.py": 0.5, "tests/test_omlx_activation_hold.py": 0.5, "home/common/agent-skills/tests/test_resolve_platform_status.py": 0.5, "tests/test_program_bridge.py": 0.5, "home/common/agent-skills/tests/test_deliver_batch_before_pull_request.py": 0.5, "tests/test_promotion_demo.py": 0.5, "tests/test_console_page_move.py": 0.4, "tests/test_skipped_test_lint.py": 0.4, "tests/test_console_view.py": 0.4, "tests/test_console_sprint_engine.py": 0.4, "tests/test_console_page_action.py": 0.4, "home/common/agent-skills/tests/test_verification_before_pull_request.py": 0.4, "tests/test_console_permit.py": 0.4, "tests/test_console_engine_spend.py": 0.4, "tests/test_memory_floor.py": 0.4, "tests/test_console_spend.py": 0.4, "tests/test_console_units.py": 0.4, "tests/test_transaction_custody.py": 0.4, "tests/test_keepalive_end_turn_cap.py": 0.4, "tests/test_console_inbox.py": 0.4, "tests/test_console_sprints.py": 0.4, "tests/test_system_packages.py": 0.4, "tests/test_console_guest_socket_check.py": 0.4, "home/common/agent-skills/tests/test_deliver_standard_lane_rule.py": 0.4, "tests/test_console_launch_short_id.py": 0.4, "tests/test_console_movement_check.py": 0.4, "tests/test_console_sessions.py": 0.4, "tests/test_copied_test_lint.py": 0.4, "tests/test_console_owner_port_check.py": 0.4, "tests/test_console_lock_wait_check.py": 0.4, "tests/test_console_cleanup_check.py": 0.4, "tests/test_console_idle.py": 0.4, "tests/test_landing_reading.py": 0.4, "tests/test_console_run_line_check.py": 0.3, "home/common/agent-skills/tests/test_adopt_schema_three_draft.py": 0.3, "tests/test_owner_services_units.py": 0.3, "tests/test_console_live_fault_check.py": 0.3, "home/common/agent-skills/tests/test_inprocess_cli.py": 0.3, "tests/test_console_failed_start.py": 0.3, "tests/test_adopt_hook_check.py": 0.3, "home/common/agent-skills/tests/test_adopt_references.py": 0.3, "tests/test_cleanup_fix_check.py": 0.3, "home/common/agent-skills/tests/test_skill_lint.py": 0.3, "tests/test_console_guest.py": 0.3, "tests/test_verify_pending_units.py": 0.3, "tests/test_memory_floor_gate.py": 0.3, "tests/test_console_view_lock_place.py": 0.3, "tests/test_console_revive.py": 0.3, "tests/test_engine_core.py": 0.3, "tests/test_console_digest.py": 0.3, "tests/test_console_capacity.py": 0.3, "tests/test_omlx_declaration.py": 0.3, "tests/test_console_view_action.py": 0.3, "tests/test_console_event_log.py": 0.3, "home/common/agent-skills/tests/test_deliver_batch_lane_rule.py": 0.3, "tests/test_lint_time.py": 0.2, "tests/test_job_time.py": 0.2, "tests/test_console_question_records.py": 0.2, "tests/test_console_deliveries.py": 0.2, "tests/test_console_permission_check.py": 0.2, "home/common/agent-skills/tests/test_resolve_conformance_workflow.py": 0.2, "tests/test_darwin_user_agent_reload.py": 0.2, "home/common/agent-skills/tests/test_resolve_unknown_bindings.py": 0.2, "tests/test_release_profile.py": 0.2, "tests/test_holding.py": 0.2, "home/common/agent-skills/tests/test_shell_example_contracts.py": 0.2, "tests/test_fleet_preflight_recipes.py": 0.2, "tests/test_runner_home.py": 0.2, "home/common/agent-skills/tests/test_ship_release_contracts.py": 0.2, "tests/test_pinned_file.py": 0.2, "tests/test_darwin_path_order.py": 0.2, "tests/test_run_profile.py": 0.2, "home/common/agent-skills/tests/test_resolve_core.py": 0.2, "tests/test_host_sudo.py": 0.2, "tests/test_branch_protection.py": 0.2, "tests/test_dotnet_solution_job.py": 0.2, "tests/test_transaction_plan.py": 0.2, "tests/test_console_bypass_proof_mcp.py": 0.2, "tests/test_console_action_card.py": 0.2, "tests/test_console_own_reads.py": 0.2, "tests/test_console_signin.py": 0.2, "tests/test_look_marker.py": 0.1, "tests/test_engine_direct_procedures.py": 0.1, "home/common/agent-skills/tests/test_agent_model_matrix.py": 0.1, "tests/test_standard_ids.py": 0.1, "tests/test_memory_floor_priority.py": 0.1, "home/common/agent-skills/tests/test_adopt_links.py": 0.1, "tests/test_pr_green.py": 0.1, "tests/test_agent_tools_siblings.py": 0.1, "tests/test_land_tally.py": 0.4, "tests/test_console_manager_identity.py": 0.1, "home/common/agent-skills/tests/test_schema_three_derivation.py": 0.1, "tests/test_transaction_recovery_plan.py": 0.1, "tests/test_release_grammar.py": 0.1, "tests/test_console_peer.py": 0.1, "home/common/agent-skills/tests/test_attempt_history.py": 0.1, "tests/test_verify_queue.py": 0.1, "home/common/agent-skills/tests/test_dispatch_contracts.py": 0.1, "tests/test_console_permission.py": 0.1, "home/common/agent-skills/tests/test_host_admission.py": 0.1, "tests/test_console_activation_contract.py": 0.1, "tests/test_devenv_cache_ignored.py": 0.1, "tests/test_suite_source.py": 0.1, "tests/test_console_plan_questions.py": 0.1, "tests/test_release_evidence.py": 0.1, "tests/test_engine_findings.py": 0.1, "tests/test_agent_tools_canonical.py": 0.1, "tests/test_agent_tools_semver.py": 0.1, "tests/test_engine_graders.py": 0.1, "tests/test_engine_verify_continue.py": 0.6, "tests/test_engine_verify_checks_continue.py": 0.8, "tests/test_engine_verify.py": 0.8, "tests/test_engine_verify_selection.py": 0.6, "tests/test_engine_land_moved_main_on_dotnet.py": 145.8, "tests/test_engine_update_continue_on_dotnet.py": 116.8, "tests/test_engine_stubbed_issue_moved_on_dotnet.py": 148.4, "tests/test_engine_stubbed_rounds_on_dotnet.py": 96.6, "tests/test_engine_cut_continue_on_dotnet.py": 72.6, "tests/test_engine_stubbed_findings_on_dotnet.py": 65.7, "tests/test_engine_plan_refused_continue_on_dotnet.py": 35.6, "tests/test_engine_stubbed_lane_on_dotnet.py": 33.4, "tests/test_engine_cut_sweep_on_dotnet.py": 32.2, "tests/test_engine_whole_shell_on_dotnet.py": 31.4, "tests/test_engine_history_steps_on_dotnet.py": 23.7, "tests/test_engine_tool_denied_on_dotnet.py": 22.5, "tests/test_engine_claim_handover_on_dotnet.py": 20.7, "tests/test_engine_plan_facts_on_dotnet.py": 19.6, "tests/test_engine_stubbed_guard.py": 14.6, "tests/test_engine_start_check.py": 10.7, "tests/test_engine_check_process.py": 4.4, "tests/test_engine_migrate.py": 4.1, "tests/test_engine_check_returns.py": 3.3, "tests/test_engine_step_coverage.py": 0.5, "tests/test_engine_look_shape.py": 0.1, "tests/test_engine_land_forced_wait_report_on_dotnet.py": 125.3, "tests/test_engine_update_reload_on_dotnet.py": 112.3, "tests/test_engine_land_forced_wait_on_dotnet.py": 70.4, "tests/test_engine_stubbed_review_early_on_dotnet.py": 112.7, "tests/test_engine_outline_parallel_on_dotnet.py": 138.3, "tests/test_landing_fresh.py": 33.1, "tests/test_land_attempt_lock_steps.py": 1.6, "tests/test_outline_prompts.py": 0.1, "tests/test_engine_batch_on_dotnet.py": 93.2, "tests/test_engine_batch_intake.py": 0.4, "tests/test_engine_cut_save_on_dotnet.py": 30.5, "tests/test_engine_slice_split_on_dotnet.py": 19.7, "tests/test_engine_cut_spend.py": 11.5, "tests/test_engine_look_fix_notes.py": 0.9, "tests/test_engine_model_text_on_dotnet.py": 3.5, "tests/test_engine_answer_stops_on_dotnet.py": 73.2, "tests/test_engine_look_shoot_on_dotnet.py": 167.0, "tests/test_engine_fail_proof_on_dotnet.py": 74.9, "tests/test_engine_fail_proof_packet_on_dotnet.py": 97.6, "tests/test_engine_fail_proof_stop_on_dotnet.py": 44.7, "tests/test_engine_fail_proof_cut_on_dotnet.py": 20.0, "tests/test_engine_brief_standards_on_dotnet.py": 140.1, "tests/test_engine_land_main_moved.py": 1.3, "tests/test_engine_needs.py": 1.0, "tests/test_engine_stubbed_stack_on_dotnet.py": 52.0, "tests/test_engine_stack_steps.py": 1.8, "tests/test_engine_strays.py": 9.8}
+{
+"home/common/agent-skills/evals/tests/test-run-eval-tree.sh": 6.888486013999994,
+
+"home/common/agent-skills/tests/test_adopt_apply.py": 44.30634980799999,
+
+"home/common/agent-skills/tests/test_adopt_apply_formatting.py": 2.5915352009999992,
+
+"home/common/agent-skills/tests/test_adopt_conformance.py": 2.1295831859999907,
+
+"home/common/agent-skills/tests/test_adopt_conformance_apply.py": 21.693730724999966,
+
+"home/common/agent-skills/tests/test_adopt_draft_hook_install.py": 1.607513138999991,
+
+"home/common/agent-skills/tests/test_adopt_entries.py": 8.535430770000005,
+
+"home/common/agent-skills/tests/test_adopt_hook_install.py": 19.601851882000005,
+
+"home/common/agent-skills/tests/test_adopt_links.py": 0.11289527499999963,
+
+"home/common/agent-skills/tests/test_adopt_migrate.py": 1.3328033349999941,
+
+"home/common/agent-skills/tests/test_adopt_project.py": 19.068155095999998,
+
+"home/common/agent-skills/tests/test_adopt_project_boundaries.py": 3.2794446640000388,
+
+"home/common/agent-skills/tests/test_adopt_references.py": 0.46585181599999714,
+
+"home/common/agent-skills/tests/test_adopt_schema_three_draft.py": 0.7361913569999956,
+
+"home/common/agent-skills/tests/test_adopt_signing_pointer.py": 1.3609592809999924,
+
+"home/common/agent-skills/tests/test_adopt_verify.py": 9.187539843000025,
+
+"home/common/agent-skills/tests/test_agent_model_matrix.py": 0.20608740599999464,
+
+"home/common/agent-skills/tests/test_agnostic_lint.py": 1.4412145150000129,
+
+"home/common/agent-skills/tests/test_artifact_budget.py": 5.749401331000001,
+
+"home/common/agent-skills/tests/test_attempt_budget.py": 1.0110133270000006,
+
+"home/common/agent-skills/tests/test_attempt_history.py": 0.10117294999997739,
+
+"home/common/agent-skills/tests/test_codex_review_effort.py": 0.42340433100002883,
+
+"home/common/agent-skills/tests/test_conformance.py": 78.34570276299999,
+
+"home/common/agent-skills/tests/test_conformance_checks.py": 74.800580115,
+
+"home/common/agent-skills/tests/test_conformance_lint_times.py": 2.677576670999997,
+
+"home/common/agent-skills/tests/test_conformance_procedures.py": 10.811189313,
+
+"home/common/agent-skills/tests/test_conformance_records.py": 9.811239115999967,
+
+"home/common/agent-skills/tests/test_conformance_registry.py": 98.63296945099998,
+
+"home/common/agent-skills/tests/test_conformance_ruff.py": 4.707057467000027,
+
+"home/common/agent-skills/tests/test_conformance_suppressions.py": 6.870283812000025,
+
+"home/common/agent-skills/tests/test_deliver_batch_before_pull_request.py": 0.7068191150000018,
+
+"home/common/agent-skills/tests/test_deliver_batch_landing.py": 1.6918284019999987,
+
+"home/common/agent-skills/tests/test_deliver_batch_lane_rule.py": 0.47033389899999634,
+
+"home/common/agent-skills/tests/test_deliver_batch_program.py": 8.585065828999973,
+
+"home/common/agent-skills/tests/test_deliver_batch_work_rules.py": 0.9232685859999918,
+
+"home/common/agent-skills/tests/test_deliver_direct_engine_entry.py": 0.2502690680000086,
+
+"home/common/agent-skills/tests/test_deliver_standard_before_pull_request.py": 2.343500021000011,
+
+"home/common/agent-skills/tests/test_deliver_standard_dead_agent.py": 2.026248695999996,
+
+"home/common/agent-skills/tests/test_deliver_standard_landing.py": 1.7673886620000019,
+
+"home/common/agent-skills/tests/test_deliver_standard_lane_rule.py": 0.3756232140000293,
+
+"home/common/agent-skills/tests/test_deliver_standard_program.py": 25.00236160299994,
+
+"home/common/agent-skills/tests/test_deliver_standard_recorded_look.py": 0.7537020430000041,
+
+"home/common/agent-skills/tests/test_deliver_standard_resume_ahead.py": 0.47319278100002293,
+
+"home/common/agent-skills/tests/test_deliver_standard_work_rules.py": 0.9744069369999977,
+
+"home/common/agent-skills/tests/test_diff_scope.py": 2.6911340999999993,
+
+"home/common/agent-skills/tests/test_dispatch_contracts.py": 0.1782625729999836,
+
+"home/common/agent-skills/tests/test_eval_cases.py": 7.103513707000019,
+
+"home/common/agent-skills/tests/test_eval_sandboxes.py": 0.6316226889999825,
+
+"home/common/agent-skills/tests/test_fleet_preflight.py": 2.597370471000005,
+
+"home/common/agent-skills/tests/test_host_admission.py": 0.14290765299998043,
+
+"home/common/agent-skills/tests/test_host_readiness.py": 10.776850851000006,
+
+"home/common/agent-skills/tests/test_inprocess_cli.py": 0.4616934189999711,
+
+"home/common/agent-skills/tests/test_instruction_load.py": 2.3595265169999493,
+
+"home/common/agent-skills/tests/test_instruction_surface_lint.py": 4.865839524000023,
+
+"home/common/agent-skills/tests/test_node_lint.py": 37.68876784,
+
+"home/common/agent-skills/tests/test_pre_pull_request_conformance.py": 2.1673238690000005,
+
+"home/common/agent-skills/tests/test_program_harness.py": 23.20221553600001,
+
+"home/common/agent-skills/tests/test_resolve_conformance_workflow.py": 0.2531480040000247,
+
+"home/common/agent-skills/tests/test_resolve_core.py": 0.25012851299999284,
+
+"home/common/agent-skills/tests/test_resolve_platform.py": 3.443589596999999,
+
+"home/common/agent-skills/tests/test_resolve_platform_status.py": 0.7133330789999945,
+
+"home/common/agent-skills/tests/test_resolve_project.py": 5.898847534999987,
+
+"home/common/agent-skills/tests/test_resolve_schema_three.py": 1.8466639389999955,
+
+"home/common/agent-skills/tests/test_resolve_unknown_bindings.py": 0.24734317799999417,
+
+"home/common/agent-skills/tests/test_schema_three_derivation.py": 0.10981708599996409,
+
+"home/common/agent-skills/tests/test_shell_example_contracts.py": 0.26422842300002003,
+
+"home/common/agent-skills/tests/test_ship_release_contracts.py": 0.26830948499997476,
+
+"home/common/agent-skills/tests/test_skill_lint.py": 0.32363020400009646,
+
+"home/common/agent-skills/tests/test_verification_before_pull_request.py": 0.30469170399999257,
+
+"home/common/agent-skills/tests/test_workflow_skill_contracts.py": 3.692605092000008,
+
+"tests/test_actions_health_adapter.py": 23.848230995000023,
+
+"tests/test_adapters_outlive_callers.py": 0.8114111819999721,
+
+"tests/test_added_names.py": 0.6523151940000105,
+
+"tests/test_adopt_hook_check.py": 0.44207593600000905,
+
+"tests/test_adr_number.py": 4.179206221999948,
+
+"tests/test_agent_gate_bundle.py": 3.610854859,
+
+"tests/test_agent_platform_check.py": 23.398509003999997,
+
+"tests/test_agent_tools_canonical.py": 0.055347935000099824,
+
+"tests/test_agent_tools_layout.py": 7.5630976420000025,
+
+"tests/test_agent_tools_semver.py": 0.058476411000015105,
+
+"tests/test_agent_tools_siblings.py": 0.3198893489999932,
+
+"tests/test_batch_intake_takeover_verdict.py": 1.9591810370000076,
+
+"tests/test_bound_issues.py": 1.524036910999996,
+
+"tests/test_branch_protection.py": 0.48388690899997755,
+
+"tests/test_build_slot.py": 38.17605043200001,
+
+"tests/test_builder_commit_prompts.py": 0.4708675389999968,
+
+"tests/test_cache_keepalive.py": 26.260881647000005,
+
+"tests/test_cache_proxy.py": 20.92521008099999,
+
+"tests/test_citation_lint.py": 7.5979127180000035,
+
+"tests/test_claims_parity.py": 22.788279391999993,
+
+"tests/test_claims_parity_coverage.py": 1.1013589880000012,
+
+"tests/test_claude_account_routing.py": 33.30045580000001,
+
+"tests/test_cleanup_fix_check.py": 0.31596679799997673,
+
+"tests/test_cleanup_issue.py": 1.6986366269999849,
+
+"tests/test_closing.py": 7.130868028000009,
+
+"tests/test_codesigned_artifact_adapter.py": 6.063439528999993,
+
+"tests/test_command_parameters.py": 0.5361520419999977,
+
+"tests/test_comment_lint.py": 2.469352912999966,
+
+"tests/test_console_absent_check.py": 1.279970323999997,
+
+"tests/test_console_account_add.py": 4.671391537000005,
+
+"tests/test_console_account_out_service.py": 3.385889628000001,
+
+"tests/test_console_account_remove.py": 0.605240887999912,
+
+"tests/test_console_account_remove_service.py": 3.894775057000004,
+
+"tests/test_console_account_service.py": 6.553348053999912,
+
+"tests/test_console_accounts_sandbox.py": 11.842236452000009,
+
+"tests/test_console_action_card.py": 0.1897296110000184,
+
+"tests/test_console_action_command_lines.py": 2.0526469229999975,
+
+"tests/test_console_action_shots.py": 1.5233370560000026,
+
+"tests/test_console_activation.py": 26.356410233000005,
+
+"tests/test_console_activation_check.py": 1.450288984999986,
+
+"tests/test_console_activation_contract.py": 0.18116694300002223,
+
+"tests/test_console_activity.py": 0.758852988000001,
+
+"tests/test_console_answer.py": 3.705346050000003,
+
+"tests/test_console_approve.py": 2.152499607999971,
+
+"tests/test_console_approve_service.py": 34.90275737100001,
+
+"tests/test_console_approve_waits.py": 2.7954789059999996,
+
+"tests/test_console_approved_action.py": 1.3480627210000193,
+
+"tests/test_console_approved_action_check.py": 0.693915603999983,
+
+"tests/test_console_briefs.py": 1.9202489880000257,
+
+"tests/test_console_bypass_proof.py": 39.585906682,
+
+"tests/test_console_bypass_proof_checks.py": 7.799454434000012,
+
+"tests/test_console_bypass_proof_github.py": 2.5840858390000108,
+
+"tests/test_console_bypass_proof_mcp.py": 0.15659138999996003,
+
+"tests/test_console_bypass_proof_wakes.py": 26.796132935000003,
+
+"tests/test_console_capacity.py": 0.3152961539999808,
+
+"tests/test_console_capacity_check.py": 47.93645811900001,
+
+"tests/test_console_card_parts.py": 1.5275319879999927,
+
+"tests/test_console_checkout_remote.py": 12.001957581000013,
+
+"tests/test_console_cleanup_check.py": 0.507515321000028,
+
+"tests/test_console_close.py": 0.6923458969999956,
+
+"tests/test_console_commit_failure.py": 149.065386751,
+
+"tests/test_console_contract_draft.py": 2.7392082149999624,
+
+"tests/test_console_contract_plain_words.py": 4.001931553999995,
+
+"tests/test_console_control_shots.py": 1.576107993000008,
+
+"tests/test_console_controls.py": 13.792373235000014,
+
+"tests/test_console_credential_timing.py": 41.193566798000006,
+
+"tests/test_console_deliveries.py": 0.35485685399999056,
+
+"tests/test_console_delivery_ended.py": 2.2304299500000013,
+
+"tests/test_console_digest.py": 0.33861777999999276,
+
+"tests/test_console_done_for_now.py": 1.4401916449999987,
+
+"tests/test_console_draft_facts.py": 0.5553106410000055,
+
+"tests/test_console_draft_register_check.py": 1.0620770040000025,
+
+"tests/test_console_engine_runs.py": 2.695427883999969,
+
+"tests/test_console_engine_spend.py": 0.39101766999999654,
+
+"tests/test_console_engine_sprint_pull.py": 1.8956311720000087,
+
+"tests/test_console_event_log.py": 0.652015705999986,
+
+"tests/test_console_failed_start.py": 0.3395361440000215,
+
+"tests/test_console_folder_trust.py": 2.8500703909999743,
+
+"tests/test_console_goal_box.py": 3.6222925460000113,
+
+"tests/test_console_gone_manager_service.py": 7.0720301310000195,
+
+"tests/test_console_guest.py": 0.45094163300001355,
+
+"tests/test_console_guest_account.py": 20.60115221599999,
+
+"tests/test_console_guest_actions.py": 7.353133101000026,
+
+"tests/test_console_guest_page.py": 16.403160573000008,
+
+"tests/test_console_guest_service.py": 15.405604605999997,
+
+"tests/test_console_guest_socket_check.py": 0.4942749630000094,
+
+"tests/test_console_held_check.py": 1.3689882099999977,
+
+"tests/test_console_held_check_service.py": 1.9353012880000051,
+
+"tests/test_console_held_check_steps.py": 1.9676916339999977,
+
+"tests/test_console_held_checks.py": 1.4338544059999947,
+
+"tests/test_console_held_checks_accept_all.py": 3.4291520769999977,
+
+"tests/test_console_held_checks_retention.py": 1.4236504190000119,
+
+"tests/test_console_held_checks_service.py": 1.347278068999998,
+
+"tests/test_console_hook_cost.py": 10.86474560299996,
+
+"tests/test_console_hooks_missing.py": 1.1355470290000085,
+
+"tests/test_console_host.py": 0.9127908339999635,
+
+"tests/test_console_host_alerts.py": 10.052459722000009,
+
+"tests/test_console_host_alerts_page.py": 3.5571971499999933,
+
+"tests/test_console_host_alerts_panel.py": 8.449820795,
+
+"tests/test_console_idle.py": 0.33569382400000336,
+
+"tests/test_console_idle_service.py": 7.41338743,
+
+"tests/test_console_inbox.py": 0.3498698149999768,
+
+"tests/test_console_inbox_blocked_by.py": 0.8656704099999928,
+
+"tests/test_console_inbox_restart_card_on_dotnet.py": 2.6016297500000007,
+
+"tests/test_console_issue_link_touch.py": 0.456709520000004,
+
+"tests/test_console_issue_states.py": 1.130828643000001,
+
+"tests/test_console_issue_titles.py": 2.2881840669999747,
+
+"tests/test_console_launch_profile_check.py": 0.9161866479998935,
+
+"tests/test_console_launch_short_id.py": 0.6321101329999692,
+
+"tests/test_console_live_fault_check.py": 0.42111776900000564,
+
+"tests/test_console_lock_bump.py": 0.33914058899995325,
+
+"tests/test_console_lock_bump_build.py": 2.68933374800001,
+
+"tests/test_console_lock_bump_forge.py": 0.33597693000000106,
+
+"tests/test_console_lock_bump_observed.py": 0.6791588819999959,
+
+"tests/test_console_lock_bump_service.py": 8.166867392,
+
+"tests/test_console_lock_bump_tree.py": 0.22670894299999844,
+
+"tests/test_console_lock_wait_check.py": 0.46283028199999876,
+
+"tests/test_console_long_permission_card.py": 0.853078260000018,
+
+"tests/test_console_look_answer.py": 21.870472971999988,
+
+"tests/test_console_look_check.py": 0.7947130139999672,
+
+"tests/test_console_look_kept_check.py": 0.5997816260000093,
+
+"tests/test_console_lost_turn.py": 0.16623862999999517,
+
+"tests/test_console_lost_turn_service.py": 1.2969801240000152,
+
+"tests/test_console_manager.py": 2.063936603000002,
+
+"tests/test_console_manager_check.py": 13.420661046999982,
+
+"tests/test_console_manager_contract_engine.py": 0.15316374200000382,
+
+"tests/test_console_manager_contract_held.py": 0.05093493100000046,
+
+"tests/test_console_manager_contract_needs.py": 0.0900125100000082,
+
+"tests/test_console_manager_identity.py": 0.18599279900001875,
+
+"tests/test_console_manager_resume.py": 0.44955906199999873,
+
+"tests/test_console_manager_service.py": 14.762850122000003,
+
+"tests/test_console_message_check.py": 13.008972514000007,
+
+"tests/test_console_messages.py": 14.786829158000046,
+
+"tests/test_console_movement.py": 0.6283704289999719,
+
+"tests/test_console_movement_check.py": 0.5371029809999754,
+
+"tests/test_console_not_ready_readers.py": 0.6726033110000031,
+
+"tests/test_console_notices.py": 2.854877218000013,
+
+"tests/test_console_nudge.py": 2.158555103000026,
+
+"tests/test_console_own_reads.py": 0.2439657590000479,
+
+"tests/test_console_own_reads_wiring.py": 1.5235612410000385,
+
+"tests/test_console_owner_port_check.py": 0.41289886799995656,
+
+"tests/test_console_owner_words.py": 2.9762670630000017,
+
+"tests/test_console_page.py": 76.85803859699999,
+
+"tests/test_console_page_account_check.py": 0.3698781850000046,
+
+"tests/test_console_page_action.py": 1.503136149999989,
+
+"tests/test_console_page_card_parts.py": 1.022715231999996,
+
+"tests/test_console_page_colleague_cards.py": 1.9182259320000128,
+
+"tests/test_console_page_coming_up.py": 0.8919682639999564,
+
+"tests/test_console_page_desk_rows.py": 2.460397968999999,
+
+"tests/test_console_page_done_for_now.py": 1.5943008960000071,
+
+"tests/test_console_page_failed_check.py": 1.0874572979999968,
+
+"tests/test_console_page_held_check.py": 0.8646755970000015,
+
+"tests/test_console_page_held_checks.py": 1.709337490000003,
+
+"tests/test_console_page_held_sprint.py": 0.5889190389999897,
+
+"tests/test_console_page_look_retry.py": 0.5607383900000116,
+
+"tests/test_console_page_move.py": 0.7092204890000176,
+
+"tests/test_console_page_opened_row.py": 1.117911016999983,
+
+"tests/test_console_page_work.py": 1.4045696130000067,
+
+"tests/test_console_peer.py": 0.15094546599999603,
+
+"tests/test_console_peer_service.py": 4.590854112999978,
+
+"tests/test_console_permission.py": 0.10990718100001118,
+
+"tests/test_console_permission_check.py": 0.26339460399998416,
+
+"tests/test_console_permission_shots.py": 0.7227467390000015,
+
+"tests/test_console_permit.py": 0.3610794349999651,
+
+"tests/test_console_permit_rerun_service.py": 2.248652282999956,
+
+"tests/test_console_permit_wire.py": 1.4908018609999658,
+
+"tests/test_console_pictures.py": 25.92083707900001,
+
+"tests/test_console_plan_questions.py": 0.09986448500001188,
+
+"tests/test_console_probe.py": 3.0037978660000135,
+
+"tests/test_console_production_rerun_check.py": 1.1647580550000072,
+
+"tests/test_console_project_question.py": 11.695641158,
+
+"tests/test_console_prompt_card.py": 1.4384546600000192,
+
+"tests/test_console_prompt_card_service.py": 2.84036235100001,
+
+"tests/test_console_publish_hold.py": 1.3932201530000015,
+
+"tests/test_console_published_view.py": 0.41780417799999725,
+
+"tests/test_console_question_check.py": 1.2615787750000038,
+
+"tests/test_console_question_records.py": 0.2613307970000278,
+
+"tests/test_console_questions.py": 4.261024789000004,
+
+"tests/test_console_quota_move.py": 0.9056007269999782,
+
+"tests/test_console_rebuilds.py": 0.6763637900000035,
+
+"tests/test_console_register.py": 2.215402554999997,
+
+"tests/test_console_register_check.py": 15.992813870999981,
+
+"tests/test_console_register_draft_service.py": 0.7726063859999783,
+
+"tests/test_console_register_service.py": 23.766817852000017,
+
+"tests/test_console_release_card.py": 0.8864902800000038,
+
+"tests/test_console_release_card_service.py": 0.8422885669999687,
+
+"tests/test_console_release_rerun_check.py": 1.1287704940000367,
+
+"tests/test_console_repeats.py": 0.7541980040000027,
+
+"tests/test_console_reports.py": 3.058375675999997,
+
+"tests/test_console_request_timing.py": 1.742746196000013,
+
+"tests/test_console_revive.py": 0.2685633149999944,
+
+"tests/test_console_revive_check.py": 20.45604535000001,
+
+"tests/test_console_revive_service.py": 4.4173642689999895,
+
+"tests/test_console_run_line_check.py": 0.49806025500004125,
+
+"tests/test_console_screenshot_card_parts.py": 0.34423626500000637,
+
+"tests/test_console_screenshot_clock.py": 1.3275732780000027,
+
+"tests/test_console_screenshot_coming_up_focus.py": 0.27994226900000285,
+
+"tests/test_console_screenshot_desk_moments.py": 0.786184427000002,
+
+"tests/test_console_screenshot_desk_row_open.py": 0.13815946100000076,
+
+"tests/test_console_screenshot_held_check.py": 0.5606886289999977,
+
+"tests/test_console_screenshot_host_alerts.py": 1.1058851100000027,
+
+"tests/test_console_screenshot_stopped_runs.py": 0.47116805400000317,
+
+"tests/test_console_screenshot_widths.py": 0.28112010300003476,
+
+"tests/test_console_screenshots.py": 31.951123096000003,
+
+"tests/test_console_screenshots_coming_up.py": 0.2930385690000037,
+
+"tests/test_console_screenshots_desk_lanes.py": 0.6175858220000094,
+
+"tests/test_console_screenshots_desk_rows.py": 0.538354499999997,
+
+"tests/test_console_serve_probe_check.py": 1.4090624059999755,
+
+"tests/test_console_service.py": 20.693311142000027,
+
+"tests/test_console_session_start.py": 1.5837901069999702,
+
+"tests/test_console_sessions.py": 0.5494009090000418,
+
+"tests/test_console_signin.py": 0.15433531399997946,
+
+"tests/test_console_signin_run.py": 11.718884488999947,
+
+"tests/test_console_signin_service.py": 15.730458588000005,
+
+"tests/test_console_spend.py": 0.4062425089999806,
+
+"tests/test_console_spend_page.py": 1.369663366999987,
+
+"tests/test_console_spend_time_page.py": 0.8962721520000088,
+
+"tests/test_console_sprint_action.py": 1.9355723649999845,
+
+"tests/test_console_sprint_command.py": 95.30545788499998,
+
+"tests/test_console_sprint_end_fold.py": 3.0848964350000045,
+
+"tests/test_console_sprint_engine.py": 0.5990371979999907,
+
+"tests/test_console_sprint_limits.py": 0.5833053970000037,
+
+"tests/test_console_sprint_time.py": 0.07815639399998986,
+
+"tests/test_console_sprint_wait.py": 2.3024851710000007,
+
+"tests/test_console_sprint_warnings.py": 3.5984205369999955,
+
+"tests/test_console_sprints.py": 0.627034966999986,
+
+"tests/test_console_stale_prompts.py": 0.73699637,
+
+"tests/test_console_stale_prompts_service.py": 0.6203234270000024,
+
+"tests/test_console_start_needs.py": 0.9605420289999955,
+
+"tests/test_console_starter_answers.py": 1.7357933780000039,
+
+"tests/test_console_stop_messages.py": 0.792155558999994,
+
+"tests/test_console_stops.py": 16.47690507499999,
+
+"tests/test_console_stream.py": 9.937529847000008,
+
+"tests/test_console_suite_time.py": 0.1455275020000215,
+
+"tests/test_console_takeover_merge_check.py": 1.0781213579999758,
+
+"tests/test_console_tracker.py": 8.95089368699999,
+
+"tests/test_console_transcript_digest.py": 0.5637366880000059,
+
+"tests/test_console_trust_start.py": 3.006323270999985,
+
+"tests/test_console_units.py": 1.900049316000036,
+
+"tests/test_console_view.py": 0.7003289740000014,
+
+"tests/test_console_view_account_out.py": 0.27294932000000927,
+
+"tests/test_console_view_action.py": 0.4000505649999866,
+
+"tests/test_console_view_colleague_cards.py": 0.2717816899999974,
+
+"tests/test_console_view_coming_up.py": 0.37292526899999245,
+
+"tests/test_console_view_desk_moments.py": 0.7247207619999969,
+
+"tests/test_console_view_held_checks.py": 0.5668267759999992,
+
+"tests/test_console_view_held_sprint.py": 0.5853993540000033,
+
+"tests/test_console_view_host_time.py": 0.5490880199999992,
+
+"tests/test_console_view_lanes.py": 0.5691438290000121,
+
+"tests/test_console_view_lock_place.py": 0.3839710789999913,
+
+"tests/test_console_view_missed_needs.py": 0.41860900900002207,
+
+"tests/test_console_view_named_sentences.py": 0.3644633589999984,
+
+"tests/test_console_view_opened_row.py": 0.4366549690000028,
+
+"tests/test_console_view_stopped_runs.py": 0.5745557350000041,
+
+"tests/test_console_view_turns.py": 0.5567665530000028,
+
+"tests/test_console_view_unwakeable.py": 0.3934095989999946,
+
+"tests/test_console_work_sentence.py": 0.6292629260000098,
+
+"tests/test_console_writes.py": 6.317758287000004,
+
+"tests/test_context_map_lint.py": 1.714130879999999,
+
+"tests/test_copied_test_lint.py": 0.5036836330000085,
+
+"tests/test_cut_save_residue.py": 0.38820410700000707,
+
+"tests/test_cut_sweep_issue.py": 0.16583233000000064,
+
+"tests/test_darwin_path_order.py": 15.45481793800002,
+
+"tests/test_darwin_user_agent_reload.py": 18.413904687000013,
+
+"tests/test_decision_card.py": 0.7134105530000028,
+
+"tests/test_decision_record_wording.py": 23.18155372299998,
+
+"tests/test_devenv_cache_ignored.py": 0.10334777099996018,
+
+"tests/test_docs_tree.py": 34.17968615999996,
+
+"tests/test_dotnet_format_lint.py": 9.77051513500001,
+
+"tests/test_dotnet_sdk_check.py": 50.368612912,
+
+"tests/test_dotnet_solution_copy.py": 0.31744778600000245,
+
+"tests/test_dotnet_solution_job.py": 4.729481845999999,
+
+"tests/test_dotnet_tool_checks.py": 5.258356534000001,
+
+"tests/test_dotnet_tools_path.py": 44.13570150199999,
+
+"tests/test_eleven_m5_background_load.py": 18.38978676299999,
+
+"tests/test_eleven_m5_spotlight_share.py": 0.04943335399997295,
+
+"tests/test_engine_answer_stops_on_dotnet.py": 144.17371909400003,
+
+"tests/test_engine_applies_bound.py": 4.528505738000007,
+
+"tests/test_engine_batch_intake.py": 0.14011662800004387,
+
+"tests/test_engine_batch_on_dotnet.py": 105.78405679400001,
+
+"tests/test_engine_brief_standards_on_dotnet.py": 177.485351783,
+
+"tests/test_engine_build_answer.py": 0.6816725489999982,
+
+"tests/test_engine_caps.py": 22.170154626,
+
+"tests/test_engine_carry.py": 1.6793783439999999,
+
+"tests/test_engine_check.py": 135.14323025100748,
+
+"tests/test_engine_check.py::ClaimReleaseTest": 1.725457708002068,
+
+"tests/test_engine_check.py::DataFlowTest": 2.0549443339987192,
+
+"tests/test_engine_check.py::DeclarationTest": 0.4862156249873806,
+
+"tests/test_engine_check.py::GraphTest": 3.5519930830050725,
+
+"tests/test_engine_check.py::InProcessCheckTest": 2.5832285830110777,
+
+"tests/test_engine_check.py::NoReplyOutcomeTest": 1.6549349169945344,
+
+"tests/test_engine_check.py::NoSideEffectTest": 1.5039423330163117,
+
+"tests/test_engine_check.py::ProcessSeamTest": 2.176593167008832,
+
+"tests/test_engine_check.py::RefusalDetailTest": 0.9916358750197105,
+
+"tests/test_engine_check.py::RefusalTableTest": 80.413362124993,
+
+"tests/test_engine_check.py::RefusedOutcomeTest": 3.1626573750108946,
+
+"tests/test_engine_check.py::ReplySubsetTest": 0.4345510420098435,
+
+"tests/test_engine_check.py::ReplyValidatorTest": 0.3054355419881176,
+
+"tests/test_engine_check.py::RoleTest": 0.29453004198148847,
+
+"tests/test_engine_check.py::ShippedProcedureTest": 13.53657333299634,
+
+"tests/test_engine_check.py::ToyProcedureTest": 13.593678417004412,
+
+"tests/test_engine_check.py::UsageTest": 0.8640282499836758,
+
+"tests/test_engine_check.py::WaitMemberTest": 5.809468499996001,
+
+"tests/test_engine_check_process.py": 11.242213155000002,
+
+"tests/test_engine_check_returns.py": 13.340854309999997,
+
+"tests/test_engine_claim_handover_on_dotnet.py": 44.02998904100002,
+
+"tests/test_engine_close_out_main_red_on_dotnet.py": 108.00327017600003,
+
+"tests/test_engine_commands.py": 21.57168307699999,
+
+"tests/test_engine_continue.py": 36.732212817000004,
+
+"tests/test_engine_continue_sync.py": 2.56965568199999,
+
+"tests/test_engine_core.py": 0.9412127669999677,
+
+"tests/test_engine_cut_continue_on_dotnet.py": 211.51805791700002,
+
+"tests/test_engine_cut_save_on_dotnet.py": 52.77521163799997,
+
+"tests/test_engine_cut_spend.py": 12.906976428999997,
+
+"tests/test_engine_cut_sweep_on_dotnet.py": 330.411606849,
+
+"tests/test_engine_default_entry_continue.py": 0.4278918889999943,
+
+"tests/test_engine_default_entry_on_dotnet.py": 62.479972480999976,
+
+"tests/test_engine_deliver_on_dotnet.py": 103.21426983200001,
+
+"tests/test_engine_direct_fix_answer_on_dotnet.py": 260.40624590699997,
+
+"tests/test_engine_direct_fix_reentry.py": 0.7746409940000021,
+
+"tests/test_engine_direct_procedures.py": 0.6662019569999984,
+
+"tests/test_engine_fail_proof_cut_on_dotnet.py": 23.793438641000023,
+
+"tests/test_engine_fail_proof_on_dotnet.py": 135.286687778,
+
+"tests/test_engine_fail_proof_packet_on_dotnet.py": 107.87696250299999,
+
+"tests/test_engine_fail_proof_stop_on_dotnet.py": 162.09294044299997,
+
+"tests/test_engine_fanout.py": 76.25422437099999,
+
+"tests/test_engine_fault_stop.py": 4.301861310999996,
+
+"tests/test_engine_findings.py": 0.35944662299999663,
+
+"tests/test_engine_fixture.py": 22.832440911000006,
+
+"tests/test_engine_graders.py": 0.11477644499998974,
+
+"tests/test_engine_guard.py": 6.174301249999985,
+
+"tests/test_engine_history_steps_on_dotnet.py": 53.100477168,
+
+"tests/test_engine_housekeeping.py": 32.56658353999998,
+
+"tests/test_engine_keep_alive.py": 37.581266954,
+
+"tests/test_engine_land_conflict_on_dotnet.py": 1.168505204999974,
+
+"tests/test_engine_land_conflict_review.py": 0.5332338690000142,
+
+"tests/test_engine_land_forced_wait_on_dotnet.py": 52.671268586999986,
+
+"tests/test_engine_land_forced_wait_report_on_dotnet.py": 173.36939218600003,
+
+"tests/test_engine_land_lock_on_dotnet.py": 70.25129001099998,
+
+"tests/test_engine_land_lock_wait_on_dotnet.py": 36.167470564999974,
+
+"tests/test_engine_land_main_moved.py": 0.6342424939999773,
+
+"tests/test_engine_land_moved_main_on_dotnet.py": 92.15951964800001,
+
+"tests/test_engine_land_recovery_on_dotnet.py": 1.6629915830000073,
+
+"tests/test_engine_land_red_check_on_dotnet.py": 59.285637603,
+
+"tests/test_engine_land_red_check_stops.py": 0.7289703680000343,
+
+"tests/test_engine_land_sweep_on_dotnet.py": 9.851568733000022,
+
+"tests/test_engine_land_sync_verified_on_dotnet.py": 275.17426834799994,
+
+"tests/test_engine_land_two_runs_on_dotnet.py": 265.985737726,
+
+"tests/test_engine_land_unrelated_rerun.py": 0.5679569889999811,
+
+"tests/test_engine_ledger.py": 6.126599278000015,
+
+"tests/test_engine_look_answer.py": 0.48600163200001134,
+
+"tests/test_engine_look_answer_on_dotnet.py": 66.217174105,
+
+"tests/test_engine_look_closed.py": 0.3046057550000114,
+
+"tests/test_engine_look_fix_notes.py": 0.5612964350000311,
+
+"tests/test_engine_look_land_on_dotnet.py": 3.254835152999931,
+
+"tests/test_engine_look_moves.py": 0.399849023999991,
+
+"tests/test_engine_look_on_dotnet.py": 57.43821959599995,
+
+"tests/test_engine_look_red_check.py": 0.31617402299997366,
+
+"tests/test_engine_look_shape.py": 0.05399303400002964,
+
+"tests/test_engine_look_shoot_on_dotnet.py": 150.28545817699998,
+
+"tests/test_engine_look_stops.py": 0.45025903499998776,
+
+"tests/test_engine_look_sync.py": 0.6952213330000063,
+
+"tests/test_engine_migrate.py": 22.052456413000016,
+
+"tests/test_engine_model_text_on_dotnet.py": 6.563515833999986,
+
+"tests/test_engine_needs.py": 0.3391588490000004,
+
+"tests/test_engine_outline_build.py": 0.7906490710000043,
+
+"tests/test_engine_outline_on_dotnet.py": 34.207805785000005,
+
+"tests/test_engine_outline_parallel_on_dotnet.py": 488.733478657,
+
+"tests/test_engine_outline_refusal_on_dotnet.py": 352.42625235699995,
+
+"tests/test_engine_outline_route_steps.py": 0.4783317359999728,
+
+"tests/test_engine_plan_facts_on_dotnet.py": 40.154421759,
+
+"tests/test_engine_plan_refused_continue_on_dotnet.py": 128.40419206899998,
+
+"tests/test_engine_prove_error_answer_on_dotnet.py": 56.67429272000004,
+
+"tests/test_engine_prove_resolve_on_dotnet.py": 53.15138293799998,
+
+"tests/test_engine_reaping.py": 12.746244228000023,
+
+"tests/test_engine_resume.py": 58.317254270999996,
+
+"tests/test_engine_rounds.py": 41.51341814199998,
+
+"tests/test_engine_session.py": 70.897467404,
+
+"tests/test_engine_session_limits.py": 32.98808981900004,
+
+"tests/test_engine_setup_no_session.py": 1.9019912750000003,
+
+"tests/test_engine_slice_split_on_dotnet.py": 33.995820138,
+
+"tests/test_engine_slots.py": 41.47714252,
+
+"tests/test_engine_stack_steps.py": 5.807979406000015,
+
+"tests/test_engine_start_check.py": 16.212837985999982,
+
+"tests/test_engine_step_coverage.py": 1.1409344620000184,
+
+"tests/test_engine_stop.py": 83.81248512600001,
+
+"tests/test_engine_strays.py": 22.426005900999996,
+
+"tests/test_engine_stubbed_close_out_checks.py": 0.3756887539999809,
+
+"tests/test_engine_stubbed_close_out_continue_on_dotnet.py": 62.24165938399997,
+
+"tests/test_engine_stubbed_close_out_on_dotnet.py": 54.27287785499999,
+
+"tests/test_engine_stubbed_findings_on_dotnet.py": 231.878818904,
+
+"tests/test_engine_stubbed_guard.py": 9.19874366800002,
+
+"tests/test_engine_stubbed_issue_moved_on_dotnet.py": 252.91454326899998,
+
+"tests/test_engine_stubbed_landing_on_dotnet.py": 9.838106909000004,
+
+"tests/test_engine_stubbed_landing_stops_on_dotnet.py": 5.246458450999995,
+
+"tests/test_engine_stubbed_lane_on_dotnet.py": 113.97135041399997,
+
+"tests/test_engine_stubbed_planned_on_dotnet.py": 42.29882461500006,
+
+"tests/test_engine_stubbed_planned_stops.py": 0.4833647170000006,
+
+"tests/test_engine_stubbed_review.py": 1.9024298899999792,
+
+"tests/test_engine_stubbed_review_early_on_dotnet.py": 344.662305305,
+
+"tests/test_engine_stubbed_review_fixes_on_dotnet.py": 205.19946535600002,
+
+"tests/test_engine_stubbed_review_stops.py": 0.37388087100001144,
+
+"tests/test_engine_stubbed_rounds_on_dotnet.py": 309.02035370600004,
+
+"tests/test_engine_stubbed_run_on_dotnet.py": 55.248966779,
+
+"tests/test_engine_stubbed_stack_on_dotnet.py": 106.144570338,
+
+"tests/test_engine_stubbed_world.py": 188.178977798,
+
+"tests/test_engine_tool_denied_on_dotnet.py": 30.98451011200001,
+
+"tests/test_engine_update_continue_on_dotnet.py": 294.497432561,
+
+"tests/test_engine_update_reload_on_dotnet.py": 303.341060197,
+
+"tests/test_engine_verify.py": 0.4023679310000148,
+
+"tests/test_engine_verify_checks_continue.py": 0.6906628280000007,
+
+"tests/test_engine_verify_continue.py": 0.4999531070000103,
+
+"tests/test_engine_verify_fix_answer_on_dotnet.py": 69.21095779799998,
+
+"tests/test_engine_verify_fix_review.py": 0.4047271659999865,
+
+"tests/test_engine_verify_retest_on_dotnet.py": 37.87318712699994,
+
+"tests/test_engine_verify_rounds.py": 0.34694293300003665,
+
+"tests/test_engine_verify_rounds_stops_on_dotnet.py": 55.96232509399999,
+
+"tests/test_engine_verify_selection.py": 0.29767103799997585,
+
+"tests/test_engine_whole_shell_on_dotnet.py": 53.45349072600004,
+
+"tests/test_fail_proof.py": 8.657915428000003,
+
+"tests/test_fail_proof_agnostic.py": 0.15629376800001182,
+
+"tests/test_fail_proof_cases.py": 12.697036511,
+
+"tests/test_fallback_audit.py": 4.936881957000082,
+
+"tests/test_fleet_preflight_recipes.py": 0.40974777999997514,
+
+"tests/test_fleet_registry_fixture.py": 0.2016865120000091,
+
+"tests/test_forge_adapter.py": 21.30050578700002,
+
+"tests/test_forge_clock_fixture_offset.py": 0.07982241700000259,
+
+"tests/test_forge_issue_runtime_check.py": 0.21700506599998448,
+
+"tests/test_forge_markers.py": 6.396715865000033,
+
+"tests/test_forge_owner_action.py": 2.3642582720000007,
+
+"tests/test_git_pre_push_hook.py": 10.471827606999966,
+
+"tests/test_github_remote.py": 0.08152246200000945,
+
+"tests/test_github_runners.py": 1.302554846000021,
+
+"tests/test_guard_policy.py": 72.106618881,
+
+"tests/test_guard_sandbox_git.py": 0.1517490109999926,
+
+"tests/test_held_prose_evidence_ask.py": 1.2893994209999988,
+
+"tests/test_hold_reasons.py": 0.1582134559999986,
+
+"tests/test_holding.py": 0.7037902770000244,
+
+"tests/test_host_alerts.py": 15.034922043999984,
+
+"tests/test_host_readings.py": 24.97816811199999,
+
+"tests/test_host_sudo.py": 11.682977676000007,
+
+"tests/test_independent_review.py": 14.632632813999976,
+
+"tests/test_instruction_load_engine_profiles.py": 0.460468879000004,
+
+"tests/test_integration_sync.py": 10.051975452,
+
+"tests/test_interrupted_reruns_check.py": 0.5284869350000179,
+
+"tests/test_issue_branch.py": 10.577362289999996,
+
+"tests/test_issue_setup.py": 78.20014269199999,
+
+"tests/test_job_time.py": 1.0078343989999894,
+
+"tests/test_keepalive_end_turn_cap.py": 0.6912315589999594,
+
+"tests/test_killpg_sites.py": 7.387172423999999,
+
+"tests/test_land_attempt_lock_steps.py": 1.7676361129999805,
+
+"tests/test_land_lock_adapter.py": 0.0833722689999945,
+
+"tests/test_land_tally.py": 0.7833110420000082,
+
+"tests/test_landing.py": 63.48113322499998,
+
+"tests/test_landing_conflict.py": 2.3533435839999584,
+
+"tests/test_landing_fresh.py": 27.859334536000006,
+
+"tests/test_landing_look.py": 14.730644132000009,
+
+"tests/test_landing_main.py": 27.818674025000007,
+
+"tests/test_landing_merge_of.py": 7.330008958000008,
+
+"tests/test_landing_reading.py": 0.5578852060000088,
+
+"tests/test_launchd_agent_adapter.py": 10.24851124899999,
+
+"tests/test_lint_time.py": 0.2902359160000003,
+
+"tests/test_local_suite.py": 0.4311704990000038,
+
+"tests/test_look_approval.py": 49.248583542000006,
+
+"tests/test_look_approval_judge.py": 1.4813939990000335,
+
+"tests/test_look_gate_end_to_end.py": 8.949992554999994,
+
+"tests/test_look_lint.py": 2.048113165999979,
+
+"tests/test_look_marker.py": 0.22416799400002674,
+
+"tests/test_look_release_judge.py": 0.236775006000002,
+
+"tests/test_look_shoot.py": 1.5298095420000024,
+
+"tests/test_loopback_server.py": 0.3939661330000064,
+
+"tests/test_memory_budget.py": 0.9290615499999149,
+
+"tests/test_memory_floor.py": 102.370310996,
+
+"tests/test_memory_floor_activation.py": 18.12035229899999,
+
+"tests/test_memory_floor_check.py": 8.847243332999994,
+
+"tests/test_memory_floor_classes.py": 0.27237379500002135,
+
+"tests/test_memory_floor_gate.py": 0.4178625089999741,
+
+"tests/test_memory_floor_pressure.py": 12.596890780999985,
+
+"tests/test_memory_floor_priority.py": 0.25022283600000605,
+
+"tests/test_memory_floor_roots.py": 26.61513515,
+
+"tests/test_memory_floor_speed.py": 0.5019586720000007,
+
+"tests/test_module_docstring_wording.py": 9.590108034000025,
+
+"tests/test_never_rise.py": 15.208607028000074,
+
+"tests/test_new_test_judges.py": 1.537545172999998,
+
+"tests/test_omlx_activation_hold.py": 0.5415362360000131,
+
+"tests/test_omlx_declaration.py": 0.3872786969999993,
+
+"tests/test_omlx_memory_census.py": 2.5067427289999955,
+
+"tests/test_omlx_memory_census_day.py": 0.9342648570000165,
+
+"tests/test_omlx_memory_cpu.py": 0.9253117119999956,
+
+"tests/test_omlx_memory_day.py": 2.6190177470000435,
+
+"tests/test_omlx_memory_events.py": 5.803624912999993,
+
+"tests/test_omlx_memory_fseventsd.py": 9.522991656000045,
+
+"tests/test_omlx_memory_jetsam_week.py": 0.2904975910000047,
+
+"tests/test_omlx_memory_records.py": 10.207438832999998,
+
+"tests/test_omlx_memory_verify_day.py": 0.4455369860000076,
+
+"tests/test_omlx_memory_verify_trees.py": 15.01818722400003,
+
+"tests/test_omlx_memory_watch.py": 45.95695723899996,
+
+"tests/test_omlx_python_starts.py": 3.252160124999989,
+
+"tests/test_omlx_reactive_restart.py": 38.04162038499999,
+
+"tests/test_omlx_reactive_restart_day.py": 2.973271853,
+
+"tests/test_omlx_restart.py": 26.26239647600002,
+
+"tests/test_outline_lanes.py": 0.06157870500000229,
+
+"tests/test_outline_prompts.py": 0.13124940200000879,
+
+"tests/test_outline_record.py": 0.37702978000000087,
+
+"tests/test_owner_services_units.py": 2.951397444999998,
+
+"tests/test_pinned_file.py": 0.2967017969999972,
+
+"tests/test_plan_amend.py": 1.3824958279999464,
+
+"tests/test_planner_reads.py": 0.1642020500000001,
+
+"tests/test_platform_package_hosts.py": 13.945682574999978,
+
+"tests/test_pr_green.py": 0.20349254299998165,
+
+"tests/test_procedure_answer_readers.py": 0.1932575570000381,
+
+"tests/test_procedure_test_command.py": 0.13489742499999124,
+
+"tests/test_process_liveness.py": 0.2506535320000012,
+
+"tests/test_process_wait_allowance.py": 1.1465235430000007,
+
+"tests/test_program_bridge.py": 0.44158885500002043,
+
+"tests/test_program_copies.py": 4.107942543999968,
+
+"tests/test_promotion_demo.py": 0.512350414000025,
+
+"tests/test_promotion_deployment.py": 10.671583199999986,
+
+"tests/test_promotion_documents.py": 5.016538945999997,
+
+"tests/test_promotion_lifecycle.py": 10.196473128000008,
+
+"tests/test_proof_run_on_dotnet.py": 171.01768762100002,
+
+"tests/test_proof_run_units.py": 19.223621912,
+
+"tests/test_proof_watch.py": 1.259630806000004,
+
+"tests/test_proof_watch_card_on_dotnet.py": 2.6853070839999873,
+
+"tests/test_railway_deploy_adapter.py": 29.81783260399999,
+
+"tests/test_release_adapter_core.py": 3.2962997939999923,
+
+"tests/test_release_command_on_dotnet.py": 30.629030174000036,
+
+"tests/test_release_crash_matrix_on_dotnet.py": 48.25110392500005,
+
+"tests/test_release_cutover.py": 1.81870049500003,
+
+"tests/test_release_dispose.py": 7.778443269999968,
+
+"tests/test_release_driver_on_dotnet.py": 77.971367086,
+
+"tests/test_release_evidence.py": 0.07039549800003897,
+
+"tests/test_release_grammar.py": 0.22566846199998736,
+
+"tests/test_release_lock.py": 40.922873751,
+
+"tests/test_release_merge.py": 2.149174626000047,
+
+"tests/test_release_merge_certification_rows.py": 0.07687594899999795,
+
+"tests/test_release_profile.py": 0.2718587169999864,
+
+"tests/test_release_sync_on_dotnet.py": 62.276319261000026,
+
+"tests/test_release_verification.py": 3.882313264000004,
+
+"tests/test_rereview_brief.py": 11.82721127100001,
+
+"tests/test_retired_surfaces.py": 2.585490111000013,
+
+"tests/test_router.py": 1.8971853599999804,
+
+"tests/test_ruff_lint.py": 5.362100357000031,
+
+"tests/test_run_profile.py": 0.17922428399992896,
+
+"tests/test_runner_home.py": 4.326809384000001,
+
+"tests/test_runner_verify_slot.py": 39.846282562,
+
+"tests/test_session_spend.py": 0.12913880599998606,
+
+"tests/test_size_rules.py": 0.6232815010000081,
+
+"tests/test_skipped_test_lint.py": 0.7428525330000184,
+
+"tests/test_stacked_branch.py": 1.8354821889999968,
+
+"tests/test_stale_prompts_address_no_owner.py": 1.1405150069999905,
+
+"tests/test_standard_ids.py": 0.24842271299999652,
+
+"tests/test_standards_lint.py": 7.9620736100000045,
+
+"tests/test_stdin_args.py": 0.5158146899999991,
+
+"tests/test_step_coverage_judged.py": 0.6726421320000071,
+
+"tests/test_step_table_patterns.py": 1.5363843259999896,
+
+"tests/test_stubbed_run_guard.py": 0.1796550649999631,
+
+"tests/test_suite_members_by_pattern.py": 9.091361248999988,
+
+"tests/test_suite_part.py": 3.5757993229999983,
+
+"tests/test_suite_record.py": 0.12789564599999892,
+
+"tests/test_suite_runner.py": 29.836944438000017,
+
+"tests/test_suite_runner_cases.py": 5.560649671999997,
+
+"tests/test_suite_runner_jobs.py": 3.517410514000005,
+
+"tests/test_suite_runner_results.py": 3.9959185830000052,
+
+"tests/test_suite_runner_split.py": 5.225630010000003,
+
+"tests/test_suite_source.py": 0.08293816200000492,
+
+"tests/test_suite_tiers.py": 2.4426389420000305,
+
+"tests/test_suite_timing.py": 6.252995283000018,
+
+"tests/test_suite_timing_default.py": 0.38744077299998025,
+
+"tests/test_suppressions.py": 4.303691353000033,
+
+"tests/test_system_packages.py": 6.269759542999964,
+
+"tests/test_test_files_recipe.py": 1.2695873309999968,
+
+"tests/test_test_upkeep.py": 0.40255372699999725,
+
+"tests/test_test_upkeep_schedule.py": 30.599915383999992,
+
+"tests/test_touched_cases.py": 1.4299472539999982,
+
+"tests/test_touched_tests.py": 44.60532026600001,
+
+"tests/test_transaction_core.py": 3.5398255080000354,
+
+"tests/test_transaction_core_sweep.py": 14.535357794999982,
+
+"tests/test_transaction_custody.py": 0.5774903820000077,
+
+"tests/test_transaction_disposition.py": 1.5475907530000086,
+
+"tests/test_transaction_invocation.py": 0.8510232539999834,
+
+"tests/test_transaction_plan.py": 0.17559683600001108,
+
+"tests/test_transaction_proof.py": 3.48590865700001,
+
+"tests/test_transaction_receipt.py": 1.0675464969999666,
+
+"tests/test_transaction_recovery.py": 2.085309202000019,
+
+"tests/test_transaction_recovery_plan.py": 0.198869277999961,
+
+"tests/test_transaction_recovery_settle.py": 2.0976452710000046,
+
+"tests/test_unrelated_red.py": 0.8930845269999992,
+
+"tests/test_verification_command.py": 9.090289296000009,
+
+"tests/test_verified_tree.py": 198.760453932,
+
+"tests/test_verified_tree_narrowed.py": 26.116122797000003,
+
+"tests/test_verified_tree_same_tree.py": 14.981594032999993,
+
+"tests/test_verify_answer.py": 3.8798477239999727,
+
+"tests/test_verify_block.py": 12.232165086000037,
+
+"tests/test_verify_card.py": 0.41943042299999433,
+
+"tests/test_verify_checks.py": 14.033550927000007,
+
+"tests/test_verify_engine_past_implement.py": 0.6290680850000001,
+
+"tests/test_verify_engine_past_setup.py": 1.5660931269999878,
+
+"tests/test_verify_pending.py": 50.259309089,
+
+"tests/test_verify_pending_anchor.py": 48.587077103999995,
+
+"tests/test_verify_pending_approval_reruns.py": 23.772121546999998,
+
+"tests/test_verify_pending_card_accept.py": 16.500053718000004,
+
+"tests/test_verify_pending_card_fix.py": 43.46887634800001,
+
+"tests/test_verify_pending_card_rerun.py": 18.656155318000003,
+
+"tests/test_verify_pending_could_not_run.py": 12.688104217999978,
+
+"tests/test_verify_pending_fail_streak.py": 14.708378926000023,
+
+"tests/test_verify_pending_failure_card.py": 59.22359062000001,
+
+"tests/test_verify_pending_interrupted.py": 3.335201507000022,
+
+"tests/test_verify_pending_over_runs.py": 30.494068041999995,
+
+"tests/test_verify_pending_owner.py": 101.18829773800002,
+
+"tests/test_verify_pending_pass.py": 2.4964337049999585,
+
+"tests/test_verify_pending_units.py": 12.420578817999967,
+
+"tests/test_verify_period_marks.py": 0.13430435299999033,
+
+"tests/test_verify_queue.py": 0.08927964400001542,
+
+"tests/test_verify_rounds.py": 5.263427019999995,
+
+"tests/test_verify_slot.py": 72.75093856500001,
+
+"tests/test_verify_slot_memory.py": 8.387468201000004,
+
+"tests/test_verify_slot_short_lane.py": 43.837324212,
+
+"tests/test_verify_slot_timeouts.py": 2.381442887999981,
+
+"tests/test_verify_slot_tree.py": 5.331528014000014,
+
+"tests/test_verify_tree.py": 3.298268409000002
+}
