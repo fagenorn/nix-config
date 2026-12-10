@@ -132,7 +132,10 @@ class AnswerStopsTest(Scenario):
 
                     self.assertIn("takes no answer", str(refused.exception))
                     refused_at += 1
-        self.assertEqual(refused_at, 107)
+        # 107 and the eight stops of the landing fix round (issue 2573), each refused a plain answer because only `--grant lead|owner`
+        # starts or continues a round: default, deliver and outline `land-answer`; the `land-answer` child's claim-lost,
+        # pull-stopped, unreleased-lock, fix-stopped and review-stopped.
+        self.assertEqual(refused_at, 115)
 
     def test_an_answer_at_a_retry_or_nothing_stop_is_still_refused(self):
         run = self.run_of("direct")

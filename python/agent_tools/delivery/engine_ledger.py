@@ -41,7 +41,7 @@ the error that ended the walk, on the stop `engine-fault` (`record_fault`; the f
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step` a
 continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries
 `answer`, a non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`), and `carry` `{step, child, seen}` when it carries the stopped child
-run (`engine_carry`); `stop_reached` carries `head`, the commit of the worktree the stop's last `again` step ran in (`engine_carry.stop_head`). `process_started` of an agent
+run (`engine_carry`), and `grant` `{by}` (issue 2573), `by` one of `GRANTERS` (`lead` or `owner`), when the continue is a self-asserted grant that starts one landing fix round (`engine deliver --answer --grant`): any other shape is refused, and the fold derives `RunState.grants` again on every read, one `{by, stop, at}` per granted continue, `stop` the last `stop_reached` before it (`engine status` prints them; nothing is rewritten or invalidated). `stop_reached` carries `head`, the commit of the worktree the stop's last `again` step ran in (`engine_carry.stop_head`). `process_started` of an agent
 step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached the brief it delivered; that of a step that names a
 worktree carries `cwd`, the worktree's real path (append-only: a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread`
 (`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`, `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated` (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from` is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears the run's `stop` on it as on `run_continued`. `claim_handover` records, for the run whose setup `forge-claim acquire` answered with a handover (`takeover.reason` `handover`), the `claim` id taken and its `holder`; the run's own `forge-claim` was handed a claim its stopped run had parked (`engine_runs.park_claim`), and nothing folds from it.
@@ -132,10 +132,11 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
     "stop_reached": frozenset(("named", "look", "head", "repeated", "fault", "answerable", "echoes")),
-    "run_continued": frozenset(("step", "visit", "answer", "carry")),
+    "run_continued": frozenset(("step", "visit", "answer", "carry", "grant")),
 }
 # Members `append_event` requires beyond what a reader requires, so a ledger written before them stays readable.
 APPEND_REQUIRED: Mapping[str, frozenset[str]] = {"run_continued": frozenset(("step",))}
+GRANTERS = ("lead", "owner")  # who may give a landing grant (`run_continued.grant.by`)
 REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 LOOK_HEAD_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -490,6 +491,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "answer":
         if not isinstance(value, str) or not value:
             raise LedgerError("answer must be a non-empty string")
+    elif key == "grant":
+        if not (isinstance(value, dict) and set(value) == {"by"} and value["by"] in GRANTERS):
+            raise LedgerError("grant must be {by: lead|owner}")
     elif key == "carry":
         if not (isinstance(value, dict) and set(value) == {"step", "child", "seen"} and type(value["seen"]) is int
                 and value["seen"] >= 0 and all(isinstance(value[k], str) and rx.fullmatch(value[k])
@@ -870,6 +874,7 @@ class RunState:
     fanout: dict | None = None
     sessions: tuple[str, ...] = field(default=(), hash=False)
     answer_unread: str | None = None  # the stop whose answer no agent step read, until the next answered continue
+    grants: tuple[dict, ...] = field(default=(), hash=False)  # one {by, stop, at} per granted continue (issue 2573)
     starter: str | None = None  # the session that started the run (`run.json`), read by the console; not in `as_json`
     trials: Mapping[str, bool] | None = None  # the trial switches its `run_started` recorded, None before it; not in `as_json`
     delivery_reruns: tuple = field(default=(), hash=False)  # the console's `DeliveryRerun`s of the run; not in `as_json`
@@ -883,7 +888,7 @@ class RunState:
                 "stop": self.stop, "done": self.done, "last_event": self.last_event,
                 "process": self.process, "alive": self.alive, "engine": self.engine,
                 "engine_alive": self.engine_alive, "fanout": self.fanout,
-                "answer_unread": self.answer_unread}
+                "answer_unread": self.answer_unread, "grants": list(self.grants)}
 
 
 def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
@@ -905,6 +910,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
     sessions: list[str] = []
     answer_unread = None
     trials = None
+    grants: list[dict] = []
+    last_stop: str | None = None
 
     def close_waits(at: str, kind: str | None) -> None:
         """Close the first open wait of `kind`, or every open wait when `kind` is None."""
@@ -955,6 +962,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             if wait is not None and wait["wait"] == event["wait"]:
                 wait = None
         elif kind == "stop_reached":
+            last_stop = event["stop"]
             stop = {"name": event["stop"], "need": event["need"],
                     **{k: event[k] for k in ("look", "fault") if k in event},
                     **({"answerable": False} if "answerable" in event else {})}
@@ -962,6 +970,8 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
             answer_unread = event["stop"]
         elif kind == "run_continued":
             wait = stop = None
+            if "grant" in event:
+                grants.append({"by": event["grant"]["by"], "stop": last_stop, "at": event["at"]})
             if "answer" in event:
                 answer_unread = None
             close_waits(event["at"], None)
@@ -992,7 +1002,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
                     last_event=last_event, process=process, alive=running,
                     steps=tuple(entries.values()), engine=engine,
                     engine_alive=engine_running, fanout=fanout,
-                    sessions=tuple(sessions), answer_unread=answer_unread,
+                    sessions=tuple(sessions), answer_unread=answer_unread, grants=tuple(grants),
                     starter=run.get(STARTER_MEMBER), trials=trials)  # type: ignore[arg-type]
 
 

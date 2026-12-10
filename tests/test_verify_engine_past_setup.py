@@ -357,6 +357,8 @@ class LedgerContractTest(unittest.TestCase):
                               [{**one, "finding": "Full:1"}], [{**one, "criteria": []}], [{**one, "criteria": [""]}],
                               [{**one, "criteria": "AC2"}], [{**one, "extra": 1}], [{"finding": "full-rereview:1"}])]
         lines.append({"event": "run_done", "at": at, "dropped": [one]})
+        lines += [{"event": "run_continued", "at": at, "step": "answer-round", "answer": "fix it", "grant": value}
+                  for value in ({"by": "lead"}, {"by": "owner"}, {"by": "stranger"}, {}, {"by": "lead", "x": 1}, "lead", None)]
         lines += [{"event": "stop_reached", "at": at, **good["stop_reached"], "answerable": value}
                   for value in (False, True, "no", 0, None)]
         entered = good["step_entered"]
