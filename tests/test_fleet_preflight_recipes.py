@@ -79,6 +79,7 @@ class FleetPreflightRecipeTest(unittest.TestCase):
             index += 1
         copy = self.scratch() / "justfile"
         copy.write_text("\n".join(kept) + "\n", encoding="utf-8")
+        (copy.parent / "python").symlink_to(ROOT / "python")  # the build slot wrapper runs from the copy's python
         headers = [
             line for line in kept if line.startswith("switch target_host=hostname:")
         ]
@@ -137,6 +138,8 @@ class FleetPreflightRecipeTest(unittest.TestCase):
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "STUB_LOG": str(log),
             "PREFLIGHT_EXIT": str(preflight_exit),
+            "HOME": str(work),  # no host declaration: the build runs at once, and in a slot directory of its own
+            "BUILD_SLOT_DIR": str(work / "build-slots"),
             **(extra_env or {}),
         }
         for name in STUB_NAMES:

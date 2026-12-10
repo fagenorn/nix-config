@@ -11,12 +11,14 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import size_caps
-from agent_tools.hosts import build_slot
+from agent_tools.hosts import build_slot, slot_ancestry
+from tests.process_liveness import require_process_tables, require_process_visibility
 
 TIER = "fast"  # standard library only; the holders are small child processes
 
@@ -73,6 +75,16 @@ class BuildSlotTest(unittest.TestCase):
             time.sleep(0.05)
         self.fail(message)
 
+    def test_a_process_carrying_a_holders_value_with_no_marker_is_refused_where_the_process_tables_answer(self) -> None:
+        require_process_tables(self)  # a sandboxed shell's tables answer nothing, and the name route then admits it (#2561)
+        _, first_value = self.start_holder("a", 2)
+        _, second_value = self.start_holder("b", 2)
+        for value in (first_value, second_value):
+            with mock.patch.dict(os.environ, {build_slot.ENV: value}):
+                with self.assertRaises(build_slot.NoBuildSlot):
+                    with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
+                        self.fail("a process that carries a holder's value, with tables that answer, skipped admission")
+
     def test_holders_of_two_homes_share_the_host_slots_and_a_sigkilled_holder_frees_its_own(self) -> None:
         first, first_value = self.start_holder("a", 2)
         second, second_value = self.start_holder("b", 2)
@@ -87,15 +99,16 @@ class BuildSlotTest(unittest.TestCase):
         second_file = second_value.rsplit(":", 1)[0]
         self.assertEqual({Path(first_file).name, Path(second_file).name}, {"slot-0.lock", "slot-1.lock"})
 
-        # This process is no descendant of either holder: their exported values grant it nothing, so a third build
-        # that carries one still waits, and gives up, while both slots are held.
+        # This process is no descendant of either holder: their exported values name no descriptor of its own, so
+        # `inherited` is false. A build that carries one and is marked handed (the 2493 engine marks what it starts) still
+        # waits, and gives up, while both slots are held.
         self.assertFalse(build_slot.inherited({}))
         for value in (first_value, second_value):
             self.assertFalse(build_slot.inherited({build_slot.ENV: value}))
-            with mock.patch.dict(os.environ, {build_slot.ENV: value}):
+            with mock.patch.dict(os.environ, {build_slot.ENV: value, build_slot.HANDED_ENV: "1"}):
                 with self.assertRaises(build_slot.NoBuildSlot):
                     with build_slot.hold(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.3):
-                        self.fail("a process that carries a holder's value skipped admission")
+                        self.fail("a process that carries a holder's value and the handed marker skipped admission")
 
         # A third build waits, once, and gets a slot only after one holder is SIGKILLed.
         events: list[str] = []
@@ -183,6 +196,26 @@ class BuildSlotTest(unittest.TestCase):
         self.wait_for(lambda: not self.alive(int(pid)), "the survivor did not end")
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=30):
             pass
+
+    def test_a_slot_is_free_when_the_block_that_took_it_ends_whatever_a_detached_child_kept_open(self) -> None:
+        # The owner's answer (#2511): a slot is released when the run or command that took it ends, for `take` (the
+        # engine's heavy steps, `verify-slot run --build`) and `hold` (`fail-proof`) alike.
+        for taker in (build_slot.take, build_slot.hold):
+            with self.subTest(taker=taker.__name__):
+                with taker(1, on_wait=lambda: None, on_waited=lambda: None) as slot:
+                    descriptors = (slot.descriptor,) if slot is not None else build_slot.fds()  # `hold` yields None
+                    self.assertEqual(len(descriptors), 1)
+                    server = subprocess.Popen(
+                        [sys.executable, "-c", "import time; time.sleep(120)"], pass_fds=descriptors,
+                        start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                    self.holders.append(server)
+                try:
+                    with build_slot.take(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
+                        pass
+                except build_slot.NoBuildSlot:
+                    self.fail("the slot stayed held after the block that took it ended")
+                self.assertIsNone(server.poll())  # the child outlived the block, holding the descriptor
 
     @staticmethod
     def alive(pid: int) -> bool:
@@ -534,6 +567,229 @@ class BuildSlotTest(unittest.TestCase):
         taken = build_slot.try_admit(directory, 1, line)
         self.assertIsNotNone(taken)
         os.close(taken[1])
+
+    def test_take_hands_each_thread_its_own_slot_and_leaves_the_environment_alone(self) -> None:
+        first_has, second_has = threading.Event(), threading.Event()
+        release_first, release_second = threading.Event(), threading.Event()
+        slots: dict[str, object] = {}
+        environment: dict[str, object] = {}
+
+        def work(name: str, has: threading.Event, release: threading.Event) -> None:
+            with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None) as slot:
+                slots[name] = slot
+                environment[name] = os.environ.get(build_slot.ENV)
+                has.set()
+                release.wait(30)
+
+        threads = [threading.Thread(target=work, args=("first", first_has, release_first)),
+                   threading.Thread(target=work, args=("second", second_has, release_second))]
+        for thread in threads:
+            thread.start()
+            self.addCleanup(thread.join, 30)
+            self.addCleanup(release_first.set)
+            self.addCleanup(release_second.set)
+        self.assertTrue(first_has.wait(30) and second_has.wait(30))
+        self.assertEqual({slot.path.name for slot in slots.values()}, {"slot-0.lock", "slot-1.lock"})
+        self.assertFalse(any(slot.inherited for slot in slots.values()))
+        self.assertEqual(environment, {"first": None, "second": None})
+        self.assertNotIn(build_slot.ENV, os.environ)
+
+        # A third take waits while both are held, and gets a slot once one of the two ends.
+        waiting, got = threading.Event(), threading.Event()
+
+        def third() -> None:
+            with build_slot.take(2, on_wait=waiting.set, on_waited=lambda: None):
+                got.set()
+
+        last = threading.Thread(target=third)
+        last.start()
+        self.addCleanup(last.join, 30)
+        self.assertTrue(waiting.wait(30))
+        time.sleep(0.5)
+        self.assertFalse(got.is_set())
+        release_first.set()
+        self.assertTrue(got.wait(30))
+        release_second.set()
+
+
+PROBE_TAKE = """
+import sys
+from agent_tools.hosts import build_slot
+try:
+    with build_slot.take(2, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0) as slot:
+        print("none" if slot is None else "slot")
+except build_slot.NoBuildSlot:
+    print("no-slot")
+"""
+
+# The same probe with every process-table reader answering nothing, as ps does in a sandboxed shell: only the name route can answer.
+PROBE_BLIND = """
+from agent_tools.hosts import slot_ancestry
+slot_ancestry._linux_ancestors = slot_ancestry._macos_ancestors = lambda: []
+slot_ancestry._linux_holding = slot_ancestry._macos_holding = lambda files: None  # unreadable, not "nobody holds"
+slot_ancestry._run = lambda argv: None
+""" + PROBE_TAKE
+
+
+class ProcessTablesUnreadableTest(unittest.TestCase):
+    """The readers answer None, not "nobody holds", when the process tables cannot be read, and the name route then decides
+    (#2561, ADR-delivery-042). The real readers run; only what ps, lsof and /proc would print is stubbed."""
+
+    ANCESTOR = 4242
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.slots = Path(scratch.name)
+        self.path = self.slots / "slot-0.lock"
+        self.path.touch()
+
+    def lsof(self, own: str, ancestors: str):
+        """A `_run` whose lsof prints `own` when asked about this process alone and `ancestors` when asked about the ancestors."""
+        def run(argv: list[str]) -> str:
+            return own if argv[argv.index("-p") + 1] == str(os.getpid()) else ancestors
+        return run
+
+    def test_the_macos_reader_is_unreadable_when_lsof_does_not_show_this_process_its_own_open_file(self) -> None:
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]):
+            with mock.patch.object(slot_ancestry, "_run", self.lsof("", f"p{self.ANCESTOR}\n")):
+                self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+            with mock.patch.object(slot_ancestry, "_run", self.lsof(f"p{os.getpid()}\n", "")):
+                self.assertEqual(slot_ancestry._macos_holding([self.path]), [])
+            with mock.patch.object(slot_ancestry, "_run", self.lsof(f"p{os.getpid()}\n", f"p{self.ANCESTOR}\n")):
+                self.assertEqual(slot_ancestry._macos_holding([self.path]), [self.path])
+        with mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[]):
+            self.assertIsNone(slot_ancestry._macos_holding([self.path]))
+
+    def test_the_linux_reader_is_unreadable_when_no_ancestors_descriptors_can_be_listed(self) -> None:
+        with mock.patch.object(slot_ancestry, "_linux_ancestors", return_value=[self.ANCESTOR]):
+            with mock.patch.object(os, "listdir", side_effect=OSError("sandboxed")):
+                self.assertIsNone(slot_ancestry._linux_holding([self.path]))
+            with mock.patch.object(os, "listdir", lambda path: []):
+                self.assertEqual(slot_ancestry._linux_holding([self.path]), [])
+        with mock.patch.object(slot_ancestry, "_linux_ancestors", return_value=[]):
+            self.assertIsNone(slot_ancestry._linux_holding([self.path]))
+
+    def test_with_unreadable_tables_the_name_decides_and_with_readable_ones_no_ancestor_holding_means_no_holder(self) -> None:
+        named = {slot_ancestry.ENV: f"{self.path}:5"}
+        blind = self.lsof("", f"p{self.ANCESTOR}\n")
+        sees = self.lsof(f"p{os.getpid()}\n", "")
+        fake_darwin = types.SimpleNamespace(platform="darwin")
+        with open(self.path, "rb") as holder, mock.patch.object(slot_ancestry, "sys", fake_darwin), \
+                mock.patch.object(slot_ancestry, "_macos_ancestors", return_value=[self.ANCESTOR]):
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            with mock.patch.object(slot_ancestry, "_run", blind):
+                with mock.patch.dict(os.environ, named):
+                    os.environ.pop(slot_ancestry.HANDED_ENV, None)
+                    self.assertTrue(slot_ancestry.held_by_ancestor(self.slots))
+                with mock.patch.dict(os.environ, {**named, slot_ancestry.HANDED_ENV: "1"}):
+                    self.assertFalse(slot_ancestry.held_by_ancestor(self.slots))
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop(slot_ancestry.ENV, None)
+                    os.environ.pop(slot_ancestry.HANDED_ENV, None)
+                    self.assertFalse(slot_ancestry.held_by_ancestor(self.slots))
+            with mock.patch.object(slot_ancestry, "_run", sees), mock.patch.dict(os.environ, named):
+                os.environ.pop(slot_ancestry.HANDED_ENV, None)
+                self.assertFalse(slot_ancestry.held_by_ancestor(self.slots))
+
+
+class AncestorHolderTest(unittest.TestCase):
+    """A holder that hands nothing down (the engine installed before 2493) is an ancestor's slot (#2511, ADR-delivery-042)."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.procs: list[subprocess.Popen] = []
+        self.addCleanup(self.kill_all)
+        self.env = {**os.environ, "HOME": str(self.tmp), "BUILD_SLOT_DIR": str(self.tmp / "slots"),
+                    "PYTHONPATH": str(REPO_ROOT / "python")}
+        self.env.pop(build_slot.ENV, None)
+        self.env.pop(build_slot.HANDED_ENV, None)
+
+    def kill_all(self) -> None:
+        for process in self.procs:
+            process.kill()
+            process.wait()
+            if process.stdout is not None:
+                process.stdout.close()
+
+    def wait_for(self, condition, message: str) -> None:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not condition():
+            time.sleep(0.05)
+        self.assertTrue(condition(), message)
+
+    def test_a_take_under_an_ancestor_holder_that_hands_nothing_down_takes_none_and_one_marked_handed_or_unrelated_waits(self) -> None:
+        require_process_visibility(self)  # only the process tables can answer a holder that hands nothing down
+        unrelated = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(unrelated)], env=self.env))
+        self.wait_for(unrelated.exists, "the unrelated holder never held a slot")
+        probe = [sys.executable, "-c", PROBE_TAKE]
+
+        def under_holder(name: str, env: dict[str, str]) -> str:
+            ready = self.tmp / f"ready-{name}"
+            holder = subprocess.Popen([sys.executable, str(HOLDER), "--hand-nothing", "2", str(ready), *probe],
+                                      env=env, stdout=subprocess.PIPE, text=True)
+            self.procs.append(holder)
+            output, _ = holder.communicate(timeout=60)
+            return output.strip()
+
+        self.assertEqual(under_holder("plain", self.env), "none")
+        self.assertEqual(under_holder("handed", {**self.env, build_slot.HANDED_ENV: "1"}), "no-slot")
+        # Both slots held again, the second by a holder that has no child: no holder started this probe, so it waits.
+        second = self.tmp / "ready-second"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(second)], env=self.env))
+        self.wait_for(second.exists, "the second holder never held a slot")
+        alone = subprocess.run(probe, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(alone.stdout.strip(), "no-slot")
+
+    def test_a_take_under_a_holder_that_hands_down_only_the_slots_name_takes_none_even_when_the_process_tables_answer_nothing(self) -> None:
+        unrelated = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(unrelated)], env=self.env))  # slot-0
+        self.wait_for(unrelated.exists, "the unrelated holder never held a slot")
+        probe = [sys.executable, "-c", PROBE_BLIND]
+
+        def under_holder(env: dict[str, str]) -> str:
+            holder = subprocess.Popen([sys.executable, str(HOLDER), "--hand-name-only", "2", str(self.tmp / "ready-name"), *probe],
+                                      env=env, stdout=subprocess.PIPE, text=True)
+            self.procs.append(holder)
+            output, _ = holder.communicate(timeout=60)
+            return output.strip()
+
+        self.assertEqual(under_holder(self.env), "none")
+        self.assertEqual(under_holder({**self.env, build_slot.HANDED_ENV: "1"}), "no-slot")
+        # Both slots held, so a probe that no holder started waits unless its own environment names a locked regular slot file.
+        second = self.tmp / "ready-second"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(second)], env=self.env))  # slot-1
+        self.wait_for(second.exists, "the second holder never held a slot")
+        slots = self.tmp / "slots"
+        (slots / "slot-2.lock").touch()  # a slot file of the directory that nobody holds
+        (slots / "slot-3.lock").symlink_to(slots / "slot-1.lock")  # a link to a locked slot is no slot file
+
+        def alone(name: str, **extra: str) -> str:
+            env = {**self.env, build_slot.ENV: f"{slots}/{name}:5", **extra}
+            return subprocess.run(probe, env=env, capture_output=True, text=True, timeout=60).stdout.strip()
+
+        self.assertEqual(alone("slot-1.lock"), "none")
+        self.assertEqual(alone("slot-1.lock", **{build_slot.HANDED_ENV: "1"}), "no-slot")
+        self.assertEqual(alone("slot-2.lock"), "no-slot")
+        self.assertEqual(alone("slot-3.lock"), "no-slot")
+        self.assertEqual(alone("../elsewhere/slot-1.lock"), "no-slot")
+
+    def test_an_ancestor_with_a_free_slot_file_open_is_no_holder_while_an_unrelated_run_holds_another_slot(self) -> None:
+        ready = self.tmp / "ready-unrelated"
+        self.procs.append(subprocess.Popen([sys.executable, str(HOLDER), "2", str(ready)], env=self.env))  # holds slot-0
+        self.wait_for(ready.exists, "the unrelated holder never held a slot")
+        (self.tmp / "slots/slot-1.lock").touch()  # the second slot's file, which no one has taken yet
+        # The ancestor has slot-1.lock open and takes no lock on it (what a queue probe does): it holds nothing, though
+        # slot-0 is locked by someone else, so the probe below is admitted to the free slot-1 and gets a slot of its own.
+        ancestor = ("import subprocess, sys\n"
+                    "handle = open(sys.argv[1] + '/slot-1.lock', 'rb')\n"
+                    "sys.stdout.write(subprocess.run([sys.executable, '-c', sys.argv[2]], capture_output=True, text=True).stdout)\n")
+        done = subprocess.run([sys.executable, "-c", ancestor, str(self.tmp / "slots"), PROBE_TAKE],
+                              env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.strip(), "slot")
 
 
 class EnginePackageTest(unittest.TestCase):

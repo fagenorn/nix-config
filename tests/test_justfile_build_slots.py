@@ -1,0 +1,254 @@
+"""Every justfile recipe that runs a build or a test runs it in a build slot (#2511, ADR-delivery-042).
+
+The check reads `just --dump`, the text form: the JSON form keeps only the current OS's recipes, so the `[macos]` or the
+`[linux]` `build` would drop out. A recipe whose body holds a build or test marker either runs every line that holds one
+under `{{ build_slot }}` (a wrapped line does not cover another line of the recipe; for a private `_` recipe, every
+recipe that calls it does so on such a line instead) or is named, with its
+reason, in the closed exemption table: the recipes no agent step starts. The table cannot go stale (an entry with no
+marker is refused) or swallow an agent command (an entry that is a contract command recipe is refused).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from agent_tools.project_contract import resolve_project
+
+TIER = "integration"  # it needs the `just` binary to parse the justfile: continuation lines, shebang bodies, per-OS recipes
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+JUST = shutil.which("just")
+
+WRAP = "{{ build_slot }}"
+# Words, in the text form, that make a recipe line a build or a test: Nix builds and the build of this repository's flake
+# (`nix shell .#...` or `nix shell <justfile directory>#...`, not `nixpkgs#...`), the .NET build and tests, and the suite.
+NIX_OPTION = r"(?:\s+--[\w-]+(?:\s+(?:'[^']*'|\"[^\"]*\"))?)*"
+NIX = r"(?<![\w./-])nix(?![\w-])" + NIX_OPTION
+MARKERS = (
+    re.compile(NIX + r"\s+build\b"),
+    re.compile(r"(?<![\w-])nixos-rebuild\s+build\b"),
+    re.compile(NIX + r"\s+(?:shell|run|develop)\b[^\n]*?(?:\.#|justfile_directory\(\)[^\n]*?#)"),
+    re.compile(NIX + r"\s+flake\s+check\b"),
+    re.compile(r"(?<![\w-])nix-build\b"),
+    re.compile(r"(?<![\w-])darwin-rebuild\s+build\b"),
+    re.compile(r"\bdotnet\s+(?:build|test)\b"),
+    re.compile(r"\bsuite_runner\b"),
+    re.compile(r"\btouched_tests\b"),
+    re.compile(r"\bverification_command\s+test\b"),
+    re.compile(r"-m\s+unittest\b"),
+)
+EXEMPT = {
+    "agent-workflow-tests-on-dotnet": "CI's .NET shard only, on GitHub-hosted runners that declare no build slots",
+    "engine-cut-sweep": "nightly tier (docs/standards/testing.md): run by hand or on a schedule, never on the merge path",
+    "console-screenshots": "nightly tier (docs/standards/testing.md): run by hand, never on the merge path",
+    "dotnet-analyzer-probe": "nightly tier (docs/standards/testing.md): run by hand or on a schedule, never on the merge path",
+    "agent-installed-skill-tests": "nightly tier (docs/standards/testing.md): run by hand after a host build",
+    "agent-activated-skill-tests": "nightly tier (docs/standards/testing.md): run by hand on an activated host",
+    "engine-cut-reference": "a hand-run rewrite of a committed record",
+}
+# A contract command the host declares short (ADR-delivery-024) takes no build slot: its bound of seconds would end it while it
+# waited for one (`just conformance` ran past its 90 s bound waiting on 9 Dec). The host declaration is the source of the list.
+SHORT = {"conformance": "the host declares it short (verify_short_lane of eleven-m5): a short command takes no build slot"}
+HOST_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
+WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "test", "test-files",
+           "test-proof", "test-touched"]
+HEADER = re.compile(r"^(@?[A-Za-z_][\w-]*)((?:\s[^:]*)?):(?!=)(.*)$")
+
+
+def dump_text(justfile: Path) -> str:
+    done = subprocess.run([JUST, "--justfile", str(justfile), "--dump"], capture_output=True, text=True, timeout=60,
+                          check=False)
+    if done.returncode:
+        raise AssertionError(done.stderr)
+    return done.stdout
+
+
+def recipes(dump: str) -> list[tuple[str, str, str]]:
+    """Each recipe of the text dump, both OS variants of one name included, as (name, header tail, body with its
+    `\\` continuations joined)."""
+    found: list[tuple[str, str, str]] = []
+    lines = dump.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        index += 1
+        match = HEADER.match(line)
+        if match is None or " := " in line or line.startswith("set "):
+            continue
+        body: list[str] = []
+        while index < len(lines) and (not lines[index] or lines[index][0].isspace()):
+            body.append(lines[index].strip())
+            index += 1
+        found.append((match.group(1).removeprefix("@"), match.group(3), re.sub(r"\\\n\s*", "", "\n".join(body))))
+    return found
+
+
+def marked(body: str) -> bool:
+    return any(marker.search(body) for marker in MARKERS)
+
+
+def bare_line(line: str) -> bool:
+    """True when `line` runs a build or test that does not run under the wrap: it has none, or the wrap comes after the
+    first build or test marker (`nix build .#x && {{ build_slot }} true` builds with no slot)."""
+    starts = [match.start() for marker in MARKERS for match in [marker.search(line)] if match]
+    return bool(starts) and (WRAP not in line or line.index(WRAP) > min(starts))
+
+
+def check(dump: str, exempt: dict[str, str], contract: set[str],
+          short: frozenset[str] = frozenset()) -> tuple[list[str], list[str]]:
+    """(the marked recipes found wrapped, sorted, a private `_name` as `name`; the problems found)."""
+    parts = recipes(dump)
+    problems: list[str] = []
+    wrapped: list[str] = []
+    for name, tail, body in parts:
+        if not marked(body):
+            continue
+        if name in short:
+            if WRAP in body:
+                problems.append(f"{name}: declared short (no build slot) but runs under {WRAP}")
+            continue
+        if name in exempt:
+            continue
+        bare = [line for line in body.splitlines() if bare_line(line)]
+        if not bare:
+            wrapped.append(name)
+        elif name.startswith("_"):
+            callers = [(who, where) for who, head, text in parts if who != name
+                       for where in (head, *text.splitlines()) if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", where)]
+            if callers and all(WRAP in where for _, where in callers):
+                wrapped.append(name.removeprefix("_"))
+            else:
+                problems.append(f"{name}: runs a build or test and a caller runs it outside {WRAP}")
+        else:
+            problems.append(f"{name}: runs a build or test outside {WRAP} and is not exempt: {bare[0]}")
+    marked_names = {name for name, _, body in parts if marked(body)}
+    for name, reason in exempt.items():
+        if name not in marked_names:
+            problems.append(f"{name}: exempt ({reason}) but runs no build or test")
+        if name in contract and name not in short:
+            problems.append(f"{name}: exempt ({reason}) but is a contract command recipe")
+    return sorted(wrapped), problems
+
+
+def contract_recipes() -> set[str]:
+    with mock.patch.dict(os.environ, {"AGENT_PLATFORM_ROOT": str(REPO_ROOT / "home/common/agent-skills")}):
+        commands = resolve_project.resolve(str(REPO_ROOT))["bindings"]["commands"]
+    return {entry["argv"][1] for entry in commands.values() if entry["argv"][0] == "just" and len(entry["argv"]) > 1}
+
+
+class JustfileBuildSlotTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.assertIsNotNone(JUST, "just is not on PATH")
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+
+    def planted(self, text: str) -> str:
+        path = self.tmp / "justfile"
+        path.write_text("build_slot := 'wrap'\n\n" + text, encoding="utf-8")
+        return dump_text(path)
+
+    def test_every_recipe_that_runs_a_build_or_test_runs_under_the_build_slot(self) -> None:
+        contract = contract_recipes()
+        with self.subTest(case="the repository's justfile"):
+            wrapped, problems = check(dump_text(REPO_ROOT / "justfile"), EXEMPT, contract, frozenset(SHORT))
+            self.assertEqual(problems, [])
+            self.assertEqual(wrapped, WRAPPED)
+        with self.subTest(case="the short list is the host's declared short commands that run a build or test"):
+            lane = json.loads(HOST_DECLARATION.read_text(encoding="utf-8"))["verify_short_lane"]["commands"]
+            declared = {(entry if isinstance(entry, list) else entry["argv"])[1]
+                        for entry in lane["fagenorn/nix-config"]}
+            marked_recipes = {name for name, _, body in recipes(dump_text(REPO_ROOT / "justfile")) if marked(body)}
+            self.assertEqual(set(SHORT), declared & marked_recipes)
+        with self.subTest(case="a planted unwrapped nix build recipe"):
+            dump = self.planted("[macos]\nbuild:\n  nix --extra-experimental-features 'nix-command flakes' build .#x\n\n"
+                                "[linux]\nbuild:\n  nixos-rebuild build --flake .#x\n\nplain:\n  nix build .#y\n")
+            self.assertEqual(check(dump, {}, set()), ([], [
+                f"build: runs a build or test outside {WRAP} and is not exempt: "
+                "nix --extra-experimental-features 'nix-command flakes' build .#x",
+                f"build: runs a build or test outside {WRAP} and is not exempt: nixos-rebuild build --flake .#x",
+                f"plain: runs a build or test outside {WRAP} and is not exempt: nix build .#y"]))
+        with self.subTest(case="a planted unwrapped recipe of each other build form"):
+            forms = {"run": "nix run .#tool", "check": "nix flake check", "legacy": "nix-build release.nix",
+                     "develop": "nix develop .#shell --command true", "darwin": "darwin-rebuild build --flake .#x"}
+            dump = self.planted("".join(f"{name}:\n  {line}\n\n" for name, line in forms.items()))
+            self.assertEqual(check(dump, {}, set())[1],
+                             [f"{name}: runs a build or test outside {WRAP} and is not exempt: {line}"
+                              for name, line in forms.items()])
+        with self.subTest(case="a recipe with one wrapped line and one bare build line"):
+            dump = self.planted("mixed:\n  {{build_slot}} nix shell .#agent-platform --command true\n  nix build .#heavy\n")
+            self.assertEqual(check(dump, {}, set()),
+                             ([], [f"mixed: runs a build or test outside {WRAP} and is not exempt: nix build .#heavy"]))
+        with self.subTest(case="a build that runs before the wrap on the same line"):
+            dump = self.planted("late:\n  nix build .#heavy && {{build_slot}} true\n")
+            self.assertEqual(check(dump, {}, set()),
+                             ([], [f"late: runs a build or test outside {WRAP} and is not exempt: "
+                                   f"nix build .#heavy && {WRAP} true"]))
+        with self.subTest(case="a private body recipe wrapped on one line only, called wrapped"):
+            dump = self.planted("_body:\n  {{build_slot}} nix build .#x\n  nix build .#y\n\n"
+                                "caller:\n  {{build_slot}} just _body\n")
+            self.assertEqual(check(dump, {}, set()), (["body"], []))
+        with self.subTest(case="a private body recipe with one unwrapped caller"):
+            dump = self.planted("_body:\n  nix build .#x\n\nwrapped:\n  {{build_slot}} just _body\n\nbare:\n  just _body\n")
+            self.assertEqual(check(dump, {}, set())[1],
+                             [f"_body: runs a build or test and a caller runs it outside {WRAP}"])
+        with self.subTest(case="a planted exemption of test-touched"):
+            _, problems = check(dump_text(REPO_ROOT / "justfile"), {**EXEMPT, "test-touched": "tried"}, contract, frozenset(SHORT))
+            self.assertEqual(problems, ["test-touched: exempt (tried) but is a contract command recipe"])
+        with self.subTest(case="an exemption of a recipe that runs no build or test"):
+            _, problems = check(dump_text(REPO_ROOT / "justfile"), {**EXEMPT, "lint": "stale"}, contract, frozenset(SHORT))
+            self.assertIn("lint: exempt (stale) but runs no build or test", problems)
+
+
+class BuildSlotCommandTest(unittest.TestCase):
+    """The justfile's `build_slot` word runs what follows it through `build-slot run`, or bare on a host with no `python3`."""
+
+    def setUp(self) -> None:
+        self.assertIsNotNone(JUST, "just is not on PATH")
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        (self.bin / "sh").symlink_to(shutil.which("sh"))
+        self.record = self.tmp / "record"
+        self.install("probe", 'echo "probe $*" >> "$RECORD"; exit 7')
+
+    def install(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+
+    def word(self) -> str:
+        done = subprocess.run([JUST, "--justfile", str(REPO_ROOT / "justfile"), "--evaluate", "build_slot"],
+                              capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def run_word(self) -> int:
+        return subprocess.run(f"{self.word()} probe a 'b c'", shell=True, timeout=60, check=False,
+                              env={"PATH": str(self.bin), "RECORD": str(self.record)}).returncode
+
+    def test_a_host_with_no_python3_runs_the_command_bare_and_one_with_it_runs_it_through_build_slot_run(self) -> None:
+        with self.subTest(host="no python3"):
+            self.assertEqual(self.run_word(), 7)  # the command's own exit code
+            self.assertEqual(self.record.read_text(encoding="utf-8"), "probe a b c\n")
+        self.record.unlink()
+        self.install("python3", 'echo "python3 PYTHONPATH=$PYTHONPATH $*" >> "$RECORD"; exit 9')
+        with self.subTest(host="python3 on PATH"):
+            self.assertEqual(self.run_word(), 9)
+            self.assertEqual(self.record.read_text(encoding="utf-8"),
+                             f"python3 PYTHONPATH={REPO_ROOT / 'python'} -m agent_tools.hosts.build_slot_run run "
+                             "--wait-limit 600 -- probe a b c\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

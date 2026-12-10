@@ -241,6 +241,7 @@ from agent_tools.delivery.new_test_judges import parse as parse_judges
 from agent_tools.delivery.suite_runner import (
     REPORT_ENV, REPORT_VERSION, SUITE_RECIPE, suite_members, write_report)
 from agent_tools.delivery.suite_patterns import expand, path_listing
+from agent_tools.hosts import build_slot
 
 
 PROJECT_REFERENCE = re.compile(r'<ProjectReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"', re.IGNORECASE)
@@ -1189,15 +1190,15 @@ class ExactEnv(dict):
 
 def default_execute(argv: list[str], cwd: Path, extra: Mapping[str, str] | None = None) -> int:
     if isinstance(extra, ExactEnv):
-        return subprocess.run(argv, cwd=cwd, env=dict(extra)).returncode
+        return subprocess.run(argv, cwd=cwd, env=build_slot.dotnet_off(extra), pass_fds=build_slot.fds()).returncode
     env = {k: v for k, v in os.environ.items() if k not in OVERRIDE_ENVS}
     env.update(extra or {})
-    return subprocess.run(argv, cwd=cwd, env=env).returncode
+    return subprocess.run(argv, cwd=cwd, env=build_slot.dotnet_off(env), pass_fds=build_slot.fds()).returncode
 
 
 def default_capture(argv: list[str], cwd: Path) -> tuple[int, str]:
     env = {k: v for k, v in os.environ.items() if k not in OVERRIDE_ENVS}
-    result = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True)
+    result = subprocess.run(argv, cwd=cwd, env=env, stdout=subprocess.PIPE, text=True, pass_fds=build_slot.fds())
     return result.returncode, result.stdout
 
 
