@@ -35,7 +35,7 @@ needs a reading of the process table that a console poll does not take. The rule
   the card, `held on request` for the engine's `stopped-by-request`, `waiting for its turn` for a stop in `TURN_STOPS` and for a waiting
   run, `its manager is working on it` for every other stop (answerable or not, issue 2331, which the page's heading never counts as the
   owner's) and for a moving run. A stopped or done run reads that statement alone, never its stop's
-  name, `continue` or `retry`; a moving or waiting run reads the statement, then its stage words. It shows on its project's run line only
+  name, `continue` or `retry`; a moving or waiting run reads the statement, then the words of `STAGE_LINE_WORDS` (planning, building, testing, going in; a stage with none, such as awaiting look, leaves the statement alone). It shows on its project's run line only
   and is not counted in the heading (#2303, ADR-console-111).
 - P9. A sprint reads `sprint_engine` of its issues: a run that reads moving or waiting moves it at once whatever its
   age, a run in any other reading moves nothing, a shown run carries its issue, and the sessions of every run of its
@@ -119,6 +119,13 @@ ENDED_SHOWN_MS = 24 * 60 * 60 * 1000
 EVENTS_NAME = "events.jsonl"
 
 
+# The words a moving or waiting run's line carries after its statement, one key for every engine stage; None leaves the
+# statement alone. The sprint rows and `stage_text` keep `stage_words`.
+STAGE_LINE_WORDS: dict[str, str | None] = {
+    "setup": None, "planning": "planning", "plan review": None, "building": "building", "final review": None,
+    "verifying": "testing", "awaiting look": None, "landing": "going in", "closing out": None, "done": None}
+
+
 def stage_text(state: RunState) -> str | None:
     """The stage in words, with the task of a fan-out; None before the first step."""
     if state.stage == "building" and state.fanout:
@@ -180,7 +187,9 @@ def _line_reading(state: RunState, card: bool) -> str:
     kind = reading(state)
     if kind in ("done", "stopped"):
         return statement
-    stage = stage_text(state)
+    stage = STAGE_LINE_WORDS[state.stage] if state.stage else None
+    if stage == "building" and state.fanout:
+        stage = f"building task {state.fanout['task']} of {state.fanout['tasks']}"
     return statement if stage is None else f"{statement}, {stage}"
 
 

@@ -227,11 +227,14 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(procedure_check.STAGES, (
             "setup", "planning", "plan review", "building", "final review", "verifying",
             "awaiting look", "landing", "closing out", "done"))
+        self.assertEqual(set(engine_runs.STAGE_LINE_WORDS), set(procedure_terms.STAGES))
         for stage in procedure_check.STAGES:
             with self.subTest(stage=stage):
                 state = bare_state(stage=stage, engine_alive=True)
                 self.assertEqual(engine_runs.stage_text(state), deliveries.stage_words(stage))
-                self.assertEqual(engine_runs.line_text(state), f"its manager is working on it, {deliveries.stage_words(stage)}")
+                words = engine_runs.STAGE_LINE_WORDS[stage]
+                self.assertEqual(engine_runs.line_text(state),
+                                 "its manager is working on it" + ("" if words is None else f", {words}"))
         self.assertIsNone(engine_runs.stage_text(bare_state()))
         fanned = poll_state("fanout.jsonl", LIVE)
         self.assertEqual(engine_runs.line_text(fanned), "its manager is working on it, building task 2 of 3")
@@ -719,6 +722,22 @@ class ViewLineTest(unittest.TestCase):
         self.assertEqual(len(projects), view.FOLD_AFTER + 2)
         for entry in projects:
             self.assertEqual(entry.pop("engine_runs"), [])
+
+    def test_no_run_line_names_an_engine_stage_after_its_statement(self):
+        statements = set(engine_runs.WHO_TEXT.values())
+        stage_words_allowed = {"planning", "building", "testing", "going in"}
+        wait = {"wait": "usage-limit", "since": LAST_AT, "until": "2026-11-21T18:00:00Z"}
+        for stage in procedure_terms.STAGES:
+            for kind, members in (("moving", {}), ("waiting", {"wait": wait})):
+                with self.subTest(stage=stage, kind=kind):
+                    state = bare_state(stage=stage, engine_alive=True, last_event=LAST_AT, **members)
+                    derived = self.derive([view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)],
+                                          engine_runs=[state])
+                    text = derived["entries"][0]["engine_runs"][0]["text"]
+                    statement, _, rest = text.partition(", ")
+                    self.assertIn(statement, statements)
+                    self.assertIn(rest, stage_words_allowed | {""})
+                    self.assertNotIn("awaiting look", text)
 
 
 def stopped_state(need):
