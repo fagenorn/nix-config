@@ -1,8 +1,10 @@
-"""Lint: the picture fixtures read the owner's view only through `support.published_view` (#2594).
+"""Lint: a started service's view is read only after the drawn mark, never straight off `view_bytes` (#2594).
 
-A `.view_bytes` read made right after a write or poll sees the view another thread's pass has not yet drawn; the picture
+A `.view_bytes` read made right after a write or poll sees the view another thread's pass has not yet drawn. The picture
 fixtures wait through `support.published_view(svc)`, which waits for the drawn mark (ADR-console-126), and never read the
-attribute themselves.
+attribute themselves. Outside them, a service that is started without `settle_writes` (built straight from `ConsoleService(`
+and `.start()`, through `support.service` with its own `rebuild_dispatch`, or by `start_service`) gets the same wait before
+each read of its view: the pinned list below names those test functions.
 
 Run: just agent-workflow-tests
 """
@@ -13,6 +15,18 @@ from pathlib import Path
 TIER = "fast"
 
 TESTS = Path(__file__).resolve().parent
+WAITS = ("wait_drawn", "published_view")
+# The test functions whose service is started without `settle_writes` and that read its view (the issue's list, #2594).
+LISTED = {
+    "test_console_host.py": ("test_the_shots_name_one_fixed_host",),  # `start_service`
+    "test_console_issue_titles.py": ("test_the_live_several_console_names_each_running_sprints_work",),  # `start_service`
+    "test_console_request_timing.py": ("test_a_service_hands_out_no_request_an_empty_view_while_its_first_pass_is_deferred",),
+}
+# A listed read that stays as it is, with the reason.
+EXEMPT = {
+    ("test_console_request_timing.py", "test_a_service_hands_out_no_request_an_empty_view_while_its_first_pass_is_deferred"):
+        "it is about the seam's own pass timing: the deferred seam is to be handed no job, and a wait would ask it for one",
+}
 PICTURE_FIXTURE_PATTERNS = (
     "console_screenshot*.py",
     "test_console_screenshot*.py",
@@ -25,6 +39,15 @@ def view_byte_reads(source: str) -> list[int]:
     """The line of every `.view_bytes` attribute read in `source`."""
     return sorted(node.lineno for node in ast.walk(ast.parse(source))
                   if isinstance(node, ast.Attribute) and node.attr == "view_bytes")
+
+
+def unwaited_view_reads(source: str, function: str) -> list[int]:
+    """The line of each `.view_bytes` read in `function` that no earlier `wait_drawn` or `published_view` call precedes."""
+    (node,) = [n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef) and n.name == function]
+    waits = [call.lineno for call in ast.walk(node) if isinstance(call, ast.Call)
+             and getattr(call.func, "attr", getattr(call.func, "id", None)) in WAITS]
+    return sorted(read.lineno for read in ast.walk(node) if isinstance(read, ast.Attribute) and read.attr == "view_bytes"
+                  and not any(wait < read.lineno for wait in waits))
 
 
 def picture_fixture_modules() -> list[Path]:
@@ -40,6 +63,22 @@ class ViewReadLintTest(unittest.TestCase):
         self.assertIn(TESTS / "test_console_screenshots.py", modules)
         reads = {path.name: lines for path in modules if (lines := view_byte_reads(path.read_text(encoding="utf-8")))}
         self.assertEqual(reads, {}, "a picture fixture reads `.view_bytes` directly: read through `support.published_view(svc)`")
+
+    def test_no_listed_test_reads_the_view_unwaited(self) -> None:
+        """Each `.view_bytes` read in the pinned started-without-`settle_writes` tests follows a bounded wait, or is named."""
+        planted = "def f(svc):\n    svc.poll_spend()\n    return svc.view_bytes\n"
+        self.assertEqual(unwaited_view_reads(planted, "f"), [3])
+        self.assertEqual(unwaited_view_reads(planted.replace("    return", "    support.wait_drawn(svc)\n    return"), "f"), [])
+        unwaited = {}
+        for name, functions in LISTED.items():
+            source = (TESTS / name).read_text(encoding="utf-8")
+            for function in functions:
+                if (lines := unwaited_view_reads(source, function)) and (name, function) not in EXEMPT:
+                    unwaited[f"{name}::{function}"] = lines
+        self.assertEqual(unwaited, {}, "a listed test reads `.view_bytes` unwaited: read through `support.published_view(svc)`")
+        for key, reason in EXEMPT.items():
+            self.assertIn(key[1], LISTED[key[0]])
+            self.assertTrue(reason)
 
 
 if __name__ == "__main__":

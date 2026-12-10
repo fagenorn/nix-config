@@ -310,7 +310,7 @@ class TitlesServiceTest(Case):
             fixture = shots.build_fixture(Path(tmp), "live-several", now_s)
             svc = shots.start_service(fixture, now_s)
             try:
-                view = json.loads(svc.view_bytes)
+                view = support.published_view(svc)
             finally:
                 svc.close()
         running = {shown["goal"]: shown for entry in view["entries"]
