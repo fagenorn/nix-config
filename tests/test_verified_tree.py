@@ -936,6 +936,8 @@ class RunTest(RunCase):
         began = time.monotonic()
         with ExitStack() as stack:
             stack.enter_context(mock.patch.dict(os.environ, env))
+            for name in verified_tree.SELECTION_ENVIRONMENT:
+                os.environ.pop(name, None)
             for name, value in patches.items():
                 stack.enter_context(mock.patch.object(verified_tree, name, value))
             stack.enter_context(redirect_stdout(out))
@@ -1462,9 +1464,11 @@ class SyncSkipTest(RunTest):
     def test_a_pass_that_cannot_be_recorded_keeps_its_verdict(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
         self.record_file().mkdir()
-        answer, _ = self.run_in_process()
-        self.assertEqual(answer["verdict"], "passed")
-        self.assertIn("verified-tree: cannot record the pass", self.stderr.getvalue())
+        for name in verified_tree.SELECTION_ENVIRONMENT:
+            with self.subTest(inherited=name), mock.patch.dict(os.environ, {name: "1/2"}):
+                answer, _ = self.run_in_process()
+                self.assertEqual(answer["verdict"], "passed")
+                self.assertIn("verified-tree: cannot record the pass", self.stderr.getvalue())
 
     def test_a_missing_integration_ref_does_not_error_and_leaves_no_sync_skip(self):
         self.declare({"lint": "", "test": ""}, before=["lint", "test"])
