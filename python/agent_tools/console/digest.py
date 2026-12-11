@@ -1,7 +1,7 @@
 """The console's digest (#861): what changed since the owner last looked, in plain sentences.
 
 Pure: nothing here reads a clock, a file or the environment. `now` and the
-previous state are arguments.
+previous state are arguments. `digest` names the instant its first-visit window next drops a moment to `clock_due` (#2590).
 
 Event kinds read:
 
@@ -196,6 +196,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from agent_tools.console import clock_due
 from agent_tools.console.deliveries import (
     DELIVERY_GONE, DELIVERY_SEEN, DONE, DeliveryState, apply_delivery, stage_words)
 from agent_tools.console.engine_runs import ENGINE_RUN_ENDED
@@ -636,6 +637,8 @@ def _wire(moment: Moment) -> dict:
 def digest(moments: Iterable[Moment], last: str | None, now: datetime) -> dict:
     shown = sorted(keep(moments, window_start(last, now)),
                    key=lambda m: (_time(m.at), m.seq), reverse=True)
+    if last is None and shown:  # the first-visit window slides with the clock: its oldest moment leaves `FIRST_VISIT` after it
+        clock_due.flips_at(now.timestamp() * 1000, (_time(shown[-1].at) + FIRST_VISIT).timestamp() * 1000)
     return {
         "since": last,
         "first_visit": last is None,

@@ -3,7 +3,7 @@ import dataclasses
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from agent_tools.console import guest, sprint_time
+from agent_tools.console import clock_due, guest, sprint_time
 from agent_tools.console.activity import Fold
 from agent_tools.console.view import InboxRecord, _host_span, derive_view
 from agent_tools.delivery.engine_ledger import RunState
@@ -154,6 +154,17 @@ class ViewHostTimeTest(unittest.TestCase):
             self.assertEqual(rows[IDS["b"]]["unknown"], 0.0)
         quiet = view_of(sprints=sprints, runs=runs, events=events, records={})["host_time"]["today"]
         self.assertEqual([(r["sprint_id"], r["unknown"]) for r in quiet["rows"]], [(IDS["a"], 360.0)])
+
+    def test_the_host_time_is_due_each_minute_only_while_a_stretch_runs_to_now_else_at_the_next_midnight(self):
+        """#2590 I1: both windows start at a UTC midnight, so with nothing running to now their minutes change only at midnight."""
+        midnight = (NOW // clock_due.DAY_MS + 1) * clock_due.DAY_MS
+        loose = [run_of(30)]
+        ended = {loose[0].run: (entered(4, "building"), *checks(3, 1), ev("run_done", 0.5))}
+        running_on = {loose[0].run: (entered(4, "building"), *checks(3, 1))}
+        for name, events, due in (("an ended run", ended, midnight), ("a run still going", running_on, (NOW // 60_000 + 1) * 60_000)):
+            with self.subTest(name), clock_due.collecting() as found:
+                view_of(sprints={}, runs=loose, events=events, records={})
+            self.assertEqual(found.at_ms, due)
 
     def test_parallel_runs_outside_a_sprint_count_each_minute_once(self):
         loose = [run_of(30), run_of(34)]

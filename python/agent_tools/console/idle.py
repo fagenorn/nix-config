@@ -5,7 +5,7 @@ A sprint's manager is a background session. When it ends a turn with the sprint 
 too many such nudges without a report opens an item for the owner. This module only decides which;
 the service sends the nudge and writes the rows `sprints` folds. It reads no clock, file or
 environment (the caller passes every time in milliseconds), and `sprints` does not import it or
-`view`.
+`view`. Its thresholds (`IDLE_AFTER_MS`, `RUN_STILL_MS`, `NUDGE_EVERY_MS`) name the instant each next flips to `clock_due`.
 
 `has_work(state, waiting)` says whether the sprint needs its manager: `view.sprint_state(state,
 None, waiting)[0]` is `STARTING` or `ON_TRACK`. It is quota-blind (three arguments) on purpose.
@@ -56,7 +56,7 @@ folding `b` onto the fold of `a`.
 
 from collections.abc import Iterable, Mapping
 
-from agent_tools.console import deliveries, sessions, sprints, view
+from agent_tools.console import clock_due, deliveries, sessions, sprints, view
 from agent_tools.console.event_log import Event
 from agent_tools.console.sessions import SessionState
 from agent_tools.console.sprints import SprintState
@@ -90,12 +90,12 @@ def next_step(state: SprintState, waiting: int, session: SessionState | None,
     if sprints.stated_hold(state, now_ms) is not None:
         return None
     if not forced:
-        if now_ms - max(sprints._ms(session.last_at), active_ms or 0) < IDLE_AFTER_MS:
+        if not clock_due.reaches(now_ms, max(sprints._ms(session.last_at), active_ms or 0), IDLE_AFTER_MS):
             return None
-        if run_ms is not None and (run_wait or now_ms - run_ms < RUN_STILL_MS):
+        if run_ms is not None and (run_wait or not clock_due.reaches(now_ms, run_ms, RUN_STILL_MS)):
             return None
         if state.idle_nudged_at is not None \
-                and now_ms - sprints._ms(state.idle_nudged_at) < NUDGE_EVERY_MS:
+                and not clock_due.reaches(now_ms, sprints._ms(state.idle_nudged_at), NUDGE_EVERY_MS):
             return None
     if state.idle_nudges >= LIMIT:
         nudged = sprints._ms(state.idle_nudged_at) if state.idle_nudged_at is not None else None
