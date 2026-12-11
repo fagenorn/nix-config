@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, run_retire
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -324,3 +325,17 @@ class SweepTest(RetireCase):
         self.assertEqual([entry["run"] for entry in said["kept"]], [stopped.name])
         self.assertEqual((stopped / "events.jsonl").read_bytes(), before)
         self.assertFalse(self.claims.exists())
+
+    def test_past_its_deadline_the_sweep_retires_nothing_more_and_names_each_run_it_left(self):
+        self.closed_issue(11)
+        stopped = self.seed(11)
+        before = (stopped / "events.jsonl").read_bytes()
+
+        with mock.patch.object(run_retire, "SWEEP_DEADLINE", 0):
+            code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", "13")
+
+        self.assertEqual(code, 0, out)
+        said = json.loads(out)
+        self.assertEqual(said["retired"], [])
+        self.assertEqual([(entry["run"], "ran out of time" in entry["reason"]) for entry in said["kept"]], [(stopped.name, True)])
+        self.assertEqual((stopped / "events.jsonl").read_bytes(), before)

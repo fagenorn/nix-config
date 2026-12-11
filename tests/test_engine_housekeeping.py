@@ -1053,6 +1053,11 @@ class DeliverHousekeepingTest(unittest.TestCase):
         self.assertEqual({entry["end"] for entry in lines}, {"done"})
         self.assertEqual(len(lines), 6)
 
+    def test_a_timed_out_sweep_routes_on_to_the_contract_step_instead_of_faulting_the_delivery(self):
+        shipped = json.loads((SHIPPED / "setup.json").read_text(encoding="utf-8"))
+        sweep = next(s for s in shipped["steps"] if s["id"] == "sweep")
+        self.assertEqual(sweep["on"].get("out-of-bounds"), "contract")
+
     def test_starting_the_engine_retires_a_stopped_run_of_a_closed_issue_whose_work_merged(self):
         project = EngineProject(self)
         claims = project.tmp / "claims.log"

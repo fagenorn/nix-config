@@ -13,7 +13,8 @@
   "steps": [
     {"id": "sweep", "stage": "setup", "kind": "command", "command": "run-retire", "subcommand": "sweep",
      "holds": "live", "in": ["run.repo_root", "run.issue"],
-     "on": {"swept": "contract", "error": "contract", "failed": "contract", "refused": "contract"}},
+     "on": {"swept": "contract", "error": "contract", "failed": "contract", "refused": "contract",
+            "out-of-bounds": "contract"}},
     {"id": "contract", "stage": "setup", "kind": "command", "command": "resolve-project", "subcommand": "resolve",
      "holds": "live", "in": ["run.repo_root"], "on": {"ok": "review", "failed": "setup", "refused": "setup"}},
     {"id": "review", "stage": "setup", "kind": "decide", "grader": "review-capability", "holds": "run",

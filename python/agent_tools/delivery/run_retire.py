@@ -40,7 +40,7 @@ unmerged work, an open pull request, a claim the run never recorded). It takes n
 tracker once per such issue (`engine_housekeeping.default_tracker`, within `engine_housekeeping.SWEEP_SECONDS`; an issue the tracker cannot read
 is skipped; so is a run directory whose `run.json` or ledger cannot be read) and, for each closed issue, plans the retire as `retire` does (without `--discard`): a run with a live holder, unmerged work or an
 open pull request is left unchanged and named in `kept` with its reason; any other is retired with reason `closed`, claim, event, history line and
-retire mark as above. It prints `{verdict: "swept", retired: [{issue, run, branch, head}], kept: [{issue, run, reason}]}`. A tracker or forge
+retire mark as above. It prints `{verdict: "swept", retired: [{issue, run, branch, head}], kept: [{issue, run, reason}]}`. Past `SWEEP_DEADLINE` seconds (below the command's wall bound) it retires no further run: each is named in `kept` and retried at the next start. A tracker or forge
 failure is exit 1 and `{verdict: "error", reason}` with nothing written, every read coming before the first write. It never deletes a run directory.
 
 It never starts a run, never deletes a run directory (`engine_housekeeping.sweep_runs` does, 14 days after the issue closes) and
@@ -70,6 +70,7 @@ from agent_tools.system import forge_api
 
 REASONS = ("closed", "superseded", "abandoned")
 GIT_SECONDS = 60
+SWEEP_DEADLINE = 100  # seconds; below the engine's wall bound of the command (`engine_commands.PLATFORM_WALL_SECONDS`, 120)
 
 
 class Refusal(Exception):
@@ -334,6 +335,7 @@ def sweep(args: argparse.Namespace) -> dict:
     snapshot, table = _project(args.repo_root)
     root = engine_ledger.runs_root()
     try:
+        begun = time.monotonic()
         runs = _stopped_runs(root, snapshot, args.issue)
         tracker = engine_housekeeping.default_tracker(snapshot["bindings"]["tracker"], snapshot["project"]["root"])
         start, closed = time.monotonic(), []
@@ -357,6 +359,9 @@ def sweep(args: argparse.Namespace) -> dict:
                 kept.append({"issue": issue, "run": runs[issue].name, "reason": str(refusal)})
         retired = []
         for issue, planned in retirable:
+            if time.monotonic() >= begun + SWEEP_DEADLINE:  # the engine would kill the command at its bound: leave the rest to the next start
+                kept.append({"issue": issue, "run": runs[issue].name, "reason": "the sweep ran out of time; the next start retries it"})
+                continue
             try:
                 done = _apply(snapshot, table, root, runs[issue], issue, "closed", planned)
             except Refusal as refusal:
