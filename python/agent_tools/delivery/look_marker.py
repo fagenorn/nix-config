@@ -158,7 +158,10 @@ merge commit's first parent, and the judged head holds the merge commit (`compar
 is `ahead` or `identical`). It reads through the carry's `reads`, naming what it lacks in `Kept.need`:
 the pull request, then the merge commit with the containment compare, then the carry's compares. A pull
 request merged indirectly (no `merge_commit_sha`), a `fix` answer and the look files rule (which reads the set
-file at the merge commit's parent, a path the guard does not allow) hold nothing.
+file at the merge commit's parent, a path the guard does not allow) hold nothing. A pull request merged under a
+pictured approval carried by a digest or picture-match line holds when `merges_only` holds at the merge commit's
+first parent (issue 2673: the carry the program writes now); an own-files line already on the issue keeps
+`own_files_untouched`, so history is not rewritten.
 
 This module reads no network of its own, runs no subprocess and reads no clock; `settle` and
 `merged_under_look` read only through the `read` callable they are given.
@@ -1180,6 +1183,11 @@ def _merge_commit_parent(commit: Any) -> str | None:
     return sha if _sha(sha) else None
 
 
+def _pictured_carry(candidate: Candidate) -> bool:
+    """Whether the approval is pictured and a digest or picture-match line names its carry to the head."""
+    return candidate.pictures is not None and candidate.line is not None
+
+
 def _released_pull(comments: list[Mapping[str, Any]], issue: int, number: int, integration: str, head: str,
                    reads: Mapping[str, Any]) -> Kept:
     """Whether the issue's pull request `number` merged into `integration` under an approval and `head` holds it."""
@@ -1199,9 +1207,11 @@ def _released_pull(comments: list[Mapping[str, Any]], issue: int, number: int, i
             return Kept(False)
     else:
         candidate = carry_candidate(comments, issue, number, merged)
-        # Only an approval kept by an own-files carry line holds: any other candidate (a fix, the look
-        # files rule) is ineligible, and naming its reads would block an eligible pull request's.
-        if candidate is None or candidate.answer != "approved" or candidate.own_line is None:
+        # Only an approval kept by a pictured carry line (a digest or a picture-match line, issue 2673) or by an
+        # own-files line already on the issue holds: any other candidate (a fix, the look files rule) is
+        # ineligible, and naming its reads would block an eligible pull request's.
+        if candidate is None or candidate.answer != "approved" or not _pictured_carry(candidate) \
+                and candidate.own_line is None:
             return Kept(False)
     contained = compare_path(sha, head)
     wanted = (contained,) if candidate is None else (contained, commit_path(sha))
@@ -1214,7 +1224,11 @@ def _released_pull(comments: list[Mapping[str, Any]], issue: int, number: int, i
     if candidate is None:
         return Kept(True)
     parent = _merge_commit_parent(reads[commit_path(sha)])
-    return Kept(False) if parent is None else own_files_untouched(candidate.head, merged, Carry(parent, reads))
+    if parent is None:
+        return Kept(False)
+    if _pictured_carry(candidate):
+        return merges_only(candidate.head, merged, Carry(parent, reads))
+    return own_files_untouched(candidate.head, merged, Carry(parent, reads))
 
 
 def released_under_look(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, integration: str,
