@@ -2259,6 +2259,24 @@ class QuestionViewTest(unittest.TestCase):
         self.assertIs(entry["quiet"], True)
         self.assertIsNone(bare["entries"][0]["questions"])
 
+    def test_a_thread_offers_a_follow_up_and_dig_deeper_only_to_the_person_who_asked_it(self):
+        light = "Answer: it builds.\nRead: flake.nix"
+        events = [_registered(1, self.P1),
+                  _asked(2, self.P1, "mine"), _answered(3, self.P1, "mine", outcome="answered", answer=light),
+                  _asked(4, self.P1, "theirs", by="ana@x"),
+                  _answered(5, self.P1, "theirs", outcome="answered", answer=light)]
+        questions = project_question.asked_questions(events)
+
+        def offers(**kwargs):
+            shown = view.derive_view(view.project_states(events).values(), project_questions=questions, **kwargs)
+            return {t["id"]: (t["follow_up"], t["questions"][-1]["deep_offer"])
+                    for t in shown["entries"][0]["questions"]["threads"]}
+
+        # the owner's page folds every asker's threads, and only its own can be continued (THREAD_NOT_YOURS)
+        self.assertEqual(offers(), {"mine": (True, True), "theirs": (False, False)})
+        # a colleague's view holds only their own threads (`guest.own_questions`), all of which they may continue
+        self.assertEqual(offers(owner_view=False), {"mine": (True, True), "theirs": (True, True)})
+
     def test_a_question_back_and_the_production_line_read_as_their_own_lines(self):
         answer = project_question.answer_text(
             "Answer: I cannot read the bill.\nQuestion for you: May I run the paid billing export?", ())

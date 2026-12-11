@@ -1039,7 +1039,7 @@ when the project has no question, else `{"label": QUESTIONS_LABEL, "count", "thr
 thread per `project_question.threads` group, newest first by the last question's `seq`, `count`
 their number. A thread is `{"id", "questions", "follow_up"}`: `id` is its first question's
 `thread_id` (its own id when it has none), `questions` its question entries ascending by `seq`, and
-`follow_up` true exactly when its last question is answered (#1178, ADR-console-059).
+`follow_up` true exactly when its last question is answered and, on the owner's view, the owner asked the thread (#1178, ADR-console-059; a colleague's thread on the owner's page is not the owner's to continue, `THREAD_NOT_YOURS`, #2625).
 A question entry is `{"id", "question", "asked_at",
 "state": "working" | "answered" | "timed_out" | "failed", "state_text", "answered_at": <time> |
 null, "answer": <str> | null, "read_text", "ran_text", "unknown_text", "back_text",
@@ -1055,7 +1055,7 @@ deeper flag. `spend_text` is `ASK_SPENT_TEXT` over the tokens (thousands commas)
 decimals) of `question_spend` (the question's own session in the spend view's days), set on every
 question that is no longer working, answered, failed or timed out alike, and null while it works or when
 that spend is unknown or has no tokens. `deep_offer` is true exactly when the question is its thread's
-last, answered with a non-empty parsed answer, and not deep; `deep_text` is then `ASK_DEEP_ESTIMATE_TEXT`
+last, answered with a non-empty parsed answer, and not deep (and, on the owner's view, in a thread the owner asked); `deep_text` is then `ASK_DEEP_ESTIMATE_TEXT`
 over the integer mean tokens and mean dollars of the project's newest `DEEP_ESTIMATE_COUNT` deeper
 questions that are not working and spent above 0 tokens, or `ASK_DEEP_NO_ESTIMATE_TEXT` when none did
 (`DEEP_TIMEOUT_SECONDS // 60` minutes), and null otherwise.
@@ -2994,9 +2994,16 @@ def _deep_text(questions: Sequence[project_question.AskedQuestion], spend: Mappi
 
 
 def _question_threads(questions: Sequence[project_question.AskedQuestion],
-                      spend: Mapping | None = None) -> dict | None:
+                      spend: Mapping | None = None, owner_view: bool = True) -> dict | None:
+    """The project's question threads; on the owner's view only a thread the owner asked can be continued.
+
+    A follow-up and Dig deeper are refused on a thread another person started (`project_question.THREAD_NOT_YOURS`),
+    so a colleague's thread on the owner's page has `follow_up` and its `deep_offer` false. A colleague's view holds
+    only their own threads (`guest.own_questions`), so there every thread is theirs to continue.
+    """
     deep_text = _deep_text(questions, spend)
-    lasts = {group[-1].question_id for group in project_question.threads(questions)}
+    lasts = {group[-1].question_id for group in project_question.threads(questions)
+             if not owner_view or group[0].by is None}
 
     def one(question: project_question.AskedQuestion) -> dict:
         reason = question.reason
@@ -3044,7 +3051,8 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     return {"label": QUESTIONS_LABEL, "count": len(threads),
             "threads": [{"id": group[0].thread_id or group[0].question_id,
                          "questions": [one(q) for q in group],
-                         "follow_up": group[-1].state == project_question.ANSWERED}
+                         "follow_up": (group[-1].state == project_question.ANSWERED
+                                      and (not owner_view or group[0].by is None))}
                         for group in threads]}
 
 
@@ -3532,7 +3540,7 @@ def derive_view(
     overlaps = {pid: card_entries.overlap_entries(drafted.get(pid, []) + finished.get(pid, []), titles, pid)
                 for pid in registered}
     notice_post = {pid: any(takes_notices(s) for s in drafted.get(pid, ())) for pid in registered}
-    asks = {pid: _question_threads((project_questions or {}).get(pid, ()), spend) for pid in registered}
+    asks = {pid: _question_threads((project_questions or {}).get(pid, ()), spend, owner_view) for pid in registered}
 
     sprint_waits: dict[str, list[dict]] = {}
     project_waits: dict[str, list[dict]] = {}
