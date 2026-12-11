@@ -798,7 +798,7 @@ class DeliverSessionTest(unittest.TestCase):
             self.assertEqual(line["host_settings"], "required")
             self.assertIn("--strict-mcp-config", argv)
             self.assertEqual(line["cwd"], os.path.realpath(project.root))
-            self.assertEqual(line["stdin"], "Draft issue 1514.\n" + standards_suffix(project))
+            self.assertEqual(line["stdin"], "Draft issue 1514.\n\n" + engine_session.limits_line(role) + standards_suffix(project))
             self.assertEqual(after(argv, "--model"), frontmatter(text, "model"))
             self.assertEqual(after(argv, "--effort"), frontmatter(text, "effort"))
             tools = frontmatter(text, "tools")
