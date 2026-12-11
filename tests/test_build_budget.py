@@ -312,6 +312,15 @@ class FallbackTest(unittest.TestCase):
         self.assertEqual(len(set(answers)), 1)
         return answers[0], said.getvalue()
 
+    def test_a_held_alone_claim_admits_nothing_when_the_floor_reading_is_stale_or_unreadable(self) -> None:
+        self.floor.unlink()  # the count fallback decides: with no alone claim a small job waits behind 1 holder and starts
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), mock.patch.object(build_budget, "_fallback_said", False):
+            admission = build_budget.inputs(self.declaration, self.history.parent, NOW.timestamp())
+        self.assertIsNone(admission.floor)
+        self.assertEqual(admission.next_start([20 * GIB], [GIB // 10]), 0)
+        self.assertIsNone(admission.next_start([20 * GIB], [GIB // 10], alone=True))  # a holder runs alone: nothing starts
+
     def test_an_unreadable_history_or_floor_record_admits_four_at_a_time_and_says_so_once(self) -> None:
         # inputs that read: the budget decides (up to 12 small jobs at once), and nothing is said
         self.assertEqual(self.decide(11, 1), (0, ""))

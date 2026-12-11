@@ -54,7 +54,8 @@ and is never starved.
 `verify_memory` names, the one the watcher enforces. It answers None for a host that states no `memory_budget_gib` (both counts
 stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
 `FLOOR_STALE_SECONDS` old, or ahead of `now`, as `verify_slot.memory_wait` reads it), the `Admission` is a count: `FALLBACK_COUNT` (four)
-holders at once, never unlimited and never by memory. It writes one stderr line naming the input that failed, once per process
+holders at once, never unlimited and never by memory, and never while a holder runs alone: a held alone claim admits nothing on
+this count either. It writes one stderr line naming the input that failed, once per process
 (`_fallback_said`, which lives as long as the process), however many decisions follow.
 """
 
@@ -267,6 +268,8 @@ class Admission:
     def next_start(self, held: Sequence[int], line: Sequence[int], admitted: Sequence[int] = (),
                    passed: Sequence[int] = (), alone: bool = False, waited: float = 0.0) -> int | None:
         """The index in `line` of the waiter that may start now, or None (`next_start` by memory, else the count)."""
+        if alone:
+            return None  # nothing is admitted while a holder runs alone, by memory or by the count
         if self.budget is None or self.floor is None:
             return 0 if line and len(held) < FALLBACK_COUNT else None
         return next_start(held, line, self.budget, self.floor, admitted, passed, alone, waited)
