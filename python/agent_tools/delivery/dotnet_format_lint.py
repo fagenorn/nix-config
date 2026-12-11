@@ -50,7 +50,11 @@ waited on or built; nothing is noted when it is unset.
 
 Modes (issue 2642). A bounded command's tools are built before its bound starts, so the lint has three
 modes. An unbounded run (`VERIFY_SLOT_BOUND_SECONDS` unset or empty) is the build above, unchanged.
-`--prepare` runs discovery as before and then gets the tools without running the formatter: a link hit,
+`--prepare` runs discovery as before and then gets the tools without running the formatter. It only
+prepares: a refusal of discovery or of the tools (every `Refusal` and `discovery_failed`) is printed as in
+any run but exits 0, so the finding stays with the bounded member (which reaches the same refusal, or
+`tools_unprepared`) and the other members of the verification command still run; only the no-slot exit 75
+below stops a prepare. A link hit,
 read without the lock, exits 0 at once and starts no `nix`; a miss first takes one of the host's build
 slots (`build_slot.hold`, waiting at most `BUILD_SLOT_WAIT_SECONDS`; when none comes free it prints
 `build_slot.NO_SLOT_LINE` and exits 75, `build_slot.NO_SLOT_EXIT`) and then takes the cache lock,
@@ -427,11 +431,13 @@ def run(root: Path, prepare: bool = False) -> int:
     except Refusal as refusal:
         _say(sys.stderr, f"{refusal.reason} ({refusal.detail})" if refusal.detail
              else refusal.reason)
+        if prepare:
+            return 0
         return 1 if refusal.reason in (
             "no_solution", "several_solutions", "projects_outside_solution") else 2
     except OSError as error:
         _say(sys.stderr, f"discovery_failed ({error.strerror or type(error).__name__})")
-        return 2
+        return 0 if prepare else 2
     try:
         code = subprocess.run(
             format_argv(chosen), executable=f"{tools}/dotnet", cwd=root / SOLUTION_ROOT,

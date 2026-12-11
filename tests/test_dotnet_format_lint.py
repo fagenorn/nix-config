@@ -752,6 +752,35 @@ class BoundedTest(LintCase):
             self.assertEqual(process.returncode, 0, err)
         self.assertEqual(len(read_log(self.nix_log)), 1)
 
+    def test_prepare_exits_0_on_a_refusal_and_leaves_it_to_the_bounded_run(self):
+        def outside_the_solution():
+            self.planted()
+            self.file("dotnet/NewArea/NewArea.csproj")
+            self.file("dotnet/NewArea/Bad.cs")
+            self.nix(0, [str(self.tools())])
+
+        def failed_build():
+            self.planted()
+            self.nix(1)
+
+        rows = (("outside the solution", outside_the_solution, "projects_outside_solution", 1),
+                ("failed build", failed_build, "tools_unavailable", 2))
+        bounded_reason = {"projects_outside_solution": "projects_outside_solution",
+                          "tools_unavailable": "tools_unprepared"}
+        for name, arrange, reason, bounded_code in rows:
+            with self.subTest(name):
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                arrange()
+                prepare = self.lint("--prepare")
+                out, err = prepare.communicate(timeout=60)
+                self.assertEqual(prepare.returncode, 0, err)
+                self.assertIn(f"dotnet-format-lint: {reason}", err)
+                bounded = self.lint(VERIFY_SLOT_BOUND_SECONDS="30")
+                out, err = bounded.communicate(timeout=60)
+                self.assertEqual(bounded.returncode, bounded_code, err)
+                self.assertIn(f"dotnet-format-lint: {bounded_reason[reason]}", err)
+
 
 class RootTest(LintCase):
     def test_a_relative_or_missing_root_exits_2(self):
