@@ -5794,13 +5794,20 @@ class ConsoleService(ActionPermit):
         return worked_activity.prune(folded, int(self._clock() * 1000) - (HOST_WEEK_DAYS + 2) * 86_400_000)
 
     def _spend_shown(self) -> dict | None:
-        """The spend view with today's question budget (`question_limits.budget_figures`) as its `spend.QUESTIONS_BUDGET` member."""
+        """The spend view with today's question budget (`question_limits.budget_figures`) as its `spend.QUESTIONS_BUDGET` member.
+
+        The figures count the local date, so while any dollar is counted the view names the next local midnight as an instant its
+        derive flips (`clock_due`, ADR-console-131); with none counted nothing shown changes at midnight, and no pass is due."""
         view = self._spend_view
         if view is None:
             return None
-        return {**view, spend.QUESTIONS_BUDGET: question_limits.budget_figures(
-            (item for items in self._project_questions.values() for item in items),
-            view, self._now(), self._question_zone)}
+        now = self._now()
+        figures = question_limits.budget_figures(
+            (item for items in self._project_questions.values() for item in items), view, now, self._question_zone)
+        if figures["all"] > 0:
+            clock_due.flips_at(int(now.timestamp() * 1000),
+                               question_limits.next_midnight(now, self._question_zone).timestamp() * 1000)
+        return {**view, spend.QUESTIONS_BUDGET: figures}
 
     def _view_inputs(self) -> dict:
         """The `derive_view` inputs of the owner's view as they stand; `_ingest` held, no side effect."""

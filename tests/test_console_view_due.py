@@ -5,9 +5,9 @@ The fixtures are those of `test_console_view`.
 import dataclasses
 import itertools
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from agent_tools.console import capacity, clock_due, event_log, prompt_card, release_card
+from agent_tools.console import capacity, clock_due, event_log, project_question, prompt_card, release_card, spend
 from agent_tools.console.deliveries import QUIET_AFTER_MS
 from agent_tools.console.held_checks import TO_OWNER_AFTER_MS
 from agent_tools.console.sprints import FINISHED_AFTER_MS, WAITING, Manager, Message
@@ -135,6 +135,26 @@ class PlanDueTest(Case):
                                  + (1 if card_in < min(reset_in, prompt_in) else 0))  # a card is live up to its last millisecond
                 self.assertEqual(self.plan(svc, (first.due_ms - 1) / 1000).key, first.key)
                 self.assertNotEqual(self.plan(svc, first.due_ms / 1000).key, first.key)
+
+    def test_a_plan_names_the_local_midnight_when_a_days_question_dollars_would_stop_showing(self):
+        """#2625, ADR-console-132: the Spend page's question budget counts the local date, so it flips at the zone's midnight."""
+        support.write_registry(self.registry, support.entries(2))
+        zone = timezone(timedelta(hours=5))  # NOW is 13:00 on 15 January there: its midnight is 11 hours on
+        svc = self.start(clock=lambda: float(NOW), session_poll_seconds=3600, question_zone=zone)
+        tokens = spend.Tokens(input=1).wire() | {"dollars": 1.5}
+        asked = project_question.AskedQuestion("q-1", "why?", iso_seconds(NOW - 3600), 1, session_id="s-1")
+        with svc._ingest:
+            svc._spend_view = {"approximate": False, "days": [
+                {"day": "2027-01-15", "session": {"s-1": tokens}, "project": {}, "project_items": {}}]}
+            svc._project_questions = {"owner/p00": (asked,)}
+        first = self.plan(svc, NOW)
+        midnight = (NOW + 11 * 3600) * 1000
+        self.assertEqual(first.due_ms, midnight)
+        self.assertEqual(self.plan(svc, (midnight - 1) / 1000).key, first.key)
+        self.assertNotEqual(self.plan(svc, midnight / 1000).key, first.key)
+        with svc._ingest:  # no dollar asked today: nothing shown changes at midnight
+            svc._project_questions = {}
+        self.assertIsNone(self.plan(svc, NOW).due_ms)
 
 
 if __name__ == "__main__":

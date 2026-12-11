@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from collections.abc import Mapping
-from datetime import datetime, timedelta, tzinfo
+from datetime import datetime, time, timedelta, tzinfo
 
 from agent_tools.console import project_question
 
@@ -126,3 +126,9 @@ def budget_figures(questions: Iterable[project_question.AskedQuestion], spend_vi
     per, everyone = _spent_today(questions, spend_view, now, zone)
     return {"mine": round(per.get(None, 0.0), 2), "mine_limit": BUDGET_PERSON,
             "all": everyone, "all_limit": BUDGET_ALL}
+
+
+def next_midnight(now: datetime, zone: tzinfo | None) -> datetime:
+    """The next midnight in `zone` (None: this computer's) after `now`: the instant `budget_figures`' day ends."""
+    following = datetime.combine(now.astimezone(zone).date() + timedelta(days=1), time.min)
+    return following.astimezone() if zone is None else following.replace(tzinfo=zone)
