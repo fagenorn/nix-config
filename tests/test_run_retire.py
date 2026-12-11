@@ -29,6 +29,9 @@ PROJECT = "example/engine"
 TRACKER = "github:example/engine"
 STARTED = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
 STAND_IN = '#!/bin/sh\necho "$@" >> "%s"\necho \'{"verdict":"released"}\'\n'
+BRANCH = "issue-2607-a-stopped-run"
+# A stand-in `gh` that answers the open pull request listing from a file the test writes.
+GH = "#!/bin/sh\ncat '%s'\n"
 
 
 class RetireCase(unittest.TestCase):
@@ -89,3 +92,65 @@ class RetireTest(RetireCase):
                          [(run.name, "superseded", "nothing")])
         self.assertIn(f"release --repo {PROJECT} --issue 2607 --holder host/2607-holder",
                       self.claims.read_text())
+
+
+class RetireRefusalTest(RetireCase):
+    """A world with the issue's branch checked out in a worktree, a stand-in forge listing the open pull requests."""
+
+    def setUp(self):
+        super().setUp()
+        self.pulls = self.project.tmp / "pulls.json"
+        self.pulls.write_text("[[]]", encoding="utf-8")
+        gh = self.project.bin / "gh"
+        gh.write_text(GH % self.pulls, encoding="utf-8")
+        gh.chmod(0o755)
+        self.worktree = self.project.tmp / "worktree"
+        self.project.world.git(self.project.root, "worktree", "add", "-q", "-b", BRANCH, str(self.worktree), "main")
+
+    def open_pull_request(self, number: int) -> None:
+        repo = {"full_name": PROJECT}
+        pull = {"number": number, "updated_at": "2026-11-01T00:00:00Z",
+                "head": {"ref": BRANCH, "repo": repo}, "base": {"repo": repo}}
+        self.pulls.write_text(json.dumps([[pull]]), encoding="utf-8")
+
+    def commit_on_branch(self) -> None:
+        (self.worktree / "work.txt").write_text("unmerged\n", encoding="utf-8")
+        self.project.world.git(self.worktree, "add", "work.txt")
+        self.project.world.git(self.worktree, "commit", "-q", "-m", "work not on main")
+
+    def world_state(self, run: Path) -> dict:
+        """Everything a refusal must leave as it was: the ledger, the history file, the claim calls, the worktree."""
+        with self.project.inside():
+            history = engine_housekeeping.history_path()
+        calls = self.claims.read_bytes() if self.claims.exists() else None
+        return {"events": (run / "events.jsonl").read_bytes(),
+                "history": history.read_bytes() if history.exists() else None, "claims": calls,
+                "worktree": self.project.world.git(self.worktree, "status", "--porcelain=v2", "--branch"),
+                "listing": self.project.world.git(self.project.root, "worktree", "list", "--porcelain"),
+                "branch": self.project.world.git(self.project.root, "rev-parse", BRANCH)}
+
+    def refused(self, run: Path, reason: str) -> None:
+        before = self.world_state(run)
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+        self.assertEqual(code, 1, out)
+        said = json.loads(out)
+        self.assertEqual(said["verdict"], "refused")
+        self.assertIn(reason, said["reason"])
+        self.assertEqual(self.world_state(run), before)
+
+    def test_a_live_holder_unmerged_commits_or_an_open_pull_request_refuse_and_write_nothing(self):
+        run = self.seed(2607)
+        with self.subTest("a lock with a live holder"):
+            with self.project.inside():
+                held = engine_ledger.take_run_lock(run, engine_ledger.now())
+            try:
+                self.refused(run, "held by a live process")
+            finally:
+                os.close(held)
+        with self.subTest("a commit on the branch that is not on main"):
+            self.commit_on_branch()
+            self.refused(run, "not on origin/main")
+        with self.subTest("an open pull request heads the branch"):
+            self.project.world.git(self.worktree, "reset", "-q", "--hard", "main")
+            self.open_pull_request(7)
+            self.refused(run, "pull request #7")

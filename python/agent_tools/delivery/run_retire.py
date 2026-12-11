@@ -6,15 +6,20 @@ exit 1 and one JSON line `{verdict: "refused", reason}`, with nothing written. O
 the run's lock, both taken without blocking (a lock another process holds refuses), and reading the run's last event again under
 them, it:
 
+0. refuses, with nothing written, when a lock of the run's family (`engine_runs.family`) has a live holder, when the branch (local or on
+   origin) holds commits that are not on `origin/<integration branch>`, or when an open same-repository pull request heads the branch
+   (`worktree_forge.open_pull_heads`); the reason names the cause. `origin/<integration branch>` is read as the clone holds it, never fetched;
 1. ends the run's forge claim (`engine_runs.release_claim`; a claim that cannot be ended refuses, before any write);
 2. appends `stop_reached {stop: superseded, need: nothing, retired: <reason>, head: <branch head>}` to the run's ledger;
 3. appends the run's history line (`engine_housekeeping.record_history`);
-4. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head}`, `stop` the stop the run was at, `claim`
+4. removes the branch's worktree (`git worktree remove`, never `--force`) when the branch is merged and the worktree is clean, else keeps it;
+5. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree}`, `stop` the stop the run was at, `claim`
    the holder whose claim ended (null when the run recorded none), `branch` the newest local or origin branch of the issue
-   under the project's branch pattern and `head` its commit (both null when no such branch exists).
+   under the project's branch pattern and `head` its commit (both null when no such branch exists), `worktree` null or
+   `{path, state: "removed"|"kept"}` for the worktree that has the branch checked out.
 
 It never starts a run, never deletes a run directory (`engine_housekeeping.sweep_runs` does, 14 days after the issue closes) and
-never touches a branch or a worktree. A later `engine deliver` of the issue starts a fresh run and acquires a new claim. A usage
+never deletes a branch. A later `engine deliver` of the issue starts a fresh run and acquires a new claim. A usage
 error is exit 2; a project, ledger, git or claim failure that stops the command is exit 1 with `{verdict: "error", reason}`.
 """
 
@@ -32,8 +37,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from agent_tools.delivery import (
-    engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_runs, issue_branch, procedure_terms)
+    engine_commands, engine_guard, engine_housekeeping, engine_ledger, engine_runs, issue_branch, procedure_terms,
+    worktree_forge)
 from agent_tools.project_contract import resolve_project
+from agent_tools.system import forge_api
 
 REASONS = ("closed", "superseded", "abandoned")
 GIT_SECONDS = 60
@@ -89,6 +96,70 @@ def _branch(snapshot: dict, issue: int) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _git(root: str, *words: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", root, *words], capture_output=True, text=True, timeout=GIT_SECONDS, check=False)
+
+
+def _unmerged(root: str, integration: str, name: str) -> list[str]:
+    """The refs of branch `name` (local, then origin's) whose head holds commits that are not on `origin/<integration>`."""
+    if _head(root, f"refs/remotes/origin/{integration}") is None:
+        raise Refusal(f"origin/{integration} is not known to this clone, so the branch {name} cannot be judged merged", "error")
+    found = []
+    for ref in (f"refs/heads/{name}", f"refs/remotes/origin/{name}"):
+        if _head(root, ref) is None:
+            continue
+        done = _git(root, "merge-base", "--is-ancestor", ref, f"refs/remotes/origin/{integration}")
+        if done.returncode == 1:
+            found.append(ref)
+        elif done.returncode != 0:
+            raise Refusal(f"git could not compare {ref} with origin/{integration}: {done.stderr.strip()}", "error")
+    return found
+
+
+def _worktree(root: str, name: str) -> str | None:
+    """The path of the linked worktree that has branch `name` checked out, or None (the project's own checkout is never one)."""
+    done = _git(root, "worktree", "list", "--porcelain")
+    if done.returncode != 0:
+        raise Refusal(f"git could not list the worktrees: {done.stderr.strip()}", "error")
+    blocks = [block.splitlines() for block in done.stdout.split("\n\n") if block.strip()]
+    for block in blocks[1:]:  # the first block is the main worktree
+        if f"branch refs/heads/{name}" in block and block[0].startswith("worktree "):
+            return block[0][len("worktree "):]
+    return None
+
+
+def plan(snapshot: dict, issue: int, run_dir: Path) -> tuple[str | None, str | None, str | None]:
+    """The branch, its head and its worktree of the run, or a `Refusal` for a live holder, unmerged commits or an open pull request."""
+    for member in engine_runs.family(run_dir):
+        if (holder := engine_ledger.lock_holder(member)) is not None:
+            raise Refusal(f"run {member.name} is held by a live process (pid {holder['pid']})")
+    branch, head = _branch(snapshot, issue)
+    if branch is None:
+        return None, None, None
+    vcs, root = snapshot["bindings"]["vcs"], snapshot["project"]["root"]
+    if unmerged := _unmerged(root, vcs["integration_branch"], branch):
+        raise Refusal(f"branch {branch} holds commits that are not on origin/{vcs['integration_branch']} ({', '.join(unmerged)})")
+    if slug := snapshot["bindings"]["tracker"].get("repo_slug"):
+        try:
+            pull = worktree_forge.open_pull_heads(slug).get(branch)
+        except forge_api.ForgeError as error:
+            raise Refusal(f"the open pull requests of {slug} could not be read: {error}", "error") from None
+        if pull is not None:
+            raise Refusal(f"pull request #{pull['number']} is open on branch {branch}")
+    return branch, head, _worktree(root, branch)
+
+
+def _remove_worktree(root: str, path: str) -> str:
+    """`removed` when the worktree is clean and `git worktree remove` (without `--force`) took it away, else `kept`."""
+    try:
+        clean = _git(path, "status", "--porcelain")
+        if clean.returncode != 0 or clean.stdout.strip():
+            return "kept"
+        return "removed" if _git(root, "worktree", "remove", path).returncode == 0 else "kept"
+    except subprocess.TimeoutExpired:  # the run is already retired: the worktree is only kept
+        return "kept"
+
+
 @contextlib.contextmanager
 def _locked(root: Path, issue: int, run_dir: Path) -> Iterator[None]:
     """The issue's creation lock and the run's lock, both exclusive and taken without blocking."""
@@ -129,7 +200,7 @@ def retire(args: argparse.Namespace) -> dict:
             raise Refusal(f"issue {args.issue} has no run of project {project}")
         if (why := _unretirable(_state(run_dir))) is not None:
             raise Refusal(why)
-        branch, head = _branch(snapshot, args.issue)
+        branch, head, worktree = plan(snapshot, args.issue, run_dir)
         with _locked(root, args.issue, run_dir):
             state = _state(run_dir)  # read again under the locks: a delivery may have ended or continued the run
             if (why := _unretirable(state)) is not None:
@@ -145,10 +216,12 @@ def retire(args: argparse.Namespace) -> dict:
                 "event": "stop_reached", "at": engine_ledger.now(), "step": step, "stop": "superseded", "need": "nothing",
                 "retired": args.reason, **({} if head is None else {"head": head})})
             engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
+            kept = None if worktree is None else {
+                "path": worktree, "state": _remove_worktree(snapshot["project"]["root"], worktree)}
     except (engine_ledger.LedgerError, OSError, KeyError) as error:
         raise Refusal(" ".join(str(error).split()), "error") from None
     return {"verdict": "retired", "run": run_dir.name, "stop": state.stop["name"], "retired": args.reason,
-            "claim": holder, "branch": branch, "head": head}
+            "claim": holder, "branch": branch, "head": head, "worktree": kept}
 
 
 def _issue(text: str) -> int:
