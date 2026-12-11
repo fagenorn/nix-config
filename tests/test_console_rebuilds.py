@@ -273,6 +273,33 @@ class IdleRebuildTest(Case):
         self.assertGreater(svc.version, version)
         self.assertEqual(support.published_view(svc)["capacity"]["profiles"][0]["week_left"], 57)
 
+    def test_a_reading_that_differs_only_in_its_time_is_drawn_by_the_next_poll_round(self):
+        support.write_registry(self.registry, support.entries(2))
+        work = self.store.parents[2] / "accounts/profiles/work"
+        support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
+                              cwd=str(self.store.parents[2]), status="busy")
+        (work / ".credentials.json").write_text("cred-secret")
+        now, logged = [time.time()], ["2026-12-10T10:00:00.000000+00:00"]  # the clock stays inside the floor; only the log's time moves
+        svc = self.start(clock=lambda: now[0], log_clock=lambda: logged[0], session_dirs=[work / "sessions"],
+                         profile_dirs=[work], session_poll_seconds=3600, verify_signature=False)
+        svc.ingest_reading(reading(0.42))
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        read_at = lambda: [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]["read_at"]  # noqa: E731
+        self.assertEqual(read_at(), logged[0])
+        version, marked = svc.version, svc._marked
+        logged[0] = "2026-12-10T10:00:07.000000+00:00"
+        svc.ingest_reading(reading(0.42))  # equal to the held reading, later in time
+        self.assertEqual((svc.version, svc._marked), (version, marked))
+        with mock.patch.object(svc, "_plan", wraps=svc._plan) as plans, \
+                mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            svc.poll_sessions()
+            # The signature differs, so the pass plans for the key compare, and again to derive as the key differs too.
+            self.assertEqual(plans.call_count, 2)
+            self.assertGreater(derives.call_count, 0)
+        self.assertEqual(read_at(), logged[0])
+        self.assertGreater(svc.version, version)
+
     def test_with_no_reader_stored_changes_cause_no_pass_and_the_first_reader_gets_one_rebuilt_for_it(self):
         support.write_registry(self.registry, support.entries(2))
         work = self.store.parents[2] / "accounts/profiles/work"

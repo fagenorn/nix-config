@@ -6423,7 +6423,8 @@ class ConsoleService(ActionPermit):
         """Append the capacity rows a limit report describes; ValueError if it is not one.
 
         A reading equal to the profile's last one, apart from its time, is stored and folded but does not mark the
-        view stale; the `due` pass the poll round marks at its next flip still draws its age text.
+        view stale; its new time changes `_capacity`, a view input, so the next poll round's mark plans and draws it
+        (ADR-console-128).
         """
         report = capacity.parse_report(json.loads(body.decode("utf-8")))
         with self._ingest:
