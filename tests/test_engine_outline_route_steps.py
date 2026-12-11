@@ -77,7 +77,8 @@ FIRST_READ = {"text": "FIRST", "digest": "d1"}
 REREAD = {"text": "REVISED", "digest": "d2"}
 SLICE_INPUTS = {"holder": "h", "issue": "41", "item": 2, "repo": "o/r", "repo_root": "/r"}
 BUILD_PROCEDURE = load(PROCEDURES, "outline-build")
-BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "stopped": None, "answered": None, "rounds": [], "answers": []}
+BUILD_INPUTS = {**INPUTS, "root_dir": "/runs/r", "documents": [], "accepted": [], "stopped": None, "answered": None,
+                "rounds": [], "answers": []}
 SHA = "a" * 40
 BUILD_PREFLIGHT = {"branch": "b", "worktree_path": "/w", "integration_branch": "main", "base": "origin/main",
                    "issue_text": BODY, "plan": "", "slices": [1]}
@@ -321,6 +322,35 @@ class OutlineBuildRouteTest(Replayed):
         self.assertEqual(taken, [("lite-tally", "escalate"), ("escalated-tally", "findings"),
                                  ("escalated-fixed", "done"), ("escalated-settled", "clean")])
         self.assertIsInstance(replay.action, engine_core.Done)
+
+
+class ReproveAcceptedRouteTest(Replayed):
+    """ADR-delivery-049: a build whose first proof the lead accepted proves its review fix with the acceptance."""
+
+    ACCEPTANCE = [{"test": "checks/check_a.py", "head": SHA}]
+    ERRORED = {"verdict": "error", "measured": False, "reason": "checks/check_a.py does not pass with the change",
+               "tests": [], "passing": [], "named": [], "failing": ["checks/check_a.py"]}
+    ACCEPT = {"status": "accepted", "start_head": SHA, "commit": SHA, "notes": "accepted: it needs a display", "tests": []}
+
+    def reproved(self, *reprove: list[dict]) -> engine_core.Replay:
+        inputs = {**BUILD_INPUTS, "stopped": "task", "answered": "task", "accepted": self.ACCEPTANCE}
+        return self.replayed("outline-build", BUILD_PROCEDURE, inputs, [
+            to_the_implement(), reported("implement", "built", dict(BUILT, sensitive=True)),
+            reported("prove", "error", self.ERRORED), reported("prove-fix", "accepted", self.ACCEPT),
+            group(("full-review", full_findings()), ("full-independent", INDEPENDENT)),
+            reported("full-mark", "read", MARKED), reported("full-fix", "done", FIXED), called("full-repush", "done"),
+            *reprove])
+
+    def test_a_build_accepted_at_its_first_proof_passes_full_reprove_after_a_review_fix_and_an_erring_reprove_still_stops(self):
+        entered = self.reproved()
+        self.assertEqual(self.edges(entered)[-2:], [("full-fixed", "done"), ("full-repush", "done")])
+        self.assertEqual((entered.action.step, dict(entered.action.args)["run.accepted"]),
+                         ("full-reprove", self.ACCEPTANCE))
+        kept = self.reproved(reported("full-reprove", "unmeasured", UNMEASURED))
+        self.assertEqual((self.edges(kept)[-1], kept.action.step), (("full-reprove", "unmeasured"), "full-brief"))
+        stopped = self.reproved(reported("full-reprove", "error", self.ERRORED))
+        self.assertEqual(self.edges(stopped)[-1], ("full-reprove", "error"))
+        self.assertEqual(stopped.action, Stop("prove-unresolved", "owner-decision", "preflight"))
 
 
 class OutlinePromptTest(Replayed):
