@@ -9,11 +9,13 @@ them, it:
 0. refuses, with nothing written, when a lock of the run's family (`engine_runs.family`) has a live holder, when the branch (local or on
    origin) holds commits that are not on `origin/<integration branch>`, or when an open same-repository pull request heads the branch
    (`worktree_forge.open_pull_heads`); the reason names the cause. `origin/<integration branch>` is read as the clone holds it, never fetched;
-1. ends the run's forge claim (`engine_runs.release_claim`; a claim that cannot be ended refuses, before any write);
-2. appends `stop_reached {stop: superseded, need: nothing, retired: <reason>, head: <branch head>}` to the run's ledger;
-3. appends the run's history line (`engine_housekeeping.record_history`);
-4. marks the branch retired, `retiredbranch.<b>.run = "<run> <head>"` in the project repository's git config (a section of its own, so that deleting or renaming the local branch keeps the mark) (`mark_retired`), so that
-   `issue_branch.derive` never re-adopts it and takes a suffixed name instead; the branch itself is left as it is;
+1. marks the branch retired, `retiredbranch.<b>.run = "<run> <head>"` in the project repository's git config (`mark_retired`; a section of its
+   own, so that deleting or renaming the local branch keeps the mark), so that `issue_branch.derive` never re-adopts it and takes a suffixed
+   name instead; the branch itself is left as it is. The mark comes first: one git cannot write refuses with nothing else written, and a
+   write below that fails takes the mark back;
+2. ends the run's forge claim (`engine_runs.release_claim`; a claim that cannot be ended refuses);
+3. appends `stop_reached {stop: superseded, need: nothing, retired: <reason>, head: <branch head>}` to the run's ledger;
+4. appends the run's history line (`engine_housekeeping.record_history`);
 5. removes the branch's worktree (`git worktree remove`, never `--force`) when the branch is merged and the worktree is clean, else keeps it;
 6. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree, kept}`, `stop` the stop the run was at, `claim`
    the holder whose claim ended (null when the run recorded none), `branch` the newest local or origin branch of the issue
@@ -266,18 +268,23 @@ def _apply(snapshot: dict, table: engine_commands.CommandTable, root: Path, run_
         if (why := _unretirable(state)) is not None:
             raise Refusal(why)
         holder = _claim_holder(run_dir)
-        try:
-            engine_runs.release_claim(table, engine_guard.locate(engine_guard.settings_path(os.environ)), run_dir,
-                                      snapshot["bindings"]["tracker"].get("repo_slug"), issue)
-        except engine_runs.Refused as refusal:
-            raise Refusal(str(refusal)) from None
-        step = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "stop_reached"][-1]["step"]
-        engine_ledger.append_event(run_dir, {
-            "event": "stop_reached", "at": engine_ledger.now(), "step": step, "stop": "superseded", "need": "nothing",
-            "retired": reason, **({} if head is None else {"head": head})})
-        engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
-        if branch is not None:
+        if branch is not None:  # first: a mark git cannot write leaves the run untouched, and a write that fails below takes it back
             mark_retired(snapshot["project"]["root"], branch, run_dir.name, head)
+        try:
+            try:
+                engine_runs.release_claim(table, engine_guard.locate(engine_guard.settings_path(os.environ)), run_dir,
+                                          snapshot["bindings"]["tracker"].get("repo_slug"), issue)
+            except engine_runs.Refused as refusal:
+                raise Refusal(str(refusal)) from None
+            step = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "stop_reached"][-1]["step"]
+            engine_ledger.append_event(run_dir, {
+                "event": "stop_reached", "at": engine_ledger.now(), "step": step, "stop": "superseded", "need": "nothing",
+                "retired": reason, **({} if head is None else {"head": head})})
+        except Exception:
+            if branch is not None:
+                _git(snapshot["project"]["root"], "config", "--unset", f"retiredbranch.{branch}.run")
+            raise
+        engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
         kept = None if worktree is None else {
             "path": worktree, "state": "kept" if unmerged or pull is not None
             else _remove_worktree(snapshot["project"]["root"], worktree)}

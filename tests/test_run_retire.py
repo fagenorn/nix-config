@@ -307,3 +307,20 @@ class SweepTest(RetireCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([entry["run"] for entry in json.loads(out)["retired"]], [stopped.name])
         self.assertEqual(self.status(11)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
+
+    def test_a_run_whose_branch_cannot_be_marked_is_kept_unchanged_not_reported_retired(self):
+        self.closed_issue(11)
+        stopped = self.seed(11)
+        self.project.world.git(self.project.root, "branch", "issue-11-merged-work", "main")
+        git_dir = Path(self.project.world.git(self.project.root, "rev-parse", "--absolute-git-dir").strip())
+        (git_dir / "config.lock").write_text("", encoding="utf-8")  # git cannot write the mark while this exists
+        before = (stopped / "events.jsonl").read_bytes()
+
+        code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", "13")
+
+        self.assertEqual(code, 0, out)
+        said = json.loads(out)
+        self.assertEqual(said["retired"], [])
+        self.assertEqual([entry["run"] for entry in said["kept"]], [stopped.name])
+        self.assertEqual((stopped / "events.jsonl").read_bytes(), before)
+        self.assertFalse(self.claims.exists())
