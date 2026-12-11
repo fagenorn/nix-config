@@ -19,6 +19,7 @@ from unittest import mock
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import verify_history, verify_slot, verify_tree
+from agent_tools.hosts import build_slot
 
 TIER = "fast"
 
@@ -64,9 +65,15 @@ class VerifyRunTreeTest(unittest.TestCase):
         (self.d / "work").mkdir()
         self.log = self.d / "footprint.log"
 
-    def run_verify(self, argv, footprint):
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "python"), "HOME": str(self.d / "home"),
-               "VERIFY_SLOT_DIR": str(self.d / "slots"), "VERIFY_SLOT_FOOTPRINT": str(footprint)}
+    def run_verify(self, argv, footprint, outer=None):
+        # the proof may itself run inside a held, sampled slot, which sets these for its children
+        inherited = {name: value for name, value in os.environ.items()
+                     if name not in (build_slot.ENV, build_slot.HANDED_ENV, verify_tree.SAMPLED_ENV)}
+        env = {**inherited, "PYTHONPATH": str(ROOT / "python"), "HOME": str(self.d / "home"),
+               "VERIFY_SLOT_DIR": str(self.d / "slots"), "VERIFY_SLOT_FOOTPRINT": str(footprint),
+               "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"}
+        if outer is not None:
+            env[verify_tree.SAMPLED_ENV] = outer
         (self.d / "home").mkdir(exist_ok=True)
         result = subprocess.run(
             [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", *argv],
@@ -96,6 +103,46 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.assertEqual(arguments[2:7], ["-t", "-f", "bytes", "--noCategories", "-j"])
         self.assertEqual(len(arguments), 8)
 
+    def test_a_build_slot_run_inside_a_verify_run_makes_no_footprint_call_and_its_line_notes_the_outer_run(self):
+        declaration = json.loads(
+            (ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+        target = self.d / "home/.agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        # no `verify_memory`: the outer run would wait on the host's floor record, which a CI runner has none of
+        declared = {name: value for name, value in declaration.items() if name != "verify_memory"}
+        target.write_text(json.dumps({**declared, "build_slots": 1}))
+        fake = fake_footprint(self.d, [TREE])
+        pid_file = self.d / "child.pid"
+        code = (
+            "import os, subprocess, sys, time\n"
+            "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+            "subprocess.run([sys.executable, '-m', 'agent_tools.hosts.build_slot_run', 'run', '--', sys.executable,\n"
+            "                '-c', 'import time; time.sleep(0.6)'], check=True)\n"
+            "time.sleep(0.4)\n")
+        with mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.d / "build-slots")}):
+            result, lines = self.run_verify([sys.executable, "-c", code, str(pid_file)], fake)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.log_lines()]
+        self.assertTrue(calls, "the verify run read nothing")
+        self.assertEqual({call[1] for call in calls}, {pid_file.read_text()})  # no call names the nested run's child
+        by_lane = {line["lane"]: line for line in lines}
+        self.assertEqual(sorted(by_lane), ["build-slot", "long"])
+        nested, outer = by_lane["build-slot"], by_lane["long"]
+        self.assertEqual((nested["tree_peak_bytes"], nested["tree_peak_at"], nested["tree_peak_outer"]), (None, None, True))
+        self.assertEqual((outer["tree_peak_bytes"], outer["tree_peak_outer"]), (3 * GIB, False))
+
+    def test_a_verify_run_inside_a_live_outer_sampler_reads_nothing_keeps_its_marker_and_notes_the_outer_run(self):
+        fake = fake_footprint(self.d, [TREE])
+        marker_file = self.d / "marker"
+        code = ("import os, sys, time; open(sys.argv[1], 'w').write(os.environ['AGENT_TREE_SAMPLED']); time.sleep(0.5)")
+        result, lines = self.run_verify([sys.executable, "-c", code, str(marker_file)], fake, outer=str(os.getpid()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log_lines(), [])  # no footprint call
+        self.assertEqual(marker_file.read_text(), str(os.getpid()))  # the outer marker is passed on, not replaced
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["tree_peak_bytes"], lines[0]["tree_peak_at"], lines[0]["tree_peak_outer"]),
+                         (None, None, True))
+
     def test_the_peak_is_the_largest_reading_and_a_tie_keeps_the_earlier_time(self):
         fake = fake_footprint(self.d, [total(GIB), TREE, TREE, total(2 * GIB)])
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
@@ -103,7 +150,7 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.addCleanup(child.kill)
         ticks = iter(range(1000))
         clock = lambda: datetime(2026, 11, 24, 12, 0, next(ticks), tzinfo=timezone.utc)
-        peak = verify_tree.TreePeak(child.pid, str(fake), interval=0.05, clock=clock)
+        peak = verify_tree.TreePeak(child.pid, str(fake), first=0, interval=0.05, clock=clock)
         peak.start()
         deadline = time.monotonic() + 10
         while len(self.log_lines()) < 5 and time.monotonic() < deadline:
@@ -113,6 +160,65 @@ class VerifyRunTreeTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(result, (3 * GIB, "2026-11-24T12:00:01Z"))
         self.assertEqual(len(self.log_lines()), reads)
+
+    def test_a_seventy_second_command_is_read_at_five_thirty_five_and_sixty_five_seconds(self):
+        now = [0.0]
+        reads = []
+
+        def wait(timeout):  # a stop at 70 s ends the wait that reaches it
+            if now[0] + timeout >= 70:
+                now[0] = 70.0
+                return True
+            now[0] += timeout
+            return False
+
+        def read(footprint, pid):
+            reads.append(now[0])
+            return GIB
+
+        fake = fake_footprint(self.d, [TREE])
+        with mock.patch.object(verify_tree, "read_tree", read):
+            peak = verify_tree.TreePeak(os.getpid(), str(fake), monotonic=lambda: now[0], wait=wait)
+            peak.start()
+            peak._thread.join(10)
+        self.assertEqual(reads, [5.0, 35.0, 65.0])
+        self.assertEqual(peak.stop()[0], GIB)
+
+    def test_a_slow_reading_is_never_overlapped_and_the_tick_it_covered_is_skipped(self):
+        now = [0.0]
+        events = []
+
+        def wait(timeout):  # a stop at 100 s ends the wait that reaches it
+            if now[0] + timeout >= 100:
+                now[0] = 100.0
+                return True
+            now[0] += timeout
+            return False
+
+        def read(footprint, pid):
+            events.append(("start", now[0]))
+            if not any(kind == "end" for kind, _ in events):
+                now[0] += 40.0  # the first read outlasts the 35 s tick
+            events.append(("end", now[0]))
+            return GIB
+
+        fake = fake_footprint(self.d, [TREE])
+        with mock.patch.object(verify_tree, "read_tree", read):
+            peak = verify_tree.TreePeak(os.getpid(), str(fake), monotonic=lambda: now[0], wait=wait)
+            peak.start()
+            peak._thread.join(10)
+        self.assertEqual([at for kind, at in events if kind == "start"], [5.0, 65.0, 95.0])
+        self.assertEqual([kind for kind, _ in events], ["start", "end"] * 3)
+        self.assertEqual(events[1], ("end", 45.0))
+
+    def test_the_tree_schedule_seam_takes_two_positive_finite_numbers_else_the_defaults(self):
+        defaults = (verify_tree.TREE_FIRST_SECONDS, verify_tree.TREE_SECONDS)
+        self.assertEqual(defaults, (5.0, 30.0))
+        self.assertEqual(verify_tree.schedule({}), defaults)
+        self.assertEqual(verify_tree.schedule({"VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"}), (0.05, 0.2))
+        for bad in ("", "1", "1,2,3", "x,2", "0,2", "1,-2", "nan,2", "1,inf"):
+            with self.subTest(bad=bad):
+                self.assertEqual(verify_tree.schedule({"VERIFY_SLOT_TREE_SECONDS": bad}), defaults)
 
     def test_a_report_counts_only_as_a_complete_byte_report(self):
         self.assertEqual(verify_tree.parse_tree(TREE), 3 * GIB)
@@ -154,6 +260,22 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.assertEqual(records, good)
         self.assertEqual(skipped, 8)
 
+    def test_a_line_whose_peak_the_outer_run_holds_reads_and_a_contradictory_one_is_skipped(self):
+        at = "2026-11-24T12:00:10Z"
+        good = [{**BASE, "tree_peak_outer": True, "tree_peak_bytes": None, "tree_peak_at": None},
+                {**BASE, "tree_peak_outer": True},
+                {**BASE, "tree_peak_outer": False, "tree_peak_bytes": 3 * GIB, "tree_peak_at": at},
+                BASE]
+        bad = [{**BASE, "tree_peak_outer": True, "tree_peak_bytes": 3 * GIB, "tree_peak_at": at},
+               {**BASE, "tree_peak_outer": "true"},
+               {**BASE, "tree_peak_outer": 1},
+               {**BASE, "tree_peak_outer": None}]
+        path = self.d / "history.jsonl"
+        path.write_text("".join(json.dumps(record) + "\n" for record in [*good, *bad]))
+        records, skipped = verify_history.read(path)
+        self.assertEqual(records, good)
+        self.assertEqual(skipped, 4)
+
     def test_stop_waits_for_a_read_still_running_and_keeps_its_figure(self):
         report = self.d / "slow-report.json"
         report.write_text(json.dumps(TREE))
@@ -162,7 +284,7 @@ class VerifyRunTreeTest(unittest.TestCase):
             '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-j" ]; then dest="$2"; fi; shift; done\n'
             f'sleep 1.5\ncp "{report}" "$dest"\n')
         slow.chmod(0o755)
-        peak = verify_tree.TreePeak(os.getpid(), str(slow), interval=60)
+        peak = verify_tree.TreePeak(os.getpid(), str(slow), first=0, interval=60)
         peak.start()
         figure, at = peak.stop()
         self.assertEqual(figure, 3 * GIB)
