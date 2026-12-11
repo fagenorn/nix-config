@@ -426,6 +426,23 @@ class HookConfinementTest(unittest.TestCase):
                 self.assertIn(expected, rules)
         self.assertEqual([rule for rule in rules if "projects" in rule], [])
 
+    def test_a_case_alias_of_a_secret_name_is_refused_and_a_template_does_not_refuse_a_search(self):
+        root = self.root
+        for name in (".ENV", ".Env.local", "SECRETS/Secrets.yaml", "secrets/SECRETS.YAML"):
+            for tool, tool_input in (("Read", {"file_path": str(root / name)}),
+                                     ("Grep", {"pattern": "x", "path": str(root / name)})):
+                with self.subTest(name=name, tool=tool):
+                    self.assertEqual(
+                        hook.decide(self.doc(tool, tool_input), DECLARED, None, self.c)[0], "deny")
+        (root / ".env.example").write_text("KEY=\n")
+        (root / "sub" / ".ENV.Sample").write_text("KEY=\n")
+        for tool_input in ({"pattern": "x", "path": str(root / "sub")}, {"pattern": "x"}):
+            with self.subTest(tool_input=tool_input):
+                self.assertEqual(hook.decide(self.doc("Grep", tool_input), DECLARED, None, self.c)[0], "allow")
+        (root / "sub" / ".env.local").write_text("KEY=1\n")
+        self.assertEqual(hook.decide(self.doc("Grep", {"pattern": "x", "path": str(root / "sub")}),
+                                     DECLARED, None, self.c)[0], "deny")
+
     def test_writes_stay_write_denied_under_the_confinement(self):
         for name in ("Write", "Edit", "NotebookEdit"):
             for path in (self.R, self.Q):

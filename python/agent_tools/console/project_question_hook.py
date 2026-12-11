@@ -117,12 +117,12 @@ a mount of it, which the identity check names, so only symlinks and directory id
 
 The denied paths (#2625, ADR-console-132). With a confinement, after the records check and before the roots, a
 path is `PATH_DENIED` when its real path (`_secret`) is the name `.env` or `.env.<anything>`, a file named
-`secrets.yaml` in a folder named `secrets`, or is, lies inside or is an ancestor of one of `Confinement.denied`
+`secrets.yaml` in a folder named `secrets` (names compare without case, as the darwin hosts' disks do), or is, lies inside or is an ancestor of one of `Confinement.denied`
 (`secret_paths`): `~/.config/sops`, `~/.config/sops-nix`, `~/.ssh`, `profiles` under `$CLAUDE_ACCOUNTS_DIR`,
 the private directory's `TOKEN_FILES`, `/run/secrets` and `/run/secrets.d`; the session's own `tool-results`
 is the one exception (`_own_results`, as for the records check). It holds even inside a root. A `Grep` or
-`Glob` search whose walk meets a file named `.env` or `.env.<anything>` (`_tree_reaches`, `env_files`) is
-`PATH_DENIED` too; a `Bash` word target is checked by the path rule alone and its directory walks do not
+`Glob` search whose walk meets a file named `.env` or `.env.<anything>`, a template (`.env.example`, `.env.sample`,
+`.env.template`, `.env.dist`) apart (`_tree_reaches`, `env_files`), is `PATH_DENIED` too; a `Bash` word target is checked by the path rule alone and its directory walks do not
 look for `.env`, so `git log .` still works.
 
 The roots (#1274, ADR-console-101 D1, every session since #2625). With roots, after the checks above, a path is
@@ -245,7 +245,8 @@ WALK_SECONDS = 5.0
 BRACE_LIMIT = 64
 WILDCARDS = "*?[{"
 TOKEN_FILES: tuple[str, ...] = ("page-token", "guest-token")
-ENV_FILE = re.compile(r"\.env(?:\..*)?", re.S)
+ENV_FILE = re.compile(r"\.env(?:\..*)?", re.S | re.I)
+ENV_TEMPLATE = re.compile(r"\.env\.(?:example|sample|template|dist)", re.I)
 
 
 @dataclass(frozen=True)
@@ -572,7 +573,8 @@ def _secret_path(path: str, c: Confinement) -> bool:
     """Whether the real `path` is a denied name or is, lies inside or is an ancestor of a denied path."""
     name = os.path.basename(path)
     if ENV_FILE.fullmatch(name) or (
-            name == "secrets.yaml" and os.path.basename(os.path.dirname(path)) == "secrets"):
+            name.casefold() == "secrets.yaml"
+            and os.path.basename(os.path.dirname(path)).casefold() == "secrets"):
         return True
     return any(_inside(path, held) or _inside(held, path) for held in c.denied)
 
@@ -607,7 +609,8 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
     private directory and the transcript stores, checks each symlink by the path rule, trusts no
     subtree, and gives up past `WALK_LIMIT` entries or `WALK_SECONDS` seconds or when a directory
     or identity cannot be read, which keeps it inside the hook's own timeout and its answer complete.
-    With `env_files` it is also `PATH_DENIED` when the walk lists a file named `.env` or `.env.<anything>`, and
+    With `env_files` it is also `PATH_DENIED` when the walk lists a file named `.env` or `.env.<anything>` (any case; a
+    template named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` holds no secret and does not refuse the walk), and
     every directory it enters is compared by identity with the denied paths.
     """
     root = os.path.realpath(root)
@@ -662,7 +665,8 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
                 walk = os.path.isdir(real)
             else:
                 real, walk = entry.path, entry.is_dir(follow_symlinks=False)
-            if env_files and not walk and ENV_FILE.fullmatch(entry.name):
+            if (env_files and not walk and ENV_FILE.fullmatch(entry.name)
+                    and not ENV_TEMPLATE.fullmatch(entry.name)):
                 return path_denied
             found = enter(real) if walk else None
             if found is not None:
