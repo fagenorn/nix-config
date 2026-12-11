@@ -94,7 +94,7 @@ class RetireTest(RetireCase):
                       self.claims.read_text())
 
 
-class RetireRefusalTest(RetireCase):
+class BranchWorldCase(RetireCase):
     """A world with the issue's branch checked out in a worktree, a stand-in forge listing the open pull requests."""
 
     def setUp(self):
@@ -129,15 +129,17 @@ class RetireRefusalTest(RetireCase):
                 "listing": self.project.world.git(self.project.root, "worktree", "list", "--porcelain"),
                 "branch": self.project.world.git(self.project.root, "rev-parse", BRANCH)}
 
-    def refused(self, run: Path, reason: str) -> None:
+    def refused(self, run: Path, reason: str, *flags: str) -> None:
         before = self.world_state(run)
-        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed", *flags)
         self.assertEqual(code, 1, out)
         said = json.loads(out)
         self.assertEqual(said["verdict"], "refused")
         self.assertIn(reason, said["reason"])
         self.assertEqual(self.world_state(run), before)
 
+
+class RetireRefusalTest(BranchWorldCase):
     def test_a_live_holder_unmerged_commits_or_an_open_pull_request_refuse_and_write_nothing(self):
         run = self.seed(2607)
         with self.subTest("a lock with a live holder"):
@@ -154,3 +156,26 @@ class RetireRefusalTest(RetireCase):
             self.project.world.git(self.worktree, "reset", "-q", "--hard", "main")
             self.open_pull_request(7)
             self.refused(run, "pull request #7")
+
+
+class DiscardTest(BranchWorldCase):
+    def test_discard_ends_a_run_with_unmerged_work_and_keeps_its_branch_worktree_and_pull_request(self):
+        run = self.seed(2607)
+        self.commit_on_branch()
+        self.open_pull_request(7)
+        head = self.project.world.git(self.project.root, "rev-parse", BRANCH).strip()
+        pulls = self.pulls.read_bytes()
+        self.refused(run, "not on origin/main")
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "abandoned", "--discard")
+
+        self.assertEqual(code, 0, out)
+        said = json.loads(out)
+        self.assertEqual((said["verdict"], said["branch"], said["head"], said["worktree"]),
+                         ("retired", BRANCH, head, {"path": str(self.worktree.resolve()), "state": "kept"}))
+        self.assertEqual(said["kept"], {"branch": BRANCH, "worktree": str(self.worktree.resolve()), "pull_request": 7})
+        self.assertEqual(self.status(2607)["stop"], {"name": "superseded", "need": "nothing", "retired": "abandoned"})
+        self.assertEqual(self.project.world.git(self.project.root, "rev-parse", BRANCH).strip(), head)
+        self.assertTrue((self.worktree / "work.txt").is_file())
+        self.assertEqual(self.pulls.read_bytes(), pulls)
+        self.assertIn(f"release --repo {PROJECT} --issue 2607 --holder host/2607-holder", self.claims.read_text())

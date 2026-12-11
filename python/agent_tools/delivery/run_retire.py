@@ -13,10 +13,16 @@ them, it:
 2. appends `stop_reached {stop: superseded, need: nothing, retired: <reason>, head: <branch head>}` to the run's ledger;
 3. appends the run's history line (`engine_housekeeping.record_history`);
 4. removes the branch's worktree (`git worktree remove`, never `--force`) when the branch is merged and the worktree is clean, else keeps it;
-5. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree}`, `stop` the stop the run was at, `claim`
+5. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree, kept}`, `stop` the stop the run was at, `claim`
    the holder whose claim ended (null when the run recorded none), `branch` the newest local or origin branch of the issue
    under the project's branch pattern and `head` its commit (both null when no such branch exists), `worktree` null or
-   `{path, state: "removed"|"kept"}` for the worktree that has the branch checked out.
+   `{path, state: "removed"|"kept"}` for the worktree that has the branch checked out, and `kept` `{branch, worktree, pull_request}`
+   naming what the command left in place (the branch name, the worktree path, the open pull request's number; each null when
+   there is none or it was removed).
+
+`--discard` only lifts the refusal for unmerged work (step 0's second and third causes). The run ends, its claim is released and the
+history line is written, but the branch, its worktree and any open pull request are kept and named in `kept`: a command of ours
+never deletes work. A live holder still refuses.
 
 It never starts a run, never deletes a run directory (`engine_housekeeping.sweep_runs` does, 14 days after the issue closes) and
 never deletes a branch. A later `engine deliver` of the issue starts a fresh run and acquires a new claim. A usage
@@ -128,25 +134,29 @@ def _worktree(root: str, name: str) -> str | None:
     return None
 
 
-def plan(snapshot: dict, issue: int, run_dir: Path) -> tuple[str | None, str | None, str | None]:
-    """The branch, its head and its worktree of the run, or a `Refusal` for a live holder, unmerged commits or an open pull request."""
+def plan(snapshot: dict, issue: int, run_dir: Path,
+         discard: bool = False) -> tuple[str | None, str | None, str | None, int | None, bool]:
+    """The branch, its head, its worktree, its open pull request's number and whether it holds unmerged work, or a `Refusal` for a
+    live holder, unmerged commits or an open pull request (the last two only when not `discard`)."""
     for member in engine_runs.family(run_dir):
         if (holder := engine_ledger.lock_holder(member)) is not None:
             raise Refusal(f"run {member.name} is held by a live process (pid {holder['pid']})")
     branch, head = _branch(snapshot, issue)
     if branch is None:
-        return None, None, None
+        return None, None, None, None, False
     vcs, root = snapshot["bindings"]["vcs"], snapshot["project"]["root"]
-    if unmerged := _unmerged(root, vcs["integration_branch"], branch):
+    unmerged = _unmerged(root, vcs["integration_branch"], branch)
+    if unmerged and not discard:
         raise Refusal(f"branch {branch} holds commits that are not on origin/{vcs['integration_branch']} ({', '.join(unmerged)})")
+    pull = None
     if slug := snapshot["bindings"]["tracker"].get("repo_slug"):
         try:
             pull = worktree_forge.open_pull_heads(slug).get(branch)
         except forge_api.ForgeError as error:
             raise Refusal(f"the open pull requests of {slug} could not be read: {error}", "error") from None
-        if pull is not None:
+        if pull is not None and not discard:
             raise Refusal(f"pull request #{pull['number']} is open on branch {branch}")
-    return branch, head, _worktree(root, branch)
+    return branch, head, _worktree(root, branch), None if pull is None else pull["number"], bool(unmerged)
 
 
 def _remove_worktree(root: str, path: str) -> str:
@@ -200,7 +210,7 @@ def retire(args: argparse.Namespace) -> dict:
             raise Refusal(f"issue {args.issue} has no run of project {project}")
         if (why := _unretirable(_state(run_dir))) is not None:
             raise Refusal(why)
-        branch, head, worktree = plan(snapshot, args.issue, run_dir)
+        branch, head, worktree, pull, unmerged = plan(snapshot, args.issue, run_dir, args.discard)
         with _locked(root, args.issue, run_dir):
             state = _state(run_dir)  # read again under the locks: a delivery may have ended or continued the run
             if (why := _unretirable(state)) is not None:
@@ -217,11 +227,14 @@ def retire(args: argparse.Namespace) -> dict:
                 "retired": args.reason, **({} if head is None else {"head": head})})
             engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
             kept = None if worktree is None else {
-                "path": worktree, "state": _remove_worktree(snapshot["project"]["root"], worktree)}
+                "path": worktree, "state": "kept" if unmerged or pull is not None
+                else _remove_worktree(snapshot["project"]["root"], worktree)}
     except (engine_ledger.LedgerError, OSError, KeyError) as error:
         raise Refusal(" ".join(str(error).split()), "error") from None
     return {"verdict": "retired", "run": run_dir.name, "stop": state.stop["name"], "retired": args.reason,
-            "claim": holder, "branch": branch, "head": head, "worktree": kept}
+            "claim": holder, "branch": branch, "head": head, "worktree": kept,
+            "kept": {"branch": branch, "worktree": kept["path"] if kept and kept["state"] == "kept" else None,
+                     "pull_request": pull}}
 
 
 def _issue(text: str) -> int:
@@ -241,6 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("issue", type=_issue)
     one.add_argument("--project")
     one.add_argument("--reason", required=True, choices=REASONS)
+    one.add_argument("--discard", action="store_true", help="retire although the branch holds unmerged work or has an open pull request; nothing is deleted")
     return parser
 
 
