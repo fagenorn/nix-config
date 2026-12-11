@@ -1,0 +1,48 @@
+"""The manager's rule book keeps every safety rule on its checklist (issue 2481).
+
+Run: just agent-workflow-tests
+"""
+import re
+import unittest
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_sprint_command import run_sprint
+
+TIER = "fast"
+
+# Each rule: a name and a regex matched against the text `sprint contract` prints, whitespace flattened.
+CHECKLIST = (
+    ("merge only at the matched head", r"pull request merge at its matched head"),
+    ("rerun only a finished run", r"when every job of the run has finished"),
+    ("rerun only at the current head", r"the run is at the current head of its pull request"),
+    ("rerun at most twice per head commit", r"at most twice per head commit"),
+    ("no administrator merge", r"never an administrator \(`--admin`\) merge"),
+    ("a refused merge is reported, never asked", r"A merge the guard refuses is reported, never asked"),
+    ("a wait is at most 24 hours ahead", r"`wait_until` is an ISO 8601 UTC time .{0,80}at most 24 hours ahead"),
+    ("a wait carries its reason", r"A wait without a `wait_reason`, or a `wait_reason` without a `wait_until`, is refused"),
+    ("never both a wait and a pause", r"never both a wait and a pause"),
+    ("a pause stands until the next report", r"A pause stands until your next report"),
+    ("a helper wait is at most 30 minutes and names the helper",
+     r"`wait_until` at most 30 minutes ahead and a `wait_reason` that names the helper"),
+    ("a card is raised at the moment of a hold", r"raise a card for whoever it waits on at the moment you hold it"),
+    ("read the inbox at the start of every turn", r"Start every turn with `sprint inbox`"),
+    ("end the turn once the closing report is sent", r"After a closing report, end your turn"),
+    ("only an approved release card approves a release", r"Only an approved release card approves a release"),
+    ("never record a look approval yourself", r"never record an approval yourself"),
+    ("never write code", r"never write code"),
+    ("never enter or create a worktree", r"Never enter or create a worktree yourself"),
+    ("at most three deliveries at once", r"Run at most three at once per sprint"),
+    ("no engine run for a live fault", r"never start `engine deliver` for an issue listed under `live_faults`"),
+)
+
+
+class ManagerContractSizeTest(unittest.TestCase):
+    def test_every_safety_rule_is_still_stated(self) -> None:
+        text = " ".join(run_sprint("contract").stdout.split())
+        for name, pattern in CHECKLIST:
+            with self.subTest(rule=name):
+                self.assertTrue(re.search(pattern, text), f"the rule book no longer states: {name}")
+
+
+if __name__ == "__main__":
+    unittest.main()
