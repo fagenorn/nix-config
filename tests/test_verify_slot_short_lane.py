@@ -531,6 +531,17 @@ class PrepareTest(SlotHarness, unittest.TestCase):
         self.assertIn(verify_slot.PREPARE_FAILED_LINE.format(argv=shlex.join(failing), code=3), err.splitlines())
         self.assertFalse((self.marks / "command.ran").exists())
 
+    def test_a_prepare_run_time_is_not_the_commands_wait(self):
+        command = [sys.executable, "-c", PREPARED_COMMAND, str(self.marks)]
+        slow = [sys.executable, "-c", SLOW_PREPARE, str(self.marks)]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [
+            {"argv": command, "prepare": slow}]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        report = self.marks / "prepare-report.json"
+        code, err = self.finish(self.start("prepared", "--report", str(report), argv=command, cwd=alpha), timeout=20)
+        self.assertEqual(code, 0, err)
+        self.assertLess(json.loads(report.read_text())["waited_seconds"], 1.0)  # the prepare took 2 s
+
 
 class _OffsetClock:
     """Stands in for `time` inside verify_slot: the real clock plus an offset the test advances."""

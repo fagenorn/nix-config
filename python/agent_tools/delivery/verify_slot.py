@@ -1007,6 +1007,10 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     try:
         if short is not None and short[2] is not None and (prepared := _prepare(short[2], run)) is not None:
             return prepared
+        if short is not None and short[2] is not None:
+            # The prepare is no history entry's wait or hold: the run starts when it has ended.
+            started = datetime.now(timezone.utc)
+            begin = taken = time.monotonic()
         try:
             if build and short is None:
                 build_held.enter_context(build_slot.hold(
