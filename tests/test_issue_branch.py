@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import issue_branch
+from agent_tools.delivery import issue_branch, run_retire
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "home/common/agent-skills/platform-manifest.json"
@@ -304,6 +304,23 @@ class IssueBranchCommandTest(IssueBranchCase):
     def test_a_forge_failure_exits_one(self):
         self.set_forge(TWENTY_WORDS, [], slug="someone/else")
         self.assertEqual(self.refused(1), "forge_failed")
+
+
+class RetiredBranchTest(IssueBranchCase):
+    """Issue 2607: a branch whose run `run-retire` retired is not re-adopted; the next derive takes a suffixed name."""
+
+    def test_a_retired_branch_is_not_readopted_and_a_fresh_suffixed_branch_is_derived(self):
+        old = "issue-9-" + SHORT
+        self.commit(old, "2026-02-01T00:00:00Z", local=True)
+        head = self.git(self.root, "rev-parse", old).strip()
+        self.assertEqual(self.derived()["branch"], old)
+
+        run_retire.mark_retired(str(self.root), old, "run-1", head)
+
+        self.assertEqual(self.derived(), {
+            "adopted": False, "branch": old + "-2", "derived": old + "-2",
+            "worktree_path": str(self.root / ".worktrees" / f"worktree-{old}-2")})
+        self.assertEqual(self.git(self.root, "rev-parse", old).strip(), head)
 
 
 class FetchRetryTest(IssueBranchCase):

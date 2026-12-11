@@ -12,8 +12,10 @@ them, it:
 1. ends the run's forge claim (`engine_runs.release_claim`; a claim that cannot be ended refuses, before any write);
 2. appends `stop_reached {stop: superseded, need: nothing, retired: <reason>, head: <branch head>}` to the run's ledger;
 3. appends the run's history line (`engine_housekeeping.record_history`);
-4. removes the branch's worktree (`git worktree remove`, never `--force`) when the branch is merged and the worktree is clean, else keeps it;
-5. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree, kept}`, `stop` the stop the run was at, `claim`
+4. marks the branch retired, `branch.<b>.retired = "<run> <head>"` in the project repository's git config (`mark_retired`), so that
+   `issue_branch.derive` never re-adopts it and takes a suffixed name instead; the branch itself is left as it is;
+5. removes the branch's worktree (`git worktree remove`, never `--force`) when the branch is merged and the worktree is clean, else keeps it;
+6. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree, kept}`, `stop` the stop the run was at, `claim`
    the holder whose claim ended (null when the run recorded none), `branch` the newest local or origin branch of the issue
    under the project's branch pattern and `head` its commit (both null when no such branch exists), `worktree` null or
    `{path, state: "removed"|"kept"}` for the worktree that has the branch checked out, and `kept` `{branch, worktree, pull_request}`
@@ -165,6 +167,13 @@ def plan(snapshot: dict, issue: int, run_dir: Path,
     return branch, head, _worktree(root, branch), None if pull is None else pull["number"], bool(unmerged)
 
 
+def mark_retired(root: str, branch: str, run: str, head: str | None) -> None:
+    """Record in the project's git config that `run` retired `branch` (at `head`); `issue_branch.retired_branches` reads it."""
+    done = _git(root, "config", f"branch.{branch}.retired", f"{run} {head or ''}".strip())
+    if done.returncode != 0:
+        raise Refusal(f"git could not mark {branch} retired: {done.stderr.strip()}", "error")
+
+
 def _clean(path: str) -> bool:
     """Whether the worktree has no change; `status` is told not to refresh the index, so it writes nothing."""
     done = _git(path, "--no-optional-locks", "status", "--porcelain")
@@ -251,6 +260,8 @@ def retire(args: argparse.Namespace) -> dict:
                 "event": "stop_reached", "at": engine_ledger.now(), "step": step, "stop": "superseded", "need": "nothing",
                 "retired": args.reason, **({} if head is None else {"head": head})})
             engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
+            if branch is not None:
+                mark_retired(snapshot["project"]["root"], branch, run_dir.name, head)
             kept = None if worktree is None else {
                 "path": worktree, "state": "kept" if unmerged or pull is not None
                 else _remove_worktree(snapshot["project"]["root"], worktree)}
