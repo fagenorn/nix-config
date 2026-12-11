@@ -1851,7 +1851,7 @@ as unlisted or that no session carried for `revive.GONE_AFTER_MS`; `_manager_sta
 Held lines (#2445): `_unreachable_reason(sprint_id)` names why a sprint cannot be nudged (launching, stopping, stopped, closing, no started
 manager, its account out until the reset, its manager gone) and `_say_held` prints `console: nudge_held|wake_held <sprint_id> <reason>` for a message,
 a re-nudge, a retry of a lost turn, a Continue or a dropped wake the console holds back, once per change of reason (`_held_said`, in memory, cleared by
-a send that goes through); no line carries the owner's text or the secret.
+a send that goes through); no line carries the owner's text or the secret. `renudge` also says `console: confirmed_unread <sprint_id> <message ids>` (`_say_unread`, #2657) once per change of the set of messages the relay delivered that stay unread past `sprints.CONFIRMED_UNREAD_AFTER_MS` (`_unread_said`, in memory, cleared when the set empties or the sprint ends); the view carries the same fact as the row's `unread_text` and `unread_since`, and no card is made.
 
 Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manager that is gone while the sprint has a cause (`revive.cause`:
 work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` and `_quota_target` read the same cause, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run (`_ended_run_ms`: the latest `delivery.gone` or `engine_run.ended` row of the sprint's project for an issue of its report, `revive.run_endings`, kept in `_run_ended`; it counts when it is after the manager was last listed, and it passes a stated wait) is woken
@@ -4954,7 +4954,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
     "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_zone", "_registering",
     "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
-    "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_suite_time",
+    "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_steps", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
 # The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
 # gave: the signature pins a deep copy of each, since the object itself would always compare equal to itself.
@@ -5297,6 +5297,8 @@ class ConsoleService(ActionPermit):
         self._nudging: set[str] = set()
         self._nudge_again: set[str] = set()
         self._held_said: dict[str, str] = {}
+        self._unread_said: dict[str, tuple[int, ...]] = {}
+        self._steps: dict[str, movement.OpenStep] = {}
         self._asked: set[str] = set()
         self._notice_due: dict[str, int] = {}
         self._launcher = launcher
@@ -5875,7 +5877,7 @@ class ConsoleService(ActionPermit):
             managers=self._launcher is not None, pending=self._pending,
             nudges=self._nudger is not None, looked=self._looked, movement=self._movement, suite_time=self._suite_time, engine_runs=self._engine_states,
             moves=self._move_notes, room=self._room, no_room=self._no_room, unmoved=self._unmoved, gone_sprints=self._gone_sprints(), issue_titles=self._titles, issue_repos=self._issue_repos, host_alerts=self._host_alerts_entry,
-            closed_issues=self._closed_numbers(),
+            closed_issues=self._closed_numbers(), steps=self._steps,
             console_faults=[{"kind": "listing_unreadable", "account": label, "root": root}
                             for (_, root), label in self._listing_faults.items()]
             + [{"kind": "copy_standing", **fault} for fault in self._copy_faults.values()],
@@ -9903,6 +9905,20 @@ class ConsoleService(ActionPermit):
         self._held_said[sprint_id] = reason
         print(f"console: {kind} {sprint_id} {reason}", file=sys.stderr)
 
+    def _say_unread(self, sprint_id: str, now: int) -> None:
+        """Under the ingest lock: print `console: confirmed_unread <sprint_id> <message ids>` once per change of the sprint's set (#2657).
+
+        The set is the messages the relay delivered that are still unread past `sprints.CONFIRMED_UNREAD_AFTER_MS`;
+        `_unread_said` keeps the last set printed and is cleared when the set empties or the sprint ends, so a restart may print it once more."""
+        sprint = self._sprints.get(sprint_id)
+        ids = () if sprint is None or sprints.ended_at(sprint) is not None else tuple(
+            message.message_id for message in sprints.confirmed_unread(sprint, now))
+        if not ids:
+            self._unread_said.pop(sprint_id, None)
+        elif self._unread_said.get(sprint_id) != ids:
+            self._unread_said[sprint_id] = ids
+            print(f"console: confirmed_unread {sprint_id} {' '.join(map(str, ids))}", file=sys.stderr)
+
     def _nudgeable(self, sprint_id: str) -> tuple[sprints.SprintState, tuple[sprints.Message, ...]] | None:
         """Under the ingest lock: the reachable sprint and its unread messages when there are any."""
         sprint = self._reachable(sprint_id)
@@ -10294,6 +10310,7 @@ class ConsoleService(ActionPermit):
                 if sprint_id not in self._nudging and self._notice_follow(sprint_id):
                     noticed.append(sprint_id)
             for sprint_id, sprint in self._sprints.items():
+                self._say_unread(sprint_id, now)
                 found = self._nudgeable(sprint_id)
                 if found is None and sprints.unread(sprint) and self._reachable(sprint_id) is None:
                     self._say_held(NUDGE_HELD, sprint_id)
@@ -12051,6 +12068,12 @@ class ConsoleService(ActionPermit):
         A session that waits is then read once more outside the ingest lock: when its transcripts
         (its own and its agents') hold a turn newer than the wait, a row puts it back to working,
         unless a row was folded for it since (`last_seq`), which the transcript read never beats (#1424).
+
+        The same read, off the lock, finds the open step of each open sprint that has an unread message the relay delivered
+        (`delivered_at`) and a `manager_session` whose folded session is working: `movement.open_step(dirs, session)`, kept as
+        `_steps` (sprint id to `OpenStep`, in memory, replaced at every poll, so a sprint that no longer qualifies or has ended
+        is dropped and a restart reads it afresh). `_steps` is a view input (`VIEW_INPUTS`), so a changed reading publishes
+        and an unchanged one costs no pass (ADR-console-130); `derive_view` says the step under the Tell box (#2657).
         """
         with self._ingest:
             observations = {
@@ -12078,14 +12101,25 @@ class ConsoleService(ActionPermit):
                      if sid in waits and seen.updated_ms is not None
                      and sessions.registry_state(seen) == self._sessions[sid].state}
             dirs = self._projects_dirs()
+            # The managers a relayed message waits for while their session works: the ones read for an open step (#2657).
+            asked = {sprint.sprint_id: sprint.manager_session for sprint in self._sprints.values()
+                     if sprint.manager_session is not None and sprints.ended_at(sprint) is None
+                     and any(message.delivered_at is not None and message.lost_at is None for message in sprints.unread(sprint))
+                     and (held := self._sessions.get(sprint.manager_session)) is not None
+                     and held.state == sessions.WORKING}
         turns = {sid: (seq, turn) for sid, seq in waits.items()
                  if (turn := movement.transcript_turn_ms(dirs, sid)) is not None}
-        if not turns:
+        steps = {sprint_id: step for sprint_id, session_id in asked.items()
+                 if (step := movement.open_step(dirs, session_id)) is not None}
+        if not turns and steps == self._steps:
             return appended
         with self._ingest:
-            moved = self.log.append(sessions.moved_on(self._sessions, turns, project_of, marks))
+            moved = self.log.append(sessions.moved_on(self._sessions, turns, project_of, marks)) if turns else []
             if moved:
                 self._fold(moved)
+            changed = steps != self._steps
+            self._steps = steps
+            if moved or changed:
                 self._publish(cause="poll_sessions")
         return appended + moved
 

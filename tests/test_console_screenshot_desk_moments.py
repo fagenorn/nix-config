@@ -30,6 +30,7 @@ MOMENTS_RUN = '-m tests.console_screenshot_desk_moments --out "$dir" || code=$?'
 PHONE_RUN = ('-m tests.console_screenshots --out "$dir" --states desk-rows,desk-row-open,stopped-runs --widths 390 || code=$?')
 LANES_RUN = '-m tests.console_screenshots --out "$dir" --states desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery --widths 1440,390 || code=$?'
 ACTIVATION_RUN = '-m tests.console_screenshots --out "$dir" --states activation-cards-open,activation-cards --widths 1440,390 || code=$?'
+STEP_RUN = '-m tests.console_screenshots --out "$dir" --states manager-in-step,manager-step-read --widths 1440,390 || code=$?'
 FIT_RUN = ('CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" '
            '"$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes '
            'tests.test_console_issue_link_touch || code=$?')
@@ -67,7 +68,8 @@ class DeskMomentsCommandTest(unittest.TestCase):
         self.assertLess(text.index(MOMENTS_RUN), text.index(PHONE_RUN))
         self.assertLess(text.index(PHONE_RUN), text.index(LANES_RUN))
         self.assertLess(text.index(LANES_RUN), text.index(ACTIVATION_RUN))
-        self.assertLess(text.index(ACTIVATION_RUN), text.index(FIT_RUN))
+        self.assertLess(text.index(ACTIVATION_RUN), text.index(STEP_RUN))
+        self.assertLess(text.index(STEP_RUN), text.index(FIT_RUN))
 
     def test_the_recipe_shoots_the_desk_lanes_at_1440_and_390_for_the_look_card(self):
         self.assertIn(LANES_RUN, "\n".join(recipe_block()))
@@ -105,6 +107,7 @@ class DeskMomentsCommandTest(unittest.TestCase):
         ran = ["tests.console_screenshots", "tests.console_screenshot_desk_moments",
                "tests.console_screenshots desk-rows,desk-row-open,stopped-runs 390", "tests.console_screenshots desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery 1440,390",
                "tests.console_screenshots activation-cards-open,activation-cards 1440,390",
+               "tests.console_screenshots manager-in-step,manager-step-read 1440,390",
                "unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes chromium_required=1"]
         self.assertEqual(self.run_recipe(), (0, ran))
         self.assertEqual(self.run_recipe(states=3), (3, ran), "the states failing still lets the moments be drawn")

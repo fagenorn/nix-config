@@ -122,6 +122,22 @@ read incrementally like the held reading (`_TURN_SEEN`, per file identity, throu
 line), so a poll costs what was appended; a file that shrank or was replaced is read again from its
 start, and an incomplete last line is read but not kept. The service uses it to clear a wait.
 
+Open step (#2657). `open_step` is the newest `tool_use` item of an `assistant` record in a session's own
+transcript (never its subagents') whose id no later `user` record answers with a `tool_result` item,
+over every slug directory, with the same id guard as `session_output_ms`: an `OpenStep(tool, text,
+since_ms)`, where `text` is the call's `input.description` (whitespace collapsed, capped at
+`STEP_TEXT_CAP`, 140 characters), else the tool's name, and `since_ms` is the assistant record's
+timestamp. A call made with `run_in_background` is answered at once, so it is never open. Where the session's
+file is in several slug directories (a resume under another working directory), only the file written last (its
+modification time, then the newer step) is read for the step, so a call a kill orphaned in an older one is never
+the step. None when no
+call is open or the file is absent or unreadable; a line that does not parse is skipped. Each file is
+read incrementally like the turn reading (`_STEP_SEEN`, per file identity, holding the open calls
+through the last complete line); a file that shrank or was replaced is read again from its start, and an
+incomplete last line is read but not kept. An `assistant` record whose `message.id` differs from the id its
+open calls were made under closes those calls (a manager killed in a call and resumed leaves it unanswered
+for good); a call or record with no message id never closes or is closed by this rule.
+
 Issue titles. `read_titles` asks the tracker what its issues are called, so a sprint's now line can
 name the work; no title is read from a report. One GraphQL query (`titles_query`, `titles_argv`) holds one
 `issueOrPullRequest(number: n)` alias `i<n>` per number, in the order given, and `titles_from_answer` reads
@@ -147,7 +163,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
@@ -871,6 +887,114 @@ def transcript_turn_ms(projects_dirs: Iterable[Path], session_id: str) -> int | 
         turn = _transcript_turn(path)
         if turn is not None:
             newest = turn if newest is None else max(newest, turn)
+    return newest
+
+
+STEP_TEXT_CAP = 140
+
+
+@dataclass(frozen=True)
+class OpenStep:
+    tool: str
+    text: str
+    since_ms: int
+    message: str = field(default="", compare=False)  # the assistant message the call belongs to
+
+
+# path -> (dev, inode, bytes through the last newline, open calls by id in the order they were made)
+_STEP_SEEN: dict[str, tuple[int, int, int, dict[str, OpenStep]]] = {}
+
+
+def _step_text(name: str, description: object) -> str:
+    text = " ".join(description.split())[:STEP_TEXT_CAP].rstrip() if isinstance(description, str) else ""
+    return text or name
+
+
+def _steps_after(open_calls: dict[str, OpenStep], raw: bytes) -> dict[str, OpenStep]:
+    use, result = b'"tool_use"' in raw, b'"tool_result"' in raw
+    if not use and not result and not open_calls:
+        return open_calls
+    try:
+        record = json.loads(raw)
+    except (ValueError, RecursionError):
+        return open_calls
+    message = record.get("message") if isinstance(record, dict) else None
+    kind = record.get("type") if isinstance(record, dict) else None
+    made = message.get("id") if isinstance(message, dict) else None
+    if kind == "assistant" and isinstance(made, str) and made:
+        # A newer assistant message means every earlier message's calls were answered or abandoned (a kill, a resume).
+        for call_id in [key for key, call in open_calls.items() if call.message and call.message != made]:
+            del open_calls[call_id]
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list):
+        return open_calls
+    stamp = record.get("timestamp")
+    at = at_ms(stamp) if isinstance(stamp, str) else None
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        if kind == "assistant" and item.get("type") == "tool_use" and at is not None:
+            call_id, name = item.get("id"), item.get("name")
+            if isinstance(call_id, str) and isinstance(name, str) and name:
+                given = item.get("input")
+                text = _step_text(name, given.get("description") if isinstance(given, dict) else None)
+                open_calls.pop(call_id, None)
+                open_calls[call_id] = OpenStep(name, text, at, made if isinstance(made, str) else "")
+        elif kind == "user" and item.get("type") == "tool_result":
+            call_id = item.get("tool_use_id")
+            if isinstance(call_id, str):
+                open_calls.pop(call_id, None)
+    return open_calls
+
+
+def _transcript_step(path: str) -> OpenStep | None:
+    try:
+        with open(path, "rb") as handle:
+            stat = os.fstat(handle.fileno())
+            dev, ino, offset, open_calls = _STEP_SEEN.get(path, (0, 0, 0, {}))
+            if (dev, ino) != (stat.st_dev, stat.st_ino) or offset > stat.st_size:
+                offset, open_calls = 0, {}
+            handle.seek(offset)
+            for raw in handle:
+                if not raw.endswith(b"\n"):  # still being written: read, not kept
+                    partial = _steps_after(dict(open_calls), raw)
+                    return next(reversed(partial.values()), None)
+                offset += len(raw)
+                open_calls = _steps_after(open_calls, raw)
+                _STEP_SEEN[path] = (stat.st_dev, stat.st_ino, offset, open_calls)
+    except OSError:
+        return None
+    _STEP_SEEN[path] = (stat.st_dev, stat.st_ino, offset, open_calls)
+    return next(reversed(open_calls.values()), None)
+
+
+def open_step(projects_dirs: Iterable[Path], session_id: str) -> OpenStep | None:
+    """The session's newest tool call that has no result yet, read from its own transcript (never its
+    subagents'), over every slug directory (#2657). `text` is the call's `input.description` with its
+    whitespace collapsed and capped at `STEP_TEXT_CAP` characters, else the tool's name; `since_ms` is
+    the assistant record's time. Of the slug directories holding the session's file, only the one written
+    last counts, so a call orphaned in an older one is never the step. None when no call is open, or the
+    file is absent or unreadable, or the id names no path. Read incrementally like the turn reading."""
+    if session_id in ("", ".", "..") or "/" in session_id or "\0" in session_id:
+        return None
+    written: tuple[int, int] | None = None  # (file mtime, step time) of the file written last
+    newest: OpenStep | None = None
+    for projects in projects_dirs:
+        try:
+            slugs = [entry.path for entry in os.scandir(projects) if entry.is_dir()]
+        except OSError:
+            continue
+        for slug in slugs:
+            path = os.path.join(slug, session_id + ".jsonl")
+            try:
+                modified = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+            step = _transcript_step(path)
+            # Only the file written last is the live one: a call orphaned in an older slug's file stays dead.
+            key = (modified, step.since_ms if step is not None else -1)
+            if written is None or key >= written:
+                written, newest = key, step
     return newest
 
 
