@@ -181,8 +181,10 @@ class AdmissionTest(unittest.TestCase):
         self.assertIsNone(self.next_start([], [16.0], self.floor(25.0)))
         self.assertEqual(self.next_start([], [12.0], self.floor(25.0), admitted=[3.0]), 0)
         self.assertIsNone(self.next_start([], [13.0], self.floor(25.0), admitted=[3.0]))
-        # a first waiter the floor refuses still lets a later job that the floor covers pass
-        self.assertEqual(self.next_start([], [16.0, 1.0], self.floor(25.0)), 1)
+        # a first waiter the floor refuses lets a later job pass only when it fits in free memory beside the first waiter's charge
+        self.assertIsNone(self.next_start([], [16.0, 1.0], self.floor(25.0)))  # free 15: 16 + 1 does not fit
+        self.assertEqual(self.next_start([15.0], [16.0, 1.0], self.floor(27.0)), 1)  # held 15 refuses the 16; free 17: 16 + 1 fits
+        self.assertIsNone(self.next_start([15.0], [16.0, 1.0], self.floor(27.0), admitted=[0.5]))  # 0.5 admitted since: free 16.5
 
         # at most 12 run at once, however small the next
         self.assertEqual(self.next_start([0.1] * 11, [0.1]), 0)
@@ -204,6 +206,24 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(build_budget.effective_budget(30, lines[2:], NOW.timestamp()), 30 * GIB)
         self.assertEqual(build_budget.effective_budget(30, bare, NOW.timestamp()), 30 * GIB)
         self.assertEqual(build_budget.effective_budget(8, lines, NOW.timestamp()), build_budget.MIN_CHARGE_BYTES)
+
+
+    def test_a_16_gib_first_waiter_starts_though_a_stream_of_1_gib_jobs_follows_it(self) -> None:
+        # The starvation probe of the review of 2638. A 15 GiB holder ends at poll 20; the 16 GiB first waiter cannot start
+        # beside it. One 1 GiB job arrives at each poll and lives 20 polls; free memory above the floor is 25 GiB less the
+        # small jobs running. Without the fit in free memory beside the reservation, 13 of them run at once, free memory
+        # stays at 12 GiB and the first waiter never starts.
+        smalls: list[int] = []  # the poll at which each running small job started
+        for poll in range(100):
+            smalls = [began for began in smalls if poll - began < 20]
+            held = [15.0] * (poll < 20) + [1.0] * len(smalls)
+            free = 25.0 - len(smalls)
+            chosen = self.next_start(held, [16.0, 1.0], self.floor(10.0 + free), passed=[1.0] * len(smalls))
+            if chosen == 0:
+                return
+            if chosen == 1:
+                smalls.append(poll)
+        self.fail("the 16 GiB first waiter did not start in 100 polls")
 
 
 class FallbackTest(unittest.TestCase):

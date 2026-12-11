@@ -60,7 +60,9 @@ charges admitted since the floor reading, and the charges of the holders that ar
 against them: `build_budget.next_start`). A nested start (`inherited`) never waits: one of a kind charged more than its holder's
 claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
 the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
-one of the first four files) under today's first-waiter rule."""
+one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins.
+A waiter that is refused says what blocks it (`_blocker`) in its waiting words, which show the effective budget and what cut it
+below the declared one; an engine heavy step or session says them on stderr."""
 
 from __future__ import annotations
 
@@ -96,8 +98,11 @@ ACTIVATION_MARKER = "activation-holding.lock"
 ACTIVATION_ENV = "AGENT_BUILD_ACTIVATION"
 POLL_SECONDS = 0.2
 BUDGET_REPORT_SECONDS = 60.0
-BUDGET_WAITING_LINE = ("waiting for the memory budget of this host: {held:.1f} GiB of {budget:g} held by {jobs} "
-                       "{noun}, and this job needs {needs:.1f} GiB")
+BUDGET_WAITING_LINE = ("waiting for the memory budget of this host: {held:.1f} GiB of {budget:.1f} held by {jobs} "
+                       "{noun}, and this job needs {needs:.1f} GiB{cut}{blocked}")
+BUDGET_CUT_TEXT = " (declared {declared:g} GiB, less the {cut:.1f} GiB that CI jobs held at once in the last 7 days)"
+BUDGET_NEVER_TEXT = ("THIS JOB WILL NOT START: its charge is more than the {ever:.1f} GiB that can be free above the floor "
+                     "with the holders it waits on, so it starts only when memory outside the pool is freed")
 BUDGET_STILL_WAITING_LINE = "still waiting for the memory budget of this host: waited {seconds:.1f}s"
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
@@ -286,13 +291,14 @@ def _take(directory: Path, count: int, claim: Claim | None = None) -> tuple[Path
 
 
 def budget_admission() -> build_budget.Admission | None:
-    """The host's admission by memory now, or None on a host that states no `memory_budget_gib` (or no usable declaration)."""
+    """The host's admission by memory now, or None on a host that states no `memory_budget_gib` or has no declaration; a
+    declaration that cannot be read now is the count admission of `build_budget.FALLBACK_COUNT`."""
     from agent_tools.delivery import verify_slot  # imported here: `verify_slot` imports this module
 
     try:
         declaration = host_admission.load_optional_declaration()
-    except host_admission.DeclarationError:
-        return None
+    except host_admission.DeclarationError as error:  # the caller holds a count it read: four at a time, never the pool's twelve
+        return build_budget.fallback("host declaration", f"unreadable ({error})")
     return None if declaration is None else build_budget.inputs(declaration, verify_slot.slot_dir(), time.time())
 
 
@@ -305,24 +311,53 @@ def budget_gib() -> float | None:
     return None if declaration is None else host_admission.memory_budget_gib(declaration)
 
 
-def _budget_waiting(directory: Path, count: int, charge: int) -> str:
-    """The line that tells a waiter what the memory budget holds now: the GiB held, by how many jobs, and its own charge."""
+def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, ahead: int | None, free: int) -> str:
+    """In words, what keeps a job charged `mine` from starting: the count, the budget, the floor, or the reservation of the
+    first waiter, whose charge is `ahead` (None when this job is the first); `free` is the memory above the floor now."""
+    gib = build_budget.GIB
+    if admission.budget is None or admission.floor is None:
+        return f"{build_budget.FALLBACK_COUNT} jobs at a time while the history or the floor record cannot be read"
+    ever = admission.floor.available_bytes - admission.floor.floor_bytes + sum(held)
+    if mine > ever:
+        return BUDGET_NEVER_TEXT.format(ever=ever / gib)
+    if len(held) >= build_budget.MAX_HOLDERS:
+        return f"{build_budget.MAX_HOLDERS} jobs already run"
+    if sum(min(charge, admission.budget) for charge in held) + mine > admission.budget:
+        return "the budget has no room beside the jobs that hold it"
+    if mine > free:
+        return f"only {max(free, 0) / gib:.1f} GiB is free above the floor"
+    if ahead is not None:
+        return f"the first waiter's {ahead / gib:.1f} GiB is reserved ahead of this job"
+    return ""
+
+
+def _budget_waiting(directory: Path, count: int, charge: int, admission: build_budget.Admission, blocked: str) -> str:
+    """The line that tells a waiter what the memory budget holds now: the GiB held of the effective budget (and what cut it
+    below the declared one), by how many jobs, its own charge and what blocks it."""
     held = held_claims(directory, count)
     jobs = len(held)
+    declared = budget_gib() or 0
+    budget = admission.budget if admission.budget is not None else round(declared * build_budget.GIB)
+    cut = "" if budget >= round(declared * build_budget.GIB) else BUDGET_CUT_TEXT.format(
+        declared=declared, cut=(round(declared * build_budget.GIB) - budget) / build_budget.GIB)
     return BUDGET_WAITING_LINE.format(
-        held=sum(claim.charge for claim in held) / build_budget.GIB, budget=budget_gib() or 0, jobs=jobs,
-        noun="job" if jobs == 1 else "jobs", needs=charge / build_budget.GIB)
+        held=sum(claim.charge for claim in held) / build_budget.GIB, budget=budget / build_budget.GIB, jobs=jobs,
+        noun="job" if jobs == 1 else "jobs", needs=charge / build_budget.GIB, cut=cut,
+        blocked=f"; {blocked}" if blocked else "")
 
 
 def _raise_claim(descriptor: int, charge: int, kind: str) -> Callable[[], None]:
     """Raise the claim in the slot file `descriptor` locks to `charge` when it is lower, in place and without waiting; the
-    returned call puts the file's earlier content back."""
+    returned call puts the file's earlier content back, unless another raise has changed it since: nested children of one
+    holder may end out of order, and the later one must not drop the claim under a block that still runs (the earlier
+    one's raised claim then stays until the holder ends)."""
     original = os.pread(descriptor, 4096, 0)
     held = _read_claim(descriptor)
     if charge <= held.charge:
         return lambda: None
-    _write(descriptor, _claim_bytes(Claim(held.kind or kind, charge, held.admitted_at, held.arrived)))
-    return lambda: _write(descriptor, original)
+    raised = _claim_bytes(Claim(held.kind or kind, charge, held.admitted_at, held.arrived))
+    _write(descriptor, raised)
+    return lambda: _write(descriptor, original) if os.pread(descriptor, 4096, 0) == raised else None
 
 
 def _register(directory: Path) -> int | None:
@@ -377,6 +412,7 @@ class Waiting:
     marker: int | None = None
     kind: str | None = None
     holding: int | None = None
+    blocked: str = ""  # what kept a budget waiter from starting at its last try, in words
 
 
 @contextlib.contextmanager
@@ -574,7 +610,14 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
     passed = [claim.charge for claim in held if first is not None and claim.arrived is not None and claim.arrived > first]
     chosen = admission.next_start([claim.charge for claim in held], line, admitted, passed)
     if chosen is None or service[chosen].seq != ticket.seq:
+        seqs = [waiter.seq for waiter in service]
+        if ticket.seq in seqs:
+            cap = admission.budget if admission.budget is not None else max(line, default=0)
+            free = 0 if admission.floor is None else admission.floor.available_bytes - admission.floor.floor_bytes - sum(admitted)
+            waiting.blocked = _blocker(admission, [claim.charge for claim in held], min(line[seqs.index(ticket.seq)], cap),
+                                       None if seqs[0] == ticket.seq else min(line[0], cap), free)
         return None
+    waiting.blocked = ""
     pool = count if admission.budget is not None else min(count, build_budget.FALLBACK_COUNT)  # a fallback start takes one of the first four
     return _take(directory, pool, Claim(waiting.kind, line[chosen], now, ticket.arrived))
 
@@ -767,7 +810,7 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
                 on_wait()
                 reported = time.monotonic()
                 if admission is not None and say is not None:
-                    say(_budget_waiting(directory, count, admission.charge(kind or "")))
+                    say(_budget_waiting(directory, count, admission.charge(kind or ""), admission, waiting.blocked))
             elif waited and admission is not None and say is not None and time.monotonic() - reported >= BUDGET_REPORT_SECONDS:
                 reported = time.monotonic()
                 say(BUDGET_STILL_WAITING_LINE.format(seconds=reported - began))
@@ -834,16 +877,18 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
 
 @contextlib.contextmanager
 def heavy(is_heavy: bool, *, key: str, stop: Callable[[], bool], ending: Callable[[], bool], stopped: Callable[[], BaseException],
-          record: Callable[..., None], kind: str | None = None) -> Iterator[Slot | None]:
+          record: Callable[..., None], kind: str | None = None,
+          say: Callable[[str], None] | None = lambda text: print(f"build-slot: {text}", file=sys.stderr)) -> Iterator[Slot | None]:
     """`take` the host's slot for the block of a heavy step or a session (ADR-delivery-042): None when `is_heavy` is false or
     the host declares no bound. A `stop` or the caller's `ending` ends the wait: an ending is the `SystemExit(143)` of a
     SIGTERM, a stop is `stopped()` raised. The wait is reported as `record("wait_started", ...)` and `record("wait_ended", ...)`
-    of the `host-build` wait, and queued under `key`; `kind` is what it is charged on a budget host."""
+    of the `host-build` wait, and queued under `key`; `kind` is what it is charged on a budget host, where the wait also says
+    on stderr (`say`, `take`'s) what the budget holds and what blocks the step."""
     try:
         with take(declared() if is_heavy else None, key=key, exit_on_sigterm=True, kind=kind,
                   on_wait=lambda: record("wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
                   on_waited=lambda: record("wait_ended", wait=procedure_terms.BUILD_WAIT),
-                  stop=lambda: stop() or ending()) as slot:
+                  stop=lambda: stop() or ending(), say=say) as slot:
             yield slot
     except WaitStopped:
         if ending():

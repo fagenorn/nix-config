@@ -19,7 +19,7 @@ memory floor's record, the GiB one long-lane run needs beyond the floor and, per
 differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `suite_jobs`, a plain int >= 1, is the
 number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
 `agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
-session, so a supported engine route is valid with one slot or more. `memory_budget_gib`, a plain number above 0, is the
+session, so a supported engine route is valid with one slot or more. `memory_budget_gib`, a positive number, is the
 host memory budget of issue 2638: when stated, `agent_tools.hosts.build_budget` admits heavy starts by the memory they are
 charged instead of by the `build_slots` and `verify_slots` counts; `memory_budget_gib` reads it."""
 from __future__ import annotations
@@ -171,8 +171,7 @@ def _plain_gib(value: object) -> bool:
     return type(value) is int and value >= 1
 
 
-def _budget_valid(value: object) -> bool:
-    """Whether `value` is a plain finite number above 0 (a bool is not one)."""
+def _positive_number(value: object) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
@@ -190,7 +189,7 @@ def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
     Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
-    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `memory_budget_gib`, a plain finite number above 0, `build_slot_wrapped_repositories`, a list of unique lowercase `owner/repo` strings, `verify_repository_slots`, an object whose keys
+    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `memory_budget_gib`, a finite number > 0, `build_slot_wrapped_repositories`, a list of unique lowercase `owner/repo` strings, `verify_repository_slots`, an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
@@ -207,13 +206,13 @@ def validate_declaration(value: object) -> dict:
     for name in ("verify_slots", "verify_budget_seconds", "suite_jobs", "build_slots"):
         if name in value and (type(value[name]) is not int or value[name] < 1):
             raise _invalid(name)
-    if "memory_budget_gib" in value and not _budget_valid(value["memory_budget_gib"]):
-        raise _invalid("memory_budget_gib")
     if not (isinstance(wrapped := value.get("build_slot_wrapped_repositories", []), list) and len(set(map(str, wrapped))) == len(wrapped)
             and all(isinstance(name, str) and REPOSITORY_NAME_PATTERN.fullmatch(name) for name in wrapped)):
         raise _invalid("build_slot_wrapped_repositories")
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
+    if "memory_budget_gib" in value and not _positive_number(value["memory_budget_gib"]):
+        raise _invalid("memory_budget_gib")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):
         raise _invalid("verify_memory")
     if "verify_repository_slots" in value:

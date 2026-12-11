@@ -237,10 +237,10 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         self.record.write_text(json.dumps({"at": now, "floor_bytes": FLOOR_GIB * GIB, "available_bytes": 43 * GIB,
                                            "available_at": now}))
 
-    def launch(self, name, account):
-        """A `verify-slot run` of this repository whose account reader answers `account`."""
+    def launch(self, name, account, *limit):
+        """A `verify-slot run` of this repository whose account reader answers `account`, with `limit` as its options."""
         proc = subprocess.Popen(
-            [sys.executable, "-c", ACCOUNT_RUN, "run", "--", sys.executable, "-c", CHILD, str(self.marks), name],
+            [sys.executable, "-c", ACCOUNT_RUN, "run", *limit, "--", sys.executable, "-c", CHILD, str(self.marks), name],
             # the test process holds the blocker, so without the mark the run would read it as an ancestor's slot and take none
             env={**self.env(), "TEST_ACCOUNT": account, build_slot.HANDED_ENV: "1"}, cwd=self.repo, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
@@ -257,7 +257,7 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
             session = self.launch("session", "anis")
             # the blocker's 25 GiB of the 30 are held by one job and the session's kind is charged 10: no count of slots is told
             told = read_until(session, is_line("verify-slot: waiting for the memory budget of this host: "
-                                               "25.0 GiB of 30 held by 1 job, and this job needs 10.0 GiB"))
+                                               "25.0 GiB of 30.0 held by 1 job, and this job needs 10.0 GiB; the budget has no room beside the jobs that hold it"))
             self.assertEqual([line for line in told if "slots" in line], [])  # every line before it too
             ci = self.launch("ci", "_github-runner-1")  # the pool is full, and CI starts beside it
             self.assertTrue(wait_for(self.mark("ci", "start")))
@@ -282,6 +282,14 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         written = self.history()[12:]  # after the seeded lines, in the order the runs ended: ci, session, again
         self.assertEqual([line["ci"] for line in written], [True, False, True])
         self.assertEqual([line["place"] is None for line in written], [False, True, False])  # the pool's run joined no verify queue
+
+    def test_a_session_run_that_finds_no_room_in_the_memory_budget_says_so_rather_than_no_verify_slot(self):
+        with self.blocker():
+            code, err = self.finish(self.launch("session", "anis", "--wait-limit", "1"))
+        self.assertEqual(code, verify_slot.NO_SLOT_EXIT)
+        self.assertIn(verify_slot.NO_ROOM_LINE.format(limit=1), err.splitlines())
+        self.assertNotIn("no verify slot", err)
+        self.assertFalse(self.mark("session", "start").exists())
 
 
 if __name__ == "__main__":

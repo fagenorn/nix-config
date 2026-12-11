@@ -38,7 +38,8 @@ once nothing is held rather than starving. A waiter may start when
   its own and beside the `passed` charges. Only the first waiter reserves. The holders the first waiter waits on are not added to
   that sum, as it does not fit beside them and no later job could ever pass; the `passed` ones are, so the jobs that start past the
   first waiter never hold more than the budget less its charge, and it starts once the holders ahead of it end, however many small
-  jobs follow.
+  jobs follow. It also fits in free memory (the reading less the floor and the `admitted` charges) beside that charge, so a
+  stream of small jobs cannot keep free memory under what the first waiter needs.
 
 `inputs(declaration, directory, now)` reads what the decision needs: the slot history in `directory` and the floor record that
 `verify_memory` names, the one the watcher enforces. It answers None for a host that states no `memory_budget_gib` (both counts
@@ -196,7 +197,7 @@ def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: Flo
     for index, raw in enumerate(line):
         charge = min(raw, budget)
         if (taken + charge <= budget and charge <= free
-                and (reserved is None or reserved + behind + charge <= budget)):
+                and (reserved is None or (reserved + behind + charge <= budget and reserved + charge <= free))):
             return index
         if index == 0:
             reserved = charge
@@ -273,9 +274,17 @@ def _read_floor(record: Path, now: float) -> FloorReading:
     return FloorReading(available, floor, sampled)
 
 
+def fallback(name: str, why: str) -> Admission:
+    """The count admission of `FALLBACK_COUNT` holders, after one stderr line per process naming the input that failed."""
+    global _fallback_said
+    if not _fallback_said:
+        _fallback_said = True
+        print(FALLBACK_LINE.format(name=name, why=why, count="four"), file=sys.stderr)
+    return Admission(None)
+
+
 def inputs(declaration: dict, directory: Path, now: float) -> Admission | None:
     """The admission for this host at `now`, from the history in `directory` (see the module docstring)."""
-    global _fallback_said
     declared = host_admission.memory_budget_gib(declaration)
     if declared is None:
         return None
@@ -286,8 +295,5 @@ def inputs(declaration: dict, directory: Path, now: float) -> Admission | None:
             raise Unread("floor record", "not declared")
         floor = _read_floor(member[0], now)
     except Unread as unread:
-        if not _fallback_said:
-            _fallback_said = True
-            print(FALLBACK_LINE.format(name=unread.name, why=unread.why, count="four"), file=sys.stderr)
-        return Admission(None)
+        return fallback(unread.name, unread.why)
     return Admission(effective_budget(declared, records, now), charges(records, now), floor)

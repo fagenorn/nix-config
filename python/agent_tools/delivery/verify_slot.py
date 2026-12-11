@@ -238,6 +238,7 @@ from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
 
 CREDENTIALS = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@")
+NO_ROOM_LINE = "verify-slot: no room in the memory budget of this host came free within {limit}s; nothing ran"
 NO_SLOT_LINE ="verify-slot: no verify slot came free within {limit}s; nothing ran"
 BUILD_WAITING_LINE = "verify-slot: all {count} build slots of this host are taken; waiting"
 WAITING_LINE = "verify-slot: all {count} verify slots of this host are taken; waiting"
@@ -974,7 +975,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             taken = time.monotonic()
             waited = taken - begin
             if isinstance(error, build_slot.NoBuildSlot):
-                _say(NO_SLOT_LINE.format(limit=wait_limit))
+                _say((NO_ROOM_LINE if budgeted else NO_SLOT_LINE).format(limit=wait_limit))  # a budget host waited for memory, not a slot
             code = NO_SLOT_EXIT if isinstance(error, build_slot.NoBuildSlot) else 128 + run.received
             return code
         except OSError as error:

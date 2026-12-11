@@ -1,5 +1,5 @@
 """An older engine for a stubbed run: a copy of `python/` that has one declared outcome and its mappings removed, and a
-host admission that does not know the `verify_memory` and `memory_budget_gib` members of the host declaration.
+host admission that does not know the `verify_memory` member of the host declaration.
 
 `older_engine(tmp)` copies the package into `tmp` and removes `closed` from `landing pull`'s verdicts in
 `command_verdicts.json` and from the `on` of every step that runs it (`land-attempt` and `look`), so a run started on that tree
@@ -24,7 +24,7 @@ def older_engine(tmp: Path) -> Path:
     text = admission.read_text(encoding="utf-8")
     known = '"verify_memory", "suite_jobs", "build_slots", "memory_budget_gib"})'
     assert known in text
-    admission.write_text(text.replace(known, '"suite_jobs", "build_slots"})'), encoding="utf-8")
+    admission.write_text(text.replace(known, '"suite_jobs", "build_slots", "memory_budget_gib"})'), encoding="utf-8")
     verdicts = tree / DELIVERY / "command_verdicts.json"
     document = json.loads(verdicts.read_text(encoding="utf-8"))
     document["landing"]["subcommands"]["pull"].remove("closed")

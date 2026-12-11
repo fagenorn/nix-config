@@ -573,6 +573,21 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         self.assertFalse(self.mark("a", "start").exists())
         self.assertTrue(err.strip())
 
+    def test_a_memory_budget_member_is_accepted_and_the_run_starts(self):
+        # a budget host draws a session's run on the pool (BudgetLaneTest has the lanes); with no history it counts four
+        self.declare(memory_budget_gib=30)
+        first = self.start("a")
+        self.assertTrue(wait_for(self.mark("a", "start")))
+        self.release("a")
+        self.assertEqual(self.finish(first)[0], 0)
+
+    def test_a_memory_budget_member_that_is_not_a_positive_number_runs_nothing(self):
+        self.declare(memory_budget_gib=0)
+        code, err = self.finish(self.start("a"))
+        self.assertEqual(code, 2)
+        self.assertFalse(self.mark("a", "start").exists())
+        self.assertIn("memory_budget_gib", err)
+
     def test_a_child_that_cannot_start_or_no_child_is_refused(self):
         missing_code, _ = self.finish(self.start("x", argv=["/nonexistent/program"]))
         empty = subprocess.run(

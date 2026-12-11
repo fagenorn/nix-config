@@ -112,14 +112,14 @@ class BuildSlotRunTest(unittest.TestCase):
                 if pipe is not None:
                     pipe.close()
 
-    def home(self, name: str, build_slots: int | None = None) -> Path:
+    def home(self, name: str, build_slots: int | None = None, **extra: object) -> Path:
         home = self.tmp / f"home-{name}"
         target = home / ".agents/share/host-declaration.json"
         target.parent.mkdir(parents=True)
         if build_slots is not None:
             declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
             declaration.pop("memory_budget_gib")  # these tests drive the count; the pool has its own tests
-            target.write_text(json.dumps({**declaration, "build_slots": build_slots}))
+            target.write_text(json.dumps({**declaration, "build_slots": build_slots, **extra}))
         return home
 
     def env(self, home: Path) -> dict[str, str]:
@@ -232,6 +232,15 @@ class BuildSlotRunTest(unittest.TestCase):
                     env={**self.env(self.home(name, build_slots=build_slots)), "UseSharedCompilation": "true"},
                     capture_output=True, text=True, timeout=60)
                 self.assertEqual((completed.returncode, completed.stdout), (0, expected), completed.stderr)
+
+    def test_a_memory_budget_host_with_no_history_still_bounds_the_command_and_says_it_counts_four(self) -> None:
+        show = "import os; print(os.environ.get('UseSharedCompilation'), os.environ.get('MSBUILDDISABLENODEREUSE'))"
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c", show],
+            env={**self.env(self.home("budgeted", build_slots=1, memory_budget_gib=30)), "UseSharedCompilation": "true"},
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual((completed.returncode, completed.stdout), (0, "false 1\n"))
+        self.assertEqual(completed.stderr, "build-budget: the slot history is absent; admitting four at a time until it can be read\n")
 
     def test_a_run_that_takes_a_slot_appends_one_record_and_a_run_inside_it_appends_none(self) -> None:
         completed = subprocess.run(
