@@ -79,7 +79,8 @@ class ManagerContractSizeTest(unittest.TestCase):
                      "If you cannot read those documents from your session, apply these sentences",
                      "Only pictures of this sprint are accepted",
                      "the same questions in the same order",
-                     "check `sprint recap` and your own replies first"):
+                     "check `sprint recap` and your own replies first",
+                     "Any refusal by the guard or the console of a merge or of a rerun is reported as Reporting says and never asked about."):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
         self.assertNotIn(". a picture", text)
