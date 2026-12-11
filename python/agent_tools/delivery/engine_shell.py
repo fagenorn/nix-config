@@ -814,7 +814,7 @@ def _walk_recorded(run_dir: Path, table: CommandTable, scope: _Scope, clock: Cal
 def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
           recheck: bool = False, renew_first: bool = False) -> tuple[int, dict]:
     """Walk the run to its end. With `renew_first` (a continued run), the claim is renewed before the first step, which
-    removes the `stopped` mark `forge-claim park` left, so no fresh run is handed the claim of a run that works again."""
+    removes the `stopped` mark `forge-claim park` left, so a run that works again no longer reads as parked."""
     run = engine_ledger.read_run(run_dir)
     name = run["procedure"]
     procedure = _load(run_dir / "procedure" / f"{name}.json")

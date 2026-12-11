@@ -13,7 +13,7 @@ already read, the `needs` (the entries of the manager's `--needs-file`), and the
 fakes (`_sleep`, the poll pause, is patched through the module).
 
 The batch is `batches/<batch id>/` under the engine state (`~/.agents/state/engine/`), a new directory for each run:
-- `batch.json`: `{"attended", "issues", "project"}`, the issues in the owner's order, `attended` always true;
+- `batch.json`: `{"attended", "issues", "project"}`, issues in the owner's order, `attended` always true (format only);
 - `events.jsonl`, append-only, one compact line each: `intake` (`rows`, `eligible` and `blockers` of the intake),
   `asking` (#2175: written before the start round is sent), `needs` (`entries`, `round`, `error`, `sent`, `sprint`),
   `admitted` (`issue`, and `stacked` for a stacked admission) and `ended` (`issue`, `end`, `need`, `detail`,
