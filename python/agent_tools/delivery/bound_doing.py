@@ -22,12 +22,20 @@ It reads the file without following a link, only when it is a regular file of th
 at most its last `MAX_BYTES`; a line that is not a JSON object of three strings is skipped, and a
 file that cannot be read folds to all None.
 
+Command line: `python3 -m agent_tools.delivery.bound_doing build <label> -- <argv>` notes build `<label>` as
+running, runs `argv` with this process's stdin and stderr and its stdout passed through, notes the build as ended
+and exits with the code of `argv`: 127 and a `bound-doing: cannot start <argv0>: <error>` line on stderr when
+`argv` cannot start, 128 plus the signal for one that a signal ended. With `ENV` unset it only runs `argv`. The
+`conformance` recipe realises the agent platform through it, so a stop during that build names the build.
+
 No engine module imports this module.
 """
 
 import json
 import os
 import stat
+import subprocess
+import sys
 
 ENV = "VERIFY_SLOT_DOING"
 MEMBER = "member"
@@ -101,3 +109,25 @@ def doing(path: str | os.PathLike) -> dict[str, str | None]:
         elif kind == BUILD and state == ENDED and folded[BUILD] == value:
             folded[BUILD] = None
     return folded
+
+
+def main(argv: list[str]) -> int:
+    """`build <label> -- <argv>`: run `argv` as a noted build and return its exit code."""
+    if len(argv) < 4 or argv[0] != "build" or argv[2] != "--":
+        print("usage: bound_doing build <label> -- <argv>", file=sys.stderr)
+        return 2
+    label, command = argv[1], argv[3:]
+    note(BUILD, label, RUNNING)
+    try:
+        try:
+            code = subprocess.run(command).returncode
+        except OSError as error:
+            print(f"bound-doing: cannot start {command[0]}: {error}", file=sys.stderr)
+            return 127
+    finally:
+        note(BUILD, label, ENDED)
+    return 128 - code if code < 0 else code
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

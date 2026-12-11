@@ -156,9 +156,9 @@ test-touched:
 conformance-tools:
   out="$(nix eval --raw {{quote(justfile_directory() + "#agent-platform.outPath")}})" || exit; if [ -e "$out" ]; then exit 0; fi; {{build_slot}} nix build --no-link {{quote(justfile_directory() + "#agent-platform")}}
 
-# Run Conformance over every rule as the required CI check does (the conformance command). It takes no build slot: the host declares it a short command (ADR-delivery-024, ADR-delivery-042), and its bound would end it while it waited for one. Its tools are built by `conformance-tools` before its bound.
+# Run Conformance over every rule as the required CI check does (the conformance command). It takes no build slot: the host declares it a short command (ADR-delivery-024, ADR-delivery-042), and its bound would end it while it waited for one. Its tools are built by `conformance-tools` before its bound. The platform is realised first, in the bound, and the realisation is noted as a build in the doing log (`agent_tools.delivery.bound_doing build`), so a stop in it names the build; the built `conformance` then runs with its `bin` first on PATH, as `nix shell` did.
 conformance:
-  nix shell {{quote(justfile_directory() + "#agent-platform")}} --command conformance run --purpose ci --lint-times
+  out="$(PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.bound_doing build {{quote(justfile_directory() + "#agent-platform")}} -- nix build --no-link --print-out-paths {{quote(justfile_directory() + "#agent-platform")}})" || exit; PATH="$out/bin:$PATH" exec conformance run --purpose ci --lint-times
 
 # Print the two variables the lifecycle guard's test reads, from the built ./result (`test-touched` builds first).
 claude-guard-test-env:

@@ -16,10 +16,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery import bound_doing
 from agent_tools.project_contract import resolve_project
 
 TIER = "integration"  # it needs the `just` binary to parse the justfile: continuation lines, shebang bodies, per-OS recipes
@@ -309,6 +311,84 @@ class ToolsRecipeTest(unittest.TestCase):
             self.assertEqual(done.returncode, 7, done.stderr)
             self.assertEqual(len(self.builds()), 1)
             self.assertIn("stub nix: build said so", done.stderr)
+
+
+class ConformanceRecipeTest(unittest.TestCase):
+    """The committed `conformance` recipe, run through `just` against a stub `nix` whose build blocks until released."""
+
+    NIX = (
+        '#!/bin/sh\n'
+        'test "$1" = build || exit 2\n'
+        'echo "$*" > "$STUB_BUILD_ARGS"; : > "$STUB_STARTED"\n'
+        'while [ ! -e "$STUB_RELEASE" ]; do sleep 0.05; done\n'
+        'test "${STUB_BUILD_CODE:-0}" = 0 || exit "$STUB_BUILD_CODE"\n'
+        'echo "$STUB_OUT"\n')
+    CONFORMANCE = '#!/bin/sh\necho "$*" > "$STUB_CONFORMANCE_ARGV"\nexit 5\n'
+
+    def setUp(self) -> None:
+        self.assertIsNotNone(JUST, "just is not on PATH")
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name).resolve()
+        (self.tmp / "fakebin").mkdir()
+        nix = self.tmp / "fakebin" / "nix"
+        nix.write_text(self.NIX, encoding="utf-8")
+        nix.chmod(0o755)
+        self.out = self.tmp / "store" / "agent-platform"
+        (self.out / "bin").mkdir(parents=True)
+        conformance = self.out / "bin" / "conformance"
+        conformance.write_text(self.CONFORMANCE, encoding="utf-8")
+        conformance.chmod(0o755)
+        self.doing = self.tmp / "doing.jsonl"
+        self.doing.touch()
+        self.env = {
+            "PATH": ":".join([str(self.tmp / "fakebin"), str(Path(shutil.which("python3")).parent),
+                              str(Path(JUST).parent), "/usr/bin", "/bin"]),
+            "HOME": str(self.tmp), "VERIFY_SLOT_DOING": str(self.doing), "STUB_OUT": str(self.out),
+            "STUB_BUILD_ARGS": str(self.tmp / "build.args"), "STUB_STARTED": str(self.tmp / "started"),
+            "STUB_RELEASE": str(self.tmp / "release"), "STUB_CONFORMANCE_ARGV": str(self.tmp / "conformance.argv")}
+
+    def start(self, **env: str) -> subprocess.Popen:
+        process = subprocess.Popen(
+            [JUST, "--justfile", str(REPO_ROOT / "justfile"), "--working-directory", str(self.tmp), "conformance"],
+            cwd=self.tmp, env={**self.env, **env}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stderr.close)
+        return process
+
+    def await_started(self) -> None:
+        for _ in range(400):
+            if (self.tmp / "started").exists():
+                return
+            time.sleep(0.05)
+        self.fail("the stub nix never started its build")
+
+    def test_conformance_notes_the_platform_build_while_it_runs_and_then_runs_the_built_conformance(self) -> None:
+        label = f"{REPO_ROOT}#agent-platform"
+        process = self.start()
+        self.await_started()
+        self.assertEqual(bound_doing.doing(self.doing)["build"], label)
+        (self.tmp / "release").touch()
+        process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 5)
+        self.assertIsNone(bound_doing.doing(self.doing)["build"])
+        self.assertEqual((self.tmp / "build.args").read_text().strip(), f"build --no-link --print-out-paths {label}")
+        self.assertEqual((self.tmp / "conformance.argv").read_text().strip(), "run --purpose ci --lint-times")
+        (self.tmp / "started").unlink()
+        (self.tmp / "release").unlink()
+        (self.tmp / "conformance.argv").unlink()
+        self.doing.write_text("")
+        failing = self.start(STUB_BUILD_CODE="7")
+        self.await_started()
+        self.assertEqual(bound_doing.doing(self.doing)["build"], label)
+        (self.tmp / "release").touch()
+        failing.communicate(timeout=60)
+        self.assertEqual(failing.returncode, 7)
+        self.assertFalse((self.tmp / "conformance.argv").exists())
+        self.assertIsNone(bound_doing.doing(self.doing)["build"])
+        self.assertIn('"state":"ended"', self.doing.read_text())
 
 
 if __name__ == "__main__":
