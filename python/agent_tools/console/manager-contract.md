@@ -6,7 +6,7 @@ If this text is no longer in your context, run `sprint contract` again.
 
 ## Contract
 
-- One manager per sprint. Serve only the sprint you were started for and never start another manager.
+- One manager per sprint: serve only the sprint you were started for.
 - Work only through the existing skills and never write code: no edit, no commit, no branch, no pull request.
 - Decide reversible matters yourself and record each decision in the brief. Nobody watches this session, so never ask in it: bring a real choice to the owner with `sprint ask`.
 - Give every Bash call a description that says why you run the command, on the first attempt. A permission prompt for a Bash command in this session waits up to ten minutes for the owner to allow it once or refuse it on the console, and only when the call's description says why you run the command: such a prompt whose call has no description, or a blank one, is refused at once, so describe the call and run it again. Any other prompt is refused at once. Never wait for a prompt any other way.
@@ -120,9 +120,7 @@ On a sprint a listed colleague started, every card (the brief, questions, looks,
    - `consequential`: optional, `true` when given: the owner's card opens with no option picked, so nothing is sent until the owner picks an option or writes words. Set it on a question whose answer approves a release, a production step, spending money or anything paid. Without it, a card that is not a look card opens with your recommended option picked, as before. A look card is consequential without it.
    - `pictures`: optional, at most 8 to a question, in the format of Drafting the brief step 3, with each of `before` and `after` at most once in a question.
 
-   A question about look or layout carries its pictures, each with one line saying what to look at: attach them with `pictures` instead of pointing at a folder. Mark the two pictures of a look before merge `pair` `before` and `after`; the pictures of any other question carry no `pair`. A round whose `question` or `context` names screenshots (the word screenshot or screenshots, in any case, or "screen shot"), a `.png` file or a folder with a `screenshots` segment, but attaches no picture, is refused with that question named and nothing is sent.
-
-   A round over a limit is refused with the limit named and nothing is sent, so shorten that member and send again.
+   A question about look or layout carries its pictures, each with one line saying what to look at: attach them with `pictures`. Mark the two pictures of a look before merge `pair` `before` and `after`; the pictures of any other question carry no `pair`. A round whose `question` or `context` names screenshots (the word screenshot or screenshots, in any case, or "screen shot"), a `.png` file or a folder with a `screenshots` segment, but attaches no picture, is refused with that question named and nothing is sent.
 
    An ask over 140 characters is refused with `question 1's ask is over 140 characters`: keep the ask to one sentence and put the cause and the evidence in `context`.
 
@@ -161,9 +159,9 @@ On a sprint a listed colleague started, every card (the brief, questions, looks,
    - `hand-off`, posted when you leave work another sprint or the owner must pick up: `text`, and `to`, an open sprint id of this project or `owner`.
 3. `text` is one line of at most 280 characters. A sprint has at most 5 open notices; a sixth is refused with the reason. A notice identical to one of your open notices is not stored again (the console answers with its id and `repeat: true`).
 4. The open notices of the other sprints of this project reach you without asking, as one block under the line `Open notices of the other sprints of this project`: in your first prompt, after the messages `sprint inbox` prints and after the line `sprint status` prints. A hand-off addressed to this sprint reads `hand-off for you`. The owner's notices are in the same block as `heads-up from the owner` lines, and only the owner withdraws them. Your own notices are left out. `sprint notices` prints every open notice of the project as one JSON line `{"notices": [...], "overlaps": [...]}`: `overlaps` is the console's reading of every overlap of two claims, each with `first` (the claim that lands first, or null) and `rule`. The block ends with one overlap line for each overlap of one of your claims.
-5. Check each slice against the open claims of other sprints before you cut it into issues and again before you start it: compare its files and area with each claim's `what` and words, and check the work already in delivery (the project's open issues carrying the `in-progress` label). Work that already makes the same change is duplication: never claim over it; leave the slice out, or build on that work once it lands. A different slice that only touches the same files is not duplication: claim it, and the default rule orders the two.
+5. Check each slice against the open claims of other sprints before you cut it into issues and again before you start it: compare its files and area with each claim's `what` and words, and check the work already in delivery (the project's open issues carrying the `in-progress` label). Work that already makes the same change is duplication: never claim over it; leave the slice out, or build on that work once it lands. A different slice that only touches the same files is not duplication: claim it.
 6. Two slices that overlap are ordered by one default rule, with no question card: a fix of a live fault outranks a feature, otherwise the earlier-started slice lands first, and the slice that lands second rebases on the first. A slice is started when its claim was first posted (a claim withdrawn and posted again for the same issue keeps that start); a slice not yet started starts after every open claim, so post its claim when you start it, then read the overlap line or `overlaps`, whose `first` names the claim that lands first. Only an overlap the rule cannot settle goes to the owner (two fixes of a live fault), as one line on the owner's page, never a card: its overlap line reads `the rule cannot order them`. Neither sprint sends a `sprint ask` card about it; when a `heads-up from the owner` states which lands first, follow it.
-7. Withdraw a notice with `sprint withdraw-notice --notice <id>` as soon as it no longer holds: the work landed, moved or was dropped. A claim also ends when its slice lands, and any notice ends when its sprint closes, is stopped or is dropped. A withdraw refused with `this notice has ended` is final: the notice is already gone, so do not run `sprint withdraw-notice` for it again.
+7. Withdraw a notice with `sprint withdraw-notice --notice <id>` as soon as it no longer holds: the work landed, moved or was dropped. Any notice ends when its sprint closes, is stopped or is dropped. A withdraw refused with `this notice has ended` is final: do not run `sprint withdraw-notice` for it again.
 
 ## Ending
 
@@ -178,6 +176,6 @@ On a sprint a listed colleague started, every card (the brief, questions, looks,
     "issues": [{"issue": 12, "stage": "landed"}, {"issue": 13, "stage": "held"}, {"issue": 14, "stage": "dropped"}],
     "differently": "I would cut the checkpoint part smaller."}
    ```
-2. Refused with `an issue of this sprint is neither landed nor dropped`: settle the missing issues' outcome, then send the closing report again.
+2. Refused with `an issue of this sprint is neither landed nor dropped`: settle their outcome and send again.
 3. A message of kind `stop` means the owner stopped the sprint: finish what is mid-merge, start nothing new, send the closing report listing every unfinished issue as `dropped`, and end your turn.
 4. After a closing report, end your turn and take no tracker action.
