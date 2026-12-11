@@ -36,17 +36,24 @@ procedures the merge base with the integration branch does not already carry
 (`size_findings.change_breaches`; `size_findings.annotation`: the file and line, an engine
 breach with none), all of them, so the job log carries every finding. The report's check keeps
 every breach of the tree; only the change's own are annotated.
+
+Doing log (issue 2642). When `VERIFY_SLOT_DOING` names a doing log (`agent_tools.delivery.bound_doing`, which
+`verify-slot` gives a bounded command), each never-rise rule notes itself as the log's member, `running`, just
+before its `find` starts (`rule_stopwatch`), so a bounded run that ends at its bound says which rule it was
+checking. Nothing is noted, and no stopwatch is made without `--lint-times`, when the variable is unset.
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
+import os
 from pathlib import Path
 import platform
 import sys
 
-from agent_tools.delivery import lint_time
+from agent_tools.delivery import bound_doing, lint_time
 from agent_tools.project_contract import conformance_checks as CHECKS_MODULE
 from agent_tools.project_contract import conformance_registry as registry
 from agent_tools.project_contract import resolve_project, size_findings
@@ -665,12 +672,35 @@ def build_report(purpose: str, context: Context, checks: list[dict]) -> dict:
 # --------------------------------------------------------------------------
 
 
+class RuleNotes(lint_time.Stopwatch):
+    """A stopwatch whose timed enforcers also note their rule in the doing log before they run."""
+
+    def timed(self, enforcers):
+        return super().timed(tuple(
+            dataclasses.replace(enforcer, find=self._noting(enforcer)) for enforcer in enforcers))
+
+    @staticmethod
+    def _noting(enforcer):
+        def find(snapshot):
+            bound_doing.note(bound_doing.MEMBER, enforcer.rule, bound_doing.RUNNING)
+            return enforcer.find(snapshot)
+
+        return find
+
+
+def rule_stopwatch(lint_times: bool):
+    """The stopwatch of a run: `RuleNotes` when a doing log is named or times are asked, else `None`."""
+    if lint_times or os.environ.get(bound_doing.ENV):
+        return RuleNotes()
+    return None
+
+
 def command_run(args: argparse.Namespace) -> int:
     """Contract: prints one schema-valid report and returns 0, 2 for a
     non-passing workflow_entry, or 1 for a non-passing ci. It catches nothing:
     an unexpected exception reaches main's single boundary and becomes the D15
     refusal (D29)."""
-    stopwatch = lint_time.Stopwatch() if args.lint_times else None
+    stopwatch = rule_stopwatch(args.lint_times)
     context = Context(
         root=(Path(args.repo_root).resolve() if args.repo_root
               else Path.cwd().resolve()),
@@ -698,7 +728,7 @@ def command_run(args: argparse.Namespace) -> int:
                 commands.project_ids(), size_findings.CHECK_SECONDS)
         for record in size_findings.size_findings(context.findings, engine):
             sys.stderr.write(size_findings.annotation(record) + "\n")
-    record = stopwatch.record() if stopwatch is not None else None
+    record = stopwatch.record() if args.lint_times else None
     if record is not None:
         sys.stderr.write(lint_time.record_line(record) + "\n")
     if args.purpose == "workflow_entry" and report["outcome"]["status"] != "passed":
