@@ -711,6 +711,13 @@ class FoldTableTest(unittest.TestCase):
         self.assertEqual(engine_ledger.fold(RUN, waited, never).stop["name"], "engine-fault")
         self.assertIsNone(engine_ledger.fold(RUN, walked, never).stop)
 
+    def test_a_retired_superseded_stop_folds_its_reason_into_the_stop(self):
+        head = "a" * 40
+        retired = engine_ledger.validate_event({
+            **EXAMPLES["stop_reached"], "stop": "superseded", "need": "nothing", "retired": "closed", "head": head})
+        folded = engine_ledger.fold(RUN, [retired], never)
+        self.assertEqual(folded.stop, {"name": "superseded", "need": "nothing", "retired": "closed"})
+
     def test_a_host_build_wait_shows_its_place_and_an_age_that_grows_with_the_clock(self):
         since = "2026-11-21T16:00:00Z"
         started = NOW.replace(minute=0, second=0)
