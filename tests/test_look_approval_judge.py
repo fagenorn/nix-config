@@ -78,13 +78,14 @@ class CarryJudgeTest(unittest.TestCase):
                   f"compare/{B}...{HEAD}": cmp(commits=[(A, [FORK]), (HEAD, [A, "7" * 40])])}
         pictured = comment(5, lm.approval_body(1200, 12, A, "approved", "m1", pictures=digest))
         pictureless = comment(5, lm.approval_body(1200, 12, A, "approved", "m1"))
-        for name, approval, rule in (("own-files, pictured", pictured, lm.OWN_FILES_RULE),
-                                     ("page-files, pictured", pictured, lm.PAGE_FILES_RULE),
-                                     ("own-files, pictureless", pictureless, lm.OWN_FILES_RULE),
-                                     ("page-files, pictureless", pictureless, lm.PAGE_FILES_RULE)):
+        for name, approval, rule in (("own-files, pictured", pictured, "own-files"),
+                                     ("page-files, pictured", pictured, "page-files"),
+                                     ("own-files, pictureless", pictureless, "own-files"),
+                                     ("page-files, pictureless", pictureless, "page-files")):
             with self.subTest(name):
                 data = {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
-                    approval, comment(6, lm.carry_body(1200, 12, A, HEAD, None, rule=rule))]}],
+                    approval, comment(6, forge_markers.render(lm.CARRY_KIND, {
+                        "issue": "1200", "pr": "12", "from": A, "to": HEAD, "rule": rule}, "x"))]}],
                         "carry": {"base": B, "reads": served}}
                 code, out = self.judge(json.dumps(data))
                 self.assertEqual((code, out["verdict"], out["issue"]), (1, "refuse", 1200))

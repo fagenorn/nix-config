@@ -484,7 +484,6 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
         self.read = self.enterContext(mock.patch.object(landing.look_approval, "read_status"))
         self.comments = self.enterContext(mock.patch.object(landing.look_approval.forge_markers, "list_comments",
                                                             return_value=[]))
-        self.carry = self.enterContext(mock.patch.object(landing.look_approval, "carry_own_files"))
         self.written = self.enterContext(mock.patch.object(landing.look_approval, "carry_result"))
 
     def holder(self, *, marked: bool) -> str:
@@ -506,7 +505,6 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "look", 12, SHA), answer)
         self.assertEqual(answer["lock"]["verdict"], "already_held")
         self.read.assert_called_once_with(SLUG, ISSUE, 12, SHA)
-        self.carry.assert_not_called()
         self.written.assert_not_called()
 
     def test_held_in_a_marked_delivery_holds_an_earlier_approval_only_under_a_picture_match_line_for_the_head(self):
@@ -537,7 +535,6 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
                 self.comments.return_value = comments
                 status, answer = self.held(self.holder(marked=True))
                 self.assertEqual((status, answer["verdict"]), (0, verdict), answer)
-                self.carry.assert_not_called()
                 self.written.assert_not_called()
 
     def test_held_in_a_marked_delivery_merges_an_approved_head(self):
