@@ -570,7 +570,7 @@ class DeclaredBoundTest(SlotHarness, unittest.TestCase):
         bin_dir = Path(self.home) / "bin"
         bin_dir.mkdir()
         just = bin_dir / "just"
-        just.write_text("#!/bin/sh\nexec sleep 60\n")
+        just.write_text('#!/bin/sh\ncase "$1" in *-tools) exit 0;; esac\nexec sleep 60\n')  # the declared prepare ends at once
         just.chmod(0o755)
         original = os.getcwd()
         os.chdir(repo)
