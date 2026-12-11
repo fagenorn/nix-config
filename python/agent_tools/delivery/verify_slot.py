@@ -103,6 +103,14 @@ nor defers to one. Within the lane free slots go to the first waiters in service
 waiters first, then ticket number. Any other run, including the same argv in another repository,
 takes the long lane as before.
 
+Prepare (issue 2642). A short command's entry may carry a `prepare` argv (`host_admission.short_command`
+returns it). Before the run joins the short queue, in this order, this run runs that argv in its working
+directory with inherited stdio, no bound and no verify slot, so the build a bounded command needs happens
+before its bound starts. A signal during the prepare ends the run as one during the queue wait does
+(128 plus the signal). A prepare that exits non-zero prints `PREPARE_FAILED_LINE` (its argv and its code),
+ends the run with that code and never starts the command; one that cannot start exits 127. The bounded child
+gets its bound in `VERIFY_SLOT_BOUND_SECONDS` (`BOUND_ENV`); a long command's environment never carries it.
+
 Memory. When the host declares `verify_memory` (`agent_tools.delivery.host_admission`), a long-lane
 run that is first in line also waits for memory before it tries a slot. It reads the memory floor's
 record (`agent_tools.hosts.memory_floor`) and starts only on a usable, fresh reading whose
@@ -227,6 +235,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -271,6 +280,8 @@ USAGE_EXIT = 2
 CANNOT_START_EXIT = 127
 SHORT_BOUND_LINE = "verify-slot: this short command ran past its {bound}s bound and was ended"
 SHORT_DOING_LINE = "verify-slot: at the bound it was {what}"
+PREPARE_FAILED_LINE = "verify-slot: the prepare {argv} exited {code}, so the command was not started"
+BOUND_ENV = "VERIFY_SLOT_BOUND_SECONDS"
 NOTHING_DOING = "doing nothing it recorded"
 BOUND_EXIT = 124
 SHORT_GRACE_SECONDS = 5.0
@@ -865,7 +876,9 @@ def _spawn(argv: list[str], run: _Run, bound: int | None, doing: str | None) -> 
         # The child inherits the build slot's descriptor, so the slot stays held while the command's work outlives this process.
         slots = build_slot.fds()
         env = build_slot.dotnet_off(os.environ)  # a .NET build leaves no server holding the slot
+        env.pop(BOUND_ENV, None)
         if bound is not None:
+            env[BOUND_ENV] = str(bound)
             env.pop(bound_doing.ENV, None)
             if doing is not None:
                 env[bound_doing.ENV] = doing
@@ -942,8 +955,9 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     lane = verify_queue.LONG_LANE
     bound = None
     short = None if declaration is None else host_admission.short_command(declaration, group, argv)
+    prepare = None
     if short is not None:
-        count, lane, bound = short[0], verify_queue.SHORT_LANE, short[1]
+        count, lane, bound, prepare = short[0], verify_queue.SHORT_LANE, short[1], short[2]
     rule = None
     if short is None and declaration is not None:
         declared = host_admission.verify_memory(declaration, group)
@@ -986,6 +1000,16 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             return code
         except OSError as error:
             raise SlotError(f"cannot take a build slot: {error}") from None
+        if prepare is not None:
+            code = _run_child(prepare, run)
+            if code != 0:
+                acquired = True
+                taken = time.monotonic()
+                waited = taken - begin
+                if run.received is None:
+                    _say(PREPARE_FAILED_LINE.format(argv=shlex.join(prepare), code=code))
+                return code
+            begin = time.monotonic()  # the prepare is neither a wait for a slot nor part of the wait limit
         try:
             held, code, joined = _acquire(
                 directory, count, remaining, run, live, group, key, command, limit, lane, rule, wait_limit)

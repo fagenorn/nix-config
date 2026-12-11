@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import pty
+import shlex
 import signal
 import subprocess
 import sys
@@ -485,6 +486,45 @@ class DoingTest(SlotHarness, unittest.TestCase):
         entry = json.loads(report.read_text())
         self.assertEqual((entry["doing"]["member"], entry["doing"]["lock"]), ("fixture-member", str(lock)))
         self.assertEqual([path.name for path in self.slots.iterdir() if path.name.startswith("doing")], [])
+
+
+PREPARE_SLEEP = """
+import sys, time
+time.sleep(2)
+open(sys.argv[1], "w").close()
+sys.exit(int(open(sys.argv[2]).read()))
+"""
+
+PREPARED_COMMAND = """
+import os, sys
+open(sys.argv[2], "w").close()
+sys.exit(0 if os.path.exists(sys.argv[1]) and os.environ.get("VERIFY_SLOT_BOUND_SECONDS") == "1" else 9)
+"""
+
+
+class PrepareTest(SlotHarness, unittest.TestCase):
+    def test_a_declared_prepare_runs_before_the_bound_and_a_failed_one_stops_the_command(self):
+        prepared, started, exit_code = (self.marks / name for name in ("prepared", "command-started", "prepare-exit"))
+        command = [sys.executable, "-c", PREPARED_COMMAND, str(prepared), str(started)]
+        script = self.marks / "prepare.py"
+        script.write_text(PREPARE_SLEEP)
+        prepare = [sys.executable, str(script), str(prepared), str(exit_code)]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {
+            "example/alpha": [{"argv": command, "prepare": prepare}]}})
+        repository = self.repository("alpha", "git@github.com:example/alpha.git")
+        for code in (0, 3):
+            with self.subTest(prepare_exit=code):
+                for mark in (prepared, started):
+                    mark.unlink(missing_ok=True)
+                exit_code.write_text(str(code))
+                outcome, err = self.finish(self.start("prepared", argv=command, cwd=repository), timeout=30)
+                self.assertEqual(outcome, code, err)
+                if code == 0:
+                    self.assertTrue(started.exists())
+                else:
+                    self.assertIn(verify_slot.PREPARE_FAILED_LINE.format(argv=shlex.join(prepare), code=code),
+                                  err.splitlines())
+                    self.assertFalse(started.exists())
 
 
 class _OffsetClock:
