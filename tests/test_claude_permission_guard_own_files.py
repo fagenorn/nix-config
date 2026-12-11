@@ -23,18 +23,24 @@ class OwnFilesCarryGuardTest(unittest.TestCase):
             locals()[_name] = _member
     del _name, _member, inherited
 
-    def own_files_line(self, cid, a, h, association="OWNER"):
-        return {"id": cid,
-                "body": look_marker.carry_body(
-                    1200, 1300, a, h, None, rule=look_marker.OWN_FILES_RULE),
+    def own_files_line(self, cid, a, h, association="OWNER", rule=look_marker.OWN_FILES_RULE):
+        body = look_marker.carry_body(1200, 1300, a, h, None, rule=look_marker.OWN_FILES_RULE)
+        # The page-files rule is retired and has no writer: its line is the own-files line renamed.
+        return {"id": cid, "body": body.replace("rule=own-files", f"rule={rule}"),
                 "updated_at": "2026-11-16T10:00:00Z", "author_association": association}
 
     def test_an_own_files_carry_does_not_admit_an_approval_across_a_main_merge(self):
         a, h, x = self.LOOK_APPROVED, self.LOOK_HEAD, self.LOOK_X
         compares = self.merges_world([(h, [a, x])])
         for name, comments in {
-            "a pictured approval": [self.look_pics_comment(10, a), self.own_files_line(11, a, h)],
-            "a pictureless approval": [self.look_comment(10, head=a), self.own_files_line(11, a, h)],
+            "a pictured approval, own-files": [
+                self.look_pics_comment(10, a), self.own_files_line(11, a, h)],
+            "a pictureless approval, own-files": [
+                self.look_comment(10, head=a), self.own_files_line(11, a, h)],
+            "a pictured approval, page-files": [
+                self.look_pics_comment(10, a), self.own_files_line(11, a, h, rule="page-files")],
+            "a pictureless approval, page-files": [
+                self.look_comment(10, head=a), self.own_files_line(11, a, h, rule="page-files")],
         }.items():
             with self.subTest(case=name):
                 result = self.run_guard(
