@@ -286,6 +286,7 @@ class TouchedRecipeTest(unittest.TestCase):
             (JUSTFILE.parent / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text(encoding="utf-8"))
         target = work / ".agents/share/host-declaration.json"
         target.parent.mkdir(parents=True)
+        declaration.pop("memory_budget_gib")  # these tests drive the count; the pool has its own tests
         target.write_text(json.dumps({**declaration, "build_slots": build_slots}), encoding="utf-8")
         holder_env = {**run_env, "PYTHONPATH": str(JUSTFILE.parent / "python")}
         holder = str(JUSTFILE.parent / "tests/fixtures/build-slot/holder.py")
