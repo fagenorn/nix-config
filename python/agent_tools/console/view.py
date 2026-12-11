@@ -523,9 +523,12 @@ The texts are shown cut, never refused, though a round logged before the limits 
 (ADR-console-027): the ask and the headline to `MAX_ASK_CHARS` (140), `context` to
 `MAX_CONTEXT_CHARS` (400), each option and the recommendation to `MAX_OPTION_CHARS` (80), each
 with `sprints.cut`; each picture's line to `MAX_PICTURE_LINE_CHARS` (140), and `pictures`
-is `[]` when the question has none. A look card that repeats an earlier ask (issue 2546) lists in `pictures` only the
-pictures not marked `unchanged`, and its `context` ends with one line counting the rest
-(`card_entries.shown_pictures`, `unchanged_line`, `context_text`). `recommended_index` is the recommendation's index among the
+is `[]` when the question has none. A look card that repeats an earlier ask (issue 2546) lists in `pictures` every
+picture but those the console matches itself (issue 2674): a picture marked `unchanged` that is on the approved (`posted`)
+card of the same project, issue, pull request and the head the look repeats, found by its id
+(`card_entries.approved_pictures`, `matched_unchanged`, built once per derive from all its sprints). Its `context` ends
+with one line counting those matched pictures (`card_entries.shown_pictures`, `unchanged_line`, `context_text`); a marked
+picture that is not matched is listed like any other. `recommended_index` is the recommendation's index among the
 logged options, so it names the right option even when two cut options read the same; the owner's
 answer is still an option index into the full logged options. `needs_words_index` lists, ascending,
 the indices among the logged options of the options the manager marked `needs_words` (`[]` when
@@ -3149,7 +3152,8 @@ def _brief_entry(sprint: SprintState) -> dict:
             "started_by": sprint.started_by, **card_parts.brief_parts(sprint)}
 
 
-def _question_entry(sprint: SprintState, question: Question) -> dict:
+def _question_entry(sprint: SprintState, question: Question, approved: card_entries.Approved | None = None) -> dict:
+    matched = card_entries.matched_unchanged(sprint.project_id, question, approved or {})
     ask = cut(question.question, MAX_ASK_CHARS)
     answered = question.answer is not None
     entry = {"type": "inbox_item", "reason": "question",
@@ -3158,7 +3162,7 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
             "title": sprint_title(sprint),
             "round": question.round_id, "index": question.index, "blocker": question.blocker,
             "blocks": question.blocks, "headline": ask,
-            "context": card_entries.context_text(question, MAX_CONTEXT_CHARS),
+            "context": card_entries.context_text(question, MAX_CONTEXT_CHARS, matched),
             "more_questions": 0,
             "questions": [{"question": ask,
                            "options": [cut(o, MAX_OPTION_CHARS) for o in question.options],
@@ -3169,7 +3173,7 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
                            "recommended_index": question.options.index(question.recommended),
                            "needs_words_index": [i for i, option in enumerate(question.options)
                                                  if option in question.needs_words]}],
-            "pictures": _picture_entries(card_entries.shown_pictures(question)),
+            "pictures": _picture_entries(card_entries.shown_pictures(question, matched)),
             "look": card_entries.look_entry(question),
             "items": [], "answers": [], "answered": answered,
             "waiting_since": question.first_asked or question.at,
@@ -3633,7 +3637,8 @@ def derive_view(
     progress_cards = [address(_progress_entry(s)) for s in unprogressed]
     unwakeable_cards = [address(_unwakeable_entry(s, since)) for since, s in unwakeable]
     prompt_cards = [address(card) for card in prompts]
-    question_cards = [address(_question_entry(s, q)) for s, q in asked]
+    approved = card_entries.approved_pictures((sprints or {}).values())
+    question_cards = [address(_question_entry(s, q, approved)) for s, q in asked]
     # A run stopped for the owner's look reads "needs you" only while a card for its issue is open for the viewer: a
     # tracker card, a check on the daily card, or a look question (`engine_runs.who`).
     carded: dict[str, set[int]] = {}

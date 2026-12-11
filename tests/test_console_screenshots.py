@@ -1139,7 +1139,7 @@ class ScreenshotsTest(unittest.TestCase):
 
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 84)
+        self.assertEqual(len(shots.STATES), 87)
         self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
         self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
