@@ -660,6 +660,7 @@ class StatusParityTest(unittest.TestCase):
                     wait = printed["wait"]
                     if wait is not None and wait["wait"] == "host-build":
                         self.assertIsNone(wait.pop("place"))  # the slot directory does not exist
+                        self.assertIs(wait.pop("activation_ahead"), False)
                         seconds = wait.pop("seconds")
                         self.assertIsInstance(seconds, (int, float))
                         self.assertGreaterEqual(seconds, 0)

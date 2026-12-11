@@ -13,10 +13,12 @@ import threading
 import time
 import types
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import size_caps
+from agent_tools.delivery.engine_ledger import RunState
 from agent_tools.hosts import build_slot, slot_ancestry
 
 TIER = "fast"  # standard library only; the holders are small child processes
@@ -468,6 +470,28 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in directory.iterdir()),
                          sorted([name for name in before if name != "ticket-000000000001.lock"]
                                 + [build_slot.LIVE_MARKER]))
+
+    def test_the_line_reader_shows_a_waiting_activation_first_and_marks_it_and_creates_nothing(self) -> None:
+        directory = build_slot.slot_dir()
+        line = {name: build_slot.join(directory, name, False) for name in ("a", "b")}
+        line["activation"] = build_slot.join(directory, "activation", False, activation=True)
+        for waiting in line.values():
+            self.addCleanup(build_slot.leave, waiting)
+        before = sorted(path.name for path in directory.iterdir())
+
+        listed = [(waiter.key, waiter.activation) for waiter in build_slot.line()]
+        self.assertEqual(listed, [("activation", True), ("a", False), ("b", False)])
+        self.assertEqual([build_slot.place(name) for name in ("activation", "a", "b")], [1, 2, 3])
+
+        since = "2026-11-21T16:00:00Z"
+        viewed = {name: build_slot.wait_view(
+            RunState(run=name, project="p", issue=1, stage=None, step=None, wait={"wait": "host-build", "since": since},
+                     stop=None, done=False, last_event=None, process=None, alive=True),
+            datetime(2026, 11, 21, 16, 0, 5, tzinfo=timezone.utc)) for name in ("activation", "a")}
+        viewed = {name: state.wait for name, state in viewed.items()}
+        self.assertEqual({name: wait["activation_ahead"] for name, wait in viewed.items()},
+                         {"activation": False, "a": True})
+        self.assertEqual(sorted(path.name for path in directory.iterdir()), before)
 
     def test_a_waiter_killed_in_line_leaves_it_and_the_next_waiter_takes_the_freed_slot(self) -> None:
         occupant, _ = self.start_holder("occupant", 1)

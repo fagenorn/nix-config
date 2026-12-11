@@ -704,7 +704,7 @@ class FoldTableTest(unittest.TestCase):
         with mock.patch.object(build_slot, "place", return_value=2) as line:
             for seconds in (5, 9):
                 viewed = build_slot.wait_view(build, started + timedelta(seconds=seconds))
-                self.assertEqual(viewed.wait, {**build.wait, "place": 2, "seconds": seconds})
+                self.assertEqual(viewed.wait, {**build.wait, "place": 2, "activation_ahead": False, "seconds": seconds})
             line.assert_called_with(build.run)
             self.assertEqual(build_slot.wait_view(build, started).wait["seconds"], 0)
             self.assertNotIn("place", build.wait)  # the recorded state is not changed
