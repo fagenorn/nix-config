@@ -651,6 +651,17 @@ pull request that it merges once the required checks are green. Its record is
 `~/.agents/state/console/lock-bumps.json` and its `console: lock_bump ...` lines are in
 `~/Library/Logs/agent-console.log`. Which projects get bumps is a separate decision of the owner.
 
+## The short-command declaration
+
+`verify_short_lane` in `home/common/agent-skills/host-declarations/eleven-m5.json` makes nix-config's
+`just lint` (30 s) and `just conformance` (90 s) short commands, and gives each a `prepare` argv, `just lint-tools`
+and `just conformance-tools`, that `verify-slot` runs before the bound starts (issue 2642, ADR-delivery-048). The
+prepare builds the tools the command needs, in a build slot and only on a miss; the bounded run builds nothing. An
+older reader of the declaration (an installed platform `verify-slot`, or an engine's checkout copy from before the
+change) refuses a declaration that carries `prepare`, and every `verify-slot` run that reads it then exits 2. So the
+declaration must be installed (`just switch`) when no verification is running, as ADR-delivery-024 already requires,
+and a host whose declaration lacks the `prepare` fails a bounded lint with `tools_unprepared` when its SDK link is missing.
+
 ## Retiring a model
 
 Deleting a `models` entry stops its download and its declared settings, but leaves

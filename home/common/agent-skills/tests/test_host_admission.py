@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 import threading
@@ -141,8 +142,15 @@ class HostAdmissionTest(unittest.TestCase):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
         shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
         short = host_admission.short_command
-        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "lint"]), (1, 30, None))
-        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "conformance"]), (1, 90, None))
+        host_admission.validate_declaration(eleven)
+        lint = short(eleven, "fagenorn/nix-config", ["just", "lint"])
+        conformance = short(eleven, "fagenorn/nix-config", ["just", "conformance"])
+        self.assertEqual(lint, (1, 30, ["just", "lint-tools"]))
+        self.assertEqual(conformance, (1, 90, ["just", "conformance-tools"]))
+        recipes = set(re.findall(r"^([A-Za-z_][\w-]*)[^:=\n]*:(?!=)", (REPO / "justfile").read_text(encoding="utf-8"), re.MULTILINE))
+        for prepare in (lint[2], conformance[2]):
+            self.assertEqual(prepare[0], "just")
+            self.assertIn(prepare[1], recipes)
         self.assertIsNone(short(eleven, "elevenyellow/jarbird", ["just", "conformance"]))
         for repository, argv in (("fagenorn/nix-config", ["just", "test-touched"]),
                                  ("fagenorn/nix-config", ["just", "test"]),
