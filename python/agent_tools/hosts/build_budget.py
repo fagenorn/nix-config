@@ -45,6 +45,10 @@ starving. Nothing starts while `alone` is true. A waiter may start when
   cannot keep free memory under what it needs.
 
 A first waiter that can never fit (today the Nodo main build, 20.4 GiB, under the four-slot rule) is not refused: it runs alone, ADR-delivery-051.
+A charge is classed so only on a reading taken after the last holder ended (`FloorReading.settled`, which the caller works out); on an
+older one the waiter is an ordinary head until a newer reading is taken. A claim that runs alone is re-judged on each reading taken
+after it started (`Admission.alone_fits`): once its whole charge is free above the floor it holds the pool no longer and the ordinary
+rule admits others beside it.
 It starts, whatever the floor says, once nothing is held (`runs_alone`; the caller records the claim as alone, so `alone` is then
 true for every other waiter until it ends). While holders remain, jobs behind it pass it, each by the rules above, for at most `ALONE_PASS_SECONDS`
 of its `waited`; after that nothing starts and the line drains until the holders have ended and it starts. It never stalls the line
@@ -88,11 +92,13 @@ _fallback_said = False
 
 
 class FloorReading(NamedTuple):
-    """A fresh reading of the floor record: available memory, the floor, and the epoch second the available memory was read."""
+    """A fresh reading of the floor record: available memory, the floor, the epoch second the available memory was read, and
+    whether it was read after the last holder ended (`settled`; one read before shows memory those holders have since freed)."""
 
     available_bytes: int
     floor_bytes: int
     available_at: float
+    settled: bool = True
 
 
 def record_start(record: Mapping) -> float:
@@ -203,8 +209,9 @@ def most_free(held: Sequence[int], floor: FloorReading) -> int:
 
 
 def never_fits(charge: int, held: Sequence[int], floor: FloorReading) -> bool:
-    """True when `charge` is more than `most_free`, so no ending of the holders can make room for it."""
-    return charge > most_free(held, floor)
+    """True when `charge` is more than `most_free`, so no ending of the holders can make room for it; never on a reading that is not
+    `settled`, which may not show the memory a holder that ended since has freed."""
+    return floor.settled and charge > most_free(held, floor)
 
 
 def runs_alone(charge: int, held: Sequence[int], floor: FloorReading) -> bool:
@@ -273,6 +280,12 @@ class Admission:
         if self.budget is None or self.floor is None:
             return 0 if line and len(held) < FALLBACK_COUNT else None
         return next_start(held, line, self.budget, self.floor, admitted, passed, alone, waited)
+
+    def alone_fits(self, charge: int, since: float | None) -> bool:
+        """True when a claim that runs alone, charged `charge` and admitted at `since`, would now fit as an ordinary job: a reading
+        taken after it started shows its whole charge free above the floor, so the claim no longer holds the pool."""
+        return (self.budget is not None and self.floor is not None and since is not None and self.floor.available_at > since
+                and min(charge, self.budget) <= self.floor.available_bytes - self.floor.floor_bytes)
 
     def reserver(self, held: Sequence[int], line: Sequence[int]) -> int | None:
         """The index in `line` of the waiter that reserves (`reserver`); the first when the count decides."""

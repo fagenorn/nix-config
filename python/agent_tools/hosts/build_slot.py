@@ -60,7 +60,9 @@ charges admitted since the floor reading, and the charges of the holders that ar
 against them: `build_budget.next_start`). A first waiter whose charge can never fit above the floor runs alone (ADR-delivery-051): the
 waiter that reserves is then the first that can fit, jobs pass it for `build_budget.ALONE_PASS_SECONDS` of its wait, then the
 line drains, and it starts once nothing is held, writing `alone` in its claim and saying so (`BUDGET_ALONE_LINE`); while a claim says
-`alone` nothing else starts. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
+`alone` nothing else starts, until a reading taken after it started shows its charge free (`Admission.alone_fits`). A charge is classed
+as never fitting only on a reading taken after the last holder ended (`last_ended`: each holder stamps its slot file as it ends), so an
+ordinary session is not started alone on a reading older than the memory its predecessors freed. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
 claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
 the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
 one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins.
@@ -279,6 +281,22 @@ def held_claims(directory: Path, count: int) -> list[Claim]:
     return claims
 
 
+def last_ended(directory: Path, count: int) -> float:
+    """The epoch second the last holder of the pool ended: the latest change of a slot file nobody holds. A holder stamps its
+    file as it ends (`take`), so a holder that was killed is dated by its last write, its claim."""
+    ended = 0.0
+    for index in range(count):
+        with contextlib.suppress(OSError):
+            path = directory / slot_ancestry.SLOT_FILE.format(index=index)
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                ended = max(ended, os.fstat(descriptor).st_mtime)
+            finally:
+                os.close(descriptor)
+    return ended
+
+
 def _take(directory: Path, count: int, claim: Claim | None = None) -> tuple[Path, int] | None:
     """`(file, descriptor)` of the first slot of `count` that is free, else None; the slot file then holds `claim`, or nothing."""
     for index in range(count):
@@ -336,7 +354,7 @@ def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, 
     if alone_ahead is not None:
         return BUDGET_ALONE_AHEAD_TEXT.format(ahead=alone_ahead / gib)
     ever = build_budget.most_free(held, admission.floor)
-    if mine > ever:
+    if build_budget.never_fits(mine, held, admission.floor):
         return BUDGET_ALONE_TEXT.format(ever=ever / gib, minutes=build_budget.ALONE_PASS_SECONDS / 60)
     if len(held) >= build_budget.MAX_HOLDERS:
         return f"{build_budget.MAX_HOLDERS} jobs already run"
@@ -624,12 +642,15 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
     line = [build_budget.UNMEASURED_BYTES if waiter.charge is None else waiter.charge for waiter in service]
     held = held_claims(directory, count)  # every file of the pool: budget mode may have left holders in any of them
     charges = [claim.charge for claim in held]
+    if admission.floor is not None:  # a reading taken before the last holder ended shows memory that holder has freed since
+        admission = dataclasses.replace(admission, floor=admission.floor._replace(
+            settled=admission.floor.available_at > last_ended(directory, count)))
     since = None if admission.floor is None else admission.floor.available_at
     admitted = [claim.charge for claim in held if since is not None and claim.admitted_at is not None and claim.admitted_at >= since]
     reserving = admission.reserver(charges, line)
     first = None if reserving is None else service[reserving].arrived
     passed = [claim.charge for claim in held if first is not None and claim.arrived is not None and claim.arrived > first]
-    alone_held = any(claim.alone for claim in held)
+    alone_held = any(claim.alone and not admission.alone_fits(claim.charge, claim.admitted_at) for claim in held)
     waited = 0.0 if service[0].arrived is None else max(0.0, (arrival_stamp() - service[0].arrived) / 1e9)
     chosen = admission.next_start(charges, line, admitted, passed, alone_held, waited)
     if chosen is None or service[chosen].seq != ticket.seq:
@@ -878,6 +899,8 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     finally:
         try:
             try:
+                with contextlib.suppress(OSError):
+                    os.utime(descriptor)  # the end of this holder, which `last_ended` reads
                 fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
             finally:
                 os.close(descriptor)

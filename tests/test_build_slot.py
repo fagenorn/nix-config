@@ -465,9 +465,9 @@ class BuildSlotTest(unittest.TestCase):
         self.assertTrue(all(0.3 <= waited <= 1.0 + 0.3 for waited in repeats), repeats)
         self.assertFalse([line for line in said if "slots" in line])
 
-    def budget_host(self, available_gib: float = 43.0, ci_peak_gib: float | None = None) -> None:
-        """A 30 GiB budget host with a fresh floor reading of `available_gib` over a 10 GiB floor and an empty history, or one
-        that holds a single CI run of `ci_peak_gib`; an unmeasured kind is charged 8 GiB."""
+    def budget_host(self, available_gib: float = 43.0, ci_peak_gib: float | None = None, seconds_ago: float = 0.0) -> None:
+        """A 30 GiB budget host with a floor reading of `available_gib` over a 10 GiB floor, read `seconds_ago` seconds ago, and an
+        empty history, or one that holds a single CI run of `ci_peak_gib`; an unmeasured kind is charged 8 GiB."""
         gib = 1 << 30
         history = self.tmp / "verify"
         history.mkdir()
@@ -477,8 +477,7 @@ class BuildSlotTest(unittest.TestCase):
                                         None, tree_peak_bytes=round(ci_peak_gib * gib), account="_github-runner-1")
             verify_history.append(history / verify_history.HISTORY_FILE, {**line, "tree_peak_at": line["started"]})
         floor = self.tmp / "floor.json"
-        floor.write_text(json.dumps({"available_bytes": round(available_gib * gib), "floor_bytes": 10 * gib,
-                                     "available_at": datetime.now(timezone.utc).isoformat()}))
+        self.read_floor(available_gib, seconds_ago)
         declaration = host_admission.validate_declaration({
             "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}}, "memory_budget_gib": 30,
             "verify_memory": {"floor_record": str(floor), "default_run_gib": 2, "repository_run_gib": {}}})
@@ -486,6 +485,13 @@ class BuildSlotTest(unittest.TestCase):
                         mock.patch.dict(os.environ, {"VERIFY_SLOT_DIR": str(history)})):
             patched.start()
             self.addCleanup(patched.stop)
+
+    def read_floor(self, available_gib: float, seconds_ago: float = 0.0) -> None:
+        """The floor record as the watcher writes it: `available_gib` over a 10 GiB floor, read `seconds_ago` seconds ago."""
+        gib = 1 << 30
+        (self.tmp / "floor.json").write_text(json.dumps({
+            "available_bytes": round(available_gib * gib), "floor_bytes": 10 * gib,
+            "available_at": (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).isoformat()}))
 
     def wait_in_vain(self, said: list[str], wait_limit: float = 0.5, **options) -> None:
         with self.assertRaises(build_slot.NoBuildSlot):
@@ -507,7 +513,10 @@ class BuildSlotTest(unittest.TestCase):
                                   + self.ALONE)
 
     def test_a_job_whose_charge_can_never_fit_runs_alone_and_says_so(self) -> None:
-        self.budget_host(available_gib=12.0)  # nothing held, 2 GiB above the floor: the unmeasured 8 GiB runs alone
+        self.budget_host(available_gib=12.0)
+        with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
+            pass  # a holder came and went; the reading below is taken after it ended, so the pool is empty on a current reading
+        self.read_floor(12.0)  # nothing held, 2 GiB above the floor: the unmeasured 8 GiB runs alone
         said: list[str] = []
         waits: list[str] = []
         with build_slot.take(12, kind="heavy", on_wait=lambda: waits.append("wait"), on_waited=lambda: None, say=said.append):
@@ -517,8 +526,29 @@ class BuildSlotTest(unittest.TestCase):
                                     "above the floor now; nothing else is admitted while it runs, and the floor watcher may still stop it"])
         self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])  # it ended: the file holds no claim
 
+    def test_a_reading_older_than_the_last_holder_does_not_make_an_ordinary_session_run_alone(self) -> None:
+        self.budget_host(available_gib=12.0, seconds_ago=30.0)  # a busy host as it was 30 s ago: 2 GiB above the floor
+        with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
+            pass  # the last holder ended after that reading, and freed memory it does not show
+        said: list[str] = []
+        self.wait_in_vain(said)  # the 8 GiB session is no never-fit on that reading: it waits as an ordinary head
+        self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
+        self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])
+        self.read_floor(43.0)  # memory recovered, and read after the holder ended: it starts beside nothing, not alone
+        with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [False])
+
+    def test_an_alone_claim_whose_job_fits_on_a_fresh_reading_releases_the_pool_to_others(self) -> None:
+        self.budget_host(available_gib=25.0)  # 15 GiB above the floor, under the 20 GiB the alone job is charged
+        alone = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 20 << 30, time.time() - 1000, None, True))
+        self.addCleanup(os.close, alone[1])
+        self.wait_in_vain([])  # its 20 GiB does not fit the free memory yet: it keeps the pool
+        self.read_floor(43.0)  # memory recovered: 33 GiB above the floor, read after the job started
+        with build_slot.take(12, kind="small", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            pass  # an ordinary 8 GiB job starts beside it, under the ordinary rule
+
     def test_nothing_else_is_admitted_while_a_claim_says_a_job_runs_alone(self) -> None:
-        self.budget_host()  # 33 GiB above the floor: an unmeasured 8 GiB job fits the budget and the floor beside 20 held
+        self.budget_host(available_gib=25.0)  # 15 GiB above the floor: an unmeasured 8 GiB job fits the budget and the floor beside 20 held
         directory = build_slot.slot_dir()
         ordinary = build_slot._take(directory, 12, build_slot.Claim("held", 20 << 30, time.time() - 1000))
         with build_slot.take(12, kind="small", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
