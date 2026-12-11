@@ -66,6 +66,7 @@ The workflow token needs `actions: read` for the run, job and log reads, and
 import argparse
 import dataclasses
 import json
+import os
 import re
 import statistics
 import sys
@@ -74,7 +75,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import NamedTuple, Protocol
 from urllib.parse import quote
 
-from agent_tools.delivery import cleanup_issue
+from agent_tools.delivery import bound_doing, cleanup_issue
 from agent_tools.delivery.cleanup_issue import Issue, Refusal
 from agent_tools.delivery.never_rise import Enforcer, Snapshot, Violation
 from agent_tools.system import forge_api
@@ -143,6 +144,29 @@ class Stopwatch:
         return Record(tuple(
             LintTime(rule, milliseconds(calls[0]), sum(milliseconds(c) for c in calls[1:]))
             for rule, calls in self._calls.items()))
+
+
+class RuleNotes(Stopwatch):
+    """A stopwatch whose timed enforcers also note their rule in the doing log before they run."""
+
+    def timed(self, enforcers: Sequence[Enforcer]) -> tuple[Enforcer, ...]:
+        return super().timed(tuple(
+            dataclasses.replace(e, find=self._noting(e)) for e in enforcers))
+
+    @staticmethod
+    def _noting(enforcer: Enforcer) -> Callable[[Snapshot], list[Violation]]:
+        def find(snapshot: Snapshot) -> list[Violation]:
+            bound_doing.note(bound_doing.MEMBER, enforcer.rule, bound_doing.RUNNING)
+            return enforcer.find(snapshot)
+
+        return find
+
+
+def rule_stopwatch(lint_times: bool) -> Stopwatch | None:
+    """`RuleNotes` when a doing log is named (`VERIFY_SLOT_DOING`) or times are asked, else `None`."""
+    if lint_times or os.environ.get(bound_doing.ENV):
+        return RuleNotes()
+    return None
 
 
 def record_line(record: Record) -> str:
