@@ -1094,7 +1094,7 @@ class ActivatePageWriteTest(Trees):
         self.assertEqual((line["state"], line["activate"]), ("failed", True))
         skew[0] = 10 * 24 * 3600
         svc.poll_activation()
-        svc.poll_clock()
+        svc.poll_due()
         self.assertIsNone(shown(svc))
         deadline = time.monotonic() + 20
         while True:

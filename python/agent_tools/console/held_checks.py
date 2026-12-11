@@ -21,7 +21,8 @@ could first be answered (never `waiting_since`: a check blocked for days starts 
 ready); after that, with no naming sprint, with a sprint the owner started, or with no clock (`now_ms` None:
 the three days never pass), `to` is None, the owner. A record whose `ready_since` is missing or does not parse counts
 as just ready: it never moves to the owner and sets no day. `sprint_of` comes in as an argument because this module
-imports neither `view` nor `guest`.
+imports neither `view` nor `guest`. Each comparison with the clock names the instant it next flips to `clock_due` (#2590: the handover
+of `addressed` and the UTC day of a card's key).
 
 D9 Accept all by membership. `viewer_members(card, viewer)` are the members whose `to` is the viewer (None for the
 owner). `membership(pairs)` is the one canonical digest of the ordered `(key, version)` pairs, so the view, the
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.canonical import telemetry_digest
-from agent_tools.console import inbox
+from agent_tools.console import clock_due, inbox
 from agent_tools.console.sprints import SprintState
 
 PERSON_KINDS = ("manual-check", "verdict", "owner-review")
@@ -75,7 +76,7 @@ def addressed(login: str | None, since_ms: int | None, now_ms: int | None) -> st
     parsed `since_ms` (it counts as just begun) the three days never pass (D4, shared with the sprint cards, #2402)."""
     if login is None or now_ms is None or since_ms is None:
         return login
-    return login if now_ms - since_ms < TO_OWNER_AFTER_MS else None
+    return login if not clock_due.reaches(now_ms, since_ms, TO_OWNER_AFTER_MS) else None
 
 
 def _owner_at(since_ms: int) -> str:
@@ -157,6 +158,7 @@ def daily_cards(records: Iterable, sprint_of: Callable[[str, object], SprintStat
         ordered = sorted(by_project[project_id], key=_order)
         if now_ms is not None:
             day = _day(now_ms)
+            clock_due.midnight(now_ms)  # the card's key names the UTC day
         else:
             dated = [ms for ms in map(_ready_ms, ordered) if ms is not None]
             day = _day(min(dated)) if dated else UNDATED

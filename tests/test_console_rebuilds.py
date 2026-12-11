@@ -3,6 +3,7 @@
 Run: just agent-workflow-tests
 """
 import contextlib
+import dataclasses
 import http.client
 import io
 import json
@@ -11,7 +12,8 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import service
+from agent_tools.console import service, suite_time
+from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT
@@ -24,8 +26,13 @@ ROUNDS = 3
 MINUTE = 60
 HOOK_MS = 1_794_000_000_000
 IDLE_STEPS = ("poll_sessions", "poll_deliveries", "poll_engine_runs")
-CAUSES = (*IDLE_STEPS, "hook", "clock")
+CAUSES = (*IDLE_STEPS, "hook", "due")
 RESET = 4_000_000_000
+COLLEAGUE = "colleague@example.invalid"
+# Read by a plan and no input: set once at construction (the guest server's presence is a member of the signature itself),
+# or the pass's own bookkeeping that releasing `_ingest` reads.
+FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_name", "_launcher", "_nudger", "_revive_since_ms",
+                   "_ingest", "_stale", "_marked", "_drawn"})
 
 
 def reading(utilization, session_id="ses-1"):
@@ -51,20 +58,175 @@ class IdleRebuildTest(Case):
         for _ in range(ROUNDS):
             for step in IDLE_STEPS:
                 getattr(svc, step)()
-            svc.poll_clock()
+            svc.poll_due()  # the clock is short of the view's due: the round marks nothing
         with mock.patch.object(svc, "_fold"):  # a hook whose row changes nothing the view is derived from
             svc.ingest_hook(support.hook_body("other notification"), received_ms=HOOK_MS)
         after = rebuilt(svc)
         self.assertEqual({cause: after[cause] - before[cause] for cause in CAUSES},
-                         {**dict.fromkeys(IDLE_STEPS, 0), "hook": 0, "clock": ROUNDS})
+                         dict.fromkeys(CAUSES, 0))
         self.assertEqual(svc.version, version)
         self.assertIn("goal set just now", json.dumps(support.published_view(svc)))
         now[0] += MINUTE
-        svc.poll_clock()
+        svc.poll_due()
         self.assertIn("goal set 1 min ago", json.dumps(support.published_view(svc)))
-        self.assertEqual(svc.version, version + 1)
+        self.assertEqual((svc.version, rebuilt(svc)["due"]), (version + 1, 1))
         svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)
         self.assertEqual(rebuilt(svc)["hook"], after["hook"] + 1)  # a hook that changes a session still rebuilds
+
+    def test_with_a_reader_connected_and_no_write_no_pass_runs_over_a_stretch_of_clock_until_the_view_is_due(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [time.time() + 5]  # after the goal's stated time, which the log takes from its own clock
+        poll = 30
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=poll, verify_signature=False)
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for _ in range(2):  # the first readings are changes, and a choice noted after one is seen by the next
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        passes = lambda: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
+        due, start = svc._due_ms, now[0]
+        self.assertTrue(start * 1000 < due <= (start + MINUTE) * 1000, "the goal's age text names the minute it changes at")
+        version, before = svc.version, passes()
+        self.assertIn("goal set just now", json.dumps(support.published_view(svc)))
+        with mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            for round_ in range(1, 21):  # twenty poll rounds that end before the view is due
+                now[0] = start + (due / 1000 - start) * round_ / 21
+                for step in (*IDLE_STEPS, "poll_due"):
+                    getattr(svc, step)()
+                self.assertEqual((passes(), derives.call_count, svc.version), (before, 0, version), f"round {round_}")
+            now[0] = (due + 0.5) / 1000  # the clock reaches the due instant
+            for step in (*IDLE_STEPS, "poll_due"):
+                getattr(svc, step)()
+            self.assertEqual((passes(), svc.version), (before + 1, version + 1))
+            self.assertEqual(svc._rebuild_tally["due"][0], 1)
+            self.assertGreater(derives.call_count, 0)
+            self.assertIn("goal set 1 min ago", json.dumps(support.published_view(svc)))
+            self.assertEqual(svc._drawn, svc._marked)
+            after, version, derived = passes(), svc.version, derives.call_count
+            later = svc._due_ms
+            self.assertGreater(later, due)
+            now[0] = (later + 0.5) / 1000  # the next reading is due, and its pass fails
+            with mock.patch.object(service, "derive_view", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+                svc.poll_due()
+            self.assertEqual(svc.version, version)
+            failed = svc._due_ms
+            self.assertEqual(failed, int(now[0] * 1000) + poll * 1000)  # retried one poll period later, with no write
+            for step in range(1, poll):
+                now[0] += 1
+                svc.poll_due()
+                self.assertEqual(svc.version, version, f"{step} s after the failure")
+            now[0] += 1
+            svc.poll_due()
+            self.assertEqual(svc.version, version + 1)
+            self.assertIn("goal set 2 min ago", json.dumps(support.published_view(svc)))
+            self.assertEqual(svc._drawn, svc._marked)
+
+    def test_with_equal_inputs_a_full_pass_runs_once_the_floor_has_passed_and_not_before(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [1_800_000_000.0]  # no sprint: the view names no instant of its own within the floor
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._host_name = "renamed-host"  # an input the compare misses (set once at construction, no member of VIEW_INPUTS): the floor draws it
+        planned = svc._last_rebuild[1]  # the clock of the last pass that planned
+        floor = planned + service.FULL_PASS_FLOOR_SECONDS
+        version = svc.version
+        with mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            for at in (planned + 1, floor - 1, floor - 0.001):  # rounds just before the floor
+                now[0] = at
+                for step in (*IDLE_STEPS, "poll_due"):
+                    getattr(svc, step)()
+                self.assertEqual((derives.call_count, svc.version), (0, version), f"at {at - planned} s")
+            now[0] = floor  # the round at the floor
+            for step in (*IDLE_STEPS, "poll_due"):
+                getattr(svc, step)()
+            self.assertGreater(derives.call_count, 0)
+            self.assertEqual((svc.version, svc._rebuild_tally["due"][0]), (version + 1, 1))
+            self.assertEqual(svc._drawn, svc._marked)
+
+    def test_repeated_passes_over_equal_inputs_read_and_derive_nothing(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [time.time() + 5]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)  # verifying plans too
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        version, marked = svc.version, svc._marked
+        with mock.patch.object(svc, "_view_inputs", wraps=svc._view_inputs) as inputs, \
+                mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            for _ in range(ROUNDS):
+                for step in IDLE_STEPS:
+                    getattr(svc, step)()
+            self.assertGreater(svc._marked, marked)  # every round marked the view, and each pass was drawn
+            self.assertEqual(svc._drawn, svc._marked)
+            self.assertEqual((inputs.call_count, derives.call_count, svc.version), (0, 0, version))
+            svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)  # a changed reading derives once
+            self.assertEqual(derives.call_count, 1)
+            self.assertGreater(inputs.call_count, 0)
+        self.assertGreater(svc.version, version)
+
+    def test_a_verifying_service_raises_when_an_input_changed_in_place_and_the_signature_missed_it(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(session_poll_seconds=3600)
+        svc.open_reader()
+        sprint_id = svc.state_goal("owner/p01", GOAL_TEXT)
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        svc._sprints[sprint_id] = dataclasses.replace(svc._sprints[sprint_id], goal="a goal changed in place")  # the same dict object
+        with self.assertRaises(service.SignatureMissed):
+            svc.poll_deliveries()
+        self.assertEqual(len(svc.signature_misses), 1)
+        svc.signature_misses.clear()  # this test is the miss the cleanup would fail on
+
+    def test_a_change_of_only_the_spend_state_is_a_pass_that_shows_it(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(session_poll_seconds=3600)  # verifying: a pass the signature skips is compared with the full key
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        self.assertEqual(support.published_view(svc)["spend_state"], "reading")
+        version = svc.version
+        svc._spend_state = "unreadable"  # no other input changes (#2606)
+        svc.poll_deliveries()
+        self.assertEqual(support.published_view(svc)["spend_state"], "unreadable")
+        self.assertGreater(svc.version, version)
+        self.assertEqual(svc.signature_misses, [])
+
+    def test_every_attribute_the_plan_reads_is_a_declared_view_input(self):
+        support.write_registry(self.registry, support.entries(2))
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        log = EventLog(self.store)
+        log.append([(SHARING_TAILNET, None, {"shared": True}),  # a shared service, so the plan builds its guests' members
+                    (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})])
+        log.close()
+        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
+        svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status,
+                         serve_seconds=3600, session_poll_seconds=3600, prober=lambda probe: None)
+        svc.poll_serve()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        read, tracing = set(), [False]
+        real = service.ConsoleService.__getattribute__
+
+        def trace(self, name):
+            if tracing[0]:
+                read.add(name)
+            return real(self, name)
+
+        with mock.patch.object(service.ConsoleService, "__getattribute__", trace):
+            tracing[0] = True
+            try:
+                with svc._ingest:
+                    plan = svc._plan(True, time.time())
+            finally:
+                tracing[0] = False
+        self.assertEqual([login for login, *_ in plan.guests], [COLLEAGUE])
+        state = {name for name in read if name in vars(svc) and not callable(vars(svc)[name])}
+        self.assertEqual(sorted(state - set(service.VIEW_INPUTS) - FIXED), [])
 
     def test_under_continuous_writes_each_pass_starts_no_sooner_than_the_interval_after_the_last_one_ended(self):
         support.write_registry(self.registry, support.entries(2))
@@ -126,18 +288,47 @@ class IdleRebuildTest(Case):
         self.assertGreater(svc.version, version)
         self.assertEqual(support.published_view(svc)["capacity"]["profiles"][0]["week_left"], 57)
 
+    def test_a_reading_that_differs_only_in_its_time_is_drawn_by_the_next_poll_round(self):
+        support.write_registry(self.registry, support.entries(2))
+        work = self.store.parents[2] / "accounts/profiles/work"
+        support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
+                              cwd=str(self.store.parents[2]), status="busy")
+        (work / ".credentials.json").write_text("cred-secret")
+        now, logged = [time.time()], ["2026-12-10T10:00:00.000000+00:00"]  # the clock stays inside the floor; only the log's time moves
+        svc = self.start(clock=lambda: now[0], log_clock=lambda: logged[0], session_dirs=[work / "sessions"],
+                         profile_dirs=[work], session_poll_seconds=3600, verify_signature=False)
+        svc.ingest_reading(reading(0.42))
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        read_at = lambda: [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]["read_at"]  # noqa: E731
+        self.assertEqual(read_at(), logged[0])
+        version, marked = svc.version, svc._marked
+        logged[0] = "2026-12-10T10:00:07.000000+00:00"
+        svc.ingest_reading(reading(0.42))  # equal to the held reading, later in time
+        self.assertEqual((svc.version, svc._marked), (version, marked))
+        with mock.patch.object(svc, "_plan", wraps=svc._plan) as plans, \
+                mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
+            svc.poll_sessions()
+            # The signature differs, so the pass plans for the key compare, and again to derive as the key differs too.
+            self.assertEqual(plans.call_count, 2)
+            self.assertGreater(derives.call_count, 0)
+        self.assertEqual(read_at(), logged[0])
+        self.assertGreater(svc.version, version)
+
     def test_with_no_reader_stored_changes_cause_no_pass_and_the_first_reader_gets_one_rebuilt_for_it(self):
         support.write_registry(self.registry, support.entries(2))
         work = self.store.parents[2] / "accounts/profiles/work"
         support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
                               cwd=str(self.store.parents[2]), status="busy")
         (work / ".credentials.json").write_text("cred-secret")
-        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job(),  # no `settle_writes`: it is a waiter and would ask
+        now = [time.time()]
+        svc = self.start(standing_reader=False, rebuild_dispatch=lambda job: job(), clock=lambda: now[0],  # no `settle_writes`: it is a waiter and would ask
                          session_dirs=[work / "sessions"], profile_dirs=[work], session_poll_seconds=3600)
         sid = svc.state_goal("owner/p01", GOAL_TEXT)
         secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
         svc.send_brief(sid, secret, PARTS)
         svc.approve_brief("owner/p01", sid, 1)
+        svc.need_view()  # one pass for the sprint, which names the instant its age text next changes
         passes = lambda: sum(count for count, _ in svc._rebuild_tally.values())  # noqa: E731
         before, version, marked = passes(), svc.version, svc._marked
         svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note nobody has looked at"})
@@ -145,7 +336,9 @@ class IdleRebuildTest(Case):
         svc.ingest_reading(reading(0.42))
         for step in IDLE_STEPS:
             getattr(svc, step)()
-        svc.poll_clock()  # the clock mark is forced, and still waits for a reader
+        self.assertIsNotNone(svc._due_ms)
+        now[0] = svc._due_ms / 1000 + 1  # the clock reaches the view's due: the mark is forced, and still waits for a reader
+        svc.poll_due()
         self.assertGreater(svc._marked, marked)
         self.assertEqual((passes(), svc.version), (before, version))
         self.assertLess(svc._drawn, svc._marked)
@@ -268,6 +461,90 @@ class IdleRebuildTest(Case):
         self.assertIn("settle_writes: the write", str(unsettled.exception))
         self.assertIn("(marked by hook) was not drawn within 0 s", str(unsettled.exception))
         self.assertEqual(settling.unsettled_writes, [str(unsettled.exception)])
+
+
+class InputCompareTest(Case):
+    """Each input the signature compares asks for a plan when it changes alone (ADR-console-130, #2647).
+
+    `verify_signature` is off: verifying plans on an equal signature too, which would hide a member taken out of `VIEW_INPUTS`."""
+
+    def plans_after(self, change):
+        """The `_plan` calls of the next unforced pass over equal inputs, then of the next one after `change` (made under `_ingest`)."""
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: 1_800_000_000.0, session_poll_seconds=3600, verify_signature=False)  # the clock stays still
+        svc.open_reader()
+        for _ in range(2):  # the first readings are changes, and a choice noted after one is seen by the next
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        with mock.patch.object(svc, "_plan", wraps=svc._plan) as plan:
+            svc._publish(cause="poll_sessions")  # an unforced mark with nothing changed
+            unchanged = plan.call_count
+            with svc._ingest:
+                change(svc)
+            svc._publish(cause="poll_sessions")
+            return unchanged, plan.call_count
+
+    def test_changing_account_numbers_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_account_numbers", {**svc._account_numbers, "work": 7})), (0, 1))
+
+    def test_changing_numbers_established_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_numbers_established", {**svc._numbers_established, "work": "acc-1"})), (0, 1))
+
+    def test_changing_retired_numbers_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_retired_numbers", {**svc._retired_numbers, "sprint-1": (3, "a", "b")})), (0, 1))
+
+    def test_changing_profiles_read_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_profiles_read", not svc._profiles_read)), (0, 1))
+
+    def test_changing_suite_time_alone_plans_a_pass(self):
+        def set_in_place(svc):  # as `poll_suite_time` does: a key of the same dict
+            svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
+        # The reading is in the derive's arguments, so the key differs: the pass plans once for the key compare and once to derive.
+        self.assertEqual(self.plans_after(set_in_place), (0, 2))
+
+
+class PassCountTest(Case):
+    """Each UTC hour the log carries one line with the passes skipped and run in it (#2647)."""
+
+    HOUR = 3600
+    START = 1_796_898_000.0  # 2026-12-10T10:20:00Z
+
+    def test_each_hour_the_log_carries_one_line_with_the_skipped_and_run_passes(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0  # the passes that set the service up are not the ones under test
+        skipped = lambda: svc._publish(cause="poll_sessions")  # noqa: E731 -- equal inputs, no force: drawn with no derive
+        run = lambda: svc._publish(cause="due")  # noqa: E731 -- forced: plans and derives
+
+        def fail():
+            with mock.patch.object(service, "derive_view", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+                run()
+
+        def lines():
+            return [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            skipped(), run(), skipped(), skipped()  # 10:20 to 10:59: three skipped, one run
+            svc.poll_pass_counts()
+            now[0] = self.START + 30 * MINUTE
+            svc.poll_pass_counts()
+            self.assertEqual(lines(), [], "no line within the hour")
+            now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
+            self.assertEqual(lines(), [], "no line without the step")
+            svc.poll_pass_counts()
+            self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1"])
+            skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
+            now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
+            svc.poll_pass_counts()
+            svc.poll_pass_counts()
+        self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1",
+                                   "console: passes 2026-12-10T11 skipped 2 run 2"])
 
 
 def rebuilt_writes(svc):

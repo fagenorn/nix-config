@@ -209,7 +209,11 @@ class HeldChecksViewTest(unittest.TestCase):
             return [(s[1], s[2]) for s in lanes.lane_of(lanes.sprints_of(view)[lanes.IDS["a"]]) if s[0] == "owner"]
 
         (start, end) = owner_stretches(by_key(waiting))[0]
-        self.assertEqual((start, end), (lanes.shown(handoff_hours), lanes.shown(0)))
+        self.assertEqual((start, end), (lanes.shown(handoff_hours), None), "the stretch runs to now: open, with no end of its own")
+        view = derive_view([state("p00", 1)], by_key(waiting), sprints=sprints, now_ms=lanes.NOW,
+                           engine_runs=lanes.RUNS, engine_events=lanes.EVENTS)
+        (owner,) = [s for s in lanes.sprints_of(view)[lanes.IDS["a"]]["lane"]["stretches"] if s["bucket"] == "owner"]
+        self.assertIs(owner["open"], True)
 
     def test_a_colleagues_check_answered_or_gone_draws_owner_time_only_after_the_handoff(self):
         sprints = {**lanes.SPRINTS, lanes.IDS["a"]: dataclasses.replace(lanes.SPRINTS[lanes.IDS["a"]], started_by=ONE)}

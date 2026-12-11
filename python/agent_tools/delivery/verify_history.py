@@ -8,7 +8,7 @@ newline, UTF-8, with exactly these keys:
     {"ci":false,"command":"just test","command_digest":"<64 hex>","ended_micros":1763925872423456,"exit":0,"head":"<40 hex>","held_seconds":412.3,
      "kind":"owner/repo just test","lane":"long","owner":"...","place":2,"repository":"owner/repo","started":"2026-11-23T19:24:20Z",
      "started_micros":1763925860123456,"tree":"<40 hex>","tree_peak_at":"2026-11-23T19:24:30Z",
-     "tree_peak_bytes":3221225472,"waited_seconds":12.0}
+     "tree_peak_bytes":3221225472,"tree_peak_outer":false,"waited_seconds":12.0}
 
 `head` and `tree` are the working directory's HEAD commit and the tree of its index with
 tracked working-tree edits applied (`agent_tools.verification.verified_tree.current_tree`), read when the
@@ -48,6 +48,8 @@ which has no queue lane. `runner(record)` answers `"build-slot"` for that lane a
 the run (the caller's session id as set, in full), or null when none is set. `tree_peak_bytes` is the
 largest footprint, in bytes, that `agent_tools.delivery.verify_tree` read of the command's whole process
 tree while it ran, and `tree_peak_at` the UTC instant of that reading; both are null when nothing was read.
+`tree_peak_outer` is true when the run started no sampler because an outer run's sampler already reads its tree
+(the run sat inside an already-sampled command), and false otherwise; the entry always writes it.
 
 The file is created with mode 0666, so every account of the host appends to it; it is opened
 without following a symlink or blocking, and a path that is not a regular file with a single link
@@ -60,7 +62,8 @@ the types above (`held_seconds` a number or null, the numbers finite and not bel
 absent as in older lines, null or an integer of at least 1; `lane` absent as in older lines or one
 of `LANES`; `owner` absent as in older lines, null
 or a string; `tree_peak_bytes` absent as in older lines, null or an integer from 0 to `MAX_TREE_BYTES` and
-`tree_peak_at` absent, null or an RFC 3339 UTC string, the two both set or both null or absent);
+`tree_peak_at` absent, null or an RFC 3339 UTC string, the two both set or both null or absent;
+`tree_peak_outer` absent as in older lines or a bool, and true only beside a null or absent peak);
 any other line, a torn last one included, is skipped and counted. Over the runs that
 started in the window, per repository (`NO_REPOSITORY` for null) and runner, it gives `runs`, the median and
 the nearest-rank 90th percentile (the value at rank `ceil(0.9 * n)` of the sorted values) of the wait over every run,
@@ -200,7 +203,7 @@ def history_path(directory: Path) -> Path:
 def entry(repository: str | None, argv: Sequence[str], started: datetime, waited: float,
           held: float | None, exit_code: int, place: int | None, owner: str | None = None,
           lane: str = "long", tree_peak_bytes: int | None = None,
-          tree_peak_at: str | None = None, head: str | None = None,
+          tree_peak_at: str | None = None, tree_peak_outer: bool = False, head: str | None = None,
           tree: str | None = None, directory: str | None = None,
           selection: Mapping[str, str] | None = None, account: str | None = None) -> dict:
     """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole.
@@ -231,6 +234,7 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
         "tree": tree,
         "tree_peak_at": tree_peak_at,
         "tree_peak_bytes": tree_peak_bytes,
+        "tree_peak_outer": tree_peak_outer,
         "waited_seconds": round(waited, 1),
     }
 
@@ -318,8 +322,12 @@ def _is_owner(value: object) -> bool:
 
 
 def _is_tree(record: Mapping) -> bool:
-    """Both tree keys null or absent, or a byte count of at least 0 with the UTC time it was read."""
+    """Both tree keys null or absent, or a byte count of at least 0 with the UTC time it was read; `tree_peak_outer`
+    absent or a bool, true only with both null or absent."""
     peak, at = record.get("tree_peak_bytes"), record.get("tree_peak_at")
+    outer = record.get("tree_peak_outer", False)
+    if type(outer) is not bool or (outer and (peak is not None or at is not None)):
+        return False
     if peak is None or at is None:
         return peak is None and at is None
     if type(peak) is not int or not 0 <= peak <= MAX_TREE_BYTES:

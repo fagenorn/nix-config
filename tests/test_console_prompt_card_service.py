@@ -204,7 +204,7 @@ class PromptRouteTest(PromptCase):
         n = self.ask(svc, sid)["prompt"]
         self.now[0] += prompt_card.CONTACT_SECONDS + 1
         svc.poll_sessions()
-        svc.poll_clock()
+        svc.poll_due()
         self.assertEqual(self.items(svc), [])
         self.assertEqual(self.count(svc), 0)
         status, _, text = self.answer(svc, n, "allow")

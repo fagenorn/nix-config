@@ -12,6 +12,7 @@ import contextlib
 import dataclasses
 import threading
 from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
 
 SLOW_REQUEST_SECONDS = 2.0
 SLOW_REBUILD_SECONDS = 1.0
@@ -77,3 +78,9 @@ def slow_request_line(path: str, record: Record) -> str:
 def slow_rebuild_line(cause: str, seconds: float) -> str:
     """The stderr line for a page rebuild over `SLOW_REBUILD_SECONDS`."""
     return f"console: slow_rebuild {cause} {seconds:.2f}"
+
+
+def pass_counts_line(hour: int, skipped: int, run: int) -> str:
+    """The stderr line for one UTC hour of rebuild passes (#2647): `hour` is whole hours since the epoch."""
+    stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
+    return f"console: passes {stamp} skipped {skipped} run {run}"

@@ -154,6 +154,7 @@ class SlotHarness:
         if owner is not None:
             env["CLAUDE_CODE_SESSION_ID"] = owner
         env.pop(build_slot.ENV, None)
+        env.pop("AGENT_TREE_SAMPLED", None)  # the proof may run inside a sampled slot; its entries then say so
         return {**env, "HOME": home or self.home, "PYTHONPATH": str(REPO_ROOT / "python"),
                 SLOT_DIR_ENV: str(self.slots), "VERIFY_SLOT_FOOTPRINT": str(Path(self.home) / "no-footprint"),
                 build_slot.DIR_ENV: str(Path(self.home) / "build-slots")}
@@ -1301,7 +1302,8 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
             self.assertEqual(set(entry), {"ci", "command", "command_digest", "ended_micros", "exit", "head", "held_seconds",
                                           "kind", "lane", "owner", "place", "repository", "started",
                                           "started_micros", "tree", "tree_peak_at",
-                                          "tree_peak_bytes", "waited_seconds"})
+                                          "tree_peak_bytes", "tree_peak_outer", "waited_seconds"})
+            self.assertIs(entry["tree_peak_outer"], False)
             self.assertRegex(entry["command_digest"], r"^[0-9a-f]{64}$")
             self.assertIsInstance(entry["started_micros"], int)
             self.assertEqual(entry["lane"], "long")

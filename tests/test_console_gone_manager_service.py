@@ -410,7 +410,7 @@ class GoneManagerServiceTest(ReviveCase):
             release.wait(10)
 
         with (mock.patch.object(service.ConsoleService, "read_presence", read_presence),
-              mock.patch.object(service.ConsoleService, "poll_clock", lambda svc: rounds.append(1))):
+              mock.patch.object(service.ConsoleService, "poll_due", lambda svc: rounds.append(1))):
             self.begin(session_poll_seconds=0.02, full_listing=lambda profile, cwd: [])
             self.addCleanup(release.set)  # after the service's own close, so it runs first and the blocked pass ends
             self.assertTrue(blocked.wait(10))
