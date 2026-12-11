@@ -29,6 +29,12 @@ ended with no slot (exit 75, or a signal's 128 plus its number) writes its wait,
 inherited a slot, or ran with no bound or inside an ancestor's slot, writes nothing. A history that cannot be
 written (directory, link or file refused) prints `HISTORY_LOST_LINE` once on stderr, and the exit code stays the
 command's. The queue ticket and arrival files exist only during the wait.
+
+The activation (issue 2634, ADR-delivery-042). A run whose environment carries `AGENT_BUILD_ACTIVATION=1`
+(`build_slot.ACTIVATION_ENV`) holds its slot as the activation: it takes the next free slot ahead of every waiter. The
+console's activation run sets the mark (`activation_run.record`, around the contract's `just switch`, whose `build`
+dependency runs here); a run by hand does not and queues like any delivery. The variable is removed from the command's
+environment, so no descendant, a nested `build-slot run` included, counts as the activation.
 """
 
 from __future__ import annotations
@@ -69,7 +75,9 @@ def _start(argv: list[str], measured: bool) -> tuple[int, tuple[int | None, str 
 
     The command is killed and waited for when an exception reaches this wait; a Ctrl-C is answered as the exit 130 so
     the hold is still recorded. The sampler stops as soon as the command has exited."""
-    child = subprocess.Popen(argv, pass_fds=build_slot.fds(), env=build_slot.dotnet_off(os.environ))
+    environment = build_slot.dotnet_off(os.environ)
+    environment.pop(build_slot.ACTIVATION_ENV, None)  # no descendant counts as the activation
+    child = subprocess.Popen(argv, pass_fds=build_slot.fds(), env=environment)
     sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path()) if measured else None
     if sampler is not None:
         sampler.start()
@@ -126,6 +134,7 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
             signal.signal(number, handler)
         previous.clear()
 
+    activation = os.environ.get(build_slot.ACTIVATION_ENV) == "1"
     started = datetime.now(timezone.utc)
     begin = time.monotonic()
     took, taken, waited, code = False, begin, 0.0, CANNOT_START_EXIT
@@ -133,7 +142,8 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
     peak: tuple[int | None, str | None] = (None, None)
     try:
         # `hold` unlocks a slot it took as the block ends, whatever a detached child kept open; a slot the caller handed in stays its own
-        with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True) as slot:
+        with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True,
+                             activation=activation) as slot:
             taken = time.monotonic()
             waited = taken - begin
             waiting = False

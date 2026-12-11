@@ -79,6 +79,7 @@ ENV = slot_ancestry.ENV
 HANDED_ENV = slot_ancestry.HANDED_ENV
 LIVE_MARKER = "live-waiting.lock"
 ACTIVATION_MARKER = "activation-holding.lock"
+ACTIVATION_ENV = "AGENT_BUILD_ACTIVATION"
 POLL_SECONDS = 0.2
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
