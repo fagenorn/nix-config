@@ -92,6 +92,19 @@ class VerifySlotTimeoutsTest(unittest.TestCase):
         self.assertEqual(answer["requests"], 20)
         self.assertEqual(answer["timed_out"], 0)
 
+    def test_build_slot_records_are_not_verify_requests(self):
+        verify = requests(30, timed_out=10)
+        build = [{**request(timed_out=True, waited=900.0), "lane": "build-slot"} for _ in range(40)]
+        self.write(verify)
+        without = self.run_check(*DEPLOYED, "--median-wait-below", "700")
+        self.write(verify + build)
+        with_build = self.run_check(*DEPLOYED, "--median-wait-below", "700")
+        self.assertEqual(without.returncode, 0, without.stderr)
+        self.assertEqual(with_build.returncode, 0, with_build.stderr)
+        self.assertEqual(json.loads(with_build.stdout), json.loads(without.stdout))
+        self.assertEqual(json.loads(with_build.stdout)["requests"], 30)
+        self.assertEqual(json.loads(with_build.stdout)["timed_out"], 10)
+
     def test_a_run_that_waited_and_then_failed_is_not_a_timeout(self):
         self.write([{**request(), "exit": 75, "held_seconds": 3.0} for _ in range(20)])
         result = self.run_check(*DEPLOYED, "--history", str(self.history))

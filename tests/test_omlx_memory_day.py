@@ -119,6 +119,13 @@ class CheckTest(unittest.TestCase):
         self.write([LINE("2026-11-25")], [RUN("2026-11-25T10:00:00Z", 600.0), RUN("2026-11-25T11:00:00Z", 600.0)])
         self.assertEqual(self.run_check().returncode, 75)
 
+    def test_build_slot_holds_are_not_verify_runs(self):
+        build = {**RUN("2026-11-25T10:05:00Z", 600.0), "lane": "build-slot"}
+        self.write([LINE("2026-11-25")], [RUN("2026-11-25T10:00:00Z", 600.0), build])
+        result = self.run_check()
+        self.assertEqual(result.returncode, 75, result.stderr)
+        self.assertEqual(self.verdict(result), {"verdict": "not_yet", "full_days": 1})
+
     def test_a_day_without_a_ci_job_waits(self):
         self.write([LINE("2026-11-25", ci=0)], TWO_RUNS)
         self.assertEqual(self.run_check().returncode, 75)
