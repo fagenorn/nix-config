@@ -4944,8 +4944,8 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
-    "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_registering", "_registration",
-    "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
+    "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_question_zone", "_registering",
+    "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
 # The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
@@ -6335,7 +6335,7 @@ class ConsoleService(ActionPermit):
                                             if sprint.started_by == login)
                         members.append((
                             login,
-                            dict(guest.scoped(inputs, projects, started), activity=self._worked),
+                            dict(guest.scoped(inputs, projects, started, login), activity=self._worked),
                             guest.pool_view(
                                 inputs["capacity"], account_numbers, mine,
                                 guest.own_tokens(account_numbers, self._bound_identities(), mine)),

@@ -12,8 +12,9 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import service
-from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
+from agent_tools.console import service, spend
+from agent_tools.console.event_log import (
+    PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
 from . import console_test_support as support
 from .test_console_briefs import GOAL_TEXT
@@ -46,6 +47,45 @@ def rebuilt(svc):
 
 
 class IdleRebuildTest(Case):
+    def shared_service(self, **kwargs):
+        """A shared service with `COLLEAGUE` listed for owner/p01 and two answered threads there in its log: the owner's and the colleague's (#2625).
+
+        The colleague's asked row carries `by`; both rows name a session whose spend the service reads, so the owner's thread
+        carries a `spend_text` and the colleague's must not.
+        """
+        support.write_registry(self.registry, support.entries(2))
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        log = EventLog(self.store)
+        rows = [(SHARING_TAILNET, None, {"shared": True}),  # a shared service, so the plan builds its guests' members
+                (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})]
+        for question_id, by, session in (("q-owner", None, "s-owner"), ("q-guest", COLLEAGUE, "s-guest")):
+            rows += [(PROJECT_QUESTION_ASKED, "owner/p01", {
+                         "question_id": question_id, "question": f"what does {question_id} ask?", "session_id": session,
+                         **({"by": by} if by else {})}),
+                     (PROJECT_QUESTION_ANSWERED, "owner/p01", {
+                         "question_id": question_id, "outcome": "answered", "answer": f"Answer: {question_id} says it builds."})]
+        log.append(rows)
+        log.close()
+        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
+        svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status,
+                         serve_seconds=3600, session_poll_seconds=3600, prober=lambda probe: None, **kwargs)
+        svc.poll_serve()
+        tokens = spend.Tokens(input=1000).wire() | {"dollars": 0.5}
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {"s-owner": tokens, "s-guest": tokens}, "project": {}, "project_items": {}}]}
+        return svc
+
+    def guests_threads(self, svc):
+        """The question threads of owner/p01 in the owner's view and in the colleague's published view, by first question id."""
+        def of(document):
+            entries = [project for entry in document["entries"]
+                       for project in (entry["projects"] if entry["type"] == "quiet_group" else [entry])]
+            (found,) = [entry for entry in entries if entry.get("project_id") == "owner/p01"]
+            threads = (found.get("questions") or {}).get("threads", [])
+            return {thread["questions"][0]["id"]: thread["questions"][0] for thread in threads}
+        support.wait_drawn(svc)
+        return of(json.loads(svc.view_bytes)), of(json.loads(svc.guest_view_bytes(COLLEAGUE)))
+
     def test_idle_poll_rounds_and_an_unchanged_hook_do_not_rebuild_the_view(self):
         support.write_registry(self.registry, support.entries(2))
         now = [time.time() + 5]  # after the goal's stated time, which the log takes from its own clock
@@ -122,14 +162,19 @@ class IdleRebuildTest(Case):
             self.assertEqual(svc._drawn, svc._marked)
 
     def test_repeated_passes_over_equal_inputs_read_and_derive_nothing(self):
-        support.write_registry(self.registry, support.entries(2))
         now = [time.time() + 5]
-        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)  # verifying plans too
+        svc = self.shared_service(clock=lambda: now[0], verify_signature=False)  # verifying plans too
         svc.open_reader()
         svc.state_goal("owner/p01", GOAL_TEXT)
         for _ in range(2):
             for step in IDLE_STEPS:
                 getattr(svc, step)()
+        owner, colleague = self.guests_threads(svc)  # a guest's view carries their own thread, not the owner's (#2625, ADR-console-107)
+        self.assertEqual(sorted(owner), ["q-guest", "q-owner"])
+        self.assertIsNotNone(owner["q-owner"]["spend_text"])
+        self.assertEqual(sorted(colleague), ["q-guest"])
+        self.assertIsNone(colleague["q-guest"]["spend_text"])
+        self.assertNotIn("q-owner", json.dumps(json.loads(svc.guest_view_bytes(COLLEAGUE))))
         version, marked = svc.version, svc._marked
         with mock.patch.object(svc, "_view_inputs", wraps=svc._view_inputs) as inputs, \
                 mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
@@ -140,9 +185,18 @@ class IdleRebuildTest(Case):
             self.assertEqual(svc._drawn, svc._marked)
             self.assertEqual((inputs.call_count, derives.call_count, svc.version), (0, 0, version))
             svc.ingest_hook(support.hook_body("session start"), received_ms=HOOK_MS)  # a changed reading derives once
-            self.assertEqual(derives.call_count, 1)
+            pass_derives = 2  # one pass derives the owner's view and the one listed colleague's
+            self.assertEqual(derives.call_count, pass_derives)
             self.assertGreater(inputs.call_count, 0)
+            derived = derives.call_count
+            with svc._ingest:  # a new answered question of the colleague's derives once and shows in their view
+                svc._apply(svc.log.append([
+                    (PROJECT_QUESTION_ASKED, "owner/p01", {"question_id": "q-new", "question": "and now?", "by": COLLEAGUE}),
+                    (PROJECT_QUESTION_ANSWERED, "owner/p01", {"question_id": "q-new", "outcome": "answered", "answer": "Answer: now."})]))
+            support.wait_drawn(svc)
+            self.assertEqual(derives.call_count, derived + pass_derives)
         self.assertGreater(svc.version, version)
+        self.assertEqual(sorted(self.guests_threads(svc)[1]), ["q-guest", "q-new"])
 
     def test_a_verifying_service_raises_when_an_input_changed_in_place_and_the_signature_missed_it(self):
         support.write_registry(self.registry, support.entries(2))
@@ -173,16 +227,7 @@ class IdleRebuildTest(Case):
         self.assertEqual(svc.signature_misses, [])
 
     def test_every_attribute_the_plan_reads_is_a_declared_view_input(self):
-        support.write_registry(self.registry, support.entries(2))
-        self.store.parent.mkdir(parents=True, exist_ok=True)
-        log = EventLog(self.store)
-        log.append([(SHARING_TAILNET, None, {"shared": True}),  # a shared service, so the plan builds its guests' members
-                    (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})])
-        log.close()
-        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
-        svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status,
-                         serve_seconds=3600, session_poll_seconds=3600, prober=lambda probe: None)
-        svc.poll_serve()
+        svc = self.shared_service()  # with the colleague's own thread in the log, so the guest's scoping runs in the plan (#2625)
         svc.state_goal("owner/p01", GOAL_TEXT)
         read, tracing = set(), [False]
         real = service.ConsoleService.__getattribute__
@@ -200,6 +245,8 @@ class IdleRebuildTest(Case):
             finally:
                 tracing[0] = False
         self.assertEqual([login for login, *_ in plan.guests], [COLLEAGUE])
+        (guest_inputs,) = [inputs for login, inputs, *_ in plan.guests if login == COLLEAGUE]
+        self.assertEqual([q.question_id for q in guest_inputs["project_questions"]["owner/p01"]], ["q-guest"])
         state = {name for name in read if name in vars(svc) and not callable(vars(svc)[name])}
         self.assertEqual(sorted(state - set(service.VIEW_INPUTS) - FIXED), [])
 
