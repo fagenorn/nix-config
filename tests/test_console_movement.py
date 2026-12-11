@@ -717,6 +717,23 @@ class OpenStepTest(unittest.TestCase):
                 handle.write(json.dumps(tool_use("c", self.T + 20, message_id="m2", description="now")) + "\n")
             self.assertEqual(movement.open_step([root], "s1").text, "now")
 
+    def test_a_call_orphaned_in_an_older_slug_directory_is_not_the_step_of_the_resumed_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = transcript(root, tool_use("a", self.T, description="orphaned"))
+            new = root / "-srv-p01" / "s1.jsonl"
+            new.parent.mkdir()
+            new.write_text(json.dumps(tool_result("b", self.T + 50)) + "\n", encoding="utf-8")
+            os.utime(old, (self.T, self.T))
+            os.utime(new, (self.T + 50, self.T + 50))
+            # the session writes to the newer file, which holds no open call; the older file's call stays dead
+            self.assertIsNone(movement.open_step([root], "s1"))
+            # an open call in the file written last is the step
+            with open(new, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(tool_use("c", self.T + 60, description="live")) + "\n")
+            os.utime(new, (self.T + 60, self.T + 60))
+            self.assertEqual(movement.open_step([root], "s1").text, "live")
+
     def test_a_growing_transcript_is_read_on_and_a_half_written_line_is_not_kept(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

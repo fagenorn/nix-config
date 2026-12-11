@@ -127,7 +127,10 @@ transcript (never its subagents') whose id no later `user` record answers with a
 over every slug directory, with the same id guard as `session_output_ms`: an `OpenStep(tool, text,
 since_ms)`, where `text` is the call's `input.description` (whitespace collapsed, capped at
 `STEP_TEXT_CAP`, 140 characters), else the tool's name, and `since_ms` is the assistant record's
-timestamp. A call made with `run_in_background` is answered at once, so it is never open. None when no
+timestamp. A call made with `run_in_background` is answered at once, so it is never open. Where the session's
+file is in several slug directories (a resume under another working directory), only the file written last (its
+modification time, then the newer step) is read for the step, so a call a kill orphaned in an older one is never
+the step. None when no
 call is open or the file is absent or unreadable; a line that does not parse is skipped. Each file is
 read incrementally like the turn reading (`_STEP_SEEN`, per file identity, holding the open calls
 through the last complete line); a file that shrank or was replaced is read again from its start, and an
@@ -969,10 +972,12 @@ def open_step(projects_dirs: Iterable[Path], session_id: str) -> OpenStep | None
     """The session's newest tool call that has no result yet, read from its own transcript (never its
     subagents'), over every slug directory (#2657). `text` is the call's `input.description` with its
     whitespace collapsed and capped at `STEP_TEXT_CAP` characters, else the tool's name; `since_ms` is
-    the assistant record's time. None when no call is open, or the file is absent or unreadable, or the
-    id names no path. Read incrementally like the turn reading."""
+    the assistant record's time. Of the slug directories holding the session's file, only the one written
+    last counts, so a call orphaned in an older one is never the step. None when no call is open, or the
+    file is absent or unreadable, or the id names no path. Read incrementally like the turn reading."""
     if session_id in ("", ".", "..") or "/" in session_id or "\0" in session_id:
         return None
+    written: tuple[int, int] | None = None  # (file mtime, step time) of the file written last
     newest: OpenStep | None = None
     for projects in projects_dirs:
         try:
@@ -980,9 +985,16 @@ def open_step(projects_dirs: Iterable[Path], session_id: str) -> OpenStep | None
         except OSError:
             continue
         for slug in slugs:
-            step = _transcript_step(os.path.join(slug, session_id + ".jsonl"))
-            if step is not None and (newest is None or step.since_ms >= newest.since_ms):
-                newest = step
+            path = os.path.join(slug, session_id + ".jsonl")
+            try:
+                modified = os.stat(path).st_mtime_ns
+            except OSError:
+                continue
+            step = _transcript_step(path)
+            # Only the file written last is the live one: a call orphaned in an older slug's file stays dead.
+            key = (modified, step.since_ms if step is not None else -1)
+            if written is None or key >= written:
+                written, newest = key, step
     return newest
 
 
