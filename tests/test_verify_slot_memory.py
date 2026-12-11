@@ -230,6 +230,7 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
                                                    build_slot.DIR_ENV: str(Path(self.home) / "build-slots")})
         environment.start()
         self.addCleanup(environment.stop)
+        os.environ.pop(build_slot.HANDED_ENV, None)  # an engine's run carries it; the proof's runs do not, and the test must hold either way
 
     def floor(self):
         now = datetime.now(timezone.utc).isoformat()
@@ -240,7 +241,8 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         """A `verify-slot run` of this repository whose account reader answers `account`."""
         proc = subprocess.Popen(
             [sys.executable, "-c", ACCOUNT_RUN, "run", "--", sys.executable, "-c", CHILD, str(self.marks), name],
-            env={**self.env(), "TEST_ACCOUNT": account}, cwd=self.repo, stderr=subprocess.PIPE, text=True)
+            # the test process holds the blocker, so without the mark the run would read it as an ancestor's slot and take none
+            env={**self.env(), "TEST_ACCOUNT": account, build_slot.HANDED_ENV: "1"}, cwd=self.repo, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
