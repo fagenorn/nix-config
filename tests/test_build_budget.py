@@ -206,6 +206,7 @@ class FallbackTest(unittest.TestCase):
 
         no_budget = {key: value for key, value in self.declaration.items() if key != "memory_budget_gib"}
         self.assertIsNone(build_budget.inputs(no_budget, self.directory, NOW.timestamp()))
+        self.assertEqual(build_budget.FLOOR_STALE_SECONDS, verify_slot.MEMORY_STALE_SECONDS)  # the watcher's bound
         self.assertEqual(host_admission.memory_budget_gib(no_budget), None)
         self.assertEqual(host_admission.memory_budget_gib(self.declaration), 30)
         for bad in (0, -1, True, "30", None, float("inf")):
