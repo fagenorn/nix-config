@@ -26,7 +26,7 @@ from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT
 
-ASKED = [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "open"), ("reread", "needed"), ("reasked", "unanswered")]
+ASKED = [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "open"), ("reread", "needed"), ("rekeep", "needed"), ("reasked", "unanswered")]
 FIXED = committing("fixture/greet_fr.py", "GREETING = 'Bonjour'\n", tests=["checks/check_greet.py"])
 PASSING = {"verdict": "pass", "findings": []}
 FIXING = {"owner-fix": FIXED, "owner-review": PASSING}

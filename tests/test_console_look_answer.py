@@ -185,6 +185,48 @@ class LookAnswerTest(QuestionRoutes):
         swapped = [(ids[0][0], ids[1][1]), (ids[1][0], ids[0][1])]
         self.assertNotEqual(marker.fields["pictures"], look_marker.picture_digest(swapped))
 
+    def test_a_repeat_look_card_shows_only_the_differing_picture_says_why_and_approves_the_whole_set(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        shots = "tests/console_screenshots.py"
+        first, after = "a" * 40, HEAD
+        card = with_pictures(svc, sid, self.secret(sid))
+        extra = svc.store_picture(sid, self.secret(sid), support.PIXEL)
+        pictures = [{**card["pictures"][0], "unchanged": True}, card["pictures"][1],
+                    {"picture": extra, "line": "The settings page, narrow", "unchanged": True}]
+        repeat = {"from": first, "why": f"{shots} changed and the pictures re-shot differ"}
+        question = {**card, "pictures": pictures, "look": {**LOOK_Q["look"], "repeat": repeat}}
+        for name, bad in (("repeat from", {**repeat, "from": "abc"}), ("repeat why", {**repeat, "why": "a\nb"}),
+                          ("repeat member", {**repeat, "by": "x"})):
+            with self.subTest(refused=name):
+                body = {"questions": [{**question, "look": {**LOOK_Q["look"], "repeat": bad}}]}
+                status, _, text = self.ask(svc, sid, self.secret(sid), body)
+                self.assertEqual((status, text.decode().strip()), (409, sprints.LOOK_REPEAT_SHAPE.format(n=1)))
+        status, _, text = self.ask(svc, sid, self.secret(sid), {"questions": [
+            {**question, "pictures": [{**pictures[1], "unchanged": False}, *pictures[:1], *pictures[2:]]}]})
+        self.assertEqual((status, text.decode().strip()), (409, sprints.PICTURE_UNCHANGED.format(n=1, m=1)))
+        status, _, text = self.ask(svc, sid, self.secret(sid), {"questions": [question]})
+        self.assertEqual(status, 200, text)
+        round_id = json.loads(text)["round"]
+        self.store_comments()
+        self.pull()
+        entry = self.entry(svc, sid)
+        self.assertEqual([p["line"] for p in entry["pictures"]], ["The settings page now"])
+        self.assertEqual(entry["context"], "2 more pictures are the same as the ones you approved")
+        (what,) = [p["text"] for p in entry["card_parts"] if p["part"] == "what"]
+        self.assertEqual(what, f"What this is: Asked again: you approved head {first[:7]}; {repeat['why']}")
+        self.assertIn(shots, what)
+        self.assertEqual(self.approve(svc, sid, round_id)[0], 204)
+        ids = self.card_pictures()
+        self.assertEqual(sorted(str(pair) for pair, _ in ids), ["None", "after", "before"])
+        (comment,) = self.world.stored()
+        marker = forge_markers.parse(comment)
+        self.assertEqual(marker.fields["pictures"], look_marker.picture_digest(ids))
+        self.assertEqual(look_marker.carry_candidate(self.world.stored(), ISSUE, PR, "f" * 40).pictures,
+                         look_marker.picture_digest(ids))
+        self.assertEqual(marker.fields["head"], after)
+
     def test_an_approve_for_a_moved_head_records_nothing_and_the_card_says_why(self):
         svc = self.open()
         sid, round_id = self.asked(svc)

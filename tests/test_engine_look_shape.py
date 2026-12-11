@@ -93,7 +93,6 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps["reasked"]["on"]["unanswered"], "standing")
         self.assertEqual((steps["standing"]["on"]["clear"], steps["standing"]["on"]["conflicted"]),
                          ("reshoot", "prepare"))
-        self.assertEqual(steps["answer"]["on"]["needed"], "shoot")
         self.assertEqual(steps["gate"]["on"]["green"], "required")
         self.assertEqual(steps["gate"]["on"]["pending"], "stalled")
         self.assertEqual(steps["required"]["on"]["pending"], "stalled")
@@ -114,20 +113,39 @@ class LookShapeTest(unittest.TestCase):
         look = procedure("look")
         steps = steps_of("look")
         self.assertIn("root_dir", look["inputs"])
-        for name, branch, head in (("shoot", "prepare", "expect"), ("reshoot", "looked", "looked")):
+        for name, branch, head, matched in (("shoot", "prepare", "expect", "rematch"), ("reshoot", "looked", "looked", "rematched")):
             with self.subTest(step=name):
                 self.assertEqual((steps[name]["command"], steps[name]["subcommand"]), ("look-shoot", "shoot"))
                 self.assertEqual(steps[name]["in"], ["run.repo_root", f"{branch}.integration_branch",
                                                      f"{head}.head", "run.root_dir"])
                 self.assertEqual(steps[name]["on"],
-                                 {"shot": "awaiting-look", "failed": "awaiting-look", "none": "awaiting-look",
+                                 {"shot": matched, "failed": "awaiting-look", "none": "awaiting-look",
                                   "error": "look", "refused": "look", "exhausted": "look"})
-        # the shoot follows the answer's `needed` and the standing check's `clear`, and nothing else reaches the stop
-        # from them, so each `awaiting-look` stop records the look of the shoot that reached it
+        # a head the land hands back is matched against the approval before it is asked about: the keep steps carry it
+        # without a picture, the rematch steps after a shoot match the pictures shot
+        pr_head = (("opened.pr", "expect.head"), ("looked.pr", "looked.head"))
+        for name, (pr, head), done, needed in (("rekeep", pr_head[1], "kept", "reasked"), ("keep", pr_head[0], "done", "shoot")):
+            with self.subTest(step=name):
+                self.assertEqual((steps[name]["command"], steps[name]["subcommand"]), ("look-approval", "keep"))
+                self.assertEqual(steps[name]["in"], ["run.repo", "run.issue", pr, head])
+                self.assertEqual(steps[name]["on"], {"carried": done, "approved": done, "needed": needed,
+                                                     "unmarked": "look", "error": "look", "refused": "look"})
+        for name, (pr, head), done in (("rematch", pr_head[0], "done"), ("rematched", pr_head[1], "kept")):
+            with self.subTest(step=name):
+                self.assertEqual((steps[name]["command"], steps[name]["subcommand"]), ("look-approval", "rematch"))
+                self.assertEqual(steps[name]["in"], ["run.repo", "run.issue", pr, head, "run.root_dir"])
+                self.assertEqual(steps[name]["on"],
+                                 {"carried": done, "approved": done, "asked": "awaiting-look", "needed": "awaiting-look",
+                                  "moved": "head-moved", "unmarked": "look", "untrusted": "look", "error": "look",
+                                  "refused": "look", "exhausted": "look"})
+        self.assertEqual(steps["answer"]["on"]["needed"], "keep")
+        self.assertEqual(steps["reread"]["on"]["needed"], "rekeep")
+        # the stop's look is the stored look of the step that reached it: the shoot when nothing could be matched
+        # (`failed`, `none`), the rematch otherwise
         reaching = {(step["id"], outcome) for step in look["steps"] for outcome, target in step["on"].items()
                     if target == "awaiting-look"}
-        self.assertEqual(reaching, {(name, outcome) for name in ("shoot", "reshoot")
-                                    for outcome in ("shot", "failed", "none")})
+        self.assertEqual(reaching, {(name, outcome) for name in ("shoot", "reshoot") for outcome in ("failed", "none")}
+                         | {(name, outcome) for name in ("rematch", "rematched") for outcome in ("asked", "needed")})
 
     def test_every_look_stop_maps_to_the_deliver_stop_of_the_same_name(self):
         looking = steps_of("deliver")["looking"]
