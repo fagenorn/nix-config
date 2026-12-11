@@ -89,7 +89,7 @@ hold only those projects: `states`, `records`, `health`, `movement`, `owner_noti
 kept project's root (so no unmanaged entry, no other repository); `deliveries` keep only those of a
 kept session; `prompted_sprints` (the ids of sprints with an open permission card, never the card) keeps
 the ids of a kept sprint, so a guest's view raises no held-sprint card for a sprint the owner already has a
-card for; `gone_sprints` (the ids of sprints whose manager reads as gone, #2445) keeps the ids of a kept sprint, so a guest's sprint row reads gone too; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, and `engine_lines` is reset so a guest
+card for; `gone_sprints` (the ids of sprints whose manager reads as gone, #2445) keeps the ids of a kept sprint, so a guest's sprint row reads gone too; `engine_runs` keeps the runs of a listed project and `closed_issues` (the issues the tracker reads closed, which a stopped run's sprint also reads) those of a listed project, `steps` (a sprint id to the step its manager is in the middle of, #2657) those of a kept sprint, and `engine_lines` is reset so a guest
 sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane, and `unmoved` (the sprints whose listed manager the console cannot move, #2418) is reset like `room`, as is `no_room` (#2445). `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other;
@@ -137,7 +137,7 @@ by that profile's account.
 `sprint_labels` gives the label of the account each running sprint's manager is on, a `retired` one
 first (a detached one has none), and `scrub` adds it as `account_label` to
 every sprint node (None for a sprint it does not know) and replaces a sprint's `stop_text` with
-`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. `scrub` sets `console_faults` to `[]`: those faults name accounts and are the owner's to act on (#2528). A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
+`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. `scrub` sets `console_faults` to `[]`: those faults name accounts and are the owner's to act on (#2528). A sprint whose `tell_since` is a string (the step form of the Tell line, #2657) has its `tell_text` replaced by the fixed `TELL_STEP_GUEST_TEXT`, which says the manager is in the middle of a step and reads this when it ends without naming it, since the step's name is copied from the manager's own command description and is the owner's alone; The same sprint's `unread_text`, which in the step form names the step, is likewise replaced by the fixed `UNREAD_STEP_GUEST_TEXT`; `tell_since`, `PICKUP_STEP_TEXT` and `unread_since` pass through, as they carry no manager words. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
 the run of the profiles the guest added that his page shows, the newest running one else the newest (`own_signin`: `state`, `at`, `attempt`, never
 a profile name). `profile_labels(numbers, mine)` and `retired_labels(retired, numbers, mine)` apply
 the `yours` rule to a sprint's label as `pool_view` does to a row's, so every profile of a
@@ -284,7 +284,7 @@ PASSED_INPUTS = frozenset({"now_ms", "managers", "nudges", "looked"})
 FILTERED_INPUTS = frozenset({"states", "records", "health", "sessions", "deliveries", "sprints",
                              "pending", "movement", "owner_notices", "engine_runs", "issue_titles",
                              "issue_repos", "prompted_sprints", "gone_sprints", "suite_time",
-                             "closed_issues"})
+                             "closed_issues", "steps"})
 SERVE_TIMEOUT_SECONDS = 15.0
 SERVE_STATES = ("off", "unreadable", "unchecked", "not_proxying", "serving")
 DOOR_WIDER = "door_wider"
@@ -707,6 +707,7 @@ def scoped(inputs: Mapping[str, object], projects: frozenset[str],
     keep("closed_issues", lambda key, _: key in projects)
     keep("sprints", lambda _, value: value.project_id in projects)
     keep("pending", lambda _, value: value.project_id in projects)
+    keep("steps", lambda key, _: key in (result.get("sprints") or {}))
     keep("deliveries", lambda _, value: value.session_id in session_ids)
     if "prompted_sprints" in inputs:
         kept_sprints = result.get("sprints") or {}
@@ -730,6 +731,8 @@ MANAGER_REASON_TEXT = "the owner has the details"
 NOT_READY_ELSEWHERE_GUEST_TEXT = "Not ready yet; an issue of another repository comes first."
 ELSEWHERE_HIDDEN = "another repository"
 UNSTOPPED_TEXT = "The manager of a dropped sprint could not be stopped; trying again"
+TELL_STEP_GUEST_TEXT = "The manager is in the middle of a step. It reads this when that step ends."
+UNREAD_STEP_GUEST_TEXT = "the manager has not yet read a message it was handed; it is in the middle of a step"
 
 
 def _accounts(capacity: Mapping) -> list[tuple[bool, list[str], str]]:
@@ -943,6 +946,10 @@ def scrub(view: Mapping, pool: Mapping | None = None,
                     result["stop_text"] = STOP_FAILED_TEXT
                 if node.get("manager_state") == "stalled":
                     result["manager_text"] = STALLED_TEXT
+                if isinstance(node.get("tell_since"), str):
+                    result["tell_text"] = TELL_STEP_GUEST_TEXT
+                    if isinstance(node.get("unread_text"), str):
+                        result["unread_text"] = UNREAD_STEP_GUEST_TEXT
             if node.get("type") == "inbox_item" and node.get("reason") == "manager":
                 result["last_reason"] = MANAGER_REASON_TEXT
             reason = node.get("not_ready")

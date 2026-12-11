@@ -33,6 +33,18 @@ class ContractPlainWordsTest(unittest.TestCase):
         self.assertIn("rewrite that sentence with the words the warning gives", flat)
         self.assertIsNone(re.search(r"(?i)\bgloss", flat))
 
+    def test_the_contract_forbids_a_foreground_wait_and_a_failed_read_counted_as_not_yet(self):
+        text = run_sprint("contract").stdout
+        section = text.partition("\n## Contract\n")[2].partition("\n## ")[0]
+        items = [" ".join(item.split()) for item in re.split(r"\n(?=- )", section) if "foreground" in item]
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertIn("Never wait in a foreground step", item)
+        self.assertIn("the wait tool with an `until`", item)
+        self.assertIn("a background task", item)
+        self.assertIn("report a read that fails and never count it as not yet", item)
+        self.assertEqual([f.word for f in sprint.words_found(item)], [])
+
     def test_the_printed_examples_of_owner_copy_use_no_internal_word(self):
         text = run_sprint("contract").stdout
         blocks = re.findall(r"```json\n(.*?)\n\s*```", text, re.S)
