@@ -43,6 +43,14 @@ class ManagerContractSizeTest(unittest.TestCase):
             with self.subTest(rule=name):
                 self.assertTrue(re.search(pattern, text), f"the rule book no longer states: {name}")
 
+    def test_the_trim_kept_the_rules_the_checklist_does_not_list(self) -> None:
+        text = " ".join(run_sprint("contract").stdout.split())
+        for rule in ("never start another manager",
+                     "answer it this turn: it is given back at most three times",
+                     'each marked `"start": true`)'):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+
     def test_each_shared_rule_is_stated_once(self) -> None:
         text = " ".join(run_sprint("contract").stdout.split())
         for name, needle in (
