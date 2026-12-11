@@ -529,7 +529,6 @@ class PassCountTest(Case):
                 getattr(svc, step)()
         svc._passes_skipped = svc._passes_run = 0  # the passes that set the service up are not the ones under test
         svc._pass_reasons.clear()
-        svc._due_term = "floor"  # the term the forced passes below are named by
         skipped = lambda: svc._publish(cause="poll_sessions")  # noqa: E731 -- equal inputs, no force: drawn with no derive
         run = lambda: svc._publish(cause="due")  # noqa: E731 -- forced: plans and derives
 
@@ -591,6 +590,82 @@ class PassCountTest(Case):
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
         self.assertEqual(len(lines), 1)
         self.assertIn(" by account_numbers=3,floor=1,profiles_read=1", lines[0])
+
+
+    def test_the_first_pass_is_named_first_and_a_pass_that_follows_no_signature_is_named_unkeyed(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        self.assertEqual(dict(svc._pass_reasons), {"first": 1}, "the pass that starts the service is the first one")
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        svc._pass_reasons.clear()
+        svc.open_reader()
+        svc._last_signature = None  # what a pass whose key could not be pickled leaves
+        with svc._ingest:
+            svc._suite_time["owner/p00"] = suite_time.SuiteTime((1.0,), "Suite time 1 min")  # a change the key sees
+        svc._publish(cause="poll_sessions")
+        self.assertEqual(dict(svc._pass_reasons), {"unkeyed": 1})
+
+    def test_a_due_pass_is_named_by_the_term_that_set_its_instant(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [time.time() + 5]  # after the goal's stated time, which the log takes from its own clock
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._pass_reasons.clear()
+        self.assertEqual(svc._due_term, "clock", "the goal's age text flips within the floor")
+        now[0] = svc._due_ms / 1000 + 0.5
+        svc.poll_due()
+        self.assertEqual(dict(svc._pass_reasons), {"clock": 1})
+
+    def test_the_earliest_instant_names_its_term_and_the_floor_loses_a_tie(self):
+        earliest = service._earliest_term
+        self.assertEqual(earliest(("clock", 5), ("retry", 5), ("floor", 5)), (5, "clock"))
+        self.assertEqual(earliest(("clock", None), ("retry", 5), ("floor", 5)), (5, "retry"))
+        self.assertEqual(earliest(("clock", 7), ("retry", None), ("floor", 5)), (5, "floor"))
+        self.assertEqual(earliest(("clock", 4), ("retry", 5), ("floor", 5)), (4, "clock"))
+
+    def test_a_failed_pass_names_its_retry_over_a_floor_it_ties_and_not_over_a_clock(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        for term, expected in (("floor", "retry"), ("clock", "clock"), ("retry", "retry")):
+            with svc._ingest:
+                svc._due_ms, svc._due_term = svc._retry_instant(), term
+            svc._abandon_pass(False, svc._drawn)
+            self.assertEqual((svc._due_term, svc._forced_by), (expected, None), term)
+        with svc._ingest:
+            svc._due_ms, svc._due_term = svc._retry_instant() + 1, "clock"
+        svc._abandon_pass(False, svc._drawn)
+        self.assertEqual(svc._due_term, "retry", "an earlier retry wins over a later clock")
+
+    def test_a_member_that_cannot_be_compared_is_named_as_the_one_that_differs(self):
+        class Incomparable:
+            def __eq__(self, other):
+                raise RuntimeError("no comparison")
+
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        with svc._ingest:
+            current = svc._input_signature(True)
+            pinned = (*current[:3], Incomparable(), *current[4:])
+            svc._last_signature = pinned
+            self.assertFalse(service._same_signature(pinned, current))
+            self.assertEqual(svc._pass_reason(current), service.SIGNATURE_NAMES[3])
+
+    def test_a_write_answered_after_the_last_reader_left_is_not_timed(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        svc.close_reader()
+        svc.note_write_answered(svc._marked + 1, 100.0)  # its mark is not yet drawn
+        svc.note_write_answered(svc._writes_resolved, 100.0)  # its mark was drawn already
+        svc._publish(cause="poll_sessions")
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        self.assertEqual((svc._pending_writes, svc._write_seconds), ([], []))
 
 
     def test_the_hourly_line_carries_the_count_median_and_worst_write_to_view_seconds(self):

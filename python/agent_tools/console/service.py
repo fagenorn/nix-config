@@ -4989,12 +4989,17 @@ def _pinned(name: str, value: object) -> object:
         return _UNPINNED
 
 
-def _same_signature(pinned: tuple, current: tuple) -> bool:
-    """Whether every member of `current` is the object pinned, or equals it (identity first, then equality)."""
+def _same_member(pinned: object, current: object) -> bool:
+    """Whether a member of a signature is the object pinned, or equals it (identity first, then equality); one that cannot be compared differs."""
     try:
-        return len(pinned) == len(current) and all(a is b or a == b for a, b in zip(pinned, current))
+        return pinned is current or bool(pinned == current)
     except Exception:
         return False
+
+
+def _same_signature(pinned: tuple, current: tuple) -> bool:
+    """Whether every member of `current` is the object pinned, or equals it (`_same_member`)."""
+    return len(pinned) == len(current) and all(_same_member(a, b) for a, b in zip(pinned, current))
 
 
 def _input_key(arguments: object) -> bytes:
@@ -6089,7 +6094,7 @@ class ConsoleService(ActionPermit):
                     if self._last_signature is not None and _same_signature(self._last_signature, signature):
                         if self._verify_signature:
                             self._check_signature(guests, last)
-                        self._count_pass(skipped=True)
+                        self._count_skipped()
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -6098,7 +6103,7 @@ class ConsoleService(ActionPermit):
                     key = self._plan(guests, last[1]).key
                     if key is not None and hashlib.sha256(key).digest() == last[0]:
                         self._last_signature = self._pin_signature(signature)
-                        self._count_pass(skipped=True)
+                        self._count_skipped()
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -6137,7 +6142,7 @@ class ConsoleService(ActionPermit):
             raise
         finally:
             if started is not None:
-                self._count_pass(skipped=False, reason=reason)
+                self._count_run(reason)
                 seconds = time.monotonic() - started
                 tally = self._rebuild_tally.setdefault(cause, [0, 0.0])
                 tally[0] += 1
@@ -6145,14 +6150,16 @@ class ConsoleService(ActionPermit):
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
 
-    def _count_pass(self, *, skipped: bool, reason: str | None = None) -> None:
-        """Count one pass for the hourly line: skipped (drawn with no derive) or run (planned and derived, published or failed), under `reason`."""
+    def _count_skipped(self) -> None:
+        """Count one pass for the hourly line as skipped: drawn with no derive."""
         with self._pass_counts_lock:
-            if skipped:
-                self._passes_skipped += 1
-            else:
-                self._passes_run += 1
-                self._pass_reasons[reason] += 1
+            self._passes_skipped += 1
+
+    def _count_run(self, reason: str) -> None:
+        """Count one pass for the hourly line as run (planned and derived, published or failed), under the name of what asked for it."""
+        with self._pass_counts_lock:
+            self._passes_run += 1
+            self._pass_reasons[reason] += 1
 
     def _pass_reason(self, signature: tuple) -> str:
         """The name a pass that plans is counted under (#2667): `first`, `unkeyed`, the first member of `signature` that differs
@@ -6164,11 +6171,7 @@ class ConsoleService(ActionPermit):
         if self._last_signature is None:
             return "unkeyed"
         for name, pinned, current in zip(SIGNATURE_NAMES, self._last_signature, signature):
-            try:
-                same = pinned is current or pinned == current
-            except Exception:
-                same = False
-            if not same:
+            if not _same_member(pinned, current):
                 return name
         return forced_by or "floor"
 
@@ -6180,6 +6183,8 @@ class ConsoleService(ActionPermit):
         if mark is None:
             return
         with self._pass_counts_lock:
+            if self._readers == 0:  # the last reader left before the answer: `close_reader` has cleared, and this one is not timed
+                return
             if mark <= self._writes_resolved:
                 self._write_seconds.append(0.0)
             else:
