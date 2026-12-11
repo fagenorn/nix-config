@@ -456,6 +456,52 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
                       result.stderr.splitlines())
 
 
+NOTING_CHILD = """
+import fcntl, sys, time
+from agent_tools.delivery import bound_doing
+mode, path = sys.argv[1], sys.argv[2]
+bound_doing.note("member", "fixture-member", "running")
+if mode == "lock":
+    bound_doing.note("lock", path, "waiting")
+    with open(path) as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+else:
+    bound_doing.note("build", "fixture#build", "running")
+    time.sleep(60)
+"""
+
+
+class DoingTest(SlotHarness, unittest.TestCase):
+    def ended_at_its_bound(self, argv, cwd):
+        report = self.marks / "doing-report.json"
+        proc = self.start("noting", "--report", str(report), argv=argv, cwd=cwd)
+        code, err = self.finish(proc, timeout=20)
+        self.assertEqual(code, verify_slot.BOUND_EXIT, err)
+        lines = err.splitlines()
+        (bound,) = [at for at, line in enumerate(lines) if "ran past its 1s bound" in line]
+        return lines[bound + 1:], json.loads(report.read_text())
+
+    def test_a_command_ended_at_its_bound_names_its_member_and_the_lock_it_waited_on_or_the_build_it_ran(self):
+        lock = Path(self.home) / "fixture.lock"
+        lock.write_text("")
+        waits, builds = ([sys.executable, "-c", NOTING_CHILD, mode, str(lock)] for mode in ("lock", "build"))
+        self.declare(verify_short_lane={
+            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [waits, builds]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        with open(lock) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            after, report = self.ended_at_its_bound(waits, alpha)
+        self.assertTrue(after[0].startswith("verify-slot:"), after)
+        self.assertIn("fixture-member", after[0])
+        self.assertIn(str(lock), after[0])
+        self.assertEqual(report["doing"], {"member": "fixture-member", "lock": str(lock), "build": None})
+        after, report = self.ended_at_its_bound(builds, alpha)
+        self.assertIn("fixture-member", after[0])
+        self.assertIn("fixture#build", after[0])
+        self.assertEqual(report["doing"], {"member": "fixture-member", "lock": None, "build": "fixture#build"})
+        self.assertEqual(list(self.slots.glob("*doing*")), [])
+
+
 class _OffsetClock:
     """Stands in for `time` inside verify_slot: the real clock plus an offset the test advances."""
 
