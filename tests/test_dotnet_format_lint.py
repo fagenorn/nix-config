@@ -535,7 +535,35 @@ class PruneTest(LintCase):
 
         return unlink
 
-    def test_a_build_keeps_only_the_current_keys_link(self):
+    def git(self, *args: str, cwd: Path | None = None) -> None:
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd or self.root, env=env,
+                       check=True, capture_output=True, text=True)
+
+    def test_a_build_keeps_the_link_of_every_live_worktrees_key(self):
+        self.planted()
+        out = self.tools()
+        self.nix(0, [str(out)], link=True)
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "tree")
+        second = self.base / "second"
+        self.git("worktree", "add", "-q", str(second))
+        with (second / "flake.lock").open("a", encoding="utf-8") as handle:
+            handle.write("# second\n")
+        second_key = cache_key(second)
+        self.assertNotEqual(second_key, cache_key(self.root))
+        self.cache.mkdir(parents=True)
+        os.symlink(out, self.cache / second_key)
+        os.symlink(out, self.cache / STALE_KEY)
+        result = self.run_lint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+        self.assertEqual(self.key_links(), sorted([cache_key(self.root), second_key]))
+
+    def test_a_build_outside_git_keeps_only_the_current_keys_link(self):
         self.planted()
         out = self.tools()
         self.nix(0, [str(out)], link=True)
