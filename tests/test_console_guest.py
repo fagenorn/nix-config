@@ -13,10 +13,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 
-from agent_tools.console import account_remove, guest, signin, sprints, view
+from agent_tools.console import account_remove, guest, movement, signin, sprints, view
 from agent_tools.console import capacity as capacity_module
 from agent_tools.console.event_log import (
     GOAL_STATED, INBOX_SEEN, SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET,
@@ -30,6 +31,7 @@ from agent_tools.console.sprints import FAILED, STARTED, Manager, Notice
 from agent_tools.console.suite_time import SuiteTime
 from agent_tools.console.view import REGISTERED, derive_view, encode_view
 from . import test_console_view_coming_up as coming
+from .test_console_view import message_at, message_rows, messaged_row, nudged_row, state as project_state
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_capacity import T, iso, reading_of, report, window
 from .test_console_signin import SIGNED_IN
@@ -618,6 +620,31 @@ class ScopeTest(unittest.TestCase):
         encoded = encode_view(result)
         for secret in (COLLEAGUE.encode(), TAILNET.encode()):
             self.assertNotIn(secret, encoded)
+
+    def test_scrub_says_the_manager_is_in_a_step_without_naming_it(self):
+        rows = message_rows(messaged_row(3, "leave the schema alone"), nudged_row(4, 3, True))
+        folded = sprints.sprint_states(rows)
+        (sprint_id,) = folded
+        now = int(datetime.fromisoformat(message_at(4)).timestamp() * 1000) + 60_000
+        began = now - 90_000
+        secret = "Wait for zq-distinct-nightly build"
+
+        def sprint_of(steps):
+            view_ = derive_view([project_state("p00", 1)], sprints=folded, now_ms=now, nudges=True, steps=steps)
+            return view_, sprint_nodes(view_)[0]
+
+        owner, own = sprint_of({sprint_id: movement.OpenStep("Bash", secret, began)})
+        self.assertIn(secret, own["tell_text"])
+        scrubbed = guest.scrub(owner)
+        (shown,) = sprint_nodes(scrubbed)
+        self.assertEqual(shown["tell_text"], guest.TELL_STEP_GUEST_TEXT)
+        self.assertEqual(shown["tell_since"], own["tell_since"])
+        self.assertIsInstance(shown["tell_since"], str)
+        self.assertEqual({m["state_text"] for m in shown["messages"]}, {"sent, " + sprints.PICKUP_STEP_TEXT})
+        self.assertNotIn(secret.encode(), encode_view(scrubbed))
+        plain, _ = sprint_of(None)
+        (kept,) = sprint_nodes(guest.scrub(plain))
+        self.assertEqual((kept["tell_text"], kept["tell_since"]), (sprints.TELL_MINUTE_TEXT, None))
 
     def test_scrub_hides_the_repository_that_blocks_a_coming_up_card_and_keeps_it_blocked(self):
         reason = {"text": "Not ready yet; secret/repo#7 comes first.", "issues": [],
