@@ -10,7 +10,9 @@ entry carries `card_parts`, a list of `{"part", "text"}` in the fixed order `PAR
 out:
 
 - a brief gets all four;
-- a look card gets what, why you, steps and after (the change merges once the owner approves this version);
+- a look card gets what, why you, steps and after (the change merges once the owner approves this version); a look
+  that repeats an earlier ask (`look.repeat`, issue 2546) fills its what with `ASKED_AGAIN`, "Asked again: you approved
+  head <the first seven characters of the approved head>; <why>", in place of the generic line;
 - an action card gets its after (only the approve option with no words runs the one command);
 - an `owner_only` question gets its why;
 - any other question gets its after only (the answer goes to the sprint's manager);
@@ -65,6 +67,7 @@ LOOK = {
     "steps": "Compare the before and after, then approve this version, approve with one fix, or ask for changes",
     "after": "The change merges once you approve this version",
 }
+ASKED_AGAIN = "Asked again: you approved head {head}; {why}"
 ACTION_AFTER = "Only the approve option with no words beside it lets the manager run the one command, once; any other answer does not"
 OWNER_ONLY_WHY = "The manager marked this for you alone"
 ANSWER_AFTER = "Your answer goes to the manager of the sprint"
@@ -100,12 +103,15 @@ def _result(given: Mapping[str, str | None]) -> dict:
             "steps_missing": missing}
 
 
-def _question_texts(look: bool, action: bool, owner_only: bool, written: Mapping[str, str | None]) -> dict[str, str]:
+def _question_texts(look: bool, action: bool, owner_only: bool, written: Mapping[str, str | None],
+                    repeat: tuple[str, str] | None = None) -> dict[str, str]:
     """The texts a question card has, by part: the manager's own, else what the console fills itself.
 
     The one written-or-filled rule, shared by `question_parts` (a stored `Question`) and `lacking` (a checked row)."""
     if look:
         known = dict(LOOK)
+        if repeat is not None:
+            known["what"] = ASKED_AGAIN.format(head=repeat[0][:7], why=repeat[1])
     elif action:
         known = {"after": ACTION_AFTER}
     else:
@@ -119,7 +125,7 @@ def question_parts(question: Question, title: str) -> dict:
     """The parts of a question card: the manager's own, else what the console knows (see the module docstring)."""
     written = {"what": question.what, "why": question.why_you, "steps": question.steps, "after": question.after}
     return _result(_question_texts(question.look is not None, question.action is not None,
-                                   question.owner_only, written))
+                                   question.owner_only, written, None if question.look is None else question.look.repeat))
 
 
 def start_steps(credential: bool, options: list[str]) -> str:
@@ -141,9 +147,11 @@ def fitting(questions: list[dict]) -> int:
 
 def lacking(row: Mapping) -> tuple[str, ...]:
     """The parts the card of a checked question row lacks (`steps`, `what`, `why_you`), empty when it lacks none."""
+    repeat = row.get("look", {}).get("repeat")
     texts = _question_texts("look" in row, row.get("action") is not None, bool(row.get("owner_only")),
                             {"what": row.get("what"), "why": row.get("why_you"),
-                             "steps": row.get("steps"), "after": row.get("after")})
+                             "steps": row.get("steps"), "after": row.get("after")},
+                            None if repeat is None else (repeat["from"], repeat["why"]))
     return tuple(name for part, name in LACKING if part not in texts)
 
 

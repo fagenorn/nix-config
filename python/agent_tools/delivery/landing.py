@@ -95,7 +95,9 @@ again, which is never `held`), `contended`, `no-pull` or `error`. A lock is free
 is given and the delivery has a look run (`land_tally.looked`, a marked delivery), it also reads the look at
 `--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` keeps `held` and adds `pr`
 and `head`; `needed` first runs the own-files carry once (`look_approval.carry_own_files`: a head moved only by merges
-of the integration branch that changed none of the pull request's own files records the `look-carry` line) and, on
+of the integration branch that changed none of the pull request's own files records the `look-carry` line; when a
+merge changed one, the page-files rule is tried next and records its line if `A...H` lists no look file or picture
+fixture, issue 2546) and, on
 `carried`, reads the look again, so `held` follows only an `approved` reading, the one the merge guard and `tick`
 judge by; every other carry verdict (`needed`, `moved`, `unmarked`, ...) and a `needed` reading answer `look` (`pr`,
 `head`, `lock`); any other look verdict or a forge failure, the carry's included, answers `look-refused` (`look`,
