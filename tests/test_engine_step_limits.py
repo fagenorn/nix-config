@@ -7,6 +7,7 @@ launcher are the ones that file defines.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from unittest import mock
 
@@ -25,6 +26,13 @@ SHIPPED_LIMITS = {"planner": ("30 minutes", "150 turns", "15 USD"),
                   "implementer": ("60 minutes", "300 turns", "20 USD"),
                   "reviewer": ("30 minutes", "150 turns", "15 USD"),
                   "reviewer-lite": ("15 minutes", "80 turns", "3 USD")}
+
+
+_UNITS = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth " \
+         "sixteenth seventeenth eighteenth nineteenth twentieth thirtieth fortieth fiftieth sixtieth seventieth eightieth " \
+         "ninetieth hundredth"
+# An ordinal (word, or numeral such as 12th, 3rd, 21st) standing directly before "message": a message-count pacing hint.
+ORDINAL_MESSAGE_RE = re.compile(rf"\b(?:{'|'.join(_UNITS.split())}|\d+(?:st|nd|rd|th))\s+messages?\b", re.IGNORECASE)
 
 
 def limits_lines(text: str) -> list[str]:
@@ -89,3 +97,11 @@ class StepLimitsTest(unittest.TestCase):
                     self.assertNotIn("80 turns", changed)
                 else:
                     self.assertEqual(changed, limits)
+
+    def test_no_shipped_prompt_carries_an_ordinal_message_count(self):
+        prompts = sorted(SHIPPED.glob("*.md"))
+        self.assertGreater(len(prompts), 20)
+        self.assertEqual(ORDINAL_MESSAGE_RE.findall("by your twelfth message, or the 3rd Message"), ["twelfth message", "3rd Message"])
+        for path in prompts:
+            with self.subTest(prompt=path.name):
+                self.assertEqual(ORDINAL_MESSAGE_RE.findall(path.read_text(encoding="utf-8")), [])
