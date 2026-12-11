@@ -490,6 +490,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "repeated":
         if not _is_int(value) or value != REPEAT_ENTRIES:
             raise LedgerError("repeated is the repeat count")
+    elif key == "retired":
+        if value not in ("closed", "superseded", "abandoned"):
+            raise LedgerError("retired is closed, superseded or abandoned")
     elif key == "answerable":
         if value is not False:
             raise LedgerError("answerable is only false")

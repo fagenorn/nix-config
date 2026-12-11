@@ -717,6 +717,9 @@ class FoldTableTest(unittest.TestCase):
             **EXAMPLES["stop_reached"], "stop": "superseded", "need": "nothing", "retired": "closed", "head": head})
         folded = engine_ledger.fold(RUN, [retired], never)
         self.assertEqual(folded.stop, {"name": "superseded", "need": "nothing", "retired": "closed"})
+        for reason in ("done", "", 1):
+            with self.subTest(reason=reason), self.assertRaises(engine_ledger.LedgerError):
+                engine_ledger.validate_event({**EXAMPLES["stop_reached"], "retired": reason})
 
     def test_a_host_build_wait_shows_its_place_and_an_age_that_grows_with_the_clock(self):
         since = "2026-11-21T16:00:00Z"
