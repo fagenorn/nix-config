@@ -345,6 +345,7 @@ summary { min-height: 24px; }
 .tell-hint { color: var(--ov2); font-size: .8125rem; }
 .finished-messages { padding: 0 0 8px 16px; }
 .unreachable { color: var(--ov2); }
+.unread-delivered { min-width: 0; overflow-wrap: anywhere; }
 .sprint-tell { flex: 1 0 100%; display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
 .sprint-tell label { display: flex; flex-direction: column; gap: 4px; color: var(--ov2); }
 .sprint-tell .tell-send { align-self: flex-start; }
@@ -1143,7 +1144,9 @@ function tellBox(item, entry, sprint) {
   label.appendChild(area);
   box.appendChild(label);
   if (hasHint) {
-    const hint = el("p", "tell-hint", sprint.tell_text);
+    const hint = typeof sprint.tell_since === "string"
+      ? phrase("p", "tell-hint", sprint.tell_text, " Started ", timeEl("ago", sprint.tell_since, ""), ".")
+      : el("p", "tell-hint", sprint.tell_text);
     hint.setAttribute("id", "tell-hint-" + id);
     box.appendChild(hint);
   }
@@ -1468,6 +1471,11 @@ function drawSprint(item, entry, sprint) {
     item.appendChild(el("span", "fail", "Could not drop: " + state.reason));
   }
   if (typeof sprint.reach_text === "string") item.appendChild(el("span", "unreachable", sprint.reach_text));
+  if (typeof sprint.unread_text === "string") {
+    item.appendChild(typeof sprint.unread_since === "string"
+      ? phrase("span", "unreachable unread-delivered", sprint.unread_text, " (delivered ", timeEl("ago", sprint.unread_since, ""), ")")
+      : el("span", "unreachable unread-delivered", sprint.unread_text));
+  }
   if (guestDoor) return;
   const more = el("details", "sprint-more");
   more.dataset.key = "more:" + sprint.sprint_id;
