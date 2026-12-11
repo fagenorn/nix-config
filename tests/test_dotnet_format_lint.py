@@ -533,7 +533,33 @@ class PruneTest(LintCase):
 
         return unlink
 
-    def test_a_build_keeps_only_the_current_keys_link(self):
+    def git(self, *args: str, cwd: Path | None = None) -> None:
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                        "-c", "commit.gpgsign=false", *args], cwd=self.root if cwd is None else cwd,
+                       check=True, capture_output=True, stdin=subprocess.DEVNULL)
+
+    def test_a_build_keeps_the_link_of_every_live_worktrees_key(self):
+        self.planted()
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "first")
+        second = self.base / "second"
+        self.git("worktree", "add", "-q", str(second))
+        with (second / "flake.lock").open("a", encoding="utf-8") as handle:
+            handle.write("# second tree\n")
+        out = self.tools()
+        self.nix(0, [str(out)], link=True)
+        self.cache.mkdir(parents=True)
+        second_key, first_key = cache_key(second), cache_key(self.root)
+        self.assertNotEqual(second_key, first_key)
+        os.symlink(out, self.cache / second_key)
+        os.symlink(out, self.cache / STALE_KEY)
+        result = self.run_lint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+        self.assertEqual(self.key_links(), sorted([first_key, second_key]))
+
+    def test_a_build_outside_git_keeps_only_the_built_keys_link(self):
         self.planted()
         out = self.tools()
         self.nix(0, [str(out)], link=True)

@@ -36,8 +36,11 @@ takes an exclusive lock on `.lock` in that directory, looks again, and runs `nix
 --out-link <that path> --print-out-paths <root>#agent-platform.dotnet-tools` from the root
 with stdin closed; the out-link is a garbage-collector root, so after a build every other
 key-named link in that directory is removed and a superseded SDK is no longer one, the
-lock keeping two runs from removing each other's link; a link of another name is kept, a
-link already gone is skipped, and a link that cannot be removed is `tools_unavailable`
+lock keeping two runs from removing each other's link. Pruning keeps the key of every live worktree
+(issue 2642): the lint runs `git worktree list --porcelain` from the root with stdin closed and a timeout,
+computes `cache_key` for each listed path whose key inputs can be read, and removes only key-named links outside
+that set and the built key; a root outside git, or a git that fails, keeps only the built key. A link of another
+name is kept, a link already gone is skipped, and a link that cannot be removed is `tools_unavailable`
 and takes the new link away again, so the next run builds and prunes again. The build must
 print exactly one absolute path whose `bin` holds an executable `dotnet`. When `VERIFY_SLOT_DOING`
 names a doing log (`agent_tools.delivery.bound_doing`, issue 2642), the lint notes the cache lock
@@ -107,6 +110,7 @@ SOLUTION_SUFFIXES = (".slnx", ".sln")
 IGNORED_DIRECTORIES = frozenset({"bin", "obj"})
 SLN_PROJECT = re.compile(r'^Project\("[^"]*"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"', re.MULTILINE)
 TIMEOUT_SECONDS = 900
+GIT_TIMEOUT_SECONDS = 30
 BUILD_SLOT_WAIT_SECONDS = 600
 CHECK_FAILED_EXIT = 2
 FIXED_ENV = {
@@ -256,8 +260,29 @@ def _locked(cache: Path):
         bound_doing.note(bound_doing.LOCK, path, bound_doing.RELEASED)
 
 
-def prune(cache: Path, keep: str) -> None:
-    """Remove every key-named symlink in `cache` but `keep`, each one a garbage-collector root.
+def live_keys(root: Path) -> frozenset[str]:
+    """The cache key of every worktree `git worktree list --porcelain` lists from `root`.
+
+    The command runs from `root` with stdin closed and at most `GIT_TIMEOUT_SECONDS`. A listed path whose key
+    inputs cannot be read is skipped; a `root` outside git, or a git that fails, lists none."""
+    try:
+        done = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"], cwd=root, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return frozenset()
+    if done.returncode != 0:
+        return frozenset()
+    keys = set()
+    for line in done.stdout.splitlines():
+        if line.startswith("worktree "):
+            with contextlib.suppress(OSError):
+                keys.add(cache_key(Path(line.removeprefix("worktree "))))
+    return frozenset(keys)
+
+
+def prune(cache: Path, keep: frozenset[str]) -> None:
+    """Remove every key-named symlink in `cache` that is not in `keep`, each one a garbage-collector root.
 
     A link of another name is kept and one already gone is skipped. Any other
     `OSError` is `tools_unavailable`.
@@ -266,7 +291,7 @@ def prune(cache: Path, keep: str) -> None:
         with os.scandir(cache) as entries:
             stale = [entry.name for entry in entries
                      if entry.is_symlink() and KEY_NAME.fullmatch(entry.name)
-                     and entry.name != keep]
+                     and entry.name not in keep]
         for name in stale:
             try:
                 os.unlink(cache / name)
@@ -355,7 +380,7 @@ def _build(root: Path, cache: Path, link: Path, key: str) -> str:
     if not _has_dotnet(tools):
         raise Refusal("tools_unavailable")
     try:
-        prune(cache, key)
+        prune(cache, live_keys(root) | {key})
     except Refusal:
         with contextlib.suppress(OSError):
             os.unlink(link)
