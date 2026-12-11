@@ -935,7 +935,7 @@ class CarryVerbTest(unittest.TestCase):
         self.assertIn("picture", line.splitlines()[1])
         self.assertEqual(len(self.posted()), 1)
         code, out = run(*STATUS)
-        self.assertEqual((code, out["verdict"], out["comment_id"], out["kept_from"]), (0, "approved", 5, A))
+        self.assertEqual((code, out["verdict"], out["comment_id"], out["kept_from"]), (0, "needed", None, None))
 
     def test_a_manager_pictured_carry_names_the_page_file_a_merge_changed(self):
         code, out = self.manager_run((PAGE,))
@@ -1134,7 +1134,7 @@ class CarryVerbTest(unittest.TestCase):
                 self.assertIn("tests/console_screenshots.py", line)
                 code, status = run("status", *argv)
                 self.assertEqual((code, status["verdict"], status["comment_id"], status["kept_from"]),
-                                 (0, "approved", 5, A))
+                                 (0, "needed", None, None))
                 again = look_approval.carry_own_files(SLUG, ISSUE, PR, head)
                 self.assertEqual((again["verdict"], again["rule"], again["comment_id"]), ("carried", "page-files", 100))
                 self.assertEqual(len(self.posted()), 1)
@@ -1370,10 +1370,28 @@ class CarryVerbTest(unittest.TestCase):
         code, out = self.pm(*self.both())
         self.assertEqual((code, out["verdict"], out["rule"], out["pictures"]), (0, "carried", "picture-match", self.DIG))
 
-    def test_status_reads_an_own_files_carry_line_as_a_kept_approval(self):
+    def test_status_does_not_read_an_own_files_carry_line_as_a_kept_approval(self):
         self.seed([self.pics(5), self.own_files_comment(6)])
         code, out = run(*STATUS)
-        self.assertEqual((code, out["verdict"], out["comment_id"], out["kept_from"]), (0, "approved", 5, A))
+        self.assertEqual((code, out["verdict"], out["comment_id"], out["kept_from"]), (0, "needed", None, None))
+
+    def test_keep_answers_only_what_status_reads_and_writes_nothing(self):
+        merged = self.merges()
+        merged[f"compare/{A}...{HEAD}"] = cmp([PAGE])
+        looks = {f"contents/.github/look-files.json?ref={B}": CONSOLE}
+        cases = (("an exact approval", [self.pics(5, head=HEAD)], None, ("approved", 5)),
+                 ("a picture-match line carrying the digest", [self.pics(5), self.pm_line(6)], merged,
+                  ("approved", 5)),
+                 ("only an own-files line on the open pull request", [self.pics(5), self.own_files_comment(6)],
+                  {**self.merges(), **looks}, ("needed", None)),
+                 ("no line after a merge touching no own file", [self.pics(5)], {**self.merges(), **looks},
+                  ("needed", None)))
+        for name, comments, compares, expected in cases:
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed(comments, compares)
+                kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
+                self.assertEqual((kept["verdict"], kept["comment_id"]), expected)
 
     def test_status_reads_a_picture_match_carry_line_as_a_kept_approval(self):
         compares = self.merges()

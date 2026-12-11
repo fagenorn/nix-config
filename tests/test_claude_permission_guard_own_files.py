@@ -29,7 +29,7 @@ class OwnFilesCarryGuardTest(unittest.TestCase):
                     1200, 1300, a, h, None, rule=look_marker.OWN_FILES_RULE),
                 "updated_at": "2026-11-16T10:00:00Z", "author_association": association}
 
-    def test_an_own_files_carry_admits_an_approval_across_a_main_merge(self):
+    def test_an_own_files_carry_does_not_admit_an_approval_across_a_main_merge(self):
         a, h, x = self.LOOK_APPROVED, self.LOOK_HEAD, self.LOOK_X
         compares = self.merges_world([(h, [a, x])])
         for name, comments in {
@@ -40,8 +40,7 @@ class OwnFilesCarryGuardTest(unittest.TestCase):
                 result = self.run_guard(
                     self.LOOK_PINNED, self.look_repo(),
                     self.look_carry_env(comments, compares, look_files={}))
-                self.assertEqual(0, result.returncode, result.stderr)
-                self.assertEqual("", result.stderr)
+                self.assert_look_refusal(result)
 
     def test_the_look_gate_refuses_each_shape_an_own_files_carry_does_not_cover(self):
         repo = self.look_repo()

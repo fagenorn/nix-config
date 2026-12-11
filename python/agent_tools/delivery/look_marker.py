@@ -120,38 +120,22 @@ listing it cannot read raises `Unreadable`. When it decides false the issue 1211
 pictures line; `settle_look_files` drives it alone. `carry_rule` names the rule a candidate's line
 must carry, or None.
 
-Carried own files. Any `approved` approval, with a `pictures` digest or without, is also
-carried by a trusted live `look-carry` line that names the own-files rule:
-`<!-- agent:look-carry v1 issue=<issue> pr=<pr> from=<approved head> to=<head> rule=own-files -->`
-then `Carried the owner's look approval of head <from[:7]> of pull request <pr> to head <to[:7]>:
-only merges of the integration branch came in and they changed none of the pull request's own files.`
-The rule reads no pictures and no set file. `own_files_untouched` keeps the approval when
-`merges_only` holds, no name `A...H` lists (a renamed file counts both names) is a name `B...A` lists, and
-every name `B...H` lists is a name `B...A` lists (a merge that itself edits a file neither side touched
-adds it to the pull request's own change); it reads only the three compares `merges_only` reads, and a listing it cannot read, a truncated one
-included, keeps nothing. `carry_candidate` fills `Candidate.own_line` with the smallest trusted live
-own-files line naming exactly the issue, the pull request, the candidate head and the asked head, for an
-`approved` latest marker with no `pictures` field or a digest (never a `fix` answer or a malformed
-digest); `line` keeps its meaning. `kept` asks `own_files_untouched` first when `own_line` is set and
-returns its answer when it keeps or needs reads, so `judge` (the guard's carry runs), `settle`
-(`status`) and `merged_under_look` (`status --merge-commit`, `tick`) all admit an own-files carry; a
-line naming `rule=own-files` with a `pictures` field carries nothing. `settle_own_files` drives it alone,
-for `look-approval carry --own-files`.
-
-Carried page files (issue 2546). Any `approved` approval, with a `pictures` digest or without, is also
-carried by a trusted live `look-carry` line that names the page-files rule:
-`<!-- agent:look-carry v1 issue=<issue> pr=<pr> from=<approved head> to=<head> rule=page-files -->`
-then a sentence naming the look file globs and the picture fixture files it compared. The rule keeps the
-approval when `merges_only` holds and `A...H` lists no file matching a glob of any look file set at the
-base and none of `PICTURE_TOOL_FILES`, whether or not a merge changed one of the pull request's own files
-(`page_files_unchanged`; `page_file_changed` names the first file that refuses it). It reads the set file at
-the base and the compares `merges_only` reads, all paths `read_path_ok` admits, so the guard can run it.
-`carry_candidate` fills `Candidate.page_line` with the smallest trusted live page-files line naming exactly
-the issue, the pull request, the candidate head and the asked head, for an `approved` latest marker with a
-digest or none (never a `fix` answer), and `kept` asks `page_files_unchanged` after the own-files check when
-it is set, so `judge`, `settle` and `merged_under_look` all admit it. A line naming `rule=page-files` with a
-`pictures` field carries nothing. A later `changes` or `fix` marker withdraws the candidate, and `kept`
-decides again at every read, so a head whose `A...H` lists a page file or a fixture holds nothing.
+Own-files lines (issue 1566 onward) are history only. A `look-carry` line that names the own-files rule
+(`rule=own-files`, no `pictures` field) once carried an approval across a merge that changed none of the
+pull request's own files, and the page-files rule (issue 2546) did the same across a merge that changed no
+page file. Neither carries an approval of a pull request that is not merged: `kept` ignores both, so `judge`
+(the guard's carry runs) and `settle` (`status`) refuse an open head whose approval only such a line carries,
+including a line already written on an open pull request, and the run shoots and rematches by digest instead.
+`carry_candidate` still fills `Candidate.own_line` with the smallest trusted live own-files line naming exactly
+the issue, the pull request, the candidate head and the asked head, for an `approved` latest marker with no
+`pictures` field or a digest (never a `fix` answer or a malformed digest), and reads no page-files line.
+Two readers keep an old own-files line, so history is not rewritten: `merged_under_look` (`status
+--merge-commit`, `tick`) asks `own_files_untouched` of a merged pull request before `kept`, and
+`released_under_look` reads the same rule for the merged pull requests it names. `own_files_untouched` keeps
+the approval when `merges_only` holds, no name `A...H` lists (a renamed file counts both names) is a name
+`B...A` lists, and every name `B...H` lists is a name `B...A` lists (a merge that itself edits a file neither
+side touched adds it to the pull request's own change); it reads only the three compares `merges_only` reads,
+and a listing it cannot read, a truncated one included, keeps nothing. `settle_own_files` drives it alone.
 
 Carried picture-match. An `approved` approval with a `pictures` digest is also carried by a trusted live
 line `<!-- agent:look-carry v1 issue=<issue> pr=<pr> from=<approved head> to=<head> pictures=<digest>
@@ -276,7 +260,6 @@ class Candidate:
     line: int | None = None
     own_line: int | None = None
     matched: bool = False  # `line` is a picture-match line only: it holds only where `merges_only` does
-    page_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -761,19 +744,16 @@ def carry_candidate(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, 
     if latest.fields["answer"] == "approved" and "pictures" not in latest.fields:
         line = carry_line(comments, issue, pr, latest.fields["head"], head, None)
         own = carry_line(comments, issue, pr, latest.fields["head"], head, None, OWN_FILES_RULE)
-        page = carry_line(comments, issue, pr, latest.fields["head"], head, None, PAGE_FILES_RULE)
-        return Candidate(issue, latest.fields["head"], "approved", latest.comment_id, None, line, own,
-                         page_line=page)
+        return Candidate(issue, latest.fields["head"], "approved", latest.comment_id, None, line, own)
     if latest.fields["answer"] != "approved" or not isinstance(pictures, str) \
             or not PICTURES_PATTERN.fullmatch(pictures):
         return Candidate(issue, latest.fields["head"], latest.fields["answer"], latest.comment_id)
     line = carry_line(comments, issue, pr, latest.fields["head"], head, pictures)
     own = carry_line(comments, issue, pr, latest.fields["head"], head, None, OWN_FILES_RULE)
-    page = carry_line(comments, issue, pr, latest.fields["head"], head, None, PAGE_FILES_RULE)
     matched = line is not None and carry_line(comments, issue, pr, latest.fields["head"], head, pictures,
                                               PICTURES_RULE) is None
     return Candidate(issue, latest.fields["head"], latest.fields["answer"], latest.comment_id, pictures, line, own,
-                     matched, page)
+                     matched)
 
 
 def carry_rule(comments: Iterable[Mapping[str, Any]], candidate: Candidate) -> str | None:
@@ -1002,30 +982,11 @@ def picture_input_changed(approved_head: str, head: str, carry: Carry) -> str | 
 
 
 def page_file_changed(approved_head: str, head: str, carry: Carry) -> str | None:
-    """The first file `A...H` lists that can change the page, else None: what makes `page_files_unchanged` refuse.
+    """The first file `A...H` lists that can change the page, else None: what the retired page-files rule refused on.
 
     A file of any look file set at the base or one of `PICTURE_TOOL_FILES`; an unreadable set file or listing raises `Unreadable`.
     """
     return picture_input_changed(approved_head, head, carry)
-
-
-def page_files_unchanged(approved_head: str, head: str, carry: Carry) -> Kept:
-    """Whether only merges came in and `A...H` lists no file that can change the page (the page-files rule).
-
-    The pull request's own files do not matter. It reads the set file at the base and the compares
-    `merges_only` reads, and a read it lacks is named in `Kept.need` together with the others.
-    """
-    found = merges_only(approved_head, head, carry)
-    contents = contents_path(carry.base)
-    if found.need:
-        return Kept(False, found.need + (() if contents in carry.reads else (contents,)))
-    if not found.kept:
-        return found
-    if contents not in carry.reads:
-        return Kept(False, (contents,))
-    if carry.reads[contents] is None:
-        return Kept(False)
-    return Kept(page_file_changed(approved_head, head, carry) is None)
 
 
 def _look_diff(compare: Any, globs: tuple[str, ...]) -> dict[str, tuple[Any, ...]] | None:
@@ -1107,14 +1068,6 @@ def look_files_unchanged(approved_head: str, head: str, carry: Carry) -> Kept:
 
 def kept(candidate: Candidate, head: str, carry: Carry) -> Kept:
     """Whether the candidate's approval still holds at `head`, or the reads still needed to say."""
-    if candidate.answer == "approved" and candidate.own_line is not None:
-        found = own_files_untouched(candidate.head, head, carry)
-        if found.kept or found.need:
-            return found
-    if candidate.answer == "approved" and candidate.page_line is not None:
-        found = page_files_unchanged(candidate.head, head, carry)
-        if found.kept or found.need:
-            return found
     if candidate.answer == "approved" and candidate.pictures is not None:
         if candidate.line is None:
             return Kept(False)
@@ -1259,6 +1212,10 @@ def merged_under_look(comments: Iterable[Mapping[str, Any]], issue: int, pr: int
     first = parents[0] if isinstance(parents, list) and parents else None
     if not isinstance(first, dict) or not _sha(first.get("sha")):
         raise Unreadable("merge commit parents")
+    # An own-files line written before the rule was retired still holds a merged pull request: history is not rewritten.
+    if found.answer == "approved" and found.own_line is not None \
+            and settle_own_files(found.head, head, first["sha"], read):
+        return True
     return settle(found, head, first["sha"], read)
 
 

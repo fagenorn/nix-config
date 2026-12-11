@@ -1111,12 +1111,13 @@ class SettleTest(unittest.TestCase):
 
 
 class OwnFilesLineTest(unittest.TestCase):
-    """An own-files line carries an approval over merges that touch none of the pull request's files."""
+    """An own-files line carries nothing at an open head, whatever the merges touched; only a merged pull request reads it."""
 
-    def test_judge_refuses_when_a_merged_in_path_is_an_own_path(self):
+    def test_judge_refuses_an_own_files_line_whether_or_not_a_merged_in_path_is_an_own_path(self):
         facts = [lm.IssueFacts(1200, BODY, (pics_approval(10), own_files_comment(11)))]
         reads = merges_world([(H, [A, X])])
-        self.assertEqual(lm.judge(1300, H, facts, lm.Carry(B, reads)), lm.Verdict(True, marked=(1200,)))
+        refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
+        self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
         reads[lm.compare_path(A, H)] = cmp([PAGE])
         refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
         self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
@@ -1128,11 +1129,14 @@ class OwnFilesLineTest(unittest.TestCase):
         refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
         self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
 
-    def test_a_pictureless_approval_is_kept_by_its_own_files_line_before_any_set_file_read(self):
+    def test_a_pictureless_approval_is_not_kept_by_its_own_files_line(self):
         comments = [approval(10, A), own_files_comment(11)]
         found = lm.carry_candidate(comments, 1200, 1300, H)
-        self.assertEqual(lm.kept(found, H, lm.Carry(B, {})), lm.Kept(False, three_reads()))
-        self.assertEqual(lm.kept(found, H, lm.Carry(B, merges_world([(H, [A, X])]))), lm.Kept(True, ()))
+        self.assertEqual(found.own_line, 11)
+        # The line is no ground: the answer falls to the look-files reads of the issue 1211 rule, not the three compares.
+        self.assertEqual(lm.kept(found, H, lm.Carry(B, {})), lm.Kept(False, (lm.contents_path(B), *three_reads())))
+        self.assertEqual(lm.kept(found, H, lm.Carry(B, merges_world([(H, [A, X])]))),
+                         lm.Kept(False, (lm.contents_path(B),)))
 
 
 def pull(head=H, sha=MC):

@@ -178,8 +178,9 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    could not be read whole), then `carried` with the comment id of the candidate's `own_line` when it
    has one, else of the line written (`rule=own-files`, no `pictures` field). The three readers of a
    carried approval, `look-approval judge` (the guard), `status` and `tick` (through
-   `look_marker.merged_under_look`), all decide an own-files line with `look_marker.own_files_untouched`
-   through `look_marker.kept`, so the writer and every reader agree. Without the flag `carry` reads
+   `look_marker.merged_under_look`), no longer honour an own-files line on a pull request that is not
+   merged: `look_marker.kept` ignores it, so `status` reads `needed` after this writer; only
+   `merged_under_look` still reads an old line of a merged pull request. Without the flag `carry` reads
    only the line of its own rule: an own-files line short-circuits nothing.
    Picture match: `--own-files` with pictures given falls back to the pictures when a merge touched an
    own file. `--own-files` opens no picture first: a sync that touched no own file carries by the
@@ -202,8 +203,8 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    files, then page files. The set file at the base is read once (absent: `needed` with `no-look-files`);
    `look_marker.page_file_changed` naming a file of a look set or one of `look_marker.PICTURE_TOOL_FILES` in
    `A...H` is `needed` with `page-file-changed: <file>` (`rule` stays `own-files`); otherwise it is `carried`
-   with `rule` `page-files` and `pictures` null, the comment id of the candidate's `page_line` when it has one,
-   else of the line written, whose sentence names the look file globs and the fixture files compared. A compare
+   with `rule` `page-files` and `pictures` null, the comment id of the page-files line already on the issue
+   when it has one, else of the line written, whose sentence names the look file globs and the fixture files compared. A compare
    that could not be read whole keeps the bare `own-files-touched`. With pictures given the picture match is
    tried first and the page-files rule is not.
    An approval with a `pictures` digest and no picture given (the manager took the pictures)
@@ -648,7 +649,7 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
     if rule == lm.OWN_FILES_RULE:
         existing = candidate.own_line
     elif rule == lm.PAGE_FILES_RULE:
-        existing = candidate.page_line
+        existing = lm.carry_line(comments, args.issue, args.pr, args.from_head, args.head, None, rule)
     elif rule == lm.PICTURE_MATCH_RULE:
         existing = lm.carry_line(comments, args.issue, args.pr, args.from_head, args.head, args.digest, rule)
     else:
