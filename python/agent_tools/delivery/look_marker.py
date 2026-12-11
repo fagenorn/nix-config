@@ -212,8 +212,8 @@ PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_
                       "tests/console_land_queue.py", "tests/console_screenshot_controls.py",
                       "tests/console_screenshot_held_check.py", "tests/console_screenshot_card_parts.py",
                       "tests/console_screenshot_console_faults.py", "tests/console_screenshot_host_alerts.py",
-                      "tests/console_screenshot_permissions.py", "tests/console_screenshot_run_lines.py",
-                      "tests/console_screenshot_stand_ins.py", "tests/console_test_support.py")
+                      "tests/console_screenshot_permissions.py", "tests/console_screenshot_repeat_look.py",
+                      "tests/console_screenshot_run_lines.py", "tests/console_screenshot_stand_ins.py", "tests/console_test_support.py")
 COMPARE_FILE_LIMIT = 300
 CHAIN_LIMIT = 10
 CARRY_RUNS = 3
