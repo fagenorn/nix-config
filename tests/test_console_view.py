@@ -2043,6 +2043,43 @@ class QuestionViewTest(unittest.TestCase):
         self.assertEqual([p["line"] for p in found["pictures"]], ["the settings page", "the page after"])
         self.assertTrue(found["context"].endswith(" 1 more picture is the same as the one you approved"))
 
+    def test_an_unmarked_picture_with_the_id_of_a_matched_one_stays_shown_and_uncounted(self):
+        x, y = "a" * 40, "b" * 40
+        same = QuestionPicture("a" * 64, "the page before", "before")
+        posted = Question(
+            40, 0, T0, False, "Approve the look?", "the look", ("Approve", "Change"), "Approve",
+            answer="Approve", chosen="Approve", answered_at=T0, pictures=(same,),
+            look=QuestionLook(12, 34, x, "Approve"), look_state="posted")
+        repeat = Question(
+            41, 0, T0, False, "Approve the look again?", "the look", ("Approve", "Change"), "Approve",
+            pictures=(dataclasses.replace(same, unchanged=True), dataclasses.replace(same, line="the page after", pair="after")),
+            look=QuestionLook(12, 34, y, "Approve", repeat=(x, "the pictures re-shot differ")))
+        state_ = dataclasses.replace(started(A), questions=(posted, repeat))
+        (found,) = derive_view([state("p00", 1)], sprints={A: state_})["inbox"]["open"]
+        self.assertEqual([p["line"] for p in found["pictures"]], ["the page after"])
+        self.assertTrue(found["context"].endswith("1 more picture is the same as the one you approved"))
+
+    def test_a_repeat_card_hides_nothing_for_an_approval_not_recorded_or_from_another_project(self):
+        x, y, other_sprint = "a" * 40, "b" * 40, "b" * 16
+        picture = QuestionPicture("a" * 64, "the page before", "before")
+        repeat = Question(
+            41, 0, T0, False, "Approve the look again?", "the look", ("Approve", "Change"), "Approve",
+            pictures=(dataclasses.replace(picture, unchanged=True),),
+            look=QuestionLook(12, 34, y, "Approve", repeat=(x, "the pictures re-shot differ")))
+        for name, look_state, project in (("posting", "posting", "p00"), ("failed", "failed", "p00"),
+                                          ("another project", "posted", "p01")):
+            with self.subTest(name):
+                held = Question(
+                    40, 0, T0, False, "Approve the look?", "the look", ("Approve", "Change"), "Approve",
+                    answer="Approve", chosen="Approve", answered_at=T0, pictures=(picture,),
+                    look=QuestionLook(12, 34, x, "Approve"), look_state=look_state)
+                held_sprint = dataclasses.replace(started(other_sprint), project_id=project, questions=(held,))
+                state_ = dataclasses.replace(started(A), questions=(repeat,))
+                shown = derive_view([state("p00", 1)], sprints={A: state_, other_sprint: held_sprint})
+                (found,) = (item for item in shown["inbox"]["open"] if item["sprint_id"] == A)
+                self.assertEqual([p["line"] for p in found["pictures"]], ["the page before"])
+                self.assertIsNone(found["context"])
+
     def test_a_consequential_card_hides_its_recommendation_from_a_page_that_preselects_it(self):
         # A page from before the mark preselects `recommended_index`, or `recommended` by text,
         # so a consequential card names the badge only in `badge_index` (#1265).

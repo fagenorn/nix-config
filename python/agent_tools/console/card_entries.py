@@ -145,12 +145,12 @@ def matched_unchanged(project_id: str, question: Question, approved: Approved) -
 
 def shown_pictures(question: Question, matched: frozenset[str]) -> tuple[QuestionPicture, ...]:
     """The pictures a card's page entry lists: all but those in `matched` (issue 2546; the card still holds every one)."""
-    return tuple(picture for picture in question.pictures if picture.picture not in matched)
+    return tuple(picture for picture in question.pictures if not (picture.unchanged and picture.picture in matched))
 
 
 def unchanged_line(question: Question, matched: frozenset[str]) -> str | None:
     """The one line counting a card's matched pictures, None when it has none."""
-    count = sum(1 for picture in question.pictures if picture.picture in matched)
+    count = sum(1 for picture in question.pictures if picture.unchanged and picture.picture in matched)
     if count == 0:
         return None
     return (f"{count} more pictures are the same as the ones you approved" if count > 1
