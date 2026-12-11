@@ -1,0 +1,109 @@
+"""The host memory budget charges each job kind from the slot history (issue 2638, owner answer 1)."""
+
+from __future__ import annotations
+
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from agent_tools.delivery import verify_history
+from agent_tools.hosts import build_budget
+
+TIER = "fast"  # pure functions over in-memory records; no file, no process
+
+GIB = 1 << 30
+NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+REPOSITORY = "fagenorn/nix-config"
+
+
+def record(argv: list[str], peak_gib: float | None, ended: datetime, held: float = 60.0, waited: float = 0.0,
+           account: str | None = None) -> dict:
+    """A history line of `argv` that ended at `ended` and peaked at `peak_gib`, as the reader answers it."""
+    started = ended - timedelta(seconds=waited + held)
+    return verify_history.entry(REPOSITORY, argv, started, waited, held, 0, None, account=account,
+                                tree_peak_bytes=None if peak_gib is None else round(peak_gib * GIB))
+
+
+def ago(**delta: float) -> datetime:
+    return NOW - timedelta(**delta)
+
+
+class ChargeTest(unittest.TestCase):
+    def charged(self, records: list[dict], argv: list[str]) -> float:
+        kind = verify_history.job_kind(REPOSITORY, argv)
+        return build_budget.charges(records, NOW.timestamp())[kind] / GIB
+
+    def test_a_kind_is_charged_its_p90_or_its_max_over_twice_the_p90_and_8_gib_until_measured(self) -> None:
+        steady = ["just", "test-touched"]
+        heavy = ["bash", "/tmp/job2.sh"]
+        few = ["just", "lint"]
+        tiny = ["just", "fmt"]
+        history = [record(steady, 2.0 + 0.1 * step, ago(hours=step + 1)) for step in range(10)]
+        history += [record(heavy, 6.4, ago(hours=step + 1)) for step in range(9)] + [record(heavy, 20.4, ago(days=2))]
+        history += [record(few, 30.0, ago(hours=step + 1)) for step in range(4)]
+        history += [record(tiny, 0.1, ago(hours=step + 1)) for step in range(6)]
+
+        # nearest rank: the 9th of ten ascending values 2.0 .. 2.9
+        self.assertAlmostEqual(self.charged(history, steady), 2.8, places=6)
+        self.assertAlmostEqual(self.charged(history, heavy), 20.4, places=6)  # max 20.4 is over twice the p90 6.4
+        self.assertEqual(self.charged(history, few), 8.0)  # four records are not a measure
+        self.assertEqual(self.charged(history, tiny), 0.5)  # never under 0.5 GiB
+
+        # a max no more than twice the p90 is not charged: the p90 is
+        near = [record(["just", "near"], 4.0, ago(hours=step + 1)) for step in range(9)]
+        near.append(record(["just", "near"], 8.0, ago(hours=11)))
+        self.assertAlmostEqual(self.charged(near, ["just", "near"]), 4.0, places=6)
+
+        # records older than 7 days, and ones that end after `now`, are ignored
+        old = [record(heavy, 20.4, ago(days=7, seconds=1))] + [record(heavy, 6.4, ago(hours=step + 1)) for step in range(9)]
+        self.assertAlmostEqual(self.charged(old, heavy), 6.4, places=6)
+        future = [record(heavy, 20.4, NOW + timedelta(hours=1))] + old[1:]
+        self.assertAlmostEqual(self.charged(future, heavy), 6.4, places=6)
+        self.assertEqual(self.charged(old[:5], heavy), 8.0)  # four in the week and one too old: unmeasured
+
+        # a line with no tree peak is no measure
+        blank = old[1:] + [record(heavy, None, ago(hours=1)) for _ in range(5)]
+        self.assertAlmostEqual(self.charged(blank, heavy), 6.4, places=6)
+
+        # a later overrun raises the charge
+        self.assertAlmostEqual(self.charged(old[1:], heavy), 6.4, places=6)
+        overrun = old[1:] + [record(heavy, 15.0, ago(minutes=1))]
+        self.assertAlmostEqual(self.charged(overrun, heavy), 15.0, places=6)
+
+        self.ci_held_peak_sums_the_overlapping_ci_lines_only()
+
+    def ci_held_peak_sums_the_overlapping_ci_lines_only(self) -> None:
+        argv = ["just", "test"]
+        runner = "_github-runner-1"
+        begin = NOW.timestamp() - 3600
+        end = NOW.timestamp()
+        at = lambda minutes: NOW - timedelta(minutes=minutes)  # noqa: E731
+        lines = [
+            record(argv, 3.0, at(30), held=1200, account=runner),  # held 50..30 minutes ago
+            record(argv, 5.0, at(20), held=1200, account=runner),  # held 40..20 minutes ago: overlaps the first
+            record(argv, 4.0, at(10), held=600, account=runner),   # held 20..10: starts as the second ends
+            record(argv, 9.0, at(35), held=1200, account="anis"),  # not CI, overlaps
+            record(argv, 7.0, at(35), held=1200),                  # names no account: not CI
+        ]
+        self.assertAlmostEqual(build_budget.ci_held_peak(lines, begin, end) / GIB, 8.0, places=6)
+        self.assertEqual(build_budget.ci_held_peak(lines[3:], begin, end), 0)
+
+        # a line with no `ci` field reads as not CI, so it adds nothing
+        bare = {key: value for key, value in lines[0].items() if key != "ci"}
+        self.assertEqual(build_budget.ci_held_peak([bare, lines[3]], begin, end), 0)
+
+        # the wait is not held: a CI line that waited holds from the end of its wait
+        waiting = record(argv, 6.0, at(10), held=600, waited=1800, account=runner)  # waited 50..20, held 20..10
+        self.assertAlmostEqual(build_budget.ci_held_peak([lines[0], waiting], begin, end) / GIB, 6.0, places=6)
+
+        # only the window counts
+        self.assertEqual(build_budget.ci_held_peak(lines, end + 3600, end + 7200), 0)
+        self.assertAlmostEqual(build_budget.ci_held_peak(lines, NOW.timestamp() - 45 * 60, NOW.timestamp() - 41 * 60) / GIB,
+                               3.0, places=6)
+
+        # a line with no tree peak or no hold adds nothing
+        self.assertEqual(build_budget.ci_held_peak(
+            [record(argv, None, at(10), account=runner), {**lines[0], "held_seconds": None}], begin, end), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
