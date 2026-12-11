@@ -2,6 +2,7 @@
   "schema_version": 1,
   "verify_slots": 4,
   "build_slots": 4,
+  "memory_budget_gib": 30,
   "build_slot_wrapped_repositories": ["fagenorn/nix-config"],
   "verify_budget_seconds": 600,
   "suite_jobs": 9,
@@ -21,8 +22,8 @@
     "bound_seconds": 30,
     "commands": {
       "fagenorn/nix-config": [
-        ["just", "lint"],
-        {"argv": ["just", "conformance"], "bound_seconds": 90}
+        {"argv": ["just", "lint"], "prepare": ["just", "lint-tools"]},
+        {"argv": ["just", "conformance"], "bound_seconds": 90, "prepare": ["just", "conformance-tools"]}
       ]
     }
   },

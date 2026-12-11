@@ -581,7 +581,8 @@ class DeclaredBoundTest(SlotHarness, unittest.TestCase):
         bin_dir = Path(self.home) / "bin"
         bin_dir.mkdir()
         just = bin_dir / "just"
-        just.write_text("#!/bin/sh\nexec sleep 60\n")
+        # The declared prepares (`just lint-tools`, `just conformance-tools`) end at once; only the bounded command outlasts its bound.
+        just.write_text('#!/bin/sh\ncase "$1" in *-tools) exit 0 ;; esac\nexec sleep 60\n')
         just.chmod(0o755)
         original = os.getcwd()
         os.chdir(repo)

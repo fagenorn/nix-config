@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
+import io
+import json
 import os
 import signal
 import stat
@@ -13,13 +16,13 @@ import threading
 import time
 import types
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import size_caps
+from agent_tools.delivery import host_admission, size_caps, verify_history
 from agent_tools.delivery.engine_ledger import RunState
-from agent_tools.hosts import build_slot, slot_ancestry
+from agent_tools.hosts import build_budget, build_slot, slot_ancestry
 
 TIER = "fast"  # standard library only; the holders are small child processes
 
@@ -335,6 +338,447 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in directory.glob("ticket-*.lock")), [])
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
             pass
+
+    def test_a_small_waiter_passes_a_held_heavy_charge_while_a_second_heavy_waiter_keeps_its_reservation(self) -> None:
+        gib = 1 << 30
+        heavy, small = (verify_history.job_kind("o/r", ["just", name]) for name in ("heavy", "test"))
+        history = self.tmp / "verify"
+        history.mkdir()
+        now = datetime.now(timezone.utc)
+        for step in range(6):
+            for name, peak in (("heavy", 20.4), ("test", 0.1)):
+                line = verify_history.entry("o/r", ["just", name], now - timedelta(hours=step + 1), 0.0, 60.0, 0, None,
+                                            tree_peak_bytes=round(peak * gib))
+                verify_history.append(history / verify_history.HISTORY_FILE, {**line, "tree_peak_at": line["started"]})
+        floor = self.tmp / "floor.json"
+
+        def read_floor() -> None:  # a fresh reading: 60 GiB available over a 10 GiB floor, room for the passing job beside the reserved 20.4
+            floor.write_text(json.dumps({"available_bytes": 60 * gib, "floor_bytes": 10 * gib,
+                                         "available_at": datetime.now(timezone.utc).isoformat()}))
+
+        read_floor()
+        declaration = host_admission.validate_declaration({
+            "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}}, "memory_budget_gib": 30,
+            "verify_memory": {"floor_record": str(floor), "default_run_gib": 2, "repository_run_gib": {}}})
+        patched = mock.patch.multiple(host_admission, load_optional_declaration=lambda: declaration)
+        patched.start()
+        self.addCleanup(patched.stop)
+        patched_dir = mock.patch.dict(os.environ, {"VERIFY_SLOT_DIR": str(history)})
+        patched_dir.start()
+        self.addCleanup(patched_dir.stop)
+        count = build_slot.declared()
+        self.assertEqual(count, 12)  # a budget host's pool, whatever `build_slots` says
+
+        events = {name: threading.Event() for name in ("second waits", "small got", "second got", "nested raised")}
+        release = {name: threading.Event() for name in ("first", "small", "second")}
+        seen: dict[str, object] = {}
+        waits: list[str] = []
+
+        def claim(slot: build_slot.Slot) -> dict:
+            return json.loads(slot.path.read_text(encoding="utf-8"))
+
+        def second() -> None:
+            with build_slot.take(count, kind=heavy, on_wait=events["second waits"].set, on_waited=lambda: None) as slot:
+                seen["second"] = claim(slot)
+                events["second got"].set()
+                release["second"].wait(30)
+
+        def small_one() -> None:
+            with build_slot.hold(count, kind=small, on_wait=lambda: waits.append("wait"), on_waited=lambda: None) as slot:
+                seen["small"] = claim(slot)
+                events["small got"].set()
+                with build_slot.hold(count, kind=heavy, on_wait=lambda: waits.append("wait"), on_waited=lambda: None):
+                    seen["raised"] = claim(slot)  # the nested heavy start took no slot and did not wait
+                seen["restored"] = claim(slot)
+                events["nested raised"].set()
+                release["small"].wait(30)
+
+        threads: list[threading.Thread] = []
+
+        def finish() -> None:
+            for event in release.values():
+                event.set()
+            for thread in threads:
+                thread.join(30)
+
+        self.addCleanup(finish)
+        with build_slot.take(count, kind=heavy, on_wait=lambda: None, on_waited=lambda: None) as first:
+            seen["first"] = claim(first)
+            threads += [threading.Thread(target=second), threading.Thread(target=small_one)]
+            threads[0].start()
+            self.assertTrue(events["second waits"].wait(30))  # a second heavy charge does not fit beside the first
+            threads[1].start()
+            self.assertTrue(events["small got"].wait(30))  # the small waiter passes the heavy one, which keeps its place
+            self.assertTrue(events["nested raised"].wait(30))
+            time.sleep(0.6)
+            self.assertFalse(events["second got"].is_set())
+        read_floor()
+        self.assertTrue(events["second got"].wait(30))  # the first holder closed: the heavy waiter is admitted
+        for event in release.values():
+            event.set()
+        for thread in threads:
+            thread.join(30)
+
+        self.assertEqual(waits, [])
+        self.assertEqual({name: seen[name]["kind"] for name in ("first", "second", "small", "raised", "restored")},
+                         {"first": heavy, "second": heavy, "small": small, "raised": small, "restored": small})
+        self.assertAlmostEqual(seen["first"]["charge"] / gib, 20.4, places=6)
+        self.assertAlmostEqual(seen["small"]["charge"] / gib, 0.5, places=6)
+        self.assertAlmostEqual(seen["raised"]["charge"] / gib, 20.4, places=6)  # raised in place for the nested start
+        self.assertEqual(seen["restored"], seen["small"])  # and put back
+        self.assertEqual(sorted(path.name for path in self.slots.glob("ticket-*.lock")), [])
+
+    def test_a_waiter_for_the_memory_budget_says_what_the_budget_holds_and_then_how_long_it_has_waited(self) -> None:
+        gib = 1 << 30
+        history = self.tmp / "verify"
+        history.mkdir()
+        (history / verify_history.HISTORY_FILE).write_text("", encoding="utf-8")
+        floor = self.tmp / "floor.json"
+        floor.write_text(json.dumps({"available_bytes": 43 * gib, "floor_bytes": 10 * gib,
+                                     "available_at": datetime.now(timezone.utc).isoformat()}))
+        declaration = host_admission.validate_declaration({
+            "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}}, "memory_budget_gib": 30,
+            "verify_memory": {"floor_record": str(floor), "default_run_gib": 2, "repository_run_gib": {}}})
+        for patched in (mock.patch.multiple(host_admission, load_optional_declaration=lambda: declaration),
+                        mock.patch.dict(os.environ, {"VERIFY_SLOT_DIR": str(history)}),
+                        mock.patch.object(build_slot, "BUDGET_REPORT_SECONDS", 0.3)):
+            patched.start()
+            self.addCleanup(patched.stop)
+        directory = build_slot.slot_dir()
+        held = [build_slot._take(directory, 12, build_slot.Claim("held", charge * gib, time.time())) for charge in (20, 5)]
+        self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in held])
+        said: list[str] = []
+        waits: list[str] = []
+
+        with self.assertRaises(build_slot.NoBuildSlot):  # an unmeasured kind is charged 8 GiB, which 25 held leave no room for
+            with build_slot.take(12, kind="unmeasured", on_wait=lambda: waits.append("wait"), on_waited=lambda: None,
+                                 wait_limit=1.0, say=said.append):
+                self.fail("a start that does not fit the budget took a slot")
+
+        self.assertEqual(waits, ["wait"])
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 25.0 GiB of 30.0 held by 2 jobs, and this job needs 8.0 GiB"
+                                  "; the budget has no room beside the jobs that hold it")
+        repeats = [float(line.removeprefix("still waiting for the memory budget of this host: waited ").removesuffix("s"))
+                   for line in said[1:]]
+        self.assertGreaterEqual(len(repeats), 2)  # a line each interval of 0.3 s over the one second it waited
+        self.assertEqual(repeats, sorted(repeats))
+        self.assertTrue(all(0.3 <= waited <= 1.0 + 0.3 for waited in repeats), repeats)
+        self.assertFalse([line for line in said if "slots" in line])
+
+    def budget_host(self, available_gib: float = 43.0, ci_peak_gib: float | None = None, seconds_ago: float = 0.0) -> None:
+        """A 30 GiB budget host with a floor reading of `available_gib` over a 10 GiB floor, read `seconds_ago` seconds ago, and an
+        empty history, or one that holds a single CI run of `ci_peak_gib`; an unmeasured kind is charged 8 GiB."""
+        gib = 1 << 30
+        history = self.tmp / "verify"
+        history.mkdir()
+        (history / verify_history.HISTORY_FILE).write_text("", encoding="utf-8")
+        if ci_peak_gib is not None:
+            line = verify_history.entry("o/r", ["just", "test"], datetime.now(timezone.utc) - timedelta(hours=1), 0.0, 60.0, 0,
+                                        None, tree_peak_bytes=round(ci_peak_gib * gib), account="_github-runner-1")
+            verify_history.append(history / verify_history.HISTORY_FILE, {**line, "tree_peak_at": line["started"]})
+        floor = self.tmp / "floor.json"
+        self.read_floor(available_gib, seconds_ago)
+        declaration = host_admission.validate_declaration({
+            "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}}, "memory_budget_gib": 30,
+            "verify_memory": {"floor_record": str(floor), "default_run_gib": 2, "repository_run_gib": {}}})
+        for patched in (mock.patch.multiple(host_admission, load_optional_declaration=lambda: declaration),
+                        mock.patch.dict(os.environ, {"VERIFY_SLOT_DIR": str(history)})):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def read_floor(self, available_gib: float, seconds_ago: float = 0.0) -> None:
+        """The floor record as the watcher writes it: `available_gib` over a 10 GiB floor, read `seconds_ago` seconds ago."""
+        gib = 1 << 30
+        (self.tmp / "floor.json").write_text(json.dumps({
+            "available_bytes": round(available_gib * gib), "floor_bytes": 10 * gib,
+            "available_at": (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).isoformat()}))
+
+    def wait_in_vain(self, said: list[str], wait_limit: float = 0.5, **options) -> None:
+        with self.assertRaises(build_slot.NoBuildSlot):
+            with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=wait_limit,
+                                 say=said.append, **options):
+                self.fail("a start that does not fit took a slot")
+
+    ALONE = ("THIS JOB RUNS ALONE: its charge is more than the 3.0 GiB that can be free above the floor with the holders it waits "
+             "on, so it starts above the floor margin once nothing else is held; other jobs pass it for 10 minutes of its wait at "
+             "most, then the line drains for it")
+
+    def test_a_charge_that_free_memory_can_never_cover_says_loudly_that_it_runs_alone_when_nothing_else_is_held(self) -> None:
+        self.budget_host(available_gib=12.0)  # 2 GiB above the floor: the unmeasured 8 GiB can never fit, and one GiB is held
+        held = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 1 << 30, time.time()))
+        self.addCleanup(os.close, held[1])
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 1.0 GiB of 30.0 held by 1 job, and this job needs 8.0 GiB; "
+                                  + self.ALONE)
+
+    def test_a_job_whose_charge_can_never_fit_runs_alone_and_says_so(self) -> None:
+        self.budget_host(available_gib=12.0)
+        with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
+            pass  # a holder came and went; the reading below is taken after it ended, so the pool is empty on a current reading
+        self.read_floor(12.0)  # nothing held, 2 GiB above the floor: the unmeasured 8 GiB runs alone
+        said: list[str] = []
+        waits: list[str] = []
+        with build_slot.take(12, kind="heavy", on_wait=lambda: waits.append("wait"), on_waited=lambda: None, say=said.append):
+            self.assertEqual(waits, [])
+            self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [True])
+            self.assertEqual(said, ["THE JOB heavy RUNS ALONE ABOVE THE FLOOR MARGIN: its charge 8.0 GiB is more than the 2.0 GiB free "
+                                    "above the floor now; nothing else is admitted while it runs, and the floor watcher may still stop it"])
+        self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])  # it ended: the file holds no claim
+
+    def test_a_reading_older_than_the_last_holder_does_not_make_an_ordinary_session_run_alone(self) -> None:
+        self.budget_host(available_gib=12.0, seconds_ago=30.0)  # a busy host as it was 30 s ago: 2 GiB above the floor
+        with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
+            pass  # the last holder ended after that reading, and freed memory it does not show
+        said: list[str] = []
+        self.wait_in_vain(said)  # the 8 GiB session is no never-fit on that reading: it waits as an ordinary head
+        self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
+        self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])
+        self.read_floor(43.0)  # memory recovered, and read after the holder ended: it starts beside nothing, not alone
+        with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [False])
+
+    def test_a_reading_taken_while_a_holder_runs_is_older_than_the_end_of_that_holder(self) -> None:
+        self.budget_host(available_gib=43.0)
+        with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
+            time.sleep(0.05)  # the holder took its slot before the reading
+            self.read_floor(12.0)  # a busy host as the holder runs: 2 GiB above the floor
+            time.sleep(0.05)
+        # the holder ended after the reading; only the stamp it leaves as it ends dates that, its claim being older than the reading
+        said: list[str] = []
+        self.wait_in_vain(said)  # the 8 GiB session is no never-fit on that reading: it waits as an ordinary head, not alone
+        self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
+        self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])
+
+    def test_an_alone_claim_whose_job_fits_on_a_fresh_reading_releases_the_pool_to_others(self) -> None:
+        self.budget_host(available_gib=25.0)  # 15 GiB above the floor, under the 20 GiB the alone job is charged
+        alone = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 20 << 30, time.time() - 1000, None, True))
+        self.addCleanup(os.close, alone[1])
+        self.wait_in_vain([])  # its 20 GiB does not fit the free memory yet: it keeps the pool
+        self.read_floor(43.0)  # memory recovered: 33 GiB above the floor, read after the job started
+        with build_slot.take(12, kind="small", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            pass  # an ordinary 8 GiB job starts beside it, under the ordinary rule
+
+    def test_nothing_else_is_admitted_while_a_claim_says_a_job_runs_alone(self) -> None:
+        self.budget_host(available_gib=25.0)  # 15 GiB above the floor: an unmeasured 8 GiB job fits the budget and the floor beside 20 held
+        directory = build_slot.slot_dir()
+        ordinary = build_slot._take(directory, 12, build_slot.Claim("held", 20 << 30, time.time() - 1000))
+        with build_slot.take(12, kind="small", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            pass  # beside an ordinary holder it starts
+        os.close(ordinary[1])
+        alone = build_slot._take(directory, 12, build_slot.Claim("held", 20 << 30, time.time() - 1000, None, True))
+        self.addCleanup(os.close, alone[1])
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 20.0 GiB of 30.0 held by 1 job, and this job needs 8.0 GiB; "
+                                  "a job that runs alone above the floor margin holds the budget, and nothing starts beside it")
+
+    def alone_head(self, waited_seconds: float) -> None:
+        """A 25 GiB first waiter that can never fit (12 GiB above the floor), which has waited `waited_seconds` by the clock
+        `arrival_stamp` reads, and a held 1 GiB."""
+        self.budget_host(available_gib=22.0)
+        directory = build_slot.slot_dir()
+        held = build_slot._take(directory, 12, build_slot.Claim("held", 1 << 30, time.time()))
+        head = build_slot.join(directory, "head", False, 1, 25 << 30, "heavy")
+        self.addCleanup(os.close, held[1])
+        self.addCleanup(build_slot.leave, head)
+        stamp = mock.patch.object(build_slot, "arrival_stamp", lambda: 1 + round(waited_seconds * 1e9))
+        stamp.start()
+        self.addCleanup(stamp.stop)
+
+    def test_a_job_passes_a_first_waiter_that_runs_alone_until_the_bound_is_reached(self) -> None:
+        self.alone_head(build_budget.ALONE_PASS_SECONDS - 1)
+        waits: list[str] = []
+        with build_slot.take(12, kind="small", on_wait=lambda: waits.append("wait"), on_waited=lambda: None, wait_limit=1.0):
+            self.assertEqual(waits, [])  # 8 GiB fits beside the held 1 GiB and the floor, so it passes the head
+
+    def test_the_line_drains_for_a_first_waiter_that_runs_alone_once_the_bound_is_reached(self) -> None:
+        self.alone_head(build_budget.ALONE_PASS_SECONDS)
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 1.0 GiB of 30.0 held by 1 job, and this job needs 8.0 GiB; "
+                                  "the first waiter's 25.0 GiB runs alone above the floor margin, so the line drains for it and "
+                                  "nothing starts before it")
+
+    def test_the_waiting_words_show_the_effective_budget_and_what_cut_it(self) -> None:
+        self.budget_host(ci_peak_gib=6.0)  # CI held 6 GiB at once: the effective budget is 24
+        held = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 20 << 30, time.time()))
+        self.addCleanup(os.close, held[1])
+        said: list[str] = []
+        self.wait_in_vain(said)
+        cut = " (declared 30 GiB, less the 6.0 GiB that CI jobs held at once in the last 7 days)"
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 20.0 GiB of 24.0 held by 1 job, and this job needs "
+                                  f"8.0 GiB{cut}; the budget has no room beside the jobs that hold it")
+
+    def test_the_waiting_words_name_the_floor_when_it_is_what_blocks(self) -> None:
+        self.budget_host(available_gib=19.0)  # 9 GiB above the floor, 4 of them admitted since the reading
+        held = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 4 << 30, time.time()))
+        self.addCleanup(os.close, held[1])
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 4.0 GiB of 30.0 held by 1 job, and this job needs "
+                                  "8.0 GiB; only 5.0 GiB is free above the floor")
+
+    def test_the_waiting_words_name_the_first_waiters_reservation_when_it_is_what_blocks(self) -> None:
+        self.budget_host()
+        directory = build_slot.slot_dir()
+        held = build_slot._take(directory, 12, build_slot.Claim("held", 20 << 30, time.time()))
+        self.addCleanup(os.close, held[1])
+        first = build_slot.join(directory, "first", False, 1, 25 << 30, "heavy")  # does not fit beside the 20 held
+        self.addCleanup(build_slot.leave, first)
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 20.0 GiB of 30.0 held by 1 job, and this job needs "
+                                  "8.0 GiB; the first waiter's 25.0 GiB is reserved ahead of this job")
+
+    def test_an_engine_heavy_step_says_what_the_budget_holds_while_it_waits(self) -> None:
+        gib = 1 << 30
+        self.budget_host()
+        held = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 25 * gib, time.time()))
+        self.addCleanup(os.close, held[1])
+        buffer = io.StringIO()
+        with contextlib.redirect_stderr(buffer), self.assertRaises(RuntimeError):
+            with build_slot.heavy(True, key="step", stop=lambda: True, ending=lambda: False, stopped=lambda: RuntimeError("stopped"),
+                                  record=lambda *_args, **_fields: None, kind="unmeasured"):
+                self.fail("a start that does not fit took a slot")
+        self.assertEqual(buffer.getvalue(), "build-slot: waiting for the memory budget of this host: 25.0 GiB of 30.0 held by 1 job, "
+                                            "and this job needs 8.0 GiB; the budget has no room beside the jobs that hold it\n")
+
+    def test_a_declaration_that_cannot_be_read_as_a_start_begins_admits_four_at_a_time_never_the_pool(self) -> None:
+        directory = build_slot.slot_dir()
+        taken = [build_slot._take(directory, 12, build_slot.Claim("held", 1 << 28, time.time())) for _ in range(4)]
+        self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in taken])
+        error = host_admission.DeclarationError("declaration_invalid", "unreadable now")
+        patched = mock.patch.multiple(host_admission, load_optional_declaration=mock.Mock(side_effect=error))
+        patched.start()
+        self.addCleanup(patched.stop)
+        said: list[str] = []
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), mock.patch.object(build_budget, "_fallback_said", False):
+            self.wait_in_vain(said)
+        self.assertEqual(sorted(path.name for path in directory.glob("slot-*.lock")), [f"slot-{index}.lock" for index in range(4)])
+        self.assertIn("build-budget: the host declaration is unreadable", stderr.getvalue())
+        self.assertIn("admitting four at a time", stderr.getvalue())
+
+    def test_a_lock_file_with_no_claim_counts_8_gib_and_a_holder_that_is_killed_counts_nothing(self) -> None:
+        gib = 1 << 30
+        directory = build_slot.slot_dir()
+        admission = self.budget_admission(30)
+        older = build_slot._take(directory, 12)  # an older generation's holder: it locks its file and writes no claim
+        self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 12)], [8 * gib])
+        too_big, fits = (build_slot.join(directory, name, False, index, charge * gib, "k")
+                         for index, (name, charge) in enumerate((("big", 23), ("fits", 22))))
+        for waiting in (too_big, fits):
+            self.addCleanup(build_slot.leave, waiting)
+        self.assertIsNone(build_slot.try_admit(directory, 12, too_big, admission))  # 8 + 23 > 30
+        build_slot.leave(too_big)  # it was first in line, and reserves its charge against the jobs behind it
+        taken = build_slot.try_admit(directory, 12, fits, admission)  # 8 + 22 = 30
+        self.assertIsNotNone(taken)
+        os.close(taken[1])
+
+        # a holder of a budget host that is killed with SIGKILL frees its charge: the lock goes with the process
+        os.close(older[1])
+        ready = self.tmp / "ready-killed"
+        code = ("import sys, time\nfrom agent_tools.hosts import build_slot\n"
+                f"build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim('heavy', {25 * gib}, time.time()))\n"
+                f"open({str(ready)!r}, 'w').close()\ntime.sleep(120)\n")
+        process = subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")})
+        self.holders.append(process)
+        self.wait_for(ready.exists, "the holder never took its claim")
+        self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 12)], [25 * gib])
+        process.kill()
+        process.wait()
+        self.assertEqual(build_slot.held_claims(directory, 12), [])
+        big = build_slot.join(directory, "after-kill", False, 9, 25 * gib, "k")
+        self.addCleanup(build_slot.leave, big)
+        after = build_slot.try_admit(directory, 12, big, admission)
+        self.assertIsNotNone(after)
+        os.close(after[1])
+
+    def test_nested_children_of_one_holder_that_end_out_of_order_never_drop_the_claim_under_a_block_that_still_runs(self) -> None:
+        gib = 1 << 30
+        directory = build_slot.slot_dir()
+        _path, descriptor = build_slot._take(directory, 12, build_slot.Claim("small", gib // 2, time.time()))
+        self.addCleanup(os.close, descriptor)
+        charge = lambda: build_slot._read_claim(descriptor).charge  # noqa: E731
+        end_first = build_slot._raise_claim(descriptor, 10 * gib, "mid")
+        end_second = build_slot._raise_claim(descriptor, 20 * gib, "heavy")
+        self.assertEqual(charge(), 20 * gib)
+        end_first()  # the child that raised first ends first, while the second still runs
+        self.assertEqual(charge(), 20 * gib)
+        end_second()  # the later end leaves the first's raise, over-charged until the holder ends and never under
+        self.assertEqual(charge(), 10 * gib)
+
+        # in order, each puts back what it found
+        end_inner = build_slot._raise_claim(descriptor, 15 * gib, "inner")
+        self.assertEqual(charge(), 15 * gib)
+        end_inner()
+        self.assertEqual(charge(), 10 * gib)
+
+    def budget_admission(self, budget_gib: float | None, table: dict[str, int] | None = None) -> build_budget.Admission:
+        """An admission over a fresh floor reading of 43 GiB free over 10 GiB (None: the fallback count)."""
+        if budget_gib is None:
+            return build_budget.Admission(None)
+        floor = build_budget.FloorReading(43 << 30, 10 << 30, time.time() - 1)
+        return build_budget.Admission(round(budget_gib * (1 << 30)), table or {}, floor)
+
+    def test_a_stream_of_small_jobs_cannot_hold_the_first_waiter_back_once_the_holder_it_waited_on_ends(self) -> None:
+        gib = 1 << 30
+        directory = build_slot.slot_dir()
+        admission = self.budget_admission(30)
+        holder = build_slot._take(directory, 12, build_slot.Claim("a", 6 * gib, time.time() - 100, 1))  # before the first waiter
+        released = threading.Event()  # set once the body closes the holder's descriptor itself
+        self.addCleanup(lambda: released.is_set() or os.close(holder[1]))
+        heavy = build_slot.join(directory, "heavy", False, 10, 25 * gib, "heavy")
+        smalls = [build_slot.join(directory, f"small-{index}", False, 11 + index, 5 * gib, "small") for index in range(4)]
+        for waiting in (heavy, *smalls):
+            self.addCleanup(build_slot.leave, waiting)
+        self.assertIsNone(build_slot.try_admit(directory, 12, heavy, admission))  # 6 + 25 does not fit
+
+        # one small job fits beside the first waiter's reservation (25 + 5 = 30) ...
+        first = build_slot.try_admit(directory, 12, smalls[0], admission)
+        self.assertIsNotNone(first)
+        self.addCleanup(os.close, first[1])
+        # ... but a second would take what the first waiter needs once the holder ends: it waits
+        for small in smalls[1:]:
+            self.assertIsNone(build_slot.try_admit(directory, 12, small, admission))
+
+        # the holder ends: the first waiter starts at once, however many small jobs wait behind it
+        os.close(holder[1])
+        released.set()
+        taken = build_slot.try_admit(directory, 12, heavy, admission)
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, taken[1])
+
+    def test_with_the_floor_or_history_unreadable_four_run_at_a_time_counting_holders_in_every_slot_file(self) -> None:
+        directory = build_slot.slot_dir()
+        admission = self.budget_admission(None)
+        claim = build_slot.Claim("held", 1 << 30, time.time())
+        # budget mode left 8 holders in slot-4..11 (the first four ended): four more must not start beside them
+        taken = [build_slot._take(directory, 12, claim) for _ in range(12)]
+        for _path, descriptor in taken[:4]:
+            os.close(descriptor)
+        self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in taken[4:7]])
+        waiting = build_slot.join(directory, "fallback", False, 1, None, "small")
+        self.addCleanup(build_slot.leave, waiting)
+        self.assertIsNone(build_slot.try_admit(directory, 12, waiting, admission))
+
+        # with three holders left, the fourth starts, in a file of the first four
+        for _path, descriptor in taken[7:]:
+            os.close(descriptor)
+        got = build_slot.try_admit(directory, 12, waiting, admission)
+        self.assertIsNotNone(got)
+        self.addCleanup(os.close, got[1])
+        self.assertIn(got[0].name, [f"slot-{index}.lock" for index in range(build_budget.FALLBACK_COUNT)])
+
+    def test_on_the_count_fallback_a_waiter_beside_a_held_alone_claim_is_told_that_and_not_the_count(self) -> None:
+        directory = build_slot.slot_dir()
+        alone = build_slot._take(directory, 12, build_slot.Claim("heavy", 30 << 30, time.time(), None, True))
+        self.addCleanup(os.close, alone[1])
+        waiting = build_slot.join(directory, "fallback", False, 1, None, "small")
+        self.addCleanup(build_slot.leave, waiting)
+        self.assertIsNone(build_slot.try_admit(directory, 12, waiting, self.budget_admission(None)))
+        self.assertEqual(waiting.blocked, build_slot.BUDGET_ALONE_HELD_TEXT)
 
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()
