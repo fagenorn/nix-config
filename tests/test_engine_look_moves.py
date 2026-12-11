@@ -31,7 +31,7 @@ TIER = "fast"  # the shipped procedures are replayed in this process; no reposit
 
 JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "gate", "required", "probe",
           "answer", "keep", "reread", "rekeep", "reasked", "standing", "reshoot", "rematched", "kept", "owner-fix",
-          "owner-fixed", "owner-review", "owner-graded")
+          "owner-fixed", "owner-review", "owner-graded", "rematch")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
 
@@ -78,6 +78,20 @@ class LookMovesTest(Replayed):
         # the look has no `landing lock` step; that it takes no lock at all is asserted over the forge by
         # `lock_refs() == {}` in `test_engine_look_on_dotnet`
         self.assertNotIn(("landing", "lock"), {(step.get("command"), step.get("subcommand")) for step in LOOK["steps"]})
+
+    def test_a_first_look_whose_pictures_are_shot_is_rematched_and_asked_again_at_awaiting_look(self):
+        first = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN,
+                 ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}), ("keep", "needed")]
+        shot = {"look": {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
+
+        shooting = self.walk("look", *first)
+        rematching = self.walk("look", *first, ("shoot", "shot", shot))
+        walked = self.walk("look", *first, ("shoot", "shot", shot), ("rematch", "asked", {"verdict": "asked", **shot}))
+
+        self.assertEqual(shooting.action.step, "shoot")
+        self.assertEqual(rematching.action.step, "rematch")
+        self.assertEqual(walked.action, Stop("awaiting-look", "owner-look", "look-answered"))
+        self.in_order(edges_of(walked), ("keep", "needed"), ("shoot", "shot"), ("rematch", "asked"))
 
     def test_a_changes_answer_after_verify_rounds_fixed_a_failure_verifies_the_look_fix_afresh(self):
         looked = ("looked", "open", {**PLACED, "pr": PR, "head": HEAD})
