@@ -387,19 +387,31 @@ def _readable(line: bytes) -> dict | None:
     return record
 
 
-def read(path: Path) -> tuple[list[dict], int]:
-    """The readable records of `path` and the count of unreadable lines; absent is `([], 0)`."""
+def _pieces(path: Path) -> list[bytes]:
+    """The lines of `path`, without their newlines; absent is no lines."""
     try:
         descriptor = regular_descriptor(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), path)
     except FileNotFoundError:
-        return [], 0
+        return []
     with os.fdopen(descriptor, "rb") as handle:
         data = handle.read()
     pieces = data.split(b"\n")
     if pieces and pieces[-1] == b"":
         pieces.pop()
-    records = [_readable(piece) for piece in pieces]
+    return pieces
+
+
+def read(path: Path) -> tuple[list[dict], int]:
+    """The readable records of `path` and the count of unreadable lines; absent is `([], 0)`."""
+    records = [_readable(piece) for piece in _pieces(path)]
     return [record for record in records if record is not None], records.count(None)
+
+
+def read_unnamed(path: Path) -> list[tuple[dict, bool]]:
+    """The readable records of `path`, each with whether its line named no account: it carries no `ci` (a generation
+    before issue 2638 wrote none), so `read` answers it as not CI."""
+    records = [(_readable(piece), piece) for piece in _pieces(path)]
+    return [(record, "ci" not in json.loads(piece)) for record, piece in records if record is not None]
 
 
 def read_from(path: Path, identity: list[int] | None, offset: int, baseline: bool = False,

@@ -80,7 +80,7 @@ class FloorReading(NamedTuple):
     available_at: float
 
 
-def _begun(record: Mapping) -> float:
+def record_start(record: Mapping) -> float:
     """The run's start in epoch seconds: to the microsecond when the line carries it, else `started`."""
     micros = record.get("started_micros")
     if micros is not None:
@@ -88,25 +88,25 @@ def _begun(record: Mapping) -> float:
     return canonical.parse_rfc3339_utc(record["started"]).timestamp()
 
 
-def _hold(record: Mapping) -> tuple[float, float] | None:
+def record_hold(record: Mapping) -> tuple[float, float] | None:
     """The epoch seconds the run held from and to, or None when it held nothing."""
     if record.get("held_seconds") is None:
         return None
-    begun = _begun(record) + float(record["waited_seconds"])
+    begun = record_start(record) + float(record["waited_seconds"])
     return begun, begun + float(record["held_seconds"])
 
 
-def _ended(record: Mapping) -> float:
+def record_end(record: Mapping) -> float:
     """The run's end in epoch seconds: its `ended_micros`, else the end of its hold, else the end of its wait."""
     micros = record.get("ended_micros")
     if micros is not None:
         return micros / 1_000_000
-    hold = _hold(record)
-    return hold[1] if hold else _begun(record) + float(record["waited_seconds"])
+    hold = record_hold(record)
+    return hold[1] if hold else record_start(record) + float(record["waited_seconds"])
 
 
 def _in_window(record: Mapping, now: float) -> bool:
-    return now - WINDOW_SECONDS < _ended(record) <= now
+    return now - WINDOW_SECONDS < record_end(record) <= now
 
 
 def _short(record: Mapping) -> bool:
@@ -115,7 +115,7 @@ def _short(record: Mapping) -> bool:
     return record.get("tree_peak_bytes") is not None and held is not None and held < SHORT_RUN_SECONDS
 
 
-def _peakless(record: Mapping) -> bool:
+def is_peakless(record: Mapping) -> bool:
     """A run that held a slot, under `verify_tree.TREE_FIRST_SECONDS`, and ended before the sampler's first reading.
 
     A `tree_peak_outer` line is not one: its memory is inside the outer run's peak. A peakless line held longer is a sampler
@@ -135,7 +135,7 @@ def peakless_peaks(records: Iterable[Mapping], now: float) -> dict[str, int]:
         if _short(record):
             short[record["kind"]].append(record["tree_peak_bytes"])
     return {kind: max(MIN_CHARGE_BYTES, verify_history.nearest_rank_p90(short[kind]) if short[kind] else 0)
-            for kind in {record["kind"] for record in records if _peakless(record)}}
+            for kind in {record["kind"] for record in records if is_peakless(record)}}
 
 
 def charges(records: Iterable[Mapping], now: float) -> dict[str, int]:
@@ -145,7 +145,7 @@ def charges(records: Iterable[Mapping], now: float) -> dict[str, int]:
     peaks: dict[str, list[int]] = defaultdict(list)
     for record in records:
         peak = record.get("tree_peak_bytes")
-        if peak is None and _peakless(record):
+        if peak is None and is_peakless(record):
             peak = imputed[record["kind"]]
         if peak is not None:
             peaks[record["kind"]].append(peak)
@@ -163,7 +163,7 @@ def ci_held_peak(records: Iterable[Mapping], start: float, end: float) -> int:
     """The most bytes of tree peak the `ci: true` lines held at once within `start`..`end`."""
     events: list[tuple[float, int]] = []
     for record in records:
-        hold, peak = _hold(record), record.get("tree_peak_bytes")
+        hold, peak = record_hold(record), record.get("tree_peak_bytes")
         if not record.get("ci") or hold is None or peak is None:
             continue
         begun, ended = max(hold[0], start), min(hold[1], end)
