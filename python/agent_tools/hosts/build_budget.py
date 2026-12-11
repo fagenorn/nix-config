@@ -26,22 +26,29 @@ does not overlap it.
 `effective_budget(declared_gib, records, now)` is the declared `memory_budget_gib` less the 7-day `ci_held_peak`, never under
 `MIN_CHARGE_BYTES`. Nothing is counted as already within the declared figure: the 04:24 derivation of the figure held no CI line.
 
-`next_start(held, line, budget, floor, admitted, passed)` answers which waiter of `line` may start now, as its index, or None. `held`
-is the charge of each running holder, `line` the charges of the waiters in service order, `floor` a `FloorReading`, `admitted` the
-charges of the holders admitted at or after the reading's `available_at` and `passed` the charges of the holders that arrived after
-the first waiter (the ones that started past it). Every charge is capped at `budget`, so a kind charged over it starts
-once nothing is held rather than starving. A waiter may start when
+`next_start(held, line, budget, floor, admitted, passed, alone, waited)` answers which waiter of `line` may start now, as its index, or
+None. `held` is the charge of each running holder, `line` the charges of the waiters in service order, `floor` a `FloorReading`,
+`admitted` the charges of the holders admitted at or after the reading's `available_at`, `passed` the charges of the holders that
+arrived after the reserving waiter (the ones that started past it), `alone` whether a holder runs alone and `waited` the seconds the
+first waiter has waited. Every charge is capped at `budget`, so a kind charged over it starts once nothing is held rather than
+starving. Nothing starts while `alone` is true. A waiter may start when
 - fewer than `MAX_HOLDERS` are held;
 - the held charges and its own fit `budget`;
 - the reading's `available_bytes` less its `floor_bytes` and less `admitted` covers its own charge;
-- and, for a waiter after the first, the first waiter's charge, which it reserves because the first waiter cannot start, fits beside
-  its own and beside the `passed` charges. Only the first waiter reserves, and not when `never_fits` says its charge is more
-  than the most that can be free above the floor even with every holder ended (the same reading): no job could ever start
-  beside it, so the waiters behind it pass as if it were not there and it is refused loudly (`build_slot._blocker`). The holders the first waiter waits on are not added to
-  that sum, as it does not fit beside them and no later job could ever pass; the `passed` ones are, so the jobs that start past the
-  first waiter never hold more than the budget less its charge, and it starts once the holders ahead of it end, however many small
-  jobs follow. It also fits in free memory (the reading less the floor and the `admitted` charges) beside that charge, so a
-  stream of small jobs cannot keep free memory under what the first waiter needs.
+- and, for a waiter after the reserving one, the reserving waiter's charge, which it reserves because that waiter cannot start, fits
+  beside its own and beside the `passed` charges. The reserving waiter is the first whose charge can ever fit (`never_fits`): it is
+  the first waiter, unless that one's charge is more than the most that can be free above the floor even with every holder ended
+  (`most_free`, the reading less the floor plus the held charges). Only it reserves. The holders it waits on are not added to
+  that sum, as it does not fit beside them and no later job could ever pass; the `passed` ones are, so the jobs that start past it
+  never hold more than the budget less its charge, and it starts once the holders ahead of it end, however many small jobs follow.
+  It also fits in free memory (the reading less the floor and the `admitted` charges) beside that charge, so a stream of small jobs
+  cannot keep free memory under what it needs.
+
+A first waiter that can never fit (today the Nodo main build, 20.4 GiB, under the four-slot rule) is not refused: it runs alone, ADR-delivery-049.
+It starts, whatever the floor says, once nothing is held (`runs_alone`; the caller records the claim as alone, so `alone` is then
+true for every other waiter until it ends). While holders remain, jobs behind it pass it, each by the rules above, for at most `ALONE_PASS_SECONDS`
+of its `waited`; after that nothing starts and the line drains until the holders have ended and it starts. It never stalls the line
+and is never starved.
 
 `inputs(declaration, directory, now)` reads what the decision needs: the slot history in `directory` and the floor record that
 `verify_memory` names, the one the watcher enforces. It answers None for a host that states no `memory_budget_gib` (both counts
@@ -71,6 +78,7 @@ MIN_CHARGE_BYTES = GIB // 2
 MIN_RECORDS = 5
 SHORT_RUN_SECONDS = verify_tree.TREE_FIRST_SECONDS + verify_tree.TREE_SECONDS
 WINDOW_SECONDS = 7 * 24 * 3600
+ALONE_PASS_SECONDS = 600.0  # how long jobs may pass a first waiter that runs alone, before the line drains for it
 MAX_HOLDERS = 12
 FALLBACK_COUNT = 4
 FLOOR_STALE_SECONDS = 60  # the same bound as `verify_slot.MEMORY_STALE_SECONDS`, which a test pins
@@ -198,11 +206,29 @@ def never_fits(charge: int, held: Sequence[int], floor: FloorReading) -> bool:
     return charge > most_free(held, floor)
 
 
-def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading,
-               admitted: Sequence[int], passed: Sequence[int] = ()) -> int | None:
+def runs_alone(charge: int, held: Sequence[int], floor: FloorReading) -> bool:
+    """True when a first waiter charged `charge` starts alone: nothing is held and its charge never fits the floor."""
+    return not held and never_fits(charge, held, floor)
+
+
+def reserver(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading) -> int | None:
+    """The index in `line` of the waiter that reserves when none starts: the first whose charge can ever fit, else None."""
+    for index, raw in enumerate(line):
+        if not never_fits(min(raw, budget), held, floor):
+            return index
+    return None
+
+
+def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading, admitted: Sequence[int],
+               passed: Sequence[int] = (), alone: bool = False, waited: float = 0.0) -> int | None:
     """The index in `line` of the first waiter that may start now, or None (see the module docstring)."""
-    if len(held) >= MAX_HOLDERS:
+    if alone or len(held) >= MAX_HOLDERS:
         return None
+    if line and never_fits(min(line[0], budget), held, floor):  # the first waiter runs alone
+        if runs_alone(min(line[0], budget), held, floor):
+            return 0
+        if waited >= ALONE_PASS_SECONDS:
+            return None  # the line drains for it
     taken = sum(min(charge, budget) for charge in held)
     free = floor.available_bytes - floor.floor_bytes - sum(admitted)
     reserved = None
@@ -212,7 +238,7 @@ def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: Flo
         if (taken + charge <= budget and charge <= free
                 and (reserved is None or (reserved + behind + charge <= budget and reserved + charge <= free))):
             return index
-        if index == 0 and not never_fits(charge, held, floor):  # a first waiter that can never fit reserves nothing
+        if reserved is None and not never_fits(charge, held, floor):
             reserved = charge
     return None
 
@@ -239,11 +265,21 @@ class Admission:
         return raw if self.budget is None else min(raw, self.budget)
 
     def next_start(self, held: Sequence[int], line: Sequence[int], admitted: Sequence[int] = (),
-                   passed: Sequence[int] = ()) -> int | None:
+                   passed: Sequence[int] = (), alone: bool = False, waited: float = 0.0) -> int | None:
         """The index in `line` of the waiter that may start now, or None (`next_start` by memory, else the count)."""
         if self.budget is None or self.floor is None:
             return 0 if line and len(held) < FALLBACK_COUNT else None
-        return next_start(held, line, self.budget, self.floor, admitted, passed)
+        return next_start(held, line, self.budget, self.floor, admitted, passed, alone, waited)
+
+    def reserver(self, held: Sequence[int], line: Sequence[int]) -> int | None:
+        """The index in `line` of the waiter that reserves (`reserver`); the first when the count decides."""
+        if self.budget is None or self.floor is None:
+            return 0 if line else None
+        return reserver(held, line, self.budget, self.floor)
+
+    def runs_alone(self, held: Sequence[int], charge: int) -> bool:
+        """True when a first waiter charged `charge` starts alone (`runs_alone`); never on a count."""
+        return self.budget is not None and self.floor is not None and runs_alone(min(charge, self.budget), held, self.floor)
 
 
 def _read_history(directory: Path) -> list[dict]:

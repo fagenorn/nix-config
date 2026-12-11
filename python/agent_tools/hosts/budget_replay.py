@@ -74,6 +74,7 @@ class Running:
     peak: int
     charge: int
     role: str
+    alone: bool = False
 
 
 @dataclass
@@ -118,10 +119,10 @@ def simulate(items: Sequence[Item], budget: int, headroom: int, floor: int, veri
     waiting_ci: list[int] = []
     cursor, now = 0, items[order[0]].arrival if order else 0.0
 
-    def start(number: int) -> None:
+    def start(number: int, alone: bool = False) -> None:
         item = items[number]
         outcome.waits[number] = now - item.arrival
-        running.append(Running(now + item.hold, item.peak, item.charge, item.role))
+        running.append(Running(now + item.hold, item.peak, item.charge, item.role, alone))
 
     def admit() -> None:
         while waiting_ci and sum(1 for run in running if run.role == "ci") < verify_slots:
@@ -129,11 +130,14 @@ def simulate(items: Sequence[Item], budget: int, headroom: int, floor: int, veri
         while waiting_pool:
             free = headroom - sum(run.peak for run in running)
             reading = build_budget.FloorReading(free, floor, now)
-            chosen = build_budget.next_start([run.charge for run in running if run.role == "pool"],
-                                             [items[number].charge for number in waiting_pool], budget, reading, [])
+            pool = [run.charge for run in running if run.role == "pool"]
+            chosen = build_budget.next_start(pool, [items[number].charge for number in waiting_pool], budget, reading, [],
+                                             alone=any(run.alone for run in running),
+                                             waited=now - items[waiting_pool[0]].arrival)
             if chosen is None:
                 return
-            start(waiting_pool.pop(chosen))
+            alone = chosen == 0 and build_budget.runs_alone(min(items[waiting_pool[0]].charge, budget), pool, reading)
+            start(waiting_pool.pop(chosen), alone)
 
     while True:
         coming = ([items[order[cursor]].arrival] if cursor < len(order) else []) + [run.end for run in running]

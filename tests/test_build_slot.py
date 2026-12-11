@@ -493,13 +493,70 @@ class BuildSlotTest(unittest.TestCase):
                                  say=said.append, **options):
                 self.fail("a start that does not fit took a slot")
 
-    def test_a_charge_that_free_memory_can_never_cover_is_said_loudly_by_the_waiting_words(self) -> None:
-        self.budget_host(available_gib=12.0)  # 2 GiB above the floor and nothing held: the unmeasured 8 GiB can never fit
+    ALONE = ("THIS JOB RUNS ALONE: its charge is more than the 3.0 GiB that can be free above the floor with the holders it waits "
+             "on, so it starts above the floor margin once nothing else is held; other jobs pass it for 10 minutes of its wait at "
+             "most, then the line drains for it")
+
+    def test_a_charge_that_free_memory_can_never_cover_says_loudly_that_it_runs_alone_when_nothing_else_is_held(self) -> None:
+        self.budget_host(available_gib=12.0)  # 2 GiB above the floor: the unmeasured 8 GiB can never fit, and one GiB is held
+        held = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 1 << 30, time.time()))
+        self.addCleanup(os.close, held[1])
         said: list[str] = []
         self.wait_in_vain(said)
-        self.assertEqual(said[0], "waiting for the memory budget of this host: 0.0 GiB of 30.0 held by 0 jobs, and this job needs 8.0 GiB"
-                                  "; THIS JOB WILL NOT START: its charge is more than the 2.0 GiB that can be free above the floor "
-                                  "with the holders it waits on, so it starts only when memory outside the pool is freed")
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 1.0 GiB of 30.0 held by 1 job, and this job needs 8.0 GiB; "
+                                  + self.ALONE)
+
+    def test_a_job_whose_charge_can_never_fit_runs_alone_and_says_so(self) -> None:
+        self.budget_host(available_gib=12.0)  # nothing held, 2 GiB above the floor: the unmeasured 8 GiB runs alone
+        said: list[str] = []
+        waits: list[str] = []
+        with build_slot.take(12, kind="heavy", on_wait=lambda: waits.append("wait"), on_waited=lambda: None, say=said.append):
+            self.assertEqual(waits, [])
+            self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [True])
+            self.assertEqual(said, ["THE JOB heavy RUNS ALONE ABOVE THE FLOOR MARGIN: its charge 8.0 GiB is more than the 2.0 GiB free "
+                                    "above the floor now; nothing else is admitted while it runs, and the floor watcher may still stop it"])
+        self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])  # it ended: the file holds no claim
+
+    def test_nothing_else_is_admitted_while_a_claim_says_a_job_runs_alone(self) -> None:
+        self.budget_host()  # 33 GiB above the floor: an unmeasured 8 GiB job fits the budget and the floor beside 20 held
+        directory = build_slot.slot_dir()
+        ordinary = build_slot._take(directory, 12, build_slot.Claim("held", 20 << 30, time.time() - 1000))
+        with build_slot.take(12, kind="small", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            pass  # beside an ordinary holder it starts
+        os.close(ordinary[1])
+        alone = build_slot._take(directory, 12, build_slot.Claim("held", 20 << 30, time.time() - 1000, None, True))
+        self.addCleanup(os.close, alone[1])
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 20.0 GiB of 30.0 held by 1 job, and this job needs 8.0 GiB; "
+                                  "a job that runs alone above the floor margin holds the budget, and nothing starts beside it")
+
+    def alone_head(self, waited_seconds: float) -> None:
+        """A 25 GiB first waiter that can never fit (12 GiB above the floor), which has waited `waited_seconds` by the clock
+        `arrival_stamp` reads, and a held 1 GiB."""
+        self.budget_host(available_gib=22.0)
+        directory = build_slot.slot_dir()
+        held = build_slot._take(directory, 12, build_slot.Claim("held", 1 << 30, time.time()))
+        head = build_slot.join(directory, "head", False, 1, 25 << 30, "heavy")
+        self.addCleanup(os.close, held[1])
+        self.addCleanup(build_slot.leave, head)
+        stamp = mock.patch.object(build_slot, "arrival_stamp", lambda: 1 + round(waited_seconds * 1e9))
+        stamp.start()
+        self.addCleanup(stamp.stop)
+
+    def test_a_job_passes_a_first_waiter_that_runs_alone_until_the_bound_is_reached(self) -> None:
+        self.alone_head(build_budget.ALONE_PASS_SECONDS - 1)
+        waits: list[str] = []
+        with build_slot.take(12, kind="small", on_wait=lambda: waits.append("wait"), on_waited=lambda: None, wait_limit=1.0):
+            self.assertEqual(waits, [])  # 8 GiB fits beside the held 1 GiB and the floor, so it passes the head
+
+    def test_the_line_drains_for_a_first_waiter_that_runs_alone_once_the_bound_is_reached(self) -> None:
+        self.alone_head(build_budget.ALONE_PASS_SECONDS)
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 1.0 GiB of 30.0 held by 1 job, and this job needs 8.0 GiB; "
+                                  "the first waiter's 25.0 GiB runs alone above the floor margin, so the line drains for it and "
+                                  "nothing starts before it")
 
     def test_the_waiting_words_show_the_effective_budget_and_what_cut_it(self) -> None:
         self.budget_host(ci_peak_gib=6.0)  # CI held 6 GiB at once: the effective budget is 24
@@ -531,17 +588,6 @@ class BuildSlotTest(unittest.TestCase):
         self.wait_in_vain(said)
         self.assertEqual(said[0], "waiting for the memory budget of this host: 20.0 GiB of 30.0 held by 1 job, and this job needs "
                                   "8.0 GiB; the first waiter's 25.0 GiB is reserved ahead of this job")
-
-    def test_a_job_behind_a_first_waiter_that_can_never_fit_is_not_told_its_gib_is_reserved(self) -> None:
-        self.budget_host(available_gib=22.0)  # 12 GiB above the floor, nothing held: the 25 GiB head can never fit
-        directory = build_slot.slot_dir()
-        head = build_slot.join(directory, "head", False, 1, 25 << 30, "heavy")
-        second = build_slot.join(directory, "second", False, 2, 1 << 30, "small")  # fits, so it goes first, not this job
-        self.addCleanup(build_slot.leave, head)
-        self.addCleanup(build_slot.leave, second)
-        said: list[str] = []
-        self.wait_in_vain(said)
-        self.assertEqual(said[0], "waiting for the memory budget of this host: 0.0 GiB of 30.0 held by 0 jobs, and this job needs 8.0 GiB")
 
     def test_an_engine_heavy_step_says_what_the_budget_holds_while_it_waits(self) -> None:
         gib = 1 << 30

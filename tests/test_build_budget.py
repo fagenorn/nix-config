@@ -178,12 +178,12 @@ class AdmissionTest(unittest.TestCase):
 
         # the floor: the reading less the floor and less the charges admitted since covers the charge
         self.assertEqual(self.next_start([], [15.0], self.floor(25.0)), 0)
-        self.assertIsNone(self.next_start([], [16.0], self.floor(25.0)))
+        self.assertEqual(self.next_start([], [16.0], self.floor(25.0)), 0)  # 16 is more than the 15 that can ever be free: it runs alone
         self.assertEqual(self.next_start([], [12.0], self.floor(25.0), admitted=[3.0]), 0)
         self.assertIsNone(self.next_start([], [13.0], self.floor(25.0), admitted=[3.0]))
         # a first waiter the floor refuses lets a later job pass only when it fits in free memory beside the first waiter's charge
         self.assertIsNone(self.next_start([1.0], [16.0, 1.0], self.floor(25.0)))  # free 15: 16 + 1 does not fit; the 16 fits once the 1 ends
-        self.assertEqual(self.next_start([], [16.0, 1.0], self.floor(25.0)), 1)  # nothing held and 15 free: the 16 never fits, so it reserves nothing
+        self.assertEqual(self.next_start([], [16.0, 1.0], self.floor(25.0)), 0)  # nothing held and 15 free: the 16 never fits, so it runs alone
         self.assertEqual(self.next_start([15.0], [16.0, 1.0], self.floor(27.0)), 1)  # held 15 refuses the 16; free 17: 16 + 1 fits
         self.assertIsNone(self.next_start([15.0], [16.0, 1.0], self.floor(27.0), admitted=[0.5]))  # 0.5 admitted since: free 16.5
 
@@ -209,17 +209,57 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(build_budget.effective_budget(8, lines, NOW.timestamp()), build_budget.MIN_CHARGE_BYTES)
 
 
-    def test_a_first_waiter_that_can_never_fit_reserves_nothing(self) -> None:
-        # The review's case of 2638: a 20.4 GiB head with 14.7 GiB free above the floor and nothing held can never fit, so
-        # the 0.1 and 1.5 GiB jobs behind it start instead of waiting on a reservation no memory can ever cover.
-        never = self.floor(24.7)  # 14.7 above the 10 GiB floor
-        self.assertEqual(self.next_start([], [20.4, 0.1, 1.5], never), 1)
-        self.assertEqual(self.next_start([], [20.4, 1.5], never, passed=[0.1]), 1)
+    NEVER = 24.7  # available GiB: 14.7 above the 10 GiB floor, under the 20.4 GiB of the Nodo main build
+
+    def test_a_first_waiter_that_can_never_fit_runs_alone_when_nothing_is_held(self) -> None:
+        never = self.floor(self.NEVER)
         self.assertTrue(build_budget.never_fits(round(20.4 * GIB), [], never))
+        self.assertEqual(self.next_start([], [20.4, 0.1, 1.5], never), 0)  # it goes first, the small jobs behind it wait
+        self.assertTrue(build_budget.runs_alone(round(20.4 * GIB), [], never))
+        self.assertFalse(build_budget.runs_alone(round(20.4 * GIB), [GIB], never))  # something is held: it does not start yet
         # the most that can ever be free counts what the holders hold: 5 held lift 14.7 to 19.7, still under 20.4, and 6 reach 20.7
         self.assertTrue(build_budget.never_fits(round(20.4 * GIB), [5 * GIB], never))
         self.assertFalse(build_budget.never_fits(round(20.4 * GIB), [6 * GIB], never))
         self.assertIsNone(self.next_start([6.0], [20.4, 1.0], never))  # this head can fit once the 6 end: it reserves again
+
+    def test_nothing_is_admitted_while_a_job_runs_alone(self) -> None:
+        roomy = self.floor(60.0)
+        self.assertEqual(self.next_start([20.4], [0.1], roomy), 0)  # beside an ordinary holder a small job starts
+        self.assertIsNone(build_budget.next_start([round(20.4 * GIB)], [round(0.1 * GIB)], self.BUDGET, roomy, [], alone=True))
+
+    def test_a_first_waiter_that_runs_alone_is_passed_by_small_jobs_for_the_bound_and_then_the_line_drains_for_it(self) -> None:
+        never, bound = self.floor(self.NEVER), build_budget.ALONE_PASS_SECONDS
+        held, line = [round(5.0 * GIB)], [round(20.4 * GIB), round(1.0 * GIB)]
+        start = lambda waited: build_budget.next_start(held, line, self.BUDGET, never, [], waited=waited)  # noqa: E731
+        self.assertEqual(start(0.0), 1)
+        self.assertEqual(start(bound - 1), 1)
+        self.assertIsNone(start(bound))
+        # a stream of 1 GiB jobs, one at each 30 s poll, each living 20 polls: the head starts within the bound plus one hold of them
+        smalls: list[int] = []  # the poll at which each running small job started
+        passes = 0
+        for poll in range(200):
+            smalls = [began for began in smalls if poll - began < 20]
+            holder = [round(5.0 * GIB)] * (poll < 3)  # a 5 GiB holder that ends at the third poll: the head starts once all end
+            running = holder + [round(1.0 * GIB)] * len(smalls)
+            reading = self.floor(self.NEVER - 5.0 * (poll < 3) - len(smalls))  # each running job takes its GiB out of what is available
+            chosen = build_budget.next_start(running, line, self.BUDGET, reading, [], waited=poll * 30.0)
+            if chosen == 0:
+                self.assertLessEqual(poll * 30.0, bound + 20 * 30.0)
+                self.assertGreater(passes, 0)  # small jobs did pass it before the bound
+                return
+            if chosen == 1:
+                smalls.append(poll)
+                passes += 1
+        self.fail("the first waiter that runs alone did not start in 200 polls")
+
+    def test_the_reservation_goes_to_the_first_waiter_that_can_fit_when_the_first_never_can(self) -> None:
+        reading = self.floor(19.7)  # 9.7 GiB free above the floor beside a held 5, 14.7 once it ends
+        held = [round(5.0 * GIB)]
+        line = [round(charge * GIB) for charge in (20.4, 12.0, 1.0)]
+        self.assertEqual(build_budget.reserver(held, line, self.BUDGET, reading), 1)  # the 20.4 can never fit, the 12 can
+        self.assertIsNone(build_budget.reserver(held, line[:1], self.BUDGET, reading))
+        self.assertIsNone(self.next_start([5.0], [20.4, 12.0, 1.0], reading))  # the 12 reserves: 12 + 1 is more than the 9.7 free
+        self.assertEqual(self.next_start([5.0], [20.4, 12.0, 1.0], self.floor(25.0)), 1)  # 15 free: the 12 itself starts
 
     def test_a_16_gib_first_waiter_starts_though_a_stream_of_1_gib_jobs_follows_it(self) -> None:
         # The starvation probe of the review of 2638. A 15 GiB holder ends at poll 20; the 16 GiB first waiter cannot start

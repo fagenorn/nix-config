@@ -99,7 +99,10 @@ class BudgetReplayTest(unittest.TestCase):
         code, out, err = self.replay("--headroom-gib", "25", "--floor-gib", "10")
         self.assertEqual(code, 1, out)
         self.assertIn("refused", err)
-        self.assertIn("lowest free memory: 5.0 GiB (floor 10.0 GiB)", out.splitlines())  # the heavy charge starts alone with no room
+        # the 20 GiB charge runs alone above the floor margin at 10:00 (25 less 20 is 5 free), and the CI line of 10:05 starts
+        # beside it (3 GiB more): 25 - 20 - 3
+        self.assertIn("lowest free memory: 2.0 GiB (floor 10.0 GiB)", out.splitlines())
+        self.assertIn("lowest free memory reached at 2026-12-10T10:05:00Z", out.splitlines())
 
 
 if __name__ == "__main__":
