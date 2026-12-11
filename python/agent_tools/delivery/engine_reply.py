@@ -8,8 +8,8 @@ The subset. The root is an object node. A node is one of:
 
 - `{"type": "string"}`, `{"type": "integer"}` or `{"type": "boolean"}` (exactly the key `type`);
   an integer node takes any integral number, so `2.0` conforms and `true` does not;
-- `{"type": "string", "minLength": 1}`, a string that is not empty (exactly that value, on a string node only; any
-  other `minLength` is outside the subset, issue 2481);
+- `{"type": "string", "minLength": 1}`, a string that is neither empty nor only whitespace (exactly that value, on a string node only;
+  any other `minLength` is outside the subset, issue 2481);
 - `{"enum": [...]}`, optionally with `"type": "string"`: a non-empty list of distinct strings;
 - `{"type": "array", "items": <node>}` (exactly those keys);
 - `{"type": "object", "properties": {<name>: <node>}, "additionalProperties": false}` with an

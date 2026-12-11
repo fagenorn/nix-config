@@ -8,6 +8,7 @@ the reviewer again on the same session instead of running the step once more.
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 
@@ -83,9 +84,8 @@ class ReviewSchemaAnchorTest(unittest.TestCase):
                     schema, reply_with(schema, file="a.py", failing_input="f(1)")))
 
     def test_no_review_prompt_describes_the_discard_except_the_answer_reviews(self):
-        needle = "names neither a file nor a failing input"
         carriers = {path.name: path.read_text(encoding="utf-8") for path in sorted(PROCEDURES.glob("*.md"))
-                    if needle in path.read_text(encoding="utf-8")}
+                    if re.search(r"names neither|is discarded", path.read_text(encoding="utf-8"))}
         self.assertEqual(sorted(carriers), ["land-answer-review.md", "look-answer-review.md"])
         for name, text in carriers.items():
             with self.subTest(prompt=name):
