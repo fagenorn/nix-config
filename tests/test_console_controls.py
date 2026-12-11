@@ -32,7 +32,7 @@ KINDS = ("btn-primary", "btn-quiet", "btn-danger", "btn-option", "field-line", "
          "field-code")
 TREES = ("inbox", "statement", "projects", "unmanaged", "digest", "goal", "capacity", "account_add",
          "register", "accounts", "accounts_body", "promoted", "viewer", "reading", "sharing_open",
-         "sharing_body", "host_alerts_open", "host_alerts_body")
+         "sharing_body", "host_alerts_open", "host_alerts_body", "chat")
 BUTTON_FOLDS = ("sprint-more", "item-detail")
 QUIET_ONLY = frozenset({"btn-quiet"})
 PRIMARY_OR_QUIET = frozenset({"btn-primary", "btn-quiet"})
@@ -71,12 +71,13 @@ DESK_CONTROLS: dict = {
         "viewer-close", "cap", "pic-thumb", "sprint-check", "draft-pick", "activate",
         "share-open", "share-close", "share-on", "share-edit", "share-project",
         "share-add", "adoption-failed-dismiss", "release-decline", "permission-refuse",
-        "alerts-open", "alerts-close", "alerts-find", "alerts-chat", "alerts-save", "alerts-test", "alerts-on"),
+        "alerts-open", "alerts-close", "alerts-find", "alerts-chat", "alerts-save", "alerts-test", "alerts-on",
+        "chat-wide", "chat-new", "chat-send", "chat-close", "chat-thread"),
     **_roles(AREA_ONLY, "tell", "reply-text", "note-text", "accept-text", "words-text", "kept-words-text",
-             "follow-text"),
+             "follow-text", "chat-text"),
     **_roles(LINE_ONLY, "draft-text", "confirm-text", "account-name", "acct-remove-name",
              "notice-text", "register-path", "goal-filter", "goal-text", "share-login", "alerts-token",
-             "alerts-chat-id"),
+             "alerts-chat-id", "chat-project"),
     **_roles(CODE_ONLY, "signin-code", "account-code"),
 }
 # The guest page's own-account controls (#1343): drawn only on the guest door, so the desk scenarios never reach them.
@@ -85,9 +86,11 @@ GUEST_CONTROLS: dict = {"pool-add": QUIET_ONLY, "guest-signin": PRIMARY_ONLY, "g
                         "pool-remove-send": DANGER_ONLY, "pool-remove-cancel": QUIET_ONLY}
 GUEST_CHECKBOXES = frozenset({"guest-tick"})  # a native tick has no kind: it is neither a button nor a typed field
 SPEND_CONTROLS: dict = {"span": QUIET_ONLY}
-BARE_BUTTONS = frozenset({"cap", "pic-thumb", "sprint-check", "draft-pick", "thread-open"})
+BARE_BUTTONS = frozenset({"cap", "pic-thumb", "sprint-check", "draft-pick", "thread-open", "chat-thread"})
 BARE_FIELDS = frozenset({"goal-text"})
 BARE_ROLES = BARE_BUTTONS | BARE_FIELDS
+# Drawn only in the phone layout (under 480px), where the chat box is a full-page overlay with its own Close; hidden at every wider width.
+NARROW_ONLY = frozenset({"chat-close"})
 
 
 def role(cls: str) -> str:
@@ -181,6 +184,9 @@ def desk_scenarios() -> list:
         {"click": "notice-open"}, snapshot]
     return [
         [begin, {"frame": view([asking(project(0, []), ASK_ANSWERED)])}, {"click": "ask-open"}, snapshot],
+        # the chat box with a past thread open in it: Open wide and New question (#2625)
+        [begin, {"frame": view([asking(project(0, []), thread(ASK_CHOOSE))])}, {"click": "ask-open"},
+         {"click": "chat-thread"}, snapshot],
         # a thread's follow-up box under its last answer (#1178)
         [begin, {"frame": view([asking(project(0, []), thread(ASK_CHOOSE))])},
          {"open": "questions:owner/p00"}, {"click": "thread-open"}, snapshot, {"click": "follow-open"},
@@ -807,6 +813,7 @@ BARE_SPECIMENS = (
     '<button class="sprint-check btn-quiet btn-bare">s</button>',
     '<div class="register"><button class="draft-pick btn-quiet btn-bare">k</button></div>',
     '<ul class="thread-list"><li class="thread"><button class="thread-open btn-quiet btn-bare">t</button></li></ul>',
+    '<ul class="chat-threads"><li class="chat-thread-item"><button class="chat-thread btn-quiet btn-bare">t</button></li></ul>',
     '<div class="goal-bar open"><div class="goal-in">'
     '<textarea class="goal-text field-line field-bare"></textarea></div></div>')
 
@@ -1005,7 +1012,7 @@ class ControlTargetTest(unittest.TestCase):
     def test_every_listed_control_is_at_least_32_px_tall_in_chromium(self) -> None:
         """The real pages, whole: the layout containers of production stay around every control."""
         browser = self.chromium()
-        for width in (1440, 480):
+        for width in (1440, 480, 479):
             read = real_readings(browser, width, CONTROL_HEIGHTS)
             for name, rows_by_snapshot in read.items():
                 measured = set()
@@ -1019,6 +1026,8 @@ class ControlTargetTest(unittest.TestCase):
                                 self.assertEqual(display, "grid", f"{name} {key} {display}")
                 with self.subTest(page=name, width=width, completeness=True):
                     roles = DESK_CONTROLS if name == "desk" else SPEND_CONTROLS
+                    if width >= 480:
+                        roles = {key: kinds for key, kinds in roles.items() if key not in NARROW_ONLY}
                     self.assertEqual(sorted(set(roles) - measured), [])
 
     def test_a_disabled_or_busy_control_shows_its_border_in_chromium(self) -> None:
