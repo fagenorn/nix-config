@@ -4992,6 +4992,29 @@ class PageMessageLifeTest(unittest.TestCase):
         self.assertEqual((area["tag"], area["cls"]), ("textarea", "tell field-area"))
         self.assertEqual(full(hint), HINT_TEXT)
 
+    def test_the_step_hint_and_the_confirmed_unread_line_are_drawn_with_their_age(self) -> None:
+        def stamp(minutes: int) -> str:
+            return datetime.fromtimestamp((NOW_MS - minutes * 60_000) / 1000, timezone.utc).isoformat()
+
+        step_text = "The manager is in the middle of a step (Wait for the build). It reads this when that step ends."
+        unread_text = "the manager has not read a message the relay delivered"
+        begin = {"start": {"focused": False, "clock": NOW_MS}}
+        stepped = {**LIFE_SPRINT, "tell_text": step_text, "tell_since": stamp(12),
+                   "unread_text": unread_text, "unread_since": stamp(7)}
+        plain = {**LIFE_SPRINT, "tell_since": None, "unread_text": None, "unread_since": None}
+        said, quiet = render([
+            begin, {"frame": with_sprints([stepped])}, {"click": "tell-open"}, {"snapshot": True},
+            {"frame": with_sprints([plain])}, {"snapshot": True},
+        ])
+        (line,) = sprint_lines(said)
+        (hint,) = of_class(line, "p", "tell-hint")
+        self.assertEqual(full(hint), step_text + " Started 12 min ago.")
+        (unread,) = of_class(line, "span", "unread-delivered")
+        self.assertEqual(full(unread), unread_text + " (delivered 7 min ago)")
+        (line,) = sprint_lines(quiet)
+        self.assertEqual(full(of_class(line, "p", "tell-hint")[0]), HINT_TEXT)
+        self.assertEqual(of_class(line, "span", "unread-delivered"), [])
+
     def test_a_new_reply_is_announced_under_the_statement_and_not_counted(self) -> None:
         said = "New reply from the manager of " + TITLE
         statement = {"inbox_items": 1, "headline": "1 card needs you",
