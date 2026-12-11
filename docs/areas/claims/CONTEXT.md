@@ -28,7 +28,7 @@ An owner-action marker that carries questions a batch needs the owner to answer,
 Taking a live claim over at once, without the 72 hours' wait, because its holder is a session of this host that provably no longer runs (this host's session registry, read whole, holds no running record of it) and the taker is a manager of the same sprint. A batch claim records its runner's process and is read the same way, and a stale claim that records no process is read gone when no running session of this host holds it. Anything that cannot be proved keeps the wait. The takeover reports the claimed worktree's uncommitted edits and never discards them.
 _Avoid_: steal, forced release
 
-**Handover** (retired):
+**Handover**:
 Retired by issue 2644: a claim parked `stopped=<stop>` is now held like any other: the ordinary takeover rule applies to it (`forge-claim acquire` answers `held_by` unless the same-host, same-sprint holder is provably gone, which takes it over as `holder-gone`). Parking (`forge-claim park`, cleared by the run's own renew) stays. It was giving a live claim to a fresh run of the same issue without a manual release, because the run that holds it stopped for the owner's decision and marked its claim `stopped=<stop>` (`forge-claim park`). The taker must be on the holder's host and in the claim's sprint; no session or process is read, and a claim that is not marked, or is another host's or sprint's, stays held. The handover ends the claim (`end` reason `handover`, `successor`, `sprint`) and the taker's claim records `took`. The stopped run's own renew on a continue removes the mark, so a run continued first keeps its claim.
 _Avoid_: release, steal
 
