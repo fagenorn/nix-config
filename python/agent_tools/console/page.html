@@ -1143,7 +1143,9 @@ function tellBox(item, entry, sprint) {
   label.appendChild(area);
   box.appendChild(label);
   if (hasHint) {
-    const hint = el("p", "tell-hint", sprint.tell_text);
+    const hint = typeof sprint.tell_since === "string"
+      ? phrase("p", "tell-hint", sprint.tell_text, " Started ", timeEl("ago", sprint.tell_since, ""), ".")
+      : el("p", "tell-hint", sprint.tell_text);
     hint.setAttribute("id", "tell-hint-" + id);
     box.appendChild(hint);
   }

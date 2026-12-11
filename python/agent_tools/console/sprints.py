@@ -354,9 +354,12 @@ launcher was still returning, so it names the new manager and is kept.
 manager's read never confirmed; no action text, the console nudges again by itself) when `fetched_at` is set, `MESSAGE_WAITING` (`MESSAGE_WAITING_TEXT`, issue 2400) when `reset_wait` (the
 sprint's manager waits on its account's reset) and the message is not held, `NOT_PICKED_UP` when `now_ms` is not None and at least
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
-changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
+changes the shown state, it only feeds the service's re-nudge (and, with the manager in a step, the view's step form of the pick-up and tell line, `PICKUP_STEP_TEXT` and `TELL_STEP_TEXT`, #2657), and `relays`, `relayed_at` and
 `woken_at` feed its escalation likewise. `unread(state)` is the messages without `read_at` and not
 held, and without a `reply` (a replied message is never returned, confirmed, nudged or counted again, #2496), in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`, or when an unread, not lost message has `unconfirmed_nudges` at or above `UNCONFIRMED_NUDGE_LIMIT` (2, #2496).
+`confirmed_unread(state, now_ms)` is the unread, unheld, not lost messages whose relay delivery (`delivered_at`) is at least
+`CONFIRMED_UNREAD_AFTER_MS` (300000, five minutes) old, compared through `clock_due.reaches`, and `confirmed_unread_since(state, now_ms)` is the earliest of their `delivered_at`, else None: the view's
+`unread_text` (`UNREAD_DELIVERED_TEXT`, words that differ from the `not_picked_up` state, which counts from the message's sending) and `unread_since`, and the service's `confirmed_unread` log line (#2657).
 `unread_step(state, now_ms)` is pure and decides what a message that was relayed and is still unread
 needs, the first of these that holds: None when `unreachable(state)`; None when `last_nudge_at` is
 less than `UNREAD_AGAIN_MS` before `now_ms` and failed (`last_nudge_ok` false); `RELAY_AGAIN` when an unread, not lost message was
@@ -1168,6 +1171,11 @@ PICKUP_MINUTE_TEXT = "the manager picks it up within a minute"
 PICKUP_TURN_TEXT = "the manager picks it up at its next turn"
 TELL_MINUTE_TEXT = "The manager picks it up within a minute."
 TELL_TURN_TEXT = "The manager picks it up at its next turn."
+CONFIRMED_UNREAD_AFTER_MS = 300_000
+UNREAD_DELIVERED_TEXT = "the manager has not yet read a message it was handed"
+UNREAD_STEP_TEXT = "the manager has not yet read a message it was handed; it is in a step ({step})"
+PICKUP_STEP_TEXT = "the manager reads it when its current step ends"
+TELL_STEP_TEXT = "The manager is in the middle of a step ({step}). It reads this when that step ends."
 PICKED_UP_TEXT = "picked up"
 SENT_ENDED_TEXT = "sent"
 REPLIED_TEXT = "replied"
@@ -2406,6 +2414,21 @@ def message_state(message: Message, now_ms: int | None, reset_wait: bool = False
 def unread(state: SprintState) -> tuple[Message, ...]:
     return tuple(message for message in state.messages
                  if message.read_at is None and message.reply is None and not message.held)
+
+
+def confirmed_unread(state: SprintState, now_ms: int) -> tuple[Message, ...]:
+    """The unread, unheld, not lost messages the relay delivered at least `CONFIRMED_UNREAD_AFTER_MS` ago, in id order (#2657).
+
+    The bound is compared through `clock_due.reaches`, so the view names the instant it next changes."""
+    return tuple(message for message in unread(state)
+                 if message.delivered_at is not None and message.lost_at is None
+                 and clock_due.reaches(now_ms, _ms(message.delivered_at), CONFIRMED_UNREAD_AFTER_MS))
+
+
+def confirmed_unread_since(state: SprintState, now_ms: int) -> str | None:
+    """The earliest `delivered_at` among `confirmed_unread(state, now_ms)`, else None (#2657)."""
+    due = confirmed_unread(state, now_ms)
+    return min((message.delivered_at for message in due), key=_ms, default=None)
 
 
 def pending_looks(state: SprintState) -> tuple[Question, ...]:
