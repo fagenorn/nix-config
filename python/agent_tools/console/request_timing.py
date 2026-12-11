@@ -89,13 +89,16 @@ def slow_rebuild_line(cause: str, seconds: float) -> str:
     return f"console: slow_rebuild {cause} {seconds:.2f}"
 
 
-def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, int], writes: Sequence[float], held: int) -> str:
+def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, int], writes: Sequence[float], peer: Mapping[str, int], held: int) -> str:
     """The stderr line for one UTC hour of rebuild passes (#2647): `hour` is whole hours since the epoch.
 
     The run passes follow `by`, each name with its count, most frequent first and ties by name (#2667); `-` when none ran.
     The write-to-view seconds of the hour's writes to the desk follow `writes`: their count, median and worst with two
-    decimals, `-` for each when there were none (#2667). The bytes of the held copy of the inputs follow `held` (#2667)."""
+    decimals, `-` for each when there were none (#2667). The owner door's hour (#2691) follows `peer`: the final refusals by kind (`unreadable`, `not_found`,
+    `other_user`) and `rescued`, the requests the second try admitted, each as `<name>=<n>`, 0 when none. The bytes of the held copy of
+    the inputs follow `held` (#2667)."""
     stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
     by = ",".join(f"{name}={count}" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))) or "-"
     median, worst = (f"{statistics.median(writes):.2f}", f"{max(writes):.2f}") if writes else ("-", "-")
-    return f"console: passes {stamp} skipped {skipped} run {run} by {by} writes {len(writes)} median {median} worst {worst} held {held}"
+    door = " ".join(f"{name}={peer.get(name, 0)}" for name in ("unreadable", "not_found", "other_user", "rescued"))
+    return f"console: passes {stamp} skipped {skipped} run {run} by {by} writes {len(writes)} median {median} worst {worst} peer {door} held {held}"
