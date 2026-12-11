@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import verify_history
+from agent_tools.delivery import host_admission, verify_history, verify_slot
 from agent_tools.hosts import build_budget
 
-TIER = "fast"  # pure functions over in-memory records; no file, no process
+TIER = "fast"  # pure functions over in-memory records; the fallback test reads two temporary files
 
 GIB = 1 << 30
 NOW = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
@@ -158,6 +164,95 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(build_budget.effective_budget(30, lines[2:], NOW.timestamp()), 30 * GIB)
         self.assertEqual(build_budget.effective_budget(30, bare, NOW.timestamp()), 30 * GIB)
         self.assertEqual(build_budget.effective_budget(8, lines, NOW.timestamp()), build_budget.MIN_CHARGE_BYTES)
+
+
+class FallbackTest(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.directory = Path(scratch.name)
+        self.history = self.directory / verify_history.HISTORY_FILE
+        self.floor = self.directory / "floor.json"
+        self.declaration = host_admission.validate_declaration({
+            "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}},
+            "memory_budget_gib": 30,
+            "verify_memory": {"floor_record": str(self.floor), "default_run_gib": 2, "repository_run_gib": {}}})
+        self.write_history()
+        self.write_floor()
+
+    def write_history(self) -> None:
+        for step in range(6):
+            line = record(["just", "test"], 2.0, ago(hours=step + 1))
+            verify_history.append(self.history, {**line, "tree_peak_at": line["started"]})  # a peak is read at a time
+
+    def write_floor(self, **changes: object) -> None:
+        reading = {"available_bytes": 43 * GIB, "floor_bytes": 10 * GIB, "at": NOW.isoformat(),
+                   "available_at": (NOW - timedelta(seconds=5)).isoformat(), **changes}
+        self.floor.write_text(json.dumps({key: value for key, value in reading.items() if value is not None}))
+
+    def decide(self, held: int, line: int) -> tuple[int | None, str]:
+        """Three decisions of one process over `held` holders and `line` small waiters: the first's answer, what was said."""
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), mock.patch.object(build_budget, "_fallback_said", False):
+            answers = [build_budget.inputs(self.declaration, self.history.parent, NOW.timestamp())
+                       .next_start([GIB // 10] * held, [GIB // 10] * line, []) for _ in range(3)]
+        self.assertEqual(len(set(answers)), 1)
+        return answers[0], said.getvalue()
+
+    def test_an_unreadable_history_or_floor_record_admits_four_at_a_time_and_says_so_once(self) -> None:
+        # inputs that read: the budget decides (up to 12 small jobs at once), and nothing is said
+        self.assertEqual(self.decide(11, 1), (0, ""))
+        self.assertEqual(self.decide(12, 1), (None, ""))
+
+        no_budget = {key: value for key, value in self.declaration.items() if key != "memory_budget_gib"}
+        self.assertIsNone(build_budget.inputs(no_budget, self.directory, NOW.timestamp()))
+        self.assertEqual(host_admission.memory_budget_gib(no_budget), None)
+        self.assertEqual(host_admission.memory_budget_gib(self.declaration), 30)
+        for bad in (0, -1, True, "30", None, float("inf")):
+            with self.assertRaises(host_admission.DeclarationError, msg=repr(bad)):
+                host_admission.validate_declaration({**self.declaration, "memory_budget_gib": bad})
+        self.assertEqual(host_admission.validate_declaration({**self.declaration, "memory_budget_gib": 0.5})
+                         ["memory_budget_gib"], 0.5)
+
+        def unreadable_history() -> None:
+            self.history.unlink()
+            self.history.mkdir()
+
+        def garbage_history() -> None:
+            self.history.write_text("not a record\n")
+
+        def stale(name: str) -> None:
+            at = (NOW - timedelta(seconds=verify_slot.MEMORY_STALE_SECONDS + 1)).isoformat()
+            self.write_floor(**{name: at})
+
+        cases = {
+            "history": [lambda: self.history.unlink(), unreadable_history, garbage_history],
+            "floor record": [
+                lambda: self.floor.unlink(),
+                lambda: self.floor.write_text("{"),
+                lambda: self.floor.write_text("[]"),
+                lambda: self.write_floor(available_bytes="43"),
+                lambda: self.write_floor(floor_bytes=None),
+                lambda: self.write_floor(available_at=None),
+                lambda: self.write_floor(available_at="yesterday"),
+                lambda: self.write_floor(available_at=NOW.replace(tzinfo=None).isoformat()),
+                lambda: self.write_floor(available_at=(NOW + timedelta(seconds=30)).isoformat()),
+                lambda: stale("available_at"),
+            ],
+        }
+        for name, breakers in cases.items():
+            for index, breaker in enumerate(breakers):
+                with self.subTest(input=name, case=index):
+                    self.setUp()
+                    breaker()
+                    answer, said = self.decide(3, 5)
+                    self.assertEqual(answer, 0)  # the fourth starts
+                    answer, said = self.decide(4, 5)
+                    self.assertIsNone(answer)  # a fifth waits, however small
+                    self.assertEqual(self.decide(11, 1)[0], None)  # never admits more than four
+                    self.assertEqual(len(said.splitlines()), 1, said)  # one line over three decisions
+                    self.assertIn(name, said)
+                    self.assertIn("four", said)
 
 
 if __name__ == "__main__":

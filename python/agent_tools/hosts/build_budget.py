@@ -31,16 +31,28 @@ once nothing is held rather than starving. A waiter may start when
 - and, for a waiter after the first, the first waiter's charge, which it reserves because the first waiter cannot start, fits beside
   its own. Only the first waiter reserves. The issue says later jobs "start only if they fit beside it": the held charges are not
   added to that sum, as the first waiter does not fit beside them and no later job could ever pass.
+
+`inputs(declaration, directory, now)` reads what the decision needs: the slot history in `directory` and the floor record that
+`verify_memory` names, the one the watcher enforces. It answers None for a host that states no `memory_budget_gib` (both counts
+stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
+`FLOOR_STALE_SECONDS` old, or ahead of `now`, as `verify_slot.memory_wait` reads it), the `Admission` is a count: `FALLBACK_COUNT` (four)
+holders at once, never unlimited and never by memory. It writes one stderr line naming the input that failed, once per process
+(`_fallback_said`, which lives as long as the process), however many decisions follow.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
 from typing import NamedTuple
 
 from agent_tools import canonical
-from agent_tools.delivery import verify_history
+from agent_tools.delivery import host_admission, verify_history
 
 GIB = 1 << 30
 UNMEASURED_BYTES = 8 * GIB
@@ -48,6 +60,10 @@ MIN_CHARGE_BYTES = GIB // 2
 MIN_RECORDS = 5
 WINDOW_SECONDS = 7 * 24 * 3600
 MAX_HOLDERS = 12
+FALLBACK_COUNT = 4
+FLOOR_STALE_SECONDS = 60  # the same bound as `verify_slot.MEMORY_STALE_SECONDS`, which a test pins
+FALLBACK_LINE = "build-budget: the {name} is {why}; admitting {count} at a time until it can be read"
+_fallback_said = False
 
 
 class FloorReading(NamedTuple):
@@ -138,3 +154,92 @@ def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: Flo
         if index == 0:
             reserved = charge
     return None
+
+
+class Unread(Exception):
+    """An input the decision needs cannot be used; `name` is the input and `why` how it failed."""
+
+    def __init__(self, name: str, why: str) -> None:
+        super().__init__(f"{name}: {why}")
+        self.name, self.why = name, why
+
+
+@dataclass(frozen=True)
+class Admission:
+    """How one host admits heavy starts: by memory when `budget` is set, else `FALLBACK_COUNT` at a time."""
+
+    budget: int | None
+    table: Mapping[str, int] = field(default_factory=dict)
+    floor: FloorReading | None = None
+
+    def charge(self, kind: str) -> int:
+        """The bytes `kind` is charged, `UNMEASURED_BYTES` for a kind the history does not measure, capped at the budget."""
+        raw = self.table.get(kind, UNMEASURED_BYTES)
+        return raw if self.budget is None else min(raw, self.budget)
+
+    def next_start(self, held: Sequence[int], line: Sequence[int], admitted: Sequence[int] = ()) -> int | None:
+        """The index in `line` of the waiter that may start now, or None (`next_start` by memory, else the count)."""
+        if self.budget is None or self.floor is None:
+            return 0 if line and len(held) < FALLBACK_COUNT else None
+        return next_start(held, line, self.budget, self.floor, admitted)
+
+
+def _read_history(directory: Path) -> list[dict]:
+    path = verify_history.history_path(directory)
+    if not path.exists():  # `verify_history.read` answers an absent file as an empty history
+        raise Unread("slot history", "absent")
+    try:
+        records, skipped = verify_history.read(path)
+    except FileNotFoundError:
+        raise Unread("slot history", "absent") from None
+    except (OSError, ValueError) as error:
+        raise Unread("slot history", f"unreadable ({error})") from None
+    if not records and skipped:
+        raise Unread("slot history", "malformed")
+    return records
+
+
+def _read_floor(record: Path, now: float) -> FloorReading:
+    try:
+        value = json.loads(record.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise Unread("floor record", "absent") from None
+    except (OSError, ValueError, RecursionError):  # UnicodeDecodeError and JSONDecodeError are ValueErrors
+        raise Unread("floor record", "unreadable") from None
+    if not isinstance(value, dict):
+        raise Unread("floor record", "malformed")
+    floor, available, stamp = (value.get(name) for name in ("floor_bytes", "available_bytes", "available_at"))
+    if type(floor) is not int or type(available) is not int or not isinstance(stamp, str):
+        raise Unread("floor record", "malformed")
+    try:
+        read_at = datetime.fromisoformat(stamp)
+    except ValueError:
+        raise Unread("floor record", "malformed") from None
+    if read_at.tzinfo is None or read_at.utcoffset() is None:
+        raise Unread("floor record", "malformed")
+    sampled = read_at.timestamp()
+    if sampled > now:
+        raise Unread("floor record", "stamped in the future")
+    if now - sampled > FLOOR_STALE_SECONDS:
+        raise Unread("floor record", "stale")
+    return FloorReading(available, floor, sampled)
+
+
+def inputs(declaration: dict, directory: Path, now: float) -> Admission | None:
+    """The admission for this host at `now`, from the history in `directory` (see the module docstring)."""
+    global _fallback_said
+    declared = host_admission.memory_budget_gib(declaration)
+    if declared is None:
+        return None
+    try:
+        records = _read_history(directory)
+        member = host_admission.verify_memory(declaration, None)
+        if member is None:
+            raise Unread("floor record", "not declared")
+        floor = _read_floor(member[0], now)
+    except Unread as unread:
+        if not _fallback_said:
+            _fallback_said = True
+            print(FALLBACK_LINE.format(name=unread.name, why=unread.why, count="four"), file=sys.stderr)
+        return Admission(None)
+    return Admission(effective_budget(declared, records, now), charges(records, now), floor)
