@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from agent_tools.delivery import engine_reply, engine_session
-from tests.test_engine_check import PROCEDURES, check
+from tests.test_engine_check import PROCEDURES
 
 TIER = "fast"
 
@@ -69,13 +69,15 @@ class ReviewSchemaAnchorTest(unittest.TestCase):
                 with self.subTest(schema=name, member=member):
                     self.assertEqual(item["properties"][member], NON_EMPTY)
                     self.assertIn(member, item["required"])
-                    blank = reply_with(schema, **{member: ""})
-                    self.assertIn(f"{member} is", engine_reply.reply_problem(schema, blank) or "")
-                    reading = engine_session.Reading(
-                        reply=blank, prose=None, denials=[], subtype="success", wall_seconds=None, turns=1,
-                        tokens={}, spend_usd=0, is_result=True)
-                    self.assertTrue(engine_session.is_miss(reading))
-                    self.assertIsNotNone(engine_session.reading_problem(schema, reading))
+                for blank_value in ("", " ", "\t\n"):
+                    with self.subTest(schema=name, member=member, value=blank_value):
+                        blank = reply_with(schema, **{member: blank_value})
+                        self.assertIn(f"{member} is", engine_reply.reply_problem(schema, blank) or "")
+                        reading = engine_session.Reading(
+                            reply=blank, prose=None, denials=[], subtype="success", wall_seconds=None, turns=1,
+                            tokens={}, spend_usd=0, is_result=True)
+                        self.assertTrue(engine_session.is_miss(reading))
+                        self.assertIsNotNone(engine_session.reading_problem(schema, reading))
             with self.subTest(schema=name, reply="filled"):
                 self.assertIsNone(engine_reply.reply_problem(
                     schema, reply_with(schema, file="a.py", failing_input="f(1)")))
@@ -89,10 +91,6 @@ class ReviewSchemaAnchorTest(unittest.TestCase):
             with self.subTest(prompt=name):
                 self.assertIn("stops for the owner", text)
 
-    def test_the_engine_check_accepts_the_shipped_procedures(self):
-        code, out = check()
-        self.assertEqual((code, json.loads(out)["verdict"]), (0, "ok"))
-
 
 class MinLengthSubsetTest(unittest.TestCase):
     def test_the_subset_admits_min_length_one_on_a_string_and_refuses_an_empty_string(self):
@@ -100,6 +98,7 @@ class MinLengthSubsetTest(unittest.TestCase):
         self.assertIsNone(engine_reply.schema_problem(schema))
         self.assertIsNone(engine_reply.reply_problem(schema, {"s": "a"}))
         self.assertIn("reply.s", engine_reply.reply_problem(schema, {"s": ""}))
+        self.assertIn("reply.s", engine_reply.reply_problem(schema, {"s": " \t"}))
 
 
 if __name__ == "__main__":

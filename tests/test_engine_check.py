@@ -479,7 +479,7 @@ def _no_reply_reaches_the_reviewers(toy: dict) -> None:
     step(toy, "draft")["on"]["no-reply"] = "review"
 
 
-def _summary_with_min_length(schema: dict) -> None:
+def _summary_with_max_length(schema: dict) -> None:
     schema["properties"]["summary"] = {"type": "string", "maxLength": 1}
 
 
@@ -783,7 +783,7 @@ CASES = [
          [("toy", "review-a", "unproduced_input"), ("toy", "review-b", "unproduced_input"),
           ("toy", "children", "unproduced_input")]),
     Case("reply_schema_outside_the_subset",
-         _editing_draft_reply(_summary_with_min_length),
+         _editing_draft_reply(_summary_with_max_length),
          [("toy", "draft", "unsupported_reply")]),
     Case("agent_step_without_out_of_bounds",
          editing("toy", _without(lambda toy: step(toy, "draft")["on"], "out-of-bounds")),
@@ -1208,7 +1208,7 @@ class RefusalTableTest(unittest.TestCase):
 
 class RefusalDetailTest(unittest.TestCase):
     def test_a_schema_outside_the_subset_names_the_schema_and_the_construct(self):
-        directory = broken_copy(_editing_draft_reply(_summary_with_min_length))
+        directory = broken_copy(_editing_draft_reply(_summary_with_max_length))
         code, out = check(str(directory))
         refusals = json.loads(out)["refusals"]
         self.assertEqual(code, 1)

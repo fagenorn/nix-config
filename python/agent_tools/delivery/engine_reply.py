@@ -150,7 +150,7 @@ def _value_problem(node: Mapping, value: object, where: str) -> str | None:
     if kind in _SCALARS:
         if not _SCALARS[kind](value):
             return f"{where} is not of type {kind}"
-        return f"{where} is an empty string" if "minLength" in node and value == "" else None
+        return f"{where} is a blank string" if "minLength" in node and not value.strip() else None
     if kind == "array":
         if not isinstance(value, list):
             return f"{where} is not of type array"
