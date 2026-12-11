@@ -39,8 +39,9 @@ if (os.environ.get("UseSharedCompilation"), os.environ.get("MSBUILDDISABLENODERE
                               stderr=subprocess.DEVNULL)
     open(sys.argv[1], "w").write(str(server.pid))
 """
-# What a command inside a held slot inherits: the slot, its hand-down marker and the .NET switches.
-SLOT_AND_DOTNET_ENV = (build_slot.ENV, build_slot.HANDED_ENV, *build_slot.DOTNET_ENV)
+# What a command inside a held slot inherits: the slot, its hand-down marker and the .NET switches; the activation mark is
+# the console's, and an inherited one must never reach a test.
+SLOT_AND_DOTNET_ENV = (build_slot.ENV, build_slot.HANDED_ENV, build_slot.ACTIVATION_ENV, *build_slot.DOTNET_ENV)
 # A command that starts a server of its own that keeps the slot's descriptor and outlives it, whatever the .NET switches.
 DETACHING = """
 import subprocess, sys
@@ -334,6 +335,20 @@ class BuildSlotRunTest(unittest.TestCase):
                 self.assertTrue(lost[0].startswith(f"build-slot: cannot record this run in {path}: "), lost[0])
                 self.assertNotIn("cannot take a build slot", completed.stderr)
         self.assertEqual(elsewhere.read_text(), "")
+
+    def test_a_run_marked_as_the_activation_holds_its_slot_as_the_activation_and_its_command_does_not_see_the_mark(self) -> None:
+        seen = self.tmp / "seen"
+        command = [sys.executable, "-c",
+                   f"import os; open({str(seen)!r}, 'w').write(os.environ.get({build_slot.ACTIVATION_ENV!r}, 'absent'))"]
+        with mock.patch.object(build_slot, "declared", return_value=1), \
+                mock.patch.object(build_slot, "hold", wraps=build_slot.hold) as hold:
+            with mock.patch.dict(os.environ, {build_slot.ACTIVATION_ENV: "1"}):
+                self.assertEqual(build_slot_run.run_command(command, 5), 0)
+            marked = hold.call_args.kwargs["activation"]
+            marked_sees = seen.read_text(encoding="utf-8")
+            self.assertEqual(build_slot_run.run_command(command, 5), 0)
+            unmarked = hold.call_args.kwargs["activation"]
+        self.assertEqual((marked, marked_sees, unmarked), (True, "absent", False))
 
 
 if __name__ == "__main__":
