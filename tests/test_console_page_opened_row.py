@@ -133,6 +133,52 @@ class PageOpenedRowTest(unittest.TestCase):
         self.assertRegex(css, r"(?m)^\.lane-stretch::before \{[^}\n]*width: 0;[^}\n]*height: 100%")
         self.assertRegex(css, r"(?m)^\.lane-label, \.lane-end \{[^}\n]*flex: none;[^}\n]*white-space: nowrap")
 
+    def test_an_open_stretch_label_moves_on_with_the_page_clock_and_no_new_view(self) -> None:
+        # The owner stretch runs to now: the view gives its start and `open`, never its end or its length, which the page reads from its clock.
+        running = [desk_rows.stretch("working-build", "08:00", "11:55", "building 3 h 55"),
+                   {**desk_rows.stretch("owner", "11:55", "13:00"), "to": None, "open": True}]
+        frame = {"frame": {**with_sprints([{**FIXTURE, "lane": {"stretches": running}}]), "time": desk_rows.TIME}}
+        step = 10 * 60 * 1000
+        first, later = render([desk_rows.LANE_START, frame, {"open": "sprint:" + ID}, {"snapshot": True},
+                               {"clock": desk_rows.CLOCK + step}, {"snapshot": True}])
+
+        def open_stretch(snap: dict) -> dict:
+            (line,) = sprint_lines(snap)
+            return [n for n in nodes(line) if has_class(n, "lane-stretch")][-1]
+
+        before, after = open_stretch(first), open_stretch(later)
+        self.assertEqual(full(before), "waiting on you 1 h 05, since 11:55")
+        self.assertEqual(full(after), "waiting on you 1 h 15, since 11:55")
+        self.assertEqual((before["width"], after["width"]), ("4.51%", "5.21%"))
+        self.assertEqual((before["title"], after["title"]),
+                         ("waiting on you, 11:55 to 13:00", "waiting on you, 11:55 to 13:10"))
+
+    def test_an_open_stretch_that_starts_after_the_page_clock_grows_in_once_the_clock_reaches_it(self) -> None:
+        """#2590 M4: the browser clock behind the server's draws no width at first, yet the stretch must have its node to grow."""
+        running = [{**desk_rows.stretch("owner", "13:30", "13:45"), "to": None, "open": True}]
+        frame = {"frame": {**with_sprints([{**FIXTURE, "lane": {"stretches": running}}]), "time": desk_rows.TIME}}
+        step = 40 * 60 * 1000
+        _, later = render([desk_rows.LANE_START, frame, {"open": "sprint:" + ID}, {"snapshot": True},
+                           {"clock": desk_rows.CLOCK + step}, {"snapshot": True}])
+        (line,) = sprint_lines(later)
+        (node,) = [n for n in nodes(line) if has_class(n, "lane-stretch")]
+        self.assertEqual(node["title"], "waiting on you, 13:30 to 13:40")
+
+    def test_a_second_tap_on_an_open_stretch_closes_its_note_after_the_clock_moved_its_words_on(self) -> None:
+        running = [{**desk_rows.stretch("owner", "11:55", "13:00"), "to": None, "open": True}]
+        frame = {"frame": {**with_sprints([{**FIXTURE, "lane": {"stretches": running}}]), "time": desk_rows.TIME}}
+        step = 10 * 60 * 1000
+        opened, moved, closed = render([desk_rows.LANE_START, frame, {"click": "lane-stretch"}, {"snapshot": True},
+                                        {"clock": desk_rows.CLOCK + step}, {"snapshot": True},
+                                        {"click": "lane-stretch"}, {"snapshot": True}])
+
+        def notes(snap: dict) -> list[str]:
+            return [full(n) for n in nodes(snap["projects"]) if has_class(n, "lane-note")]
+
+        self.assertEqual(notes(opened), ["waiting on you, 11:55 to 13:00"])
+        self.assertEqual(notes(moved), ["waiting on you, 11:55 to 13:10"], "an open note moves on with the page clock")
+        self.assertEqual(notes(closed), [], "the second tap closes the note, whatever the clock did to its words")
+
     def test_the_messages_sit_in_a_closed_fold_after_the_report_and_a_second_tap_closes_the_row(self) -> None:
         frame = {"frame": with_sprints([FIXTURE])}
         (line,) = sprint_lines(render([START, frame, {"open": "sprint:" + ID}, {"snapshot": True}])[0])

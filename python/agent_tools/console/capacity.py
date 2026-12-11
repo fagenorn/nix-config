@@ -1,6 +1,6 @@
 """The console's capacity: what each profile's last limit reading says it has left (#860).
 
-Nothing here reads a clock, a file or the environment: `now` is always an argument.
+Nothing here reads a clock, a file or the environment: `now` is always an argument. Each reset it compares with `now` names its instant to `clock_due` (#2590).
 
 Events: the cache proxy reports one reading per reply that carried the unified limit headers.
 `capacity.reading` (project `None`) has the payload
@@ -155,7 +155,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from types import MappingProxyType
 
-from agent_tools.console import manager, probe, sprints
+from agent_tools.console import clock_due, manager, probe, sprints
 from agent_tools.console import signin as signin_state
 from agent_tools.console.event_log import Event
 
@@ -412,6 +412,9 @@ def profile_capacity(profile: str, reading: Reading | None, now: float) -> dict:
     if refused and stopped is not None:
         known_out.append(stopped)
     ahead = [r for r in (*resets.values(), reading.reset) if r is not None and r > now]
+    for reset in (*ahead, stopped):  # each comparison of `now` with a reset flips there (a window passing, a refusal ending)
+        if reset is not None:
+            clock_due.flips_at(now * 1000, reset * 1000)
     return {
         "profile": profile,
         "state": state,
