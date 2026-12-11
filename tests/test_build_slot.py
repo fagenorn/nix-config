@@ -334,6 +334,35 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
             pass
 
+    def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
+        directory = build_slot.slot_dir()
+        occupants = [build_slot._take(directory, 2) for _ in range(2)]
+        line = {"a": build_slot.join(directory, "a", False), "b": build_slot.join(directory, "b", False)}
+        line["activation"] = build_slot.join(directory, "activation", False, activation=True)
+        for waiting in line.values():
+            self.addCleanup(build_slot.leave, waiting)
+        # Both slots are held: nobody takes one, the activation included.
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["activation"]))
+
+        # One slot frees and the deliveries poll first: the activation, last to arrive, is still served first.
+        os.close(occupants[0][1])
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["a"]))
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["b"]))
+        first = build_slot.try_admit(directory, 2, line["activation"])
+        self.assertIsNotNone(first)
+
+        # The next freed slots go to a, then b, whatever the order of their polls.
+        os.close(occupants[1][1])
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["b"]))
+        second = build_slot.try_admit(directory, 2, line["a"])
+        self.assertIsNotNone(second)
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["b"]))
+        os.close(first[1])
+        third = build_slot.try_admit(directory, 2, line["b"])
+        self.assertIsNotNone(third)
+        for _path, descriptor in (second, third):
+            os.close(descriptor)
+
     def test_several_slots_freed_at_once_go_to_the_first_waiters_even_when_the_latest_polls_first(self) -> None:
         directory = build_slot.slot_dir()
         occupants = [build_slot._take(directory, 3) for _ in range(3)]
