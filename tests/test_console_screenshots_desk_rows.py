@@ -54,7 +54,9 @@ class DeskRowsFitTest(unittest.TestCase):
                 try:
                     page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
                     page.goto(f"http://{host}:{port}/")
-                    page.wait_for_function(f"document.querySelectorAll('li.sprint').length === {SPRINT_COUNT}")
+                    page.wait_for_function(
+                        "(count) => document.querySelectorAll('li.sprint').length === count", arg=SPRINT_COUNT
+                    )
                     return {**page.evaluate(FIT_READING), "labels": page.evaluate(LABEL_READING)}
                 finally:
                     browser.close()
