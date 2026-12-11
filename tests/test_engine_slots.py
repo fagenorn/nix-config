@@ -307,14 +307,17 @@ class SlotReleaseTest(unittest.TestCase):
 
 
 class BatchSlotsTest(unittest.TestCase):
-    def two_delivers(self, project: EngineProject, procedures: Path, *flags: str) -> list[list[str]]:
+    def two_delivers(self, project: EngineProject, procedures: Path, bound: int, *flags: str) -> list[str]:
         """Run `engine deliver` of issues 1512 and 1513 beside each other, each launching a stub session that
-        lives 2 seconds; return the stub's `start`/`end` marks in order, one list for each issue's pid."""
+        marks `start`, waits until the marks hold two `start` lines or `bound` seconds pass (polling every 0.1 s),
+        then runs the launcher and marks `end`; return the stub's `start`/`end` marks in order."""
         marks = project.tmp / "marks.log"
         stub = project.bin / "claude-account"
         stub.write_text(
             "#!/bin/sh\n"
-            f"echo start >> {marks}\nsleep 2\n"
+            f"echo start >> {marks}\n"
+            f"waited=0\nwhile [ \"$(cat {marks} 2>/dev/null | grep -c start)\" -lt 2 ] && [ $waited -lt {bound * 10} ]; do\n"
+            "  sleep 0.1\n  waited=$((waited + 1))\ndone\n"
             f"{sys.executable} {LAUNCHER} {project.tmp / 'launcher.log'} reply \"$@\"\n"
             f"code=$?\necho end >> {marks}\nexit $code\n", encoding="utf-8")
         stub.chmod(0o755)
@@ -351,7 +354,7 @@ class BatchSlotsTest(unittest.TestCase):
     def test_two_delivers_of_one_batch_share_its_declared_slots(self) -> None:
         project, procedures = self.project()
         batch = project.tmp / "batch"
-        marks = self.two_delivers(project, procedures, "--batch", str(batch))
+        marks = self.two_delivers(project, procedures, 2, "--batch", str(batch))
         self.assertEqual(marks, ["start", "end", "start", "end"])
         self.assertEqual(self.most_live(marks), 1)
         runs = project.runs()
@@ -367,7 +370,8 @@ class BatchSlotsTest(unittest.TestCase):
 
     def test_without_the_batch_flag_each_run_holds_its_own_slot_and_the_sessions_overlap(self) -> None:
         project, procedures = self.project()
-        marks = self.two_delivers(project, procedures)
+        marks = self.two_delivers(project, procedures, 30)
+        self.assertEqual(marks, ["start", "start", "end", "end"])
         self.assertEqual(self.most_live(marks), 2)
         self.assertEqual(len([run for run in project.runs() if (run / "slots").exists()]), 2)
 
