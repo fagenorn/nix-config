@@ -783,6 +783,20 @@ class CarryVerbTest(unittest.TestCase):
         self.seed([self.pics(5)], self.merges([(A, [FORK]), (HEAD, [A])]))
         self.assert_needed("not-merges")
 
+    def test_a_pictured_approval_with_no_pictures_answers_moved_and_not_merges_before_pictures_missing(self):
+        # Pictures cannot settle a head that is not a merges-only head of an open pull request: that answer comes first.
+        argv = ["carry", *POST, "--from", A]
+        cases = {"merges only": (None, {}, (0, "needed", "pictures-missing")),
+                 "non-merge commit": (self.merges([(A, [FORK]), (HEAD, [A])]), {}, (0, "needed", "not-merges")),
+                 "closed pull request": (None, {"state": "closed"}, (1, "moved", None))}
+        for name, (compares, extra, want) in cases.items():
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed([self.pics(5)], compares, **extra)
+                code, out = run(*argv)
+                self.assertEqual((code, out["verdict"], out["reason"]), want)
+                self.assertEqual((out["rule"], out["comment_id"], self.posted()), ("pictures", None, []))
+
     def test_no_carried_approval_carries_nothing(self):
         cases = {
             "no comments": [],

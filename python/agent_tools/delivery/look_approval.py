@@ -144,9 +144,9 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    that is not an `approved` answer), `source-differs` (the candidate's head is not `--from`: the
    command records only the interval the caller checked), `pictures-unreadable` (its `pictures`
    field is malformed; no pull request or compare is read), under the pictures rule
-   `pictures-differ` (pictures were given and its digest is not theirs) or `pictures-missing` (none were
-   given; no pull request or compare is read in either), then after one read of the pull request
-   and of the compares, `not-merges`, and under the look-files rule `no-look-files` (the look file
+   `pictures-differ` (pictures were given and its digest is not theirs; no pull request or compare is
+   read), then after one read of the pull request and of the compares, `not-merges`, then under the
+   pictures rule `pictures-missing` (no picture was given: only pictures can settle it), and under the look-files rule `no-look-files` (the look file
    set is absent at the base) or `look-files-differ` (the change to the look files differs, or a
    merge brought a look file in, even one a later merge took out again); `moved` (exit 1: the pull request is not open or its head is
    not `--head`, decided right after the pictures checks); then `carried` (0) with the comment id of
@@ -168,7 +168,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    the integration branch carries a pictured approval only through the pictures, by this verb with the pictures
    given (the digest line) or by `rematch` (the picture-match line), and each line names exact from and to
    heads. An approval with a `pictures` digest and no picture given is `needed` with `pictures-missing` and
-   `rule` `pictures`: only pictures can settle it, and nothing is read from the pull request or written.
+   `rule` `pictures`: only pictures can settle it, and nothing is written; `moved` and `not-merges` are answered first.
    A `--own-files` flag is a usage error. An old own-files line already on an issue counts for nothing here
    and for no reader of an open head (`look_marker.kept`); only `look_marker.merged_under_look` still reads one
    of a merged pull request.
@@ -531,12 +531,8 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
     if rule is None:
         return needed("pictures-unreadable")
     state["rule"] = rule
-    if rule == lm.PICTURES_RULE:
-        if args.digest is None:
-            # Only the pictures can carry a pictured approval: none were given (a shoot and rematch take them).
-            return needed("pictures-missing")
-        if candidate.pictures != args.digest:
-            return needed("pictures-differ")
+    if rule == lm.PICTURES_RULE and args.digest is not None and candidate.pictures != args.digest:
+        return needed("pictures-differ")
     pull = forge_api.gh_json(["api", f"repos/{args.repo}/pulls/{args.pr}"])
     if not _open_at(pull, args.head):
         return finish("moved")
@@ -545,6 +541,9 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         base = _base_tip(args, pull)
         if not lm.settle_merges(args.from_head, args.head, base, read):
             return needed("not-merges")
+        if rule == lm.PICTURES_RULE and args.digest is None:
+            # Only the pictures can carry a pictured approval: none were given (a shoot and rematch take them).
+            return needed("pictures-missing")
         if rule == lm.LOOK_FILES_RULE:
             if read(lm.contents_path(base)) is None:
                 return needed("no-look-files")
