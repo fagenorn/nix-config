@@ -10,6 +10,11 @@ an epoch second, from the lines that carry a `tree_peak_bytes`, that a run's tre
 - else its 7-day maximum when that is over twice the p90, so a heavy-tailed kind is charged for the run that reached it.
 
 A line counts when it ended after `now` less 7 days and no later than `now` (a line that ended later is a record of the future).
+A run that ended before the sampler's first reading (held under `verify_tree.TREE_FIRST_SECONDS`, no peak, not `tree_peak_outer`) is
+a record of its kind at `peakless_peaks(records, now)`: the nearest-rank p90 of the kind's short runs, those with a peak that held
+under `SHORT_RUN_SECONDS` and were read once at most, or `MIN_CHARGE_BYTES` when it has none; never zero. A `tree_peak_outer` line
+adds nothing, its memory being inside the outer run's peak, and a peakless line held longer (a failed sampler) is no record.
+
 An overrun needs no rule of its own: its recorded peak is in the next computation. A kind with no line in the table is
 unmeasured as well, so the caller charges `UNMEASURED_BYTES` for it.
 
@@ -52,12 +57,13 @@ import sys
 from typing import NamedTuple
 
 from agent_tools import canonical
-from agent_tools.delivery import host_admission, verify_history
+from agent_tools.delivery import host_admission, verify_history, verify_tree
 
 GIB = 1 << 30
 UNMEASURED_BYTES = 8 * GIB
 MIN_CHARGE_BYTES = GIB // 2
 MIN_RECORDS = 5
+SHORT_RUN_SECONDS = verify_tree.TREE_FIRST_SECONDS + verify_tree.TREE_SECONDS
 WINDOW_SECONDS = 7 * 24 * 3600
 MAX_HOLDERS = 12
 FALLBACK_COUNT = 4
@@ -99,12 +105,49 @@ def _ended(record: Mapping) -> float:
     return hold[1] if hold else _begun(record) + float(record["waited_seconds"])
 
 
+def _in_window(record: Mapping, now: float) -> bool:
+    return now - WINDOW_SECONDS < _ended(record) <= now
+
+
+def _short(record: Mapping) -> bool:
+    """A run with a recorded peak that held under `SHORT_RUN_SECONDS`, so the sampler read it once at most."""
+    held = record.get("held_seconds")
+    return record.get("tree_peak_bytes") is not None and held is not None and held < SHORT_RUN_SECONDS
+
+
+def _peakless(record: Mapping) -> bool:
+    """A run that held a slot, under `verify_tree.TREE_FIRST_SECONDS`, and ended before the sampler's first reading.
+
+    A `tree_peak_outer` line is not one: its memory is inside the outer run's peak. A peakless line held longer is a sampler
+    that failed, and it is no record."""
+    held = record.get("held_seconds")
+    return (record.get("tree_peak_bytes") is None and not record.get("tree_peak_outer")
+            and held is not None and held < verify_tree.TREE_FIRST_SECONDS)
+
+
+def peakless_peaks(records: Iterable[Mapping], now: float) -> dict[str, int]:
+    """The peak in bytes imputed to a peakless run of each kind that has one, over the 7 days before `now`.
+
+    It is the nearest-rank p90 of the kind's short runs, `MIN_CHARGE_BYTES` when it has none, and never under that."""
+    records = [record for record in records if _in_window(record, now)]
+    short: dict[str, list[int]] = defaultdict(list)
+    for record in records:
+        if _short(record):
+            short[record["kind"]].append(record["tree_peak_bytes"])
+    return {kind: max(MIN_CHARGE_BYTES, verify_history.nearest_rank_p90(short[kind]) if short[kind] else 0)
+            for kind in {record["kind"] for record in records if _peakless(record)}}
+
+
 def charges(records: Iterable[Mapping], now: float) -> dict[str, int]:
     """The charge in bytes of each job kind the records name, over the 7 days before `now`."""
+    records = [record for record in records if _in_window(record, now)]
+    imputed = peakless_peaks(records, now)
     peaks: dict[str, list[int]] = defaultdict(list)
     for record in records:
         peak = record.get("tree_peak_bytes")
-        if peak is not None and now - WINDOW_SECONDS < _ended(record) <= now:
+        if peak is None and _peakless(record):
+            peak = imputed[record["kind"]]
+        if peak is not None:
             peaks[record["kind"]].append(peak)
     table = {}
     for kind, values in peaks.items():

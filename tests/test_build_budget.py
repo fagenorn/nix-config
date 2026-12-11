@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import host_admission, verify_history, verify_slot
+from agent_tools.delivery import host_admission, verify_history, verify_slot, verify_tree
 from agent_tools.hosts import build_budget
 
 TIER = "fast"  # pure functions over in-memory records; the fallback test reads two temporary files
@@ -22,11 +22,12 @@ REPOSITORY = "fagenorn/nix-config"
 
 
 def record(argv: list[str], peak_gib: float | None, ended: datetime, held: float = 60.0, waited: float = 0.0,
-           account: str | None = None) -> dict:
+           account: str | None = None, outer: bool = False) -> dict:
     """A history line of `argv` that ended at `ended` and peaked at `peak_gib`, as the reader answers it."""
     started = ended - timedelta(seconds=waited + held)
     return verify_history.entry(REPOSITORY, argv, started, waited, held, 0, None, account=account,
-                                tree_peak_bytes=None if peak_gib is None else round(peak_gib * GIB))
+                                tree_peak_bytes=None if peak_gib is None else round(peak_gib * GIB),
+                                tree_peak_outer=outer)
 
 
 def ago(**delta: float) -> datetime:
@@ -76,6 +77,41 @@ class ChargeTest(unittest.TestCase):
         self.assertAlmostEqual(self.charged(overrun, heavy), 15.0, places=6)
 
         self.ci_held_peak_sums_the_overlapping_ci_lines_only()
+
+    def test_a_run_that_ended_before_its_first_reading_is_charged_its_kinds_short_run_p90_never_zero(self) -> None:
+        sampled = verify_tree.TREE_FIRST_SECONDS
+        short = verify_tree.TREE_FIRST_SECONDS + verify_tree.TREE_SECONDS
+        at = lambda step: ago(hours=step + 1)  # noqa: E731
+        lint, fmt, build, check, only = (["just", name] for name in ("lint", "fmt", "build", "check", "only"))
+        history = []
+        # lint: two short measured runs (1 and 2 GiB), a long one of 3 GiB that must not move the figure, and three runs under 5 s
+        history += [record(lint, 1.0, at(0), held=20.0), record(lint, 2.0, at(1), held=34.0),
+                    record(lint, 3.0, at(2), held=short + 1.0)]
+        history += [record(lint, None, at(step), held=sampled - 0.1) for step in range(3, 6)]
+        # fmt: four short measured runs, one peakless run held longer than the first reading (a failed sampler), and an
+        # outer-sampled one: neither is a record, so four records stay unmeasured
+        history += [record(fmt, 1.0, at(step), held=10.0) for step in range(4)]
+        history += [record(fmt, None, at(4), held=sampled + 1.0), record(fmt, None, at(5), held=1.0, outer=True)]
+        # build: four long measured runs and no short one, and one run under 5 s: imputed the floor charge
+        history += [record(build, 6.0, at(step), held=120.0) for step in range(4)] + [record(build, None, at(4), held=1.0)]
+        # check: five runs under 5 s and nothing measured; the week's only line of `only` is older than 7 days
+        history += [record(check, None, at(step), held=0.0) for step in range(5)]
+        history += [record(only, None, ago(days=8), held=1.0)]
+        now = NOW.timestamp()
+
+        table = build_budget.charges(history, now)
+        kind = lambda argv: verify_history.job_kind(REPOSITORY, argv)  # noqa: E731
+        self.assertEqual(build_budget.peakless_peaks(history, now),
+                         {kind(lint): 2 * GIB, kind(build): build_budget.MIN_CHARGE_BYTES, kind(check): build_budget.MIN_CHARGE_BYTES})
+        # the sub-5 s lines are records at that figure: six records, so lint is measured, not 8 GiB: the p90 of 1, 2, 3, 2, 2, 2
+        self.assertEqual(table[kind(lint)], 3 * GIB)
+        # four long runs and one imputed 0.5 GiB line: 6 GiB is the p90 of the five
+        self.assertEqual(table[kind(build)], 6 * GIB)
+        # five lines at the floor charge are measured at 0.5 GiB, never zero
+        self.assertEqual(table[kind(check)], build_budget.MIN_CHARGE_BYTES)
+        self.assertEqual(table[kind(fmt)], build_budget.UNMEASURED_BYTES)
+        self.assertNotIn(kind(only), table)
+        self.assertNotIn(kind(only), build_budget.peakless_peaks(history, now))
 
     def ci_held_peak_sums_the_overlapping_ci_lines_only(self) -> None:
         argv = ["just", "test"]
