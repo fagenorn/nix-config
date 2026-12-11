@@ -206,14 +206,20 @@ class LookAnswerTest(QuestionRoutes):
         status, _, text = self.ask(svc, sid, self.secret(sid), {"questions": [
             {**question, "pictures": [{**pictures[1], "unchanged": False}, *pictures[:1], *pictures[2:]]}]})
         self.assertEqual((status, text.decode().strip()), (409, sprints.PICTURE_UNCHANGED.format(n=1, m=1)))
-        status, _, text = self.ask(svc, sid, self.secret(sid), {"questions": [question]})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status, _, text = self.ask(svc, sid, self.secret(sid), {"questions": [question]})
         self.assertEqual(status, 200, text)
         round_id = json.loads(text)["round"]
+        # The two marked pictures are the same bytes, so one id is named, once, for the card.
+        self.assertEqual([line for line in err.getvalue().splitlines() if "look_unchanged_shown" in line],
+                         [f"console: look_unchanged_shown {sid} {round_id} 0: {extra}"])
         self.store_comments()
         self.pull()
         entry = self.entry(svc, sid)
-        self.assertEqual([p["line"] for p in entry["pictures"]], ["The settings page now"])
-        self.assertEqual(entry["context"], "2 more pictures are the same as the ones you approved")
+        # No card was approved at `first`, so the console matches nothing: every marked picture is shown and none is counted.
+        self.assertEqual([p["line"] for p in entry["pictures"]], [p["line"] for p in pictures])
+        self.assertIsNone(entry["context"])
         (what,) = [p["text"] for p in entry["card_parts"] if p["part"] == "what"]
         self.assertEqual(what, f"What this is: Asked again: you approved head {first[:7]}; {repeat['why']}")
         self.assertIn(shots, what)
@@ -226,6 +232,56 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual(look_marker.carry_candidate(self.world.stored(), ISSUE, PR, "f" * 40).pictures,
                          look_marker.picture_digest(ids))
         self.assertEqual(marker.fields["head"], after)
+
+    def test_a_repeat_card_hides_only_the_picture_on_the_approved_card_of_its_issue_pull_request_and_head(self):
+        svc = self.open()
+        sid, round_id = self.asked(svc)
+        self.store_comments()
+        self.pull()
+        self.assertEqual(self.approve(svc, sid, round_id)[0], 204)
+        (before_id, after_id) = [picture for _, picture in self.card_pictures()]
+        moved = "c" * 40
+        self.pull(sha=moved)
+        # `support.JPEG` is not storable (the console keeps PNGs only): the new bytes are a PNG no approved card holds.
+        fresh = svc.store_picture(sid, self.secret(sid), support.PIXEL + b"\0")
+        self.assertNotIn(fresh, (before_id, after_id))
+        repeat = {"from": HEAD, "why": "the pictures re-shot differ"}
+
+        def card(text, picture, **look):
+            return {**LOOK_Q, "question": text, "pictures": [
+                {"picture": before_id, "line": "The settings page before", "pair": "before", "unchanged": True},
+                picture], "look": {**LOOK_Q["look"], "head": moved, "repeat": repeat, **look}}
+
+        shown_after = {"picture": after_id, "line": "The settings page now", "pair": "after"}
+        same = card("Does the settings page look right now?",
+                    {"picture": fresh, "line": "The settings page re-shot", "pair": "after", "unchanged": True})
+        elsewhere = card("Does the other issue's page look right?", shown_after, issue=ISSUE + 1)
+        other_pr = card("Does the other pull request's page look right?", shown_after, pr=PR + 1)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            status, _, text = self.ask(svc, sid, self.secret(sid), {"questions": [same, elsewhere, other_pr]})
+        self.assertEqual(status, 200, text)
+        round_ = json.loads(text)["round"]
+        self.pull()
+
+        def found(index):
+            return next(item for item in view_of(svc)["inbox"]["open"]
+                        if item["reason"] == "question" and item["sprint_id"] == sid
+                        and (item["round"], item["index"]) == (round_, index))
+
+        lines = [line for line in err.getvalue().splitlines() if "look_unchanged_shown" in line]
+        self.assertEqual(lines, [f"console: look_unchanged_shown {sid} {round_} {index}: {picture}"
+                                 for index, picture in ((0, fresh), (1, before_id), (2, before_id))])
+        with self.subTest(card="same issue, pull request and head, new bytes"):
+            entry = found(0)
+            self.assertEqual([p["line"] for p in entry["pictures"]], ["The settings page re-shot"])
+            self.assertEqual(entry["context"], "1 more picture is the same as the one you approved")
+        for index, name in ((1, "another issue"), (2, "another pull request")):
+            with self.subTest(card=name):
+                entry = found(index)
+                self.assertEqual([p["line"] for p in entry["pictures"]],
+                                 ["The settings page before", "The settings page now"])
+                self.assertIsNone(entry["context"])
 
     def test_an_approve_for_a_moved_head_records_nothing_and_the_card_says_why(self):
         svc = self.open()
