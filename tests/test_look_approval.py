@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1176,6 +1177,12 @@ class CarryVerbTest(unittest.TestCase):
         self.assertEqual(len(self.posted()), 1)
         code, out = run(*STATUS)
         self.assertEqual((code, out["verdict"], out["comment_id"], out["kept_from"]), (0, "approved", 5, A))
+        with self.subTest("the merge touched no own file"):
+            self.world = ForgeWorld(self)
+            self.seed([self.pics(5)], self.screenshots_merge())
+            code, out = self.pm(*self.both())
+            self.assertEqual((code, out["verdict"], out["rule"], out["pictures"], out["comment_id"]),
+                             (0, "carried", "picture-match", self.DIG, 100))
 
     def test_carry_own_files_names_the_pictures_that_differ(self):
         with self.subTest("pair"):
@@ -1195,6 +1202,99 @@ class CarryVerbTest(unittest.TestCase):
             self.assertEqual((code, out["verdict"], out["reason"], out["rule"], out["comment_id"]),
                              (0, "needed", f"pictures-differ: {shot}", "picture-match", None))
             self.assertEqual(self.posted(), [])
+
+    def shot(self, head, changed=None):
+        """`<run>/look/<head>/` as `look_shoot.shoot` leaves it: before/b.png, after/a.png, after/z.png."""
+        folder = self.tmp / "run" / "look" / head
+        for name, data in {"before/b.png": b"before", "after/a.png": b"after", "after/z.png": b"extra",
+                           **(changed or {})}.items():
+            (folder / name).parent.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(data)
+
+    def three(self):
+        return lm.picture_digest([("before", lm.picture_id(b"before")), ("after", lm.picture_id(b"after")),
+                                  (None, lm.picture_id(b"extra"))])
+
+    def rematch(self):
+        return run("rematch", *POST, "--run-dir", str(self.tmp / "run"))
+
+    def screenshots_merge(self):
+        shots = "tests/console_screenshots.py"
+        compares = self.merges()
+        compares[f"compare/{A}...{HEAD}"] = cmp([shots])
+        compares[f"compare/{B}...{HEAD}"] = cmp([PAGE, shots], commits=[(A, [FORK]), (HEAD, [A, self.X])])
+        compares[f"contents/.github/look-files.json?ref={B}"] = CONSOLE
+        return compares
+
+    def test_rematch_asks_again_naming_the_one_differing_picture_and_carries_identical_ones(self):
+        shots = "tests/console_screenshots.py"
+        self.shot(A)
+        self.shot(HEAD, {"after/a.png": b"after, moved"})
+        self.seed([self.pics(5, pictures=self.three())], self.screenshots_merge())
+        code, out = self.rematch()
+        self.assertEqual((code, out["verdict"], out["rule"], out["comment_id"]), (0, "asked", None, None))
+        look = out["look"]
+        self.assertEqual((look["head"], look["repeat"]["from"], look["repeat"]["changed"]), (HEAD, A, shots))
+        self.assertIn(shots, look["repeat"]["why"])
+        run_head = self.tmp / "run" / "look" / HEAD
+        self.assertEqual(look["pictures"],
+                         [{"kind": "before", "path": str(run_head / "before/b.png"), "unchanged": True},
+                          {"kind": "after", "path": str(run_head / "after/a.png")},
+                          {"kind": "picture", "path": str(run_head / "after/z.png"), "unchanged": True}])
+        self.assertEqual(self.posted(), [])
+        kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
+        self.assertEqual((kept["verdict"], kept["reason"], kept["comment_id"]),
+                         ("needed", f"page-file-changed: {shots}", None))
+        with self.subTest("the approved pictures are not kept"):
+            shutil.rmtree(self.tmp / "run" / "look" / A)
+            code, out = self.rematch()
+            self.assertEqual((code, out["verdict"]), (0, "asked"))
+            self.assertFalse([p for p in out["look"]["pictures"] if "unchanged" in p])
+            self.assertIn("not kept", out["look"]["repeat"]["why"])
+            self.assertEqual(out["look"]["repeat"]["changed"], shots)
+        with self.subTest("a folder of other pictures is not compared"):
+            self.shot(A, {"before/b.png": b"older before"})
+            code, out = self.rematch()
+            self.assertFalse([p for p in out["look"]["pictures"] if "unchanged" in p])
+            self.assertIn("not kept", out["look"]["repeat"]["why"])
+        with self.subTest("identical pictures carry"):
+            self.shot(A)
+            self.shot(HEAD)
+            code, out = self.rematch()
+            self.assertEqual((code, out["verdict"], out["rule"], out["pictures"], out["comment_id"]),
+                             (0, "carried", "picture-match", self.three(), 100))
+            self.assertEqual(self.world.stored()[-1]["body"].splitlines()[0],
+                             f"<!-- agent:look-carry v1 issue=7 pr=12 from={A} to={HEAD} pictures={self.three()} "
+                             f"rule=picture-match -->")
+            code, status = run(*STATUS)
+            self.assertEqual((code, status["verdict"], status["comment_id"], status["kept_from"]),
+                             (0, "approved", 5, A))
+            again = look_approval.carry_own_files(SLUG, ISSUE, PR, HEAD)
+            self.assertEqual((again["verdict"], again["rule"], again["comment_id"]), ("carried", "picture-match", 100))
+            self.assertEqual(len(self.posted()), 1)
+            kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
+            self.assertEqual((kept["verdict"], kept["comment_id"]), ("approved", 5))
+
+    def test_rematch_asks_without_an_approval_and_answers_moved_and_not_merges_as_carry_does(self):
+        self.shot(HEAD)
+        with self.subTest("no approval"):
+            self.seed([], self.screenshots_merge())
+            code, out = self.rematch()
+            self.assertEqual((code, out["verdict"], list(out["look"])), (0, "asked", ["head", "pictures"]))
+            self.assertEqual(len(out["look"]["pictures"]), 3)
+        with self.subTest("moved"):
+            self.world = ForgeWorld(self)
+            self.seed([self.pics(5, pictures=self.three())], self.screenshots_merge(), head=OTHER)
+            code, out = self.rematch()
+            self.assertEqual((code, out["verdict"]), (1, "moved"))
+        with self.subTest("not merges"):
+            self.world = ForgeWorld(self)
+            self.seed([self.pics(5, pictures=self.three())], self.merges([(A, [FORK]), (HEAD, [A])]))
+            code, out = self.rematch()
+            self.assertEqual((code, out["verdict"], out["reason"]), (0, "needed", "not-merges"))
+        with self.subTest("no pictures shot"):
+            code, out = run("rematch", *POST, "--run-dir", str(self.tmp / "none"))
+            self.assertEqual((code, out["error"]), (2, "usage"))
 
     def test_carry_own_files_names_a_picture_that_could_not_be_rendered(self):
         for name in ("missing", "empty"):
@@ -1245,7 +1345,7 @@ class CarryVerbTest(unittest.TestCase):
         self.assertEqual((code, out["verdict"], out["rule"], out["comment_id"]), (0, "carried", "picture-match", 100))
         self.assertEqual(len(self.posted()), 1)
 
-    def test_carry_own_files_with_matching_pictures_refuses_a_file_the_merge_introduced(self):
+    def test_carry_own_files_with_matching_pictures_carries_a_file_the_merge_introduced(self):
         introduced = ("docs/new.md",)
         for name, merged in (("only the new file", introduced), ("an own file and the new file", (PAGE, *introduced))):
             with self.subTest(name):
@@ -1256,17 +1356,19 @@ class CarryVerbTest(unittest.TestCase):
                 self.seed([self.pics(5)], compares)
                 code, out = self.pm(*self.both())
                 self.assertEqual((code, out["verdict"], out["reason"], out["rule"], out["pictures"],
-                                  out["comment_id"]), (0, "needed", "own-files-touched", "own-files", None, None))
-                self.assertEqual(self.posted(), [])
+                                  out["comment_id"]), (0, "carried", None, "picture-match", self.DIG, 100))
+                self.assertEqual(len(self.posted()), 1)
 
-    def test_a_truncated_compare_never_carries_by_matching_pictures(self):
+    def test_a_truncated_compare_carries_by_matching_pictures_and_never_by_the_own_files_rule(self):
         compares = self.merges()
         compares[f"compare/{A}...{HEAD}"] = cmp([f"docs/f{n}.md" for n in range(lm.COMPARE_FILE_LIMIT)])
         self.seed([self.pics(5)], compares)
-        code, out = self.pm(*self.both())
+        code, out = self.own_files_run()
         self.assertEqual((code, out["verdict"], out["reason"], out["rule"], out["pictures"]),
                          (0, "needed", "own-files-touched", "own-files", None))
         self.assertEqual(self.posted(), [])
+        code, out = self.pm(*self.both())
+        self.assertEqual((code, out["verdict"], out["rule"], out["pictures"]), (0, "carried", "picture-match", self.DIG))
 
     def test_status_reads_an_own_files_carry_line_as_a_kept_approval(self):
         self.seed([self.pics(5), self.own_files_comment(6)])
