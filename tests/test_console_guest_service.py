@@ -384,6 +384,45 @@ class GuestQuestionTest(GuestCase):
         self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
         self.assertEqual(support.log_rows(self.store), before)
 
+    def test_a_follow_up_never_crosses_between_the_owners_thread_and_a_guests(self):
+        self.seed()
+        self.append([account_add.added("colleague-1", by=COLLEAGUE),
+                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+                     signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
+                     *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),
+                     *reading_rows("work-zq5", 0.1, 0.1, 3 * 86400, 7200)])
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
+        for path in profiles:
+            path.mkdir(parents=True)
+        svc = self.start(
+            profile_dirs=profiles, project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        owners = svc.ask_project_question("owner/p01", "what does it build?")
+        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "why?"})
+        self.assertEqual(status, 204)
+        theirs = next(item.question_id for item in svc._project_questions["owner/p01"] if item.by == COLLEAGUE)
+        asked.clear()
+        before = support.log_rows(self.store)
+        status, body = self.post(svc, "/api/project-question", {
+            "project_id": "owner/p01", "question": "and then?", "thread_id": owners})
+        self.assertEqual((status, body), (409, project_question.THREAD_NOT_YOURS.encode() + b"\n"))
+        with self.assertRaises(project_question.Refused) as caught:
+            svc.ask_project_question("owner/p01", "and then?", thread_id=theirs)
+        self.assertEqual(str(caught.exception), project_question.THREAD_NOT_YOURS)
+        self.assertEqual((support.log_rows(self.store), asked), (before, []))
+        status, _ = self.post(svc, "/api/project-question", {
+            "project_id": "owner/p01", "question": "and then?", "thread_id": theirs})
+        self.assertEqual(status, 204)  # a guest still continues their own thread
+        (ask,) = asked
+        self.assertEqual(ask.roots, ("/srv/p01",))
+
     def test_a_guests_dig_deeper_records_hold_no_dollars_from_the_transcripts(self):
         self.seed()
         self.append([account_add.added("colleague-1", by=COLLEAGUE),

@@ -6927,7 +6927,8 @@ class ConsoleService(ActionPermit):
         asker and of all askers, read from the spend view and the asked rows (`question_zone`: the zone whose midnight
         ends the day, default this computer's). A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
         `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
-        (#2625, ADR-console-132), so a refused question appends nothing and starts no session. A guest's question is
+        (#2625, ADR-console-132), so a refused question appends nothing and starts no session. A follow-up continues
+        only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
         refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
         the profile of `_session_choice` with their login as `starter` (their own account first, ADR-console-087), and
         its session's roots are their listed projects' checkouts (`_question_roots`) and its records file is the
@@ -6957,7 +6958,8 @@ class ConsoleService(ActionPermit):
                     return known
             thread = () if thread_id is None else (
                 project_question.deep_follow_up if deep else project_question.follow_up)(
-                    self._project_questions.get(project_id, ()), thread_id, text)
+                    self._project_questions.get(project_id, ()), thread_id, text,
+                    None if by is None else by.login)
             limited = question_limits.rate_refusal(
                 (item for items in self._project_questions.values() for item in items),
                 self._project_questions_running, None if by is None else by.login, self._now(), deep)

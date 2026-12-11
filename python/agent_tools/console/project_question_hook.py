@@ -123,7 +123,8 @@ the private directory's `TOKEN_FILES`, `/run/secrets` and `/run/secrets.d`; the 
 is the one exception (`_own_results`, as for the records check). It holds even inside a root. A `Grep` or
 `Glob` search whose walk meets a file named `.env` or `.env.<anything>`, a template (`.env.example`, `.env.sample`,
 `.env.template`, `.env.dist`) apart (`_tree_reaches`, `env_files`), is `PATH_DENIED` too; a `Bash` word target is checked by the path rule alone and its directory walks do not
-look for `.env`, so `git log .` still works.
+look for `.env`, so `git log .` still works. That walk's refusal is `ENV_IN_SEARCH`, which says to search a narrower path
+(a search filter is not trusted to keep the file out), where the other denied paths are `PATH_DENIED`.
 
 The roots (#1274, ADR-console-101 D1, every session since #2625). With roots, after the checks above, a path is
 `OUTSIDE_ROOT` when it is none of the records file, the session's own `tool-results` and a path inside one of the
@@ -230,6 +231,10 @@ OUTSIDE_ROOT = (
 PATH_DENIED = (
     "This session never reads a .env file, the sops or ssh folders, an account profile, the "
     "console's tokens or the secret store, so that path was refused."
+)
+ENV_IN_SEARCH = (
+    "A .env file lies under this search path and this session never reads one, so the search was "
+    "refused: search a narrower path that holds none, such as a source folder."
 )
 SEARCH_UNCHECKED = (
     "This search is too large to check against the console's own files (over {limit} files and "
@@ -609,7 +614,7 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
     private directory and the transcript stores, checks each symlink by the path rule, trusts no
     subtree, and gives up past `WALK_LIMIT` entries or `WALK_SECONDS` seconds or when a directory
     or identity cannot be read, which keeps it inside the hook's own timeout and its answer complete.
-    With `env_files` it is also `PATH_DENIED` when the walk lists a file named `.env` or `.env.<anything>` (any case; a
+    With `env_files` it is also `ENV_IN_SEARCH` when the walk lists a file named `.env` or `.env.<anything>` (any case; a
     template named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` holds no secret and does not refuse the walk), and
     every directory it enters is compared by identity with the denied paths.
     """
@@ -667,7 +672,7 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
                 real, walk = entry.path, entry.is_dir(follow_symlinks=False)
             if (env_files and not walk and ENV_FILE.fullmatch(entry.name)
                     and not ENV_TEMPLATE.fullmatch(entry.name)):
-                return path_denied
+                return ENV_IN_SEARCH
             found = enter(real) if walk else None
             if found is not None:
                 break

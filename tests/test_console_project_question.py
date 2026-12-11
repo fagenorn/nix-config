@@ -441,7 +441,8 @@ class HookConfinementTest(unittest.TestCase):
                 self.assertEqual(hook.decide(self.doc("Grep", tool_input), DECLARED, None, self.c)[0], "allow")
         (root / "sub" / ".env.local").write_text("KEY=1\n")
         self.assertEqual(hook.decide(self.doc("Grep", {"pattern": "x", "path": str(root / "sub")}),
-                                     DECLARED, None, self.c)[0], "deny")
+                                     DECLARED, None, self.c), ("deny", hook.ENV_IN_SEARCH))
+        self.assertIn("search a narrower path", hook.ENV_IN_SEARCH)  # the session is told where to look instead
 
     def test_writes_stay_write_denied_under_the_confinement(self):
         for name in ("Write", "Edit", "NotebookEdit"):
@@ -2027,6 +2028,21 @@ class FollowUpTest(unittest.TestCase):
                 with self.assertRaises(project_question.Refused) as caught:
                     project_question.follow_up(folded, thread_id, "why?")
                 self.assertEqual(str(caught.exception), reason)
+
+    def test_a_follow_up_continues_only_a_thread_its_asker_started(self):
+        theirs = project_question.asked_questions([
+            _asked(2, self.P1, "q1", by="colleague@example.test"),
+            _answered(3, self.P1, "q1", outcome="answered", answer="Answer: a")])[self.P1]
+        owners = self.answered()
+        cases = ((theirs, None), (theirs, "other@example.test"), (owners, "colleague@example.test"))
+        for folded, by in cases:
+            for follow in (project_question.follow_up, project_question.deep_follow_up):
+                with self.subTest(by=by, follow=follow.__name__):
+                    with self.assertRaises(project_question.Refused) as caught:
+                        follow(folded, "q1", "what?", by=by)
+                    self.assertEqual(str(caught.exception), project_question.THREAD_NOT_YOURS)
+        self.assertEqual(len(project_question.follow_up(theirs, "q1", "why?", by="colleague@example.test")), 1)
+        self.assertEqual(len(project_question.follow_up(owners, "q1", "why?")), 1)
 
     def test_the_bound_counts_utf8_bytes(self):
         long = self.answered("\u00e9" * (project_question.MAX_THREAD_BYTES // 2))

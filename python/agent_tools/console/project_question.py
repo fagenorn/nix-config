@@ -159,9 +159,11 @@ fold gives each `AskedQuestion` a `thread_id`: an asked row whose `thread_id` is
 naming a question already folded for the same project takes that question's `thread_id`, else the
 question's own id starts a thread (folding in two batches equals folding once). `threads(questions)`
 groups by `thread_id`, each thread ascending by `seq`, threads ordered by their last question,
-newest first. `follow_up(questions, thread_id, question)` returns the thread's `Turn`s in order
+newest first. `follow_up(questions, thread_id, question, by=None)` returns the thread's `Turn`s in order
 after refusing, in this order, a `thread_id` that is not a thread's id (`THREAD_UNKNOWN`; a
-follow-up's own id is not one), a thread whose last question is not answered (`THREAD_UNANSWERED`)
+follow-up's own id is not one), a thread whose first question was asked by someone other than `by`
+(the guest's login, None for the owner; `THREAD_NOT_YOURS`, so an owner's session never continues a
+guest's thread with the owner's reach and a guest never posts into the owner's, #2625), a thread whose last question is not answered (`THREAD_UNANSWERED`)
 and a thread whose `thread_text` plus the question exceeds `MAX_THREAD_BYTES` UTF-8 bytes
 (`THREAD_TOO_LONG`): the prompt is one argv string and Linux refuses one past 131072 bytes.
 Between the last two, a thread any of whose questions or answers is credential-shaped is refused
@@ -343,6 +345,7 @@ THREAD_LEAD = (
 DEEP_STALE = "This answer was already dug deeper, or its thread moved on: reload to see it."
 THREAD_UNKNOWN = "this thread is not one of the project's questions"
 THREAD_WORKING = "this thread is still being answered: delete it once the answer is in"
+THREAD_NOT_YOURS = "this thread was started by someone else: ask a new question"
 THREAD_UNANSWERED = "a follow-up continues a thread whose last question was answered"
 THREAD_TOO_LONG = "this thread is too long to continue: ask a new question"
 CREDENTIAL = "this looks like a password, token or key, so it was not kept or sent: take it out and ask again"
@@ -1113,8 +1116,11 @@ def thread_question_ids(questions: Sequence[AskedQuestion], thread_id: str) -> t
     return tuple(q.question_id for q in _thread_of(questions, thread_id))
 
 
-def follow_up(questions: Sequence[AskedQuestion], thread_id: str, question: str) -> tuple[Turn, ...]:
+def follow_up(questions: Sequence[AskedQuestion], thread_id: str, question: str,
+              by: str | None = None) -> tuple[Turn, ...]:
     thread = _thread_of(questions, thread_id)
+    if thread[0].by != by:
+        raise Refused(THREAD_NOT_YOURS)
     if thread[-1].state != ANSWERED:
         raise Refused(THREAD_UNANSWERED)
     turns = tuple(Turn(q.question, q.answer or "") for q in thread)
@@ -1126,9 +1132,9 @@ def follow_up(questions: Sequence[AskedQuestion], thread_id: str, question: str)
 
 
 def deep_follow_up(questions: Sequence[AskedQuestion], thread_id: str,
-                   question: str) -> tuple[Turn, ...]:
+                   question: str, by: str | None = None) -> tuple[Turn, ...]:
     """`follow_up`, honoured only for a Dig deeper of the thread's last light answer with this text."""
-    turns = follow_up(questions, thread_id, question)
+    turns = follow_up(questions, thread_id, question, by)
     last = _thread_of(questions, thread_id)[-1]
     if last.deep or last.question != question:
         raise Refused(DEEP_STALE)
