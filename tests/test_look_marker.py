@@ -1,4 +1,5 @@
 """Tests for `agent_tools.delivery.look_marker` (issue 1138)."""
+import ast
 import base64
 import hashlib
 import json
@@ -339,6 +340,21 @@ class GlobTest(unittest.TestCase):
                               ("a/[x].py", "a/x.py")):
             with self.subTest(pattern=pattern, path=path):
                 self.assertIs(lm.glob_match(pattern, path), False)
+
+
+class PictureToolFilesTest(unittest.TestCase):
+    def test_the_list_names_every_fixture_the_screenshot_tool_imports(self):
+        tests_dir = REPO_ROOT / "tests"
+        seen, todo = set(), ["console_screenshots"]
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            for node in ast.walk(ast.parse((tests_dir / f"{name}.py").read_text())):
+                if isinstance(node, ast.ImportFrom) and node.level == 1:
+                    todo += [node.module] if node.module else [alias.name for alias in node.names]
+        self.assertEqual({f"tests/{name}.py" for name in seen}, set(lm.PICTURE_TOOL_FILES))
 
 
 class LookFilesTest(unittest.TestCase):
