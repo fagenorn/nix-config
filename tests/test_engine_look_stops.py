@@ -223,7 +223,7 @@ class LookStopsTest(LedgerMaker, Replayed):
                 earlier = engine_core.replay(procedure, HOLDER, events)
                 reenter = "look-answered" if procedure is LOOK else "renew"  # the look's stops re-enter its answer gate
                 self.assertEqual(earlier.action, Stop(stop, earlier.action.need, reenter))
-                where = engine_core.reentry(procedure, HOLDER, events, None)
+                where = engine_core.reentry(procedure, HOLDER, events)
                 self.assertEqual(where.step, "renew")  # the claim renewal is the earliest result a continue finds stale
                 continued = [*events, {"type": "continued", "step": where.step, "visit": where.visit}]
 

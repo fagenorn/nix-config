@@ -6,7 +6,7 @@ using static AgentTools.Claims.Tests.ForgeClaimWorld;
 
 namespace AgentTools.Claims.Tests;
 
-/// <summary>The handover (D12), the early takeover and the in-place own takeover (D6) of <c>acquire</c>, driven by a fake
+/// <summary>The early takeover and the in-place own takeover (D6) of <c>acquire</c>, driven by a fake
 /// <see cref="IClaimHost"/> that reads what each test needs; ClaimHostTests drives the production host through a takeover.
 /// <see cref="AClaimOfTheCallersHolderRecordingAnotherGoneSessionIsTakenOverInPlace"/> is also the port of
 /// <c>test_a_new_session_of_the_same_holder_takes_over_a_gone_session</c> of <c>TakeoverRecoveryTest</c> in
@@ -29,32 +29,23 @@ public sealed class ForgeClaimTakeoverTests
     private static AcquireRequest Request(string? branch = null) => new(Slug, Issue, Me, branch);
 
     // A takeover report as a value that compares: its uncommitted paths are a list, which a record compares by reference.
-    private static (BigInteger, string?, string?, string?, string?, string?) Report(int claim, string holder, string? branch, string? worktree, string[]? uncommitted, string? reason = null) =>
-        (claim, holder, branch, worktree, uncommitted is null ? null : string.Join("|", uncommitted), reason);
+    private static (BigInteger, string?, string?, string?, string?) Report(int claim, string holder, string? branch, string? worktree, string[]? uncommitted) =>
+        (claim, holder, branch, worktree, uncommitted is null ? null : string.Join("|", uncommitted));
 
-    private static (BigInteger, string?, string?, string?, string?, string?) Shape(TakeoverReport? report) =>
-        (report!.Claim, report.Holder, report.Branch, report.Worktree, report.Uncommitted is null ? null : string.Join("|", report.Uncommitted), report.Reason);
+    private static (BigInteger, string?, string?, string?, string?) Shape(TakeoverReport? report) =>
+        (report!.Claim, report.Holder, report.Branch, report.Worktree, report.Uncommitted is null ? null : string.Join("|", report.Uncommitted));
 
     [Fact]
-    public async Task AParkedClaimIsHandedOverToTheSameSprintOnThisHost()
+    public async Task AParkedClaimOfTheSameSprintOnThisHostIsHeldBy()
     {
         var world = new ForgeClaimWorld(Claim(5, Parked, F("branch", "topic"), F("sprint", Sprint), F("stopped", "plan-blocked")));
         var host = new Host(readings: SessionReading.Unreadable, report: new WorktreeReport("/w/topic", ["a.txt"]));
 
         var (result, exit) = await ClaimOf(world, host).RunAsync(Request(), Token);
 
-        Assert.Equal((0, "acquired", (BigInteger?)41), (exit, result.Verdict, result.CommentId));
-        Assert.Equal(
-            [
-                Post(EndBody(5, "handover", F("successor", Me), F("sprint", Sprint))),
-                Patch(5, ClaimBody(Parked, F("branch", "topic"), F("sprint", Sprint), F("stopped", "plan-blocked"), F("released", "handover"))),
-                Post(ClaimBody(Me, F("branch", "topic"), F("session", Caller), F("sprint", Sprint), F("took", "5"))),
-                Ensure,
-                Add,
-            ],
-            world.Mutations());
-        Assert.Equal(Report(5, Parked, "topic", "/w/topic", ["a.txt"], "handover"), Shape(result.Acquire!.Takeover));
-        Assert.Equal([Me], world.Live().Select(marker => marker.Fields.Single(pair => pair.Key == "holder").Value));
+        Assert.Equal((3, "held_by", Parked), (exit, result.Verdict, result.By));
+        Assert.Null(result.Acquire!.Takeover);
+        Assert.Empty(world.Mutations());
     }
 
     [Fact]
@@ -91,40 +82,6 @@ public sealed class ForgeClaimTakeoverTests
             ],
             world.Mutations());
         Assert.Equal(Report(5, "mbp/session-other", "topic", null, null), Shape(result.Acquire!.Takeover));
-    }
-
-    [Fact]
-    public async Task ARetryAfterTheReleaseEditFailedFinishesTheHandoverAndReadsNoGitAgain()
-    {
-        var world = new ForgeClaimWorld(Claim(5, Parked, F("branch", "topic"), F("sprint", Sprint), F("stopped", "plan-blocked")));
-        var host = new Host(report: new WorktreeReport("/w/topic", []));
-        var request = Request(); // the tries of one invocation share it
-        world.FailNext(argv => argv is ["api", "-X", "PATCH", ..], "gh: Bad Request (HTTP 400)");
-
-        await Assert.ThrowsAsync<ForgeError>(() => ClaimOf(world, host).RunAsync(request, Token));
-        var (result, exit) = await ClaimOf(world, host).RunAsync(request, Token);
-
-        Assert.Equal((0, "acquired"), (exit, result.Verdict));
-        Assert.Equal(Report(5, Parked, "topic", "/w/topic", [], "handover"), Shape(result.Acquire!.Takeover));
-        Assert.Equal(1, host.WorktreeReads);
-        Assert.Equal(1, world.Mutations().Count(argv => argv.SequenceEqual(Post(EndBody(5, "handover", F("successor", Me), F("sprint", Sprint))))));
-        Assert.Contains("took=5", world.Live().Single().Body);
-    }
-
-    [Fact]
-    public async Task ARetryAfterTheHandoversReplacementLostItsReplyStillReportsTheHandover()
-    {
-        // The handover's end and release edit landed, and so did the replacement claim; only its reply was lost.
-        var world = new ForgeClaimWorld(
-            Stamped(5, ClaimBody(Parked, F("branch", "topic"), F("sprint", Sprint), F("stopped", "plan-blocked"), F("released", "handover"))),
-            ForgeMarkersWorld.Comment(41, EndBody(5, "handover", F("successor", Me), F("sprint", Sprint))),
-            ForgeMarkersWorld.Comment(42, ClaimBody(Me, F("branch", "topic"), F("session", Caller), F("sprint", Sprint), F("took", "5"))));
-        var host = new Host(readings: SessionReading.Unreadable, report: new WorktreeReport("/w/topic", []));
-
-        var (result, exit) = await ClaimOf(world, host).RunAsync(Request(), Token);
-
-        Assert.Equal((0, "already_held", (BigInteger?)42), (exit, result.Verdict, result.CommentId));
-        Assert.Equal(Report(5, Parked, "topic", "/w/topic", [], "handover"), Shape(result.Acquire!.Takeover));
     }
 
     [Fact]

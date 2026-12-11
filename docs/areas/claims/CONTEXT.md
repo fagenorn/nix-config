@@ -29,7 +29,7 @@ Taking a live claim over at once, without the 72 hours' wait, because its holder
 _Avoid_: steal, forced release
 
 **Handover**:
-Giving a live claim to a fresh run of the same issue without a manual release, because the run that holds it stopped for the owner's decision and marked its claim `stopped=<stop>` (`forge-claim park`). The taker must be on the holder's host and in the claim's sprint; no session or process is read, and a claim that is not marked, or is another host's or sprint's, stays held. The handover ends the claim (`end` reason `handover`, `successor`, `sprint`) and the taker's claim records `took`. The stopped run's own renew on a continue removes the mark, so a run continued first keeps its claim.
+Retired by issue 2644: a claim parked `stopped=<stop>` is now held like any other: the ordinary takeover rule applies to it (`forge-claim acquire` answers `held_by` unless the same-host, same-sprint holder is provably gone, which takes it over as `holder-gone`). Parking (`forge-claim park`, cleared by the run's own renew) stays. It was giving a live claim to a fresh run of the same issue without a manual release, because the run that holds it stopped for the owner's decision and marked its claim `stopped=<stop>` (`forge-claim park`). The taker must be on the holder's host and in the claim's sprint; no session or process is read, and a claim that is not marked, or is another host's or sprint's, stays held. The handover ends the claim (`end` reason `handover`, `successor`, `sprint`) and the taker's claim records `took`. The stopped run's own renew on a continue removes the mark, so a run continued first keeps its claim.
 _Avoid_: release, steal
 
 **Land lock**:

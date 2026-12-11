@@ -666,21 +666,12 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(tracker.asked, [103])
         self.assertEqual(left(self.root), [other.name])
 
-    def test_a_run_made_before_runs_recorded_a_tracker_is_swept_when_the_project_id_names_the_repository(self):
+    def test_a_run_with_no_recorded_tracker_is_kept_even_when_the_project_id_names_the_repository(self):
         legacy = seed(self.root, 102, tracker=None)
         tracker = FakeTracker({102: ago(20)})
-        self.assertEqual(self.sweep(tracker), [legacy.name])
-        self.assertEqual(left(self.root), [])
-        foreign = seed(self.root, 104, project="team/app", tracker=None)
-        tracker = FakeTracker({104: ago(20)})
-        self.assertEqual(sweep_runs(self.root, project="team/app", tracker=tracker,
-                                    tracker_id=TRACKER, now=NOW, cursor=self.cursor,
-                                    history=self.tmp / "history.jsonl"), [])
+        self.assertEqual(self.sweep(tracker), [])
         self.assertEqual(tracker.asked, [])
-        self.assertEqual(left(self.root), [foreign.name])
-        host = seed(self.root, 105, tracker=None)
-        self.assertEqual(self.sweep(FakeTracker({105: ago(20)}), tracker_id="github:ghe.example/example/engine"), [])
-        self.assertEqual(left(self.root), sorted([foreign.name, host.name]))
+        self.assertEqual(left(self.root), [legacy.name])
 
     def test_a_reader_holding_a_shared_run_lock_keeps_the_run(self):
         run = seed(self.root, 101)

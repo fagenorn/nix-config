@@ -66,8 +66,8 @@ def _pending(run_dir: Path, directory: Path, run: dict, reentered: dict | None =
 
 def _same_continue(run_dir: Path, copy: Path, staged: Path, run: dict) -> bool:
     """Whether a continue of the run enters the same step through both procedures, as it does of a run at a stop."""
-    return engine_core.reentry(*_walked(run_dir, copy, run), None) == engine_core.reentry(
-        *_walked(run_dir, staged, run), None)
+    return engine_core.reentry(*_walked(run_dir, copy, run)) == engine_core.reentry(
+        *_walked(run_dir, staged, run))
 
 
 def lags(copy: Path, source: Path, name: str) -> bool:
