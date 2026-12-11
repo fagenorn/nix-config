@@ -179,3 +179,44 @@ class DiscardTest(BranchWorldCase):
         self.assertTrue((self.worktree / "work.txt").is_file())
         self.assertEqual(self.pulls.read_bytes(), pulls)
         self.assertIn(f"release --repo {PROJECT} --issue 2607 --holder host/2607-holder", self.claims.read_text())
+
+
+class DryRunTest(BranchWorldCase):
+    def snapshot(self, run: Path) -> dict:
+        """Every file of the run directory, the history file, the git config, the claim call log and the worktree."""
+        with self.project.inside():
+            history = engine_housekeeping.history_path()
+        config = Path(self.project.world.git(self.project.root, "rev-parse", "--git-common-dir").strip())
+        config = config if config.is_absolute() else self.project.root / config
+        return {"run": {path.name: path.read_bytes() for path in sorted(run.iterdir()) if path.is_file()},
+                "history": history.read_bytes() if history.exists() else None,
+                "config": (config / "config").read_bytes(),
+                "claims": self.claims.read_bytes() if self.claims.exists() else None,
+                "worktree": sorted(path.name for path in self.worktree.iterdir()),
+                "status": self.project.world.git(self.worktree, "status", "--porcelain=v2", "--branch")}
+
+    def test_dry_run_prints_the_plan_and_writes_nothing(self):
+        run = self.seed(2607)
+        head = self.project.world.git(self.project.root, "rev-parse", BRANCH).strip()
+        before = self.snapshot(run)
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed", "--dry-run")
+
+        self.assertEqual(code, 0, out)
+        said = json.loads(out)
+        self.assertEqual(said, {
+            "verdict": "planned", "dry_run": True, "reason": "closed",
+            "run": {"name": run.name, "verdict": "ended"},
+            "stop": {"name": "needs-owner", "verdict": "ended"},
+            "claim": {"holder": "host/2607-holder", "verdict": "ended"},
+            "worktree": {"path": str(self.worktree.resolve()), "verdict": "ended"},
+            "branch": {"name": BRANCH, "head": head, "verdict": "kept"},
+            "pull_request": None})
+        self.assertEqual(self.snapshot(run), before)
+        self.assertEqual(self.status(2607)["stop"], {"name": "needs-owner", "need": "owner-decision"})
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.status(2607)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
+        self.assertNotEqual((run / "events.jsonl").read_bytes(), before["run"]["events.jsonl"])

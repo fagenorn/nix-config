@@ -24,6 +24,12 @@ them, it:
 history line is written, but the branch, its worktree and any open pull request are kept and named in `kept`: a command of ours
 never deletes work. A live holder still refuses.
 
+`--dry-run` plans the same way (the refusals above included) and then prints one JSON line `{verdict: "planned", dry_run: true, reason, run,
+stop, claim, worktree, branch, pull_request}` instead of retiring: `run` and `stop` `{name, verdict}`, `claim` `{holder, verdict}`, `worktree`
+`{path, verdict}`, `branch` `{name, head, verdict}` and `pull_request` `{number, verdict}`, each part null when there is none and each `verdict`
+`ended` (the run, its stop, the claim, a clean merged worktree that would be removed) or `kept` (the branch always, a worktree with changes or
+unmerged work, an open pull request, a claim the run never recorded). It takes no lock and writes, removes and releases nothing.
+
 It never starts a run, never deletes a run directory (`engine_housekeeping.sweep_runs` does, 14 days after the issue closes) and
 never deletes a branch. A later `engine deliver` of the issue starts a fresh run and acquires a new claim. A usage
 error is exit 2; a project, ledger, git or claim failure that stops the command is exit 1 with `{verdict: "error", reason}`.
@@ -159,11 +165,16 @@ def plan(snapshot: dict, issue: int, run_dir: Path,
     return branch, head, _worktree(root, branch), None if pull is None else pull["number"], bool(unmerged)
 
 
+def _clean(path: str) -> bool:
+    """Whether the worktree has no change; `status` is told not to refresh the index, so it writes nothing."""
+    done = _git(path, "--no-optional-locks", "status", "--porcelain")
+    return done.returncode == 0 and not done.stdout.strip()
+
+
 def _remove_worktree(root: str, path: str) -> str:
     """`removed` when the worktree is clean and `git worktree remove` (without `--force`) took it away, else `kept`."""
     try:
-        clean = _git(path, "status", "--porcelain")
-        if clean.returncode != 0 or clean.stdout.strip():
+        if not _clean(path):
             return "kept"
         return "removed" if _git(root, "worktree", "remove", path).returncode == 0 else "kept"
     except subprocess.TimeoutExpired:  # the run is already retired: the worktree is only kept
@@ -194,6 +205,18 @@ def _claim_holder(run_dir: Path) -> str | None:
     return holder if isinstance(holder, str) and holder else None
 
 
+def _planned(run_dir: Path, reason: str, state: engine_ledger.RunState, holder: str | None, branch: str | None,
+             head: str | None, worktree: str | None, pull: int | None, unmerged: bool) -> dict:
+    """The `--dry-run` document: for each part of the retire what it would do, `ended`, `kept` or (a refusal never gets here) `refused`."""
+    removed = worktree is not None and not unmerged and pull is None and _clean(worktree)
+    return {"verdict": "planned", "dry_run": True, "reason": reason,
+            "run": {"name": run_dir.name, "verdict": "ended"}, "stop": {"name": state.stop["name"], "verdict": "ended"},
+            "claim": {"holder": holder, "verdict": "kept" if holder is None else "ended"},
+            "worktree": None if worktree is None else {"path": worktree, "verdict": "ended" if removed else "kept"},
+            "branch": None if branch is None else {"name": branch, "head": head, "verdict": "kept"},
+            "pull_request": None if pull is None else {"number": pull, "verdict": "kept"}}
+
+
 def retire(args: argparse.Namespace) -> dict:
     try:
         snapshot = resolve_project.resolve(None)
@@ -211,6 +234,8 @@ def retire(args: argparse.Namespace) -> dict:
         if (why := _unretirable(_state(run_dir))) is not None:
             raise Refusal(why)
         branch, head, worktree, pull, unmerged = plan(snapshot, args.issue, run_dir, args.discard)
+        if args.dry_run:  # no lock is taken and nothing is written or removed
+            return _planned(run_dir, args.reason, _state(run_dir), _claim_holder(run_dir), branch, head, worktree, pull, unmerged)
         with _locked(root, args.issue, run_dir):
             state = _state(run_dir)  # read again under the locks: a delivery may have ended or continued the run
             if (why := _unretirable(state)) is not None:
@@ -254,6 +279,7 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("issue", type=_issue)
     one.add_argument("--project")
     one.add_argument("--reason", required=True, choices=REASONS)
+    one.add_argument("--dry-run", action="store_true", help="print what would be ended, kept or refused; write nothing and keep no lock")
     one.add_argument("--discard", action="store_true", help="retire although the branch holds unmerged work or has an open pull request; nothing is deleted")
     return parser
 
