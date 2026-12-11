@@ -344,8 +344,22 @@ def _spend(project_id: str, view: Mapping, run_issues: Mapping[str, list[int]],
         "sprints": _ranked(sprint_entries, "sprint_id")}
 
 
-def transcripts_part(runs: Sequence[RunDigest]) -> dict:
-    """The aggregates of `runs` by script, phase and issue (see the module docstring)."""
+def _without_dollars(part):
+    """`part` with every `dollars` member removed at any depth (a guest's file holds no spend)."""
+    if isinstance(part, dict):
+        return {key: _without_dollars(value) for key, value in part.items() if key != "dollars"}
+    if isinstance(part, list):
+        return [_without_dollars(value) for value in part]
+    return part
+
+
+def transcripts_part(runs: Sequence[RunDigest], guest: bool = False) -> dict:
+    """The aggregates of `runs` by script, phase and issue (see the module docstring); a `guest`'s hold no dollars."""
+    part = _transcripts_part(runs)
+    return _without_dollars(part) if guest else part
+
+
+def _transcripts_part(runs: Sequence[RunDigest]) -> dict:
     by_script: dict[str, list] = {}
     by_phase: dict[str, list[PhaseFigures]] = {}
     by_issue: dict[int, dict[str, list]] = {}
@@ -495,8 +509,8 @@ def project_records(
     """The records of `project_id` (see the module docstring); `root` is its checkout root.
 
     A `guest`'s records hold no spend, which stays the owner's (ADR-console-086, ADR-console-132); `spend` is None
-    whatever the view holds. They hold no account or profile name either: no section carries one, so a guest's file
-    and the owner's differ only in `spend`.
+    whatever the view holds, and the `transcripts` part of a deep question holds no `dollars`. They hold no account or
+    profile name either: no section carries one, so a guest's file and the owner's differ only in those figures.
     """
     rows = sorted(events, key=lambda event: event.seq)
     seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
@@ -517,4 +531,4 @@ def project_records(
         "activations": _activations(
             rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq)),
         "held_checks": held,
-        "transcripts": None if transcripts is None else transcripts_part(transcripts)}
+        "transcripts": None if transcripts is None else transcripts_part(transcripts, guest)}

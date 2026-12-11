@@ -406,6 +406,14 @@ class TranscriptsPartTest(unittest.TestCase):
         self.assertEqual(issues[0]["tokens"], 190)
         self.assertNotEqual(issues[0]["tokens"], 690)
 
+    def test_a_guests_transcripts_part_holds_no_dollars_at_any_depth_and_the_rest_is_the_owners(self):
+        owner = records(transcripts=[RUN_A, RUN_B])["transcripts"]
+        guest = records(transcripts=[RUN_A, RUN_B], guest=True)["transcripts"]
+        self.assertIn('"dollars"', json.dumps(owner))
+        self.assertNotIn("dollars", json.dumps(guest))
+        self.assertEqual(guest["scripts"][0]["tokens"], owner["scripts"][0]["tokens"])
+        self.assertEqual(guest["issues"][0]["phases"]["plan"], {"seconds": 120, "tokens": 40, "approximate": False})
+
     def test_without_transcripts_the_part_is_null(self):
         r = records()
         self.assertIsNone(r["transcripts"])

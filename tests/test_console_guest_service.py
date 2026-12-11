@@ -32,6 +32,8 @@ from agent_tools.console import (
     account_add, account_remove, capacity, console, guest, peer, pin, project_question, serve_probe_check,
     service, signin, write_guard)
 from agent_tools.console.activation import Activation
+from agent_tools.console.spend import Tokens
+from agent_tools.console.transcript_digest import PhaseFigures, RunDigest
 from agent_tools.console.event_log import (
     GOAL_STATED, MANAGER_STARTED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
@@ -381,6 +383,34 @@ class GuestQuestionTest(GuestCase):
                                  {"project_id": "owner/p01", "thread_id": thread})
         self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
         self.assertEqual(support.log_rows(self.store), before)
+
+    def test_a_guests_dig_deeper_records_hold_no_dollars_from_the_transcripts(self):
+        self.seed()
+        self.append([account_add.added("colleague-1", by=COLLEAGUE),
+                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid")])
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        profile = self.root / "accounts/profiles" / "colleague-1"
+        profile.mkdir(parents=True)
+        run = RunDigest((7,), "deliver-standard", "2026-11-17T08:00:00+00:00", "2026-11-17T09:00:00+00:00", 900, {
+            "plan": PhaseFigures(1, 2, 3, 120, Tokens(input=40, dollars=0.4))})
+        svc = self.start(
+            profile_dirs=[profile], project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        with mock.patch.object(service.transcript_digest, "project_runs", return_value=[run]):
+            status, body = self.post(svc, "/api/project-question",
+                                     {"project_id": "owner/p01", "question": "why so slow?", "deep": True})
+        self.assertEqual((status, body), (204, b""))
+        (ask,) = asked
+        self.assertTrue(ask.deep)
+        transcripts = json.loads(ask.records)["transcripts"]
+        self.assertEqual(transcripts["scripts"][0]["tokens"], 40)  # the part is there, without its dollars
+        self.assertNotIn("dollars", ask.records)
 
 
 class RouteTableTest(GuestCase):
