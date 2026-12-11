@@ -168,6 +168,7 @@ and a thread whose `thread_text` plus the question exceeds `MAX_THREAD_BYTES` UT
 (`THREAD_TOO_LONG`): the prompt is one argv string and Linux refuses one past 131072 bytes.
 Between the last two, a thread any of whose questions or answers is credential-shaped is refused
 (`THREAD_CREDENTIAL`, #1272): the turns are the text the next session's prompt would carry.
+A `PROJECT_QUESTION_DELETED` row's `asked` facts (`asking_facts`) are folded by `gone_questions` into text-free rows the limits still count (#2625).
 A `PROJECT_QUESTION_DELETED` row removes from its project's folded questions each question whose
 id is a string member of its `question_ids` list (a row with a non-string project or a
 `question_ids` that is not a list removes nothing, the rule the delete trigger enforces,
@@ -1076,6 +1077,48 @@ def asked_questions(events: Iterable[Event],
         elif event.kind == PROJECT_QUESTION_ANSWERED:
             if index is not None and items[index].state == WORKING:
                 items[index] = _answered(items[index], event)
+    return {project: tuple(items) for project, items in found.items() if items}
+
+
+def asking_facts(questions: Iterable[AskedQuestion]) -> list[dict]:
+    """The text-free facts of `questions` a deletion record keeps for the limits: id, time, and `by`, `deep`, `session_id` when set."""
+    facts = []
+    for question in questions:
+        fact: dict = {"question_id": question.question_id, "asked_at": question.asked_at}
+        if question.by is not None:
+            fact["by"] = question.by
+        if question.deep:
+            fact["deep"] = True
+        if question.session_id is not None:
+            fact["session_id"] = question.session_id
+        facts.append(fact)
+    return facts
+
+
+def gone_questions(events: Iterable[Event],
+                   known: Mapping[str, tuple[AskedQuestion, ...]] | None = None
+                   ) -> dict[str, tuple[AskedQuestion, ...]]:
+    """Each project's deleted questions, as text-free rows, from the `asked` facts of the deletion records.
+
+    The rate and money limits count them with the folded rows (`question_limits`), so deleting a thread resets neither, and a
+    restart finds them in the record that outlives the rows (#2625, ADR-console-132). A record without `asked` (an older one),
+    an entry that is not a mapping with a non-empty string `question_id` and an `asked_at` string, and a project that is not a
+    string count nothing. `known` is never mutated.
+    """
+    found = {project: list(items) for project, items in known.items()} if known else {}
+    for event in events:
+        facts = event.payload.get("asked") if event.kind == PROJECT_QUESTION_DELETED else None
+        if not isinstance(event.project, str) or not isinstance(facts, list):
+            continue
+        for fact in facts:
+            if not (isinstance(fact, dict) and isinstance(fact.get("question_id"), str) and fact["question_id"]
+                    and isinstance(fact.get("asked_at"), str)):
+                continue
+            by, session = fact.get("by"), fact.get("session_id")
+            found.setdefault(event.project, []).append(AskedQuestion(
+                fact["question_id"], "", fact["asked_at"], event.seq, deep=fact.get("deep") is True,
+                session_id=session if isinstance(session, str) and session else None,
+                by=by if isinstance(by, str) and by else None))
     return {project: tuple(items) for project, items in found.items() if items}
 
 

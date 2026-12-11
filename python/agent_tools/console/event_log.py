@@ -84,6 +84,9 @@ view's questions (#1177).
 `PROJECT_QUESTION_DELETED` (`project_question.deleted`, #1272, project in its project column, payload
 `question_ids`, the ids of the deleted thread's questions in the order given, and `thread_id`) is the
 text-free record that the owner deleted a question thread, and is in `KEPT_KINDS`.
+A record may also hold `asked`, a list of the deleted questions' text-free asking facts (`question_id`, `asked_at`, and
+`by`, `deep`, `session_id` when set), which `project_question.gone_questions` folds so that the limits of `question_limits`
+count a deleted question still (#2625, ADR-console-132).
 `EventLog.delete_question_thread` writes it and removes, in one transaction, the asked and answered
 rows of that project whose `question_id` it names. Schema 12 gives the delete trigger exactly one
 exception to its two refusals: a row of the asked or answered kind whose `question_id` is a string may
@@ -570,13 +573,15 @@ class EventLog:
             return self._transaction(insert)
 
     def delete_question_thread(self, project: str, thread_id: str,
-                               question_ids: Sequence[str]) -> Event:
+                               question_ids: Sequence[str], asked: Sequence[Mapping] = ()) -> Event:
         """Record that a question thread was deleted and remove its question rows, in one transaction; return the record.
 
         The record is a row of `PROJECT_QUESTION_DELETED` holding only the ids; the asked and
         answered rows of `project` that name one of `question_ids` are then removed, and a
         failure of either rolls both back. Anything but non-empty strings and a non-empty
-        sequence of distinct non-empty ids raises `ValueError` and writes nothing.
+        sequence of distinct non-empty ids raises `ValueError` and writes nothing. A non-empty `asked` (the
+        thread's text-free asking facts, `project_question.asking_facts`) is kept in the record as `asked`, so
+        the rate and money limits still count the deleted questions after a restart (#2625, ADR-console-132).
         """
         ids = list(question_ids)
         if (not isinstance(project, str) or not project
@@ -585,6 +590,8 @@ class EventLog:
                 or any(not isinstance(one, str) or not one for one in ids)):
             raise ValueError("a deleted thread needs a project, a thread id and distinct question ids")
         payload = {"question_ids": ids, "thread_id": thread_id}
+        if asked:
+            payload["asked"] = [dict(fact) for fact in asked]
         text = _encode(payload)
         with self._lock:
             at = self._clock()

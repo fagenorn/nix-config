@@ -81,6 +81,15 @@ class EventLogTest(unittest.TestCase):
             self.assertNotIn(marker.encode(), data)
         self.assertIn("OTHER-QUESTION-TEXT".encode(), data)
 
+    def test_a_deletion_record_keeps_the_asking_facts_it_is_given_and_no_text(self):
+        log = self.open()
+        log.append([self.asked("q1", "FIRST-QUESTION-TEXT")])
+        fact = {"question_id": "q1", "asked_at": "2026-01-01T00:00:00+00:00", "by": "a@b", "session_id": "s1"}
+        event = log.delete_question_thread("o/a", "q1", ["q1"], [fact])
+        log.close()
+        self.assertEqual(event.payload, {"question_ids": ["q1"], "thread_id": "q1", "asked": [fact]})
+        self.assertNotIn(b"FIRST-QUESTION-TEXT", self.store.read_bytes())
+
     def test_a_raw_connection_cannot_delete_a_question_row_no_deletion_record_names(self):
         log = self.open()
         log.append([self.asked("q1", "x"), self.asked("q3", "y")])

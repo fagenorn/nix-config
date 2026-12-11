@@ -3821,6 +3821,51 @@ class QuestionLimitServiceTest(QuestionCase):
         ask("a new day?", di)
         self.assertEqual(len(self.asked), 7)
 
+    def test_deleting_threads_resets_neither_the_hourly_limit_nor_the_day_s_money_even_after_a_restart(self):
+        now = [T0 + 3600]
+        svc = self.start(**_clocks(now))
+        ids = []
+        for index in range(question_limits.HOUR_QUESTIONS):
+            now[0] = T0 + 3600 + index
+            ids.append(svc.ask_project_question(WHY, f"q{index}?"))
+        for one in ids:
+            svc.delete_question_thread(WHY, one)
+        self.assertEqual(svc._project_questions, {})
+        now[0] = T0 + 3700
+
+        def refused(service):
+            calls = len(self.asked)
+            with self.assertRaises(project_question.Refused) as caught:
+                service.ask_project_question(WHY, "the 21st?")
+            self.assertIn(question_limits.HOUR_TEXT.split("{")[0], str(caught.exception))
+            self.assertEqual(len(self.asked), calls)
+
+        refused(svc)
+        svc.close()
+        restarted = self.start(**_clocks(now))
+        refused(restarted)
+        now[0] = T0 + 3600 + 3600 + question_limits.HOUR_QUESTIONS
+        restarted.ask_project_question(WHY, "an hour on?")
+
+    def test_deleting_the_thread_that_spent_the_money_does_not_give_the_day_s_money_back(self):
+        now = [T0 + 3600]
+        sessions = iter(["s-spent", "s-next"])
+        svc = self.start(**_clocks(now), question_zone=timezone.utc)
+        with mock.patch.object(project_question, "new_session_id", side_effect=lambda: next(sessions)):
+            first = svc.ask_project_question(WHY, "dear?")
+        tokens = spend.Tokens(input=1).wire() | {"dollars": 3.5}
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {"s-spent": tokens}, "project": {}, "project_items": {}}]}
+        svc.delete_question_thread(WHY, first)
+        view = svc._spend_view
+        svc.close()
+        restarted = self.start(**_clocks(now), question_zone=timezone.utc)
+        restarted._spend_view = view
+        with self.assertRaises(project_question.Refused) as caught:
+            restarted.ask_project_question(WHY, "again?")
+        self.assertEqual(str(caught.exception), question_limits.OVER_PERSON_TEXT.format(
+            spent=3.5, limit=question_limits.BUDGET_PERSON))
+
 
 class QuestionDeleteServiceTest(QuestionCase):
     """The owner deletes a question thread; the log keeps a record of the ids and nothing of the text."""
@@ -3835,8 +3880,12 @@ class QuestionDeleteServiceTest(QuestionCase):
         other = svc.ask_project_question(WHY, "OTHER-QUESTION-TEXT?")
         svc.delete_question_thread(WHY, first)
         rows = self.question_rows()
-        self.assertEqual(rows[-1], (
+        kind, project, record = rows[-1]  # ids and the asking facts the limits keep, no text (ADR-console-132)
+        facts = record.pop("asked")
+        self.assertEqual((kind, project, record), (
             "project_question.deleted", WHY, {"question_ids": [first, follow], "thread_id": first}))
+        self.assertEqual([(fact["question_id"], fact["session_id"], sorted(fact)) for fact in facts],
+                         [(one, SESSION_ID, ["asked_at", "question_id", "session_id"]) for one in (first, follow)])
         self.assertEqual(
             [row for row in rows if row[2].get("question_id") in (first, follow)], [])
         self.assertEqual([row[0] for row in rows if row[2].get("question_id") == other],

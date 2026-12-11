@@ -2192,7 +2192,7 @@ import uuid
 import collections
 import concurrent.futures
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timedelta, timezone, tzinfo
 from fractions import Fraction
 from pathlib import Path
@@ -4952,7 +4952,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
-    "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_question_zone", "_registering",
+    "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_zone", "_registering",
     "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
@@ -5571,6 +5571,7 @@ class ConsoleService(ActionPermit):
             self._owner_notices = sprints.owner_notices(events)
             self._reads = _Reads(self._sprints, self._owner_notices)
             self._project_questions = project_question.asked_questions(events)
+            self._project_questions_gone = project_question.gone_questions(events)
             self._question_keys = project_question.question_keys(events)
             self._activation_run = activation_run.fold(events)
             self._pending = sprints.pending_stops(events)
@@ -5804,6 +5805,12 @@ class ConsoleService(ActionPermit):
         """`folded` without the intervals that ended before the host week window (`HOST_WEEK_DAYS` and the day of UTC midnight) plus a day."""
         return worked_activity.prune(folded, int(self._clock() * 1000) - (HOST_WEEK_DAYS + 2) * 86_400_000)
 
+    def _every_question(self) -> Iterator[project_question.AskedQuestion]:
+        """Every question the limits count: the folded rows and the deleted ones (`project_question.gone_questions`)."""
+        for held in (self._project_questions, self._project_questions_gone):
+            for items in held.values():
+                yield from items
+
     def _spend_shown(self) -> dict | None:
         """The spend view with today's question budget (`question_limits.budget_figures`) as its `spend.QUESTIONS_BUDGET` member.
 
@@ -5814,7 +5821,7 @@ class ConsoleService(ActionPermit):
             return None
         now = self._now()
         figures = question_limits.budget_figures(
-            (item for items in self._project_questions.values() for item in items), view, now, self._question_zone)
+            self._every_question(), view, now, self._question_zone)
         if figures["all"] > 0:
             clock_due.flips_at(int(now.timestamp() * 1000),
                                question_limits.next_midnight(now, self._question_zone).timestamp() * 1000)
@@ -6961,10 +6968,10 @@ class ConsoleService(ActionPermit):
                     self._project_questions.get(project_id, ()), thread_id, text,
                     None if by is None else by.login)
             limited = question_limits.rate_refusal(
-                (item for items in self._project_questions.values() for item in items),
+                self._every_question(),
                 self._project_questions_running, None if by is None else by.login, self._now(), deep)
             limited = limited or question_limits.budget_refusal(
-                (item for items in self._project_questions.values() for item in items),
+                self._every_question(),
                 self._spend_view, None if by is None else by.login, self._now(), self._question_zone)
             if limited is not None:
                 raise project_question.Refused(limited)
@@ -7020,7 +7027,9 @@ class ConsoleService(ActionPermit):
                 self._project_questions.get(project_id, ()), thread_id)
             if any(one in self._project_questions_running for one in ids):
                 raise project_question.Refused(project_question.THREAD_WORKING)
-            self._apply([self.log.delete_question_thread(project_id, thread_id, ids)])
+            facts = project_question.asking_facts(
+                item for item in self._project_questions.get(project_id, ()) if item.question_id in ids)
+            self._apply([self.log.delete_question_thread(project_id, thread_id, ids, facts)])
 
     def _run_project_question(self, question_id: str, project_id: str, root: str, text: str,
                               profile: str, session_id: str,
@@ -12693,6 +12702,7 @@ class ConsoleService(ActionPermit):
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
         self._reads = _Reads(self._sprints, self._owner_notices)
         self._project_questions = project_question.asked_questions(appended, self._project_questions)
+        self._project_questions_gone = project_question.gone_questions(appended, self._project_questions_gone)
         self._question_keys = project_question.question_keys(appended, self._question_keys)
         self._activation_run = activation_run.fold(appended, self._activation_run)
         self._pending = sprints.pending_stops(appended, self._pending)
@@ -12740,6 +12750,7 @@ class ConsoleService(ActionPermit):
                 self._deferred = approve.deferrals(events)
                 self._pin_launches = pin.pin_launches(events)
                 self._project_questions = project_question.asked_questions(events)
+                self._project_questions_gone = project_question.gone_questions(events)
                 self._question_keys = project_question.question_keys(events)
                 self._derive_digest(events)
                 self._publish()
