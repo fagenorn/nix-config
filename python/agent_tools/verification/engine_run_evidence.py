@@ -46,22 +46,21 @@ EVENT_MEMBERS = {
     "stop_reached": ("step", "stop", "need"),
     "call": ("step", "visit", "child", "index", "items"),
     "keep_alive_ran": ("step", "visit", "attempt", "verdict"),
-    "run_continued": (),
+    "run_continued": ("step",),
     "procedure_migrated": ("from", "to", "changed"),
     "procedure_reentered": ("from", "to", "step", "stood"),
     "engine_reloading": ("from", "to"),
     "run_reloaded": ("from", "to"),
-    "claim_handover": ("claim", "holder"),
     "review_round": ("stop", "findings"),
     "issue_read": ("state", "digest"),
     "answer_unread": ("stop",),
     "run_done": (),
     "run_started": ("trials",),
 }
-EVENT_OPTIONAL = {"result_stored": ("head", "outcome", "startup_seconds"),
+EVENT_OPTIONAL = {"result_stored": ("outcome", "startup_seconds"),
                   "transition_taken": ("dropped", "named"), "process_started": ("answered", "cwd"),
                   "stop_reached": ("named", "look", "head", "repeated", "fault", "answerable", "echoes"),
-                  "run_continued": ("step", "visit", "answer", "carry", "grant")}
+                  "run_continued": ("visit", "answer", "carry", "grant")}
 
 
 ROLES = ("planner", "implementer", "reviewer", "reviewer-lite")
@@ -234,8 +233,6 @@ def event(line: bytes) -> dict:
     required = {"event", "at", *EVENT_MEMBERS[kind]}
     if not required <= set(loaded) <= required | set(EVENT_OPTIONAL.get(kind, ())):
         raise ValueError(f"{kind} does not have exactly its members")
-    if kind == "run_continued" and "visit" in loaded and "step" not in loaded:
-        raise ValueError("run_continued names a visit without a step")
     for member, value in loaded.items():
         if member != "event" and not KIND_CHECKS.get((kind, member), MEMBER_CHECKS.get(member, _name))(value):
             raise ValueError(f"{member} of {kind} is not valid")

@@ -33,7 +33,6 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
     public const string WithdrawnReason = "withdrawn";
 
     public const string TakeoverReason = "holder-gone";
-    public const string HandoverReason = "handover";
 
     private const string InProgress = "in-progress";
     private const string InProgressColor = "FBCA04";
@@ -656,11 +655,7 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         if (winner is { } found)
         {
             var another = Field(found, "holder") != request.Holder;
-            if (another && ClaimTakeover.HandoverEligible(found, host))
-            {
-                (winner, takeover, markers) = await HandOverAsync(request, found, match, cancellationToken);
-            }
-            else if (another && await QualifiesAsync(request.Repo, found, cancellationToken))
+            if (another && await QualifiesAsync(request.Repo, found, cancellationToken))
             {
                 (winner, takeover, markers) = await TakeOverAsync(request, found, match, cancellationToken);
             }
@@ -739,8 +734,8 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             .OrderBy(marker => marker.CommentId)
             .FirstOrDefault();
 
-    private static TakeoverReport ReportOf(Marker claim, WorktreeReport report, string? branch, string reason) =>
-        new(claim.CommentId, Field(claim, "holder"), branch, report.Worktree, report.Uncommitted, reason == HandoverReason ? reason : null);
+    private static TakeoverReport ReportOf(Marker claim, WorktreeReport report, string? branch) =>
+        new(claim.CommentId, Field(claim, "holder"), branch, report.Worktree, report.Uncommitted);
 
     // The branch the takeover found on `former`; an in-place one (`former` is `claim`) kept it in `tookbranch`.
     private static string? TakenBranch(Marker former, Marker claim)
@@ -749,18 +744,17 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
         return recorded is not null ? (recorded == NoBranch ? null : recorded) : Field(former, "branch");
     }
 
-    // The steps after the takeover's (or handover's) `end`; each is idempotent.
+    // The steps after the takeover's `end`; each is idempotent.
     private async Task<TakeoverReport> FinishTakeoverAsync(
         AcquireRequest request,
         IReadOnlyList<Marker> markers,
         Marker claim,
         WorktreeReport report,
-        string reason,
         CancellationToken cancellationToken)
     {
         if (Field(claim, "released") is null)
         {
-            await ForgeMarkers.EditAsync(forge, request.Repo, claim.CommentId, ForgeMarkers.WithFields(claim, [KeyValuePair.Create("released", reason)]), cancellationToken);
+            await ForgeMarkers.EditAsync(forge, request.Repo, claim.CommentId, ForgeMarkers.WithFields(claim, [KeyValuePair.Create("released", TakeoverReason)]), cancellationToken);
         }
 
         var retired = await RetireOwnerActionsAsync(request.Repo, request.Issue, markers, claim.CommentId, "released", cancellationToken);
@@ -769,7 +763,7 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             await RetiredOwnerActionLabelAsync(request.Repo, request.Issue, markers, claim.CommentId, cancellationToken);
         }
 
-        return ReportOf(claim, report, Field(claim, "branch"), reason);
+        return ReportOf(claim, report, Field(claim, "branch"));
     }
 
     private async Task<(Marker? Winner, TakeoverReport? Takeover, IReadOnlyList<Marker> Markers)> TakeOverAsync(
@@ -804,41 +798,7 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             return (ForgeMarkers.Contest(again, ClaimKind, match).FirstOrDefault(), null, again);
         }
 
-        return (null, await FinishTakeoverAsync(request, again, fresh, report, TakeoverReason, cancellationToken), again);
-    }
-
-    private async Task<(Marker? Winner, TakeoverReport? Takeover, IReadOnlyList<Marker> Markers)> HandOverAsync(
-        AcquireRequest request,
-        Marker winner,
-        IReadOnlyList<KeyValuePair<string, string>> match,
-        CancellationToken cancellationToken)
-    {
-        // Nothing reads the forge between the fresh listing and the end.
-        var report = host.WorktreeReport(request.Repo, Field(winner, "branch"));
-        var markers = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
-        var fresh = ForgeMarkers.Contest(markers, ClaimKind, match).FirstOrDefault();
-        if (fresh is null || !Unchanged(fresh, winner) || !ClaimTakeover.HandoverEligible(fresh, host))
-        {
-            return (fresh, null, markers);
-        }
-
-        var identity = host.Identity();
-        request.Invocation.TakeoverReports[fresh.CommentId] = report;
-        var endId = await ForgeMarkers.EndAsync(
-            forge,
-            request.Repo,
-            request.Issue,
-            fresh.CommentId,
-            HandoverReason,
-            [KeyValuePair.Create("successor", request.Holder), KeyValuePair.Create("sprint", identity["sprint"])],
-            cancellationToken);
-        var again = await ForgeMarkers.ListMarkersAsync(forge, request.Repo, request.Issue, null, cancellationToken);
-        if (FirstEnd(again, fresh.CommentId) is not { } first || first.CommentId != endId)
-        {
-            return (ForgeMarkers.Contest(again, ClaimKind, match).FirstOrDefault(), null, again);
-        }
-
-        return (null, await FinishTakeoverAsync(request, again, fresh, report, HandoverReason, cancellationToken), again);
+        return (null, await FinishTakeoverAsync(request, again, fresh, report, cancellationToken), again);
     }
 
     private static Marker? NewestClaim(IReadOnlyList<Marker> markers, BigInteger issue) =>
@@ -863,40 +823,16 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             : null;
     }
 
-    // The issue's newest claim when its first `end` is a handover to this holder in this sprint.
-    private static Marker? InterruptedHandover(IReadOnlyList<Marker> markers, BigInteger issue, string holder, IReadOnlyDictionary<string, string> identity)
-    {
-        if (NewestClaim(markers, issue) is not { } newest || !identity.TryGetValue("sprint", out var sprint))
-        {
-            return null;
-        }
-
-        return FirstEnd(markers, newest.CommentId) is { } first
-            && Field(first, "reason") == HandoverReason
-            && Field(first, "successor") == holder
-            && Field(first, "sprint") == sprint
-            ? newest
-            : null;
-    }
-
     private async Task<TakeoverReport?> ResumeTakeoverAsync(AcquireRequest request, IReadOnlyList<Marker> markers, CancellationToken cancellationToken)
     {
         var identity = host.Identity();
-        var reason = TakeoverReason;
-        var claim = InterruptedTakeover(markers, request.Issue, identity);
-        if (claim is null)
-        {
-            claim = InterruptedHandover(markers, request.Issue, request.Holder, identity);
-            reason = HandoverReason;
-        }
-
-        if (claim is null)
+        if (InterruptedTakeover(markers, request.Issue, identity) is not { } claim)
         {
             return null;
         }
 
         var report = request.Invocation.TakeoverReports.GetValueOrDefault(claim.CommentId) ?? host.WorktreeReport(request.Repo, Field(claim, "branch"));
-        return await FinishTakeoverAsync(request, markers, claim, report, reason, cancellationToken);
+        return await FinishTakeoverAsync(request, markers, claim, report, cancellationToken);
     }
 
     // The winner to go on with, the report (null unless the caller's claim records a takeover) and the newest listing, for a
@@ -938,11 +874,7 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
                 await RetiredOwnerActionLabelAsync(request.Repo, request.Issue, markers, winner.CommentId, cancellationToken);
             }
 
-            // A claim taken in place was never ended; a replaced one was ended `handover` or `holder-gone`, and the first end says which.
-            var reason = !ReferenceEquals(former, winner) && FirstEnd(markers, former.CommentId) is { } ended && Field(ended, "reason") == HandoverReason
-                ? HandoverReason
-                : TakeoverReason;
-            return (winner, ReportOf(former, known, branch, reason), markers);
+            return (winner, ReportOf(former, known, branch), markers);
         }
 
         if (!await QualifiesAsync(request.Repo, winner, cancellationToken))
@@ -989,7 +921,7 @@ public sealed partial class ForgeClaim(Forge forge, IClaimHost host)
             await RetiredOwnerActionLabelAsync(request.Repo, request.Issue, again, fresh.CommentId, cancellationToken);
         }
 
-        return (now, ReportOf(fresh, report, Field(fresh, "branch"), TakeoverReason), again);
+        return (now, ReportOf(fresh, report, Field(fresh, "branch")), again);
     }
 
     private List<KeyValuePair<string, string>> ClaimFields(AcquireRequest request, TakeoverReport? takeover)
