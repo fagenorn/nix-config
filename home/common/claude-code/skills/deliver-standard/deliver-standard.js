@@ -63,8 +63,8 @@ export const meta = {
 // command before the owner answers: after verify it pushes the branch, opens or reuses the PR (look-pr, no lock), syncs
 // a branch that is behind outside any lock, and stops at awaiting-look with cont.look = {pr, head}. Every such stop
 // follows a look-checks wait that read every check passed. A landing under a recorded approval ticks the look marker
-// and leaves that criterion out of the hold; a resync that moves the head past the approved one is carried
-// by nothing but a picture match: the lease is released first and the head is verified and carried (look-carry, with the
+// and leaves that criterion out of the hold; a resync that moves the head past a pictured approval is carried
+// by nothing but a picture match (a pictureless approval stays under the older look-files rules, issues 1211 and 1597): the lease is released first and the head is verified and carried (look-carry, with the
 // pictures taken) or shown to the owner again; an approval whose pictures this delivery did not take stops at
 // look-pictures for them. The program never posts an approval.
 

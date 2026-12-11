@@ -584,8 +584,9 @@ def keep(args: argparse.Namespace) -> int:
 def keep_result(repo: str, issue: int, pr: int, head: str) -> dict[str, Any]:
     """Whether the owner's approval stands at `head` as `status` reads it; nothing is written (issue 2673).
 
-    `verdict` is `approved` (status reads approved: the approval is exact or kept by a digest line), `needed`
-    (`reason` says a shoot and rematch decide) or `unmarked`. A forge failure is a `forge_api.ForgeError`.
+    `verdict` is `approved` (status reads approved: the approval is exact, a pictured one kept by a digest or
+    picture-match line, or a pictureless one kept by the issue 1211 and 1597 file rules), `needed` (`reason` says a
+    shoot and rematch decide) or `unmarked`. A forge failure is a `forge_api.ForgeError`.
     """
     out: dict[str, Any] = {"command": COMMAND, "action": "keep", "repo": repo, "issue": issue, "pr": pr,
                            "head": head, "verdict": None, "reason": None, "rule": None, "comment_id": None}
