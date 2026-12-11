@@ -890,7 +890,7 @@ class ChildSessionTest(unittest.TestCase):
         self.assertFalse((root / "sessions").exists())
         lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(lines), 3)
-        suffix = standards_suffix(project)
+        suffix = "\n" + engine_session.limits_line("reviewer") + standards_suffix(project)
         self.assertEqual(sorted(line["stdin"] for line in lines),
                          ["Review item approve.\n" + suffix, "Review item approve.\n" + suffix,
                           "Review item nope.\n" + suffix])

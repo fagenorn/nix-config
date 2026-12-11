@@ -5,7 +5,8 @@ and `disallowedTools` lists (comma separated) and its body is kept as the role's
 no value's fitness for a command line, so `refuse_value` refuses any value that would put an option the engine never passes
 into the launch argv.
 
-`render_prompt` fills each `{{path}}` placeholder of a prompt file with the argument words of the step's `in` values.
+`render_prompt` fills each `{{path}}` placeholder of a prompt file with the argument words of the step's `in` values;
+`step_prompt` adds the one `Limits:` line naming the role's wall, turn and spend caps and the check-slot wait.
 
 `read_result` reads the one JSON object a print-mode session writes to stdout: its `structured_output` is the only source of
 the reply, the prose in `result` never is, and every measurement that is absent or invalid reads as zero. A result whose
@@ -109,6 +110,7 @@ from agent_tools.delivery.engine_ledger import TOKEN_COUNTS
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, ROLES, TOOL_DENIED
 from agent_tools.hosts import build_slot
 from agent_tools.skill_lint import parse_frontmatter
+from agent_tools.verification.verified_tree import SLOT_WAIT_SECONDS
 
 FORBIDDEN_WORDS: tuple[str, ...] = ("--agent", "--bare", "--setting-sources")
 SCOPED_RULE_RE = re.compile(r"\A(?P<tool>[^()\s]+)\([^()]*\)\Z")
@@ -260,6 +262,19 @@ def render_prompt(text: str, args: Sequence[tuple[str, object]]) -> str:
         return argument(values[path])
 
     return PLACEHOLDER_RE.sub(fill, text)
+
+
+def limits_line(role_name: str) -> str:
+    """The line telling a session of `role_name` the caps the launch ends it at, from `ROLE_BOUNDS` as it stands now."""
+    cap = bounds(role_name)
+    return (f"Limits: this session ends at {cap.wall_seconds / 60:g} minutes of wall time, {cap.turns} turns or "
+            f"{cap.spend_usd:g} USD of spend, whichever comes first; a test run waits up to {SLOT_WAIT_SECONDS} "
+            "seconds for a check slot before anything runs.")
+
+
+def step_prompt(template: str, args: Sequence[tuple[str, object]], role_name: str) -> str:
+    """`render_prompt(template, args)`, a newline, then the role's limits line (a blank line after a template that ends in one)."""
+    return render_prompt(template, args) + "\n" + limits_line(role_name)
 
 
 @dataclass(frozen=True)
