@@ -397,6 +397,7 @@ OWNER_FRAME = {
 GUEST_STEPS = [START, {"frame": OWNER_FRAME}]
 KEYS = [{"focus": True}, {"clock": 10000}, {"blur": True}, {"key": "a"}, {"key": "g"}, {"clock": 40000}]
 CONTROLS = {"button", "input", "textarea", "select"}
+CHAT_CONTROLS = {"chat-project", "chat-text", "chat-send", "chat-close", "chat-ask"}  # the chat box (#2625, ADR-console-132)
 SECOND_PERSON = re.compile(r"\byour?\b", re.IGNORECASE)
 SENTENCES = [
     value.format_map(defaultdict(lambda: "Which store?"))
@@ -444,15 +445,26 @@ class GuestPageTest(unittest.TestCase):
             self.assertNotIn(banned, roles)
         self.assertLessEqual(
             {role(n["cls"]) for n in shown if n["tag"] in CONTROLS and n["cls"] and n not in in_goal},
-            {"pic-thumb", "sprint-check"})
+            {"pic-thumb", "sprint-check", *CHAT_CONTROLS})
         for n in shown:
             if n["tag"] == "a":
                 self.assertTrue((n["href"] or "").startswith("https:"), n)
-            self.assertFalse(has_class(n, "needs") or has_class(n, "btn-primary"), n)
+            # the chat box's fixed Ask button is the one primary control a guest has (#2625, ADR-console-132)
+            self.assertFalse(has_class(n, "needs") or (has_class(n, "btn-primary") and not has_class(n, "chat-ask")), n)
         text = full(snap["page"])
         for words in ("needs you", "waiting on you"):
             self.assertNotIn(words, text)
         self.assertEqual(snap["posts"], [])
+
+    def test_the_guest_chat_box_picker_lists_only_the_guests_projects_where_the_owner_page_lists_all(self) -> None:
+        def picker(page_bytes: bytes, frame: dict) -> list[str]:
+            snap = page_of(page_bytes, [START, {"frame": frame}])
+            (select,) = [n for n in nodes(snap["page"]) if n["cls"] and role(n["cls"]) == "chat-project"]
+            return [full(n) for n in nodes(select) if n["tag"] == "option"]
+
+        self.assertEqual(picker(GUEST, SCOPED), ["Choose a project", "owner/p01"])
+        owner = picker(PAGE.read_bytes(), OWNER_FRAME)  # the view's own order
+        self.assertEqual((owner[0], sorted(owner[1:])), ("Choose a project", ["owner/p00", "owner/p01"]))
 
     def test_the_owner_page_draws_those_parts(self) -> None:
         snap = page_of(PAGE.read_bytes(), GUEST_STEPS)
