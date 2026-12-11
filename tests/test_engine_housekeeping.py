@@ -37,6 +37,7 @@ TIER = "integration"  # Task 5's cases run engine deliver with the stand-in comm
 setUpModule = install_platform_manifest_in_environ
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures/engine"
+SHIPPED = Path(__file__).resolve().parents[1] / "python/agent_tools/delivery/procedures"
 RUN = {"run": "1519-20261121T160000Z-a1b2", "project": "example/engine", "issue": 1519}
 ZERO = {"input": 0, "cache_write": 0, "cache_read": 0, "output": 0}
 DRAFT_TOKENS = {"input": 10, "cache_write": 1, "cache_read": 2, "output": 3}
@@ -1051,6 +1052,47 @@ class DeliverHousekeepingTest(unittest.TestCase):
         self.assertEqual([entry["run"] for entry in lines], names)
         self.assertEqual({entry["end"] for entry in lines}, {"done"})
         self.assertEqual(len(lines), 6)
+
+    def test_starting_the_engine_retires_a_stopped_run_of_a_closed_issue_whose_work_merged(self):
+        project = EngineProject(self)
+        claims = project.tmp / "claims.log"
+        tool = project.tmp / "agent-tools"
+        tool.write_text(f'#!/bin/sh\necho "$@" >> "{claims}"\necho \'{{"verdict":"released"}}\'\n', encoding="utf-8")
+        tool.chmod(0o755)
+        project.env["AGENT_TOOLS_DOTNET"] = str(tool)
+        closed = {"number": 301, "state": "closed", "title": "t", "body": None,
+                  "closed_at": stamp(datetime.now(timezone.utc) - timedelta(days=5)),
+                  "repository_url": "https://api.github.com/repos/example/engine"}
+        (project.tmp / "issue.json").write_text(json.dumps(closed), encoding="utf-8")
+        gh = project.bin / "gh"  # the issue read answers closed, the open pull request listing answers none
+        gh.write_text(f'#!/bin/sh\ncase "$*" in\n  */issues/*) cat "{project.tmp}/issue.json" ;;\n  *) echo "[[]]" ;;\nesac\n',
+                      encoding="utf-8")
+        gh.chmod(0o755)
+        shipped = json.loads((SHIPPED / "setup.json").read_text(encoding="utf-8"))
+        sweep = next(s for s in shipped["steps"] if s["id"] == "sweep")
+        procedures = project.procedures([sweep, step("contract", "standin-json", "done")], inputs=("issue", "repo_root"))
+        seeded = Path(tempfile.mkdtemp(dir=project.tmp))
+        (seeded / "deliver.json").write_text("{}", encoding="utf-8")
+        with project.inside():
+            old = engine_ledger.create_run(
+                project="example/engine", issue=301, procedure="deliver", procedures_dir=seeded,
+                platform_revision="source", host="test", now=T0, tracker="github:example/engine",
+                inputs={"issue": 301, "repo": "example/engine", "holder": "host/301-holder", "repo_root": str(project.root)})
+            for event in ({"event": "step_entered", "stage": "setup", "step": "scope", "visit": 1},
+                          {"event": "stop_reached", "step": "scope", "stop": "needs-owner", "need": "owner-decision"}):
+                engine_ledger.append_event(old, {"at": engine_ledger.now(), **event})
+
+        code, line = deliver(project, 302, procedures, at=T1, tracker=FakeTracker({}))
+
+        self.assertEqual(code, 0, line)
+        with project.inside():
+            state = engine_ledger.fold(engine_ledger.read_run(old), engine_ledger.replay(old / "events.jsonl"),
+                                       engine_ledger.process_alive)
+        self.assertEqual(state.stop, {"name": "superseded", "need": "nothing", "retired": "closed"})
+        self.assertTrue(old.is_dir())
+        ledger = engine_ledger.replay(run_of(project, 302)[0] / "events.jsonl")
+        self.assertEqual([(e["step"], e["outcome"]) for e in ledger if e["event"] == "outcome_graded"],
+                         [("sweep", "swept"), ("contract", "ok")])
 
     def test_a_run_ending_in_done_or_a_stop_appends_one_line_with_every_member(self):
         done = canned_result()

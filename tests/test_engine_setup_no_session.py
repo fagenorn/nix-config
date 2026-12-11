@@ -105,7 +105,8 @@ class BlankEvidenceTest(unittest.TestCase):
                 self.assertEqual(problems, ["reply.status 'no-longer-applies' is refused: run.issue is set"] * 2)
 
 
-ANSWERS = {("resolve-project", "resolve"): {"verdict": "ok", "capabilities": {}},
+ANSWERS = {("run-retire", "sweep"): {"verdict": "swept"},
+           ("resolve-project", "resolve"): {"verdict": "ok", "capabilities": {}},
            ("issue-setup", "preflight"): {"verdict": "clear", "base": "0" * 40, "issue_text": "t",
                                           "branch": "issue-2478-x", "worktree_path": "/w", "merged_refs": []},
            ("issue-setup", "worktree-check"): {"verdict": "absent"},
@@ -134,7 +135,7 @@ class SetupNoSessionTest(unittest.TestCase):
         self.assertEqual((code, line["end"]), (engine_shell.EXIT_DONE, "done"), line)
         (run,) = project.runs()
         self.assertEqual([(e["step"], e["outcome"]) for e in project.events(run) if e["event"] == "outcome_graded"],
-                         [("contract", "ok"), ("preflight", "clear"), ("existing", "absent"),
+                         [("sweep", "swept"), ("contract", "ok"), ("preflight", "clear"), ("existing", "absent"),
                           ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")])
         self.assertEqual([e for e in project.events(run) if e["event"] == "session_starting"], [])
         self.assertFalse(launches.exists() and launches.read_text(encoding="utf-8").strip())
