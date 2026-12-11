@@ -34,6 +34,14 @@ a CI runner job, takes no build slot, so a run that holds one while it waits for
 its CI cannot deadlock against that job. The engine's verify step holds a slot as a heavy step, around its own process only, and a nested
 `--build` run inherits that step's slot, not a whole-walk one. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
 
+The memory budget (issue 2638). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
+`_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it takes its kind's
+charge through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
+`verify_memory` wait, so it is counted in no verify slot count. A `_github-runner-*` run keeps the `verify_slots` count and
+the `verify_memory` gate (that count then holds only CI runs, so CI never queues behind a session) and takes no build slot,
+`--build` or not, so a CI job never waits on the sessions that wait for it. The repository lock is shared by both paths, so a
+repository's limit holds across them. The short lane and a host without the member are unchanged.
+
 `--live` (issue 1434) marks a live-fault run, which waits ahead of every ordinary run and
 never stops one in progress. While it waits it holds a shared `flock` on the marker file
 `LIVE_MARKER` (`live-waiting.lock`) in the slot directory, created with mode 0666 like a slot
@@ -510,6 +518,29 @@ def _try_slots(directory: Path, count: int, live: bool, group: str | None, repos
     return None, "taken"
 
 
+def _wait_repository(directory: Path, group: str, repository_limit: int, count: int, wait_limit: float | None,
+                     run: _Run, shown: int | None) -> tuple[int | None, int | None]:
+    """`(lock, None)` once one of `group`'s repository locks is taken, else `(None, exit code)` with nothing taken.
+
+    The pool path's wait for the lock a CI run takes in `_try_slots` (issue 2638), so the repository limit holds across both
+    paths; it polls, a signal ends it as `128 + signal` and `wait_limit` ends it as `NO_SLOT_EXIT`."""
+    start = time.monotonic()
+    said = False
+    while True:
+        if run.received is not None:
+            return None, 128 + run.received
+        descriptor = _take_repository(directory, group, repository_limit, count)
+        if descriptor is not None:
+            return descriptor, None
+        if not said:
+            said = True
+            _say(SAME_REPOSITORY_LINE)
+        if wait_limit is not None and time.monotonic() - start >= wait_limit:
+            _say(NO_SLOT_LINE.format(limit=shown))
+            return None, NO_SLOT_EXIT
+        time.sleep(_bounded(POLL_SECONDS, start, wait_limit))
+
+
 def _close_all(*descriptors: int | None) -> None:
     for descriptor in descriptors:
         if descriptor is not None:
@@ -902,8 +933,11 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     short = None if declaration is None else host_admission.short_command(declaration, group, argv)
     if short is not None:
         count, lane, bound = short[0], verify_queue.SHORT_LANE, short[1]
+    account = verify_history.running_account()
+    budgeted = (short is None and declaration is not None and host_admission.memory_budget_gib(declaration) is not None)
+    pooled = budgeted and not verify_history.is_ci_account(account)  # a session's run draws on the pool, a CI run does not
     rule = None
-    if short is None and declaration is not None:
+    if short is None and declaration is not None and not pooled:
         declared = host_admission.verify_memory(declaration, group)
         if declared is not None:
             rule = MemoryRule(*declared)
@@ -928,11 +962,12 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     remaining = wait_limit
     try:
         try:
-            if build and short is None:
+            if (build and short is None and (pooled or not budgeted)) or pooled:
                 build_held.enter_context(build_slot.hold(
                     None if declaration is None else build_slot.count(declaration),
                     on_wait=lambda: _say(BUILD_WAITING_LINE.format(count=build_slot.count(declaration))),
-                    on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live))
+                    on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live,
+                    kind=verify_history.job_kind(group, argv)))
                 remaining = None if wait_limit is None else max(0.0, wait_limit - (time.monotonic() - begin))
         except (build_slot.NoBuildSlot, build_slot.WaitStopped) as error:
             acquired = True
@@ -945,8 +980,12 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
         except OSError as error:
             raise SlotError(f"cannot take a build slot: {error}") from None
         try:
-            held, code, joined = _acquire(
-                directory, count, remaining, run, live, group, key, command, limit, lane, rule, wait_limit)
+            if pooled:  # the pool's charge is the memory wait; only the repository lock is left
+                lock, code = (None, None) if group is None else _wait_repository(directory, group, limit, count, remaining, run, wait_limit)
+                held = None if code is not None else (None, lock)
+            else:
+                held, code, joined = _acquire(
+                    directory, count, remaining, run, live, group, key, command, limit, lane, rule, wait_limit)
         except OSError as error:
             raise SlotError(f"cannot take a slot in {directory}: {error}") from None
         acquired = True
@@ -959,10 +998,11 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
         return code
     finally:
         if held is not None:
-            try:
-                verify_queue.clear_holder(held[0])
-            except OSError:
-                pass
+            if held[0] is not None:
+                try:
+                    verify_queue.clear_holder(held[0])
+                except OSError:
+                    pass
             _close_all(held[1], held[0])
             held_seconds = time.monotonic() - taken
         build_held.close()
@@ -975,7 +1015,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                                          tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1],
                                          tree_peak_outer=run.tree_outer,
                                          head=head, tree=tree, directory=subdirectory,
-                                         account=verify_history.running_account(),
+                                         account=account,
                                          selection={name: os.environ[name] for name in
                                                     (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV,
                                                      *verified_tree.SELECTION_ENVIRONMENT)
