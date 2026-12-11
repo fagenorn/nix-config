@@ -5,6 +5,10 @@ card, and a project's notices and claim overlaps.
 and `action_entry(question)` is `{"command", "approve_index", "line"}` of one that carries an action; each
 is None for a card without one. `view` documents both entries in its module docstring.
 
+A look card that repeats an earlier ask (issue 2546) marks the pictures the owner already approved `unchanged`: its
+entry's `pictures` is `shown_pictures(question)`, only the others, and its `context` ends with `unchanged_line(question)`,
+one line counting the rest (`context_text`); the card itself still holds every picture, which `record_look` digests.
+
 `notice_entries` and `overlap_entries` are the page lines of a project's open notices and unsettled claim overlaps.
 
 The held-sprint card: a running sprint is held when its ball is `nobody`, no stop is requested, its manager's profile is
@@ -38,7 +42,7 @@ from datetime import datetime
 from agent_tools.console import answer as owner_answer
 from agent_tools.console import card_parts
 from agent_tools.console.sprints import (
-    MAX_OPTION_CHARS, NOTICE_OWNER, OVERLAP_UNSETTLED, Notice, Question, SprintState, claim_overlaps, cut,
+    MAX_OPTION_CHARS, NOTICE_OWNER, OVERLAP_UNSETTLED, Notice, Question, QuestionPicture, SprintState, claim_overlaps, cut,
     open_notices, project_notices)
 
 HELD_AFTER_MS = 3_600_000
@@ -105,6 +109,29 @@ def look_entry(question: Question) -> dict | None:
     approve = question.options.index(look.approve) if look.approve in question.options else None
     return {"issue": look.issue, "pr": look.pr, "head": look.head, "state": state, "line": line,
             "approve_index": approve}
+
+
+def shown_pictures(question: Question) -> tuple[QuestionPicture, ...]:
+    """The pictures a card's page entry lists: those not marked `unchanged` (issue 2546; the card still holds every one)."""
+    return tuple(picture for picture in question.pictures if not picture.unchanged)
+
+
+def unchanged_line(question: Question) -> str | None:
+    """The one line counting a card's `unchanged` pictures, None when it has none."""
+    count = sum(1 for picture in question.pictures if picture.unchanged)
+    if count == 0:
+        return None
+    return (f"{count} more pictures are the same as the ones you approved" if count > 1
+            else "1 more picture is the same as the one you approved")
+
+
+def context_text(question: Question, limit: int) -> str | None:
+    """A question entry's `context`: the logged one cut to `limit`, then the line counting the unchanged pictures."""
+    count = unchanged_line(question)
+    if question.context is None:
+        return count
+    cut_context = cut(question.context, limit)
+    return cut_context if count is None else f"{cut_context} {count}"
 
 
 def action_entry(question: Question) -> dict | None:

@@ -38,6 +38,7 @@ FIXED = ("owner-fix", "done", {"status": "done", "start_head": HEAD, "commit": "
                                "tests": ["checks/check_greet.py"], "notes": "greeted in French"})
 FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
 CHANGES = ("reread", "needed", {"answer": "changes", "words": WORDS})
+REKEEP = ("rekeep", "needed")
 
 
 def tearDownModule() -> None:
@@ -52,7 +53,7 @@ class LookClosedTest(Replayed):
     steps = STEPS
 
     def test_a_pass_verdict_with_an_important_finding_stops_look_fix_review(self):
-        reviewed = [("renew", "renewed"), LOOKED, CHANGES, FIXED, ("owner-fixed", "committed"),
+        reviewed = [("renew", "renewed"), LOOKED, CHANGES, REKEEP, FIXED, ("owner-fixed", "committed"),
                     ("owner-review", "pass", {"verdict": "pass", "findings": [FINDING]})]
 
         result = self.walk("look", *reviewed)
@@ -64,7 +65,7 @@ class LookClosedTest(Replayed):
         self.assertEqual(self.sessions("look", *reviewed), [("owner-fix", 1), ("owner-review", 1)])
 
     def test_an_owner_fix_of_two_commits_stops_at_look_fix_and_publishes_nothing(self):
-        twice = [("renew", "renewed"), LOOKED, CHANGES, FIXED, ("owner-fixed", "not-done")]
+        twice = [("renew", "renewed"), LOOKED, CHANGES, REKEEP, FIXED, ("owner-fixed", "not-done")]
 
         result = self.walk("look", *twice)
 

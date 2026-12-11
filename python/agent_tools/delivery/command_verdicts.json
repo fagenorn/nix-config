@@ -287,6 +287,23 @@
         "approved",
         "needed",
         "error"
+      ],
+      "keep": [
+        "unmarked",
+        "approved",
+        "carried",
+        "needed",
+        "error"
+      ],
+      "rematch": [
+        "unmarked",
+        "approved",
+        "carried",
+        "asked",
+        "needed",
+        "moved",
+        "untrusted",
+        "error"
       ]
     }
   },

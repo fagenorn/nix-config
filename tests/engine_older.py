@@ -22,9 +22,9 @@ def older_engine(tmp: Path) -> Path:
     shutil.copytree(PYTHON, tree, ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
     admission = tree / DELIVERY / "host_admission.py"
     text = admission.read_text(encoding="utf-8")
-    known = '"verify_memory", "suite_jobs", "build_slots"})'
+    known = '"verify_memory", "suite_jobs", "build_slots", "memory_budget_gib"})'
     assert known in text
-    admission.write_text(text.replace(known, '"suite_jobs", "build_slots"})'), encoding="utf-8")
+    admission.write_text(text.replace(known, '"suite_jobs", "build_slots", "memory_budget_gib"})'), encoding="utf-8")
     verdicts = tree / DELIVERY / "command_verdicts.json"
     document = json.loads(verdicts.read_text(encoding="utf-8"))
     document["landing"]["subcommands"]["pull"].remove("closed")

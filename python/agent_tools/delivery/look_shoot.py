@@ -27,7 +27,7 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    checkout is removed, into `<run-dir>/look/<head>/{before,after}/`, which replaces any earlier
    `<run-dir>/look/<head>/` whole and never merges with it.
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
-   absolute. A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
+   absolute (`shot_pictures(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
    "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
    command exits non-zero or times out, wrote no `.png`, wrote a `.png` the console would refuse
    (`console.pictures.checked_png`) or over `MAX_BYTES`, left no readable `output`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
@@ -199,10 +199,35 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str) -> d
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    items = [{"kind": run, "path": str(final / run / read[run][0][0])} for run, _ in runs]
-    items += [{"kind": "picture", "path": str(final / run / name)}
-              for run, _ in runs for name, _data in read[run][1:]]
+    items = listed(final, {run: [name for name, _data in found] for run, found in read.items()})
     return {"verdict": "shot", "look": {"head": head, "pictures": items}}
+
+
+def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
+    """The look's pictures by kind: the first of `before` is kind `before`, the first of `after` kind `after`, every other `picture`.
+
+    `names` maps a run to its picture file names, sorted; the others are the before run's, then the after run's.
+    """
+    runs = ("before", "after")
+    items = [{"kind": run, "path": str(final / run / names[run][0])} for run in runs]
+    items += [{"kind": "picture", "path": str(final / run / name)} for run in runs for name in names[run][1:]]
+    return items
+
+
+def shot_pictures(run_dir: str, head: str) -> list[dict]:
+    """The pictures `shoot` left in `<run-dir>/look/<head>/`, listed as `shoot` prints them; none when it left no folder.
+
+    A run's pictures are its regular `*.png` files sorted by name. A folder that lacks `before` or `after`
+    pictures names none.
+    """
+    final = Path(os.path.abspath(run_dir)) / "look" / head
+    names: dict[str, list[str]] = {}
+    for run in ("before", "after"):
+        try:
+            names[run] = [path.name for path in pictures_of(final / run)]
+        except OSError:
+            return []
+    return listed(final, names) if all(names.values()) else []
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -1381,7 +1381,8 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     if resumed is None:
         _record(run_dir, "step_entered", step=name, visit=visit, stage=step["stage"])
         template = (staged / action.prompt).read_text(encoding="utf-8")
-        prompt, answered = engine_rounds.with_standing(run_dir, template, engine_session.render_prompt(template, action.args))
+        prompt, answered = engine_rounds.with_standing(
+            run_dir, template, engine_session.step_prompt(template, action.args, role.name))
         if scope.standards and role.name in STANDARDS_ROLES:  # a resumed session reuses the stored text below
             prompt += "\n\n" + brief_evidence.standards_section(scope.standards)
         session = str(uuid.uuid4())
