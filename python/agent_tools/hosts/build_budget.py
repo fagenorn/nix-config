@@ -17,12 +17,27 @@ unmeasured as well, so the caller charges `UNMEASURED_BYTES` for it.
 `start`..`end` (epoch seconds). A line holds from the end of its wait (its start plus `waited_seconds`) for its `held_seconds`; a
 line with no hold, no peak or no `ci: true` (an older line reads as not CI) adds nothing, and a hold that ends as another begins
 does not overlap it.
+
+`effective_budget(declared_gib, records, now)` is the declared `memory_budget_gib` less the 7-day `ci_held_peak`, never under
+`MIN_CHARGE_BYTES`. Nothing is counted as already within the declared figure: the 04:24 derivation of the figure held no CI line.
+
+`next_start(held, line, budget, floor, admitted)` answers which waiter of `line` may start now, as its index, or None. `held` is the
+charge of each running holder, `line` the charges of the waiters in service order, `floor` a `FloorReading` and `admitted` the charges
+of the holders admitted at or after the reading's `available_at`. Every charge is capped at `budget`, so a kind charged over it starts
+once nothing is held rather than starving. A waiter may start when
+- fewer than `MAX_HOLDERS` are held;
+- the held charges and its own fit `budget`;
+- the reading's `available_bytes` less its `floor_bytes` and less `admitted` covers its own charge;
+- and, for a waiter after the first, the first waiter's charge, which it reserves because the first waiter cannot start, fits beside
+  its own. Only the first waiter reserves. The issue says later jobs "start only if they fit beside it": the held charges are not
+  added to that sum, as the first waiter does not fit beside them and no later job could ever pass.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
+from typing import NamedTuple
 
 from agent_tools import canonical
 from agent_tools.delivery import verify_history
@@ -32,6 +47,15 @@ UNMEASURED_BYTES = 8 * GIB
 MIN_CHARGE_BYTES = GIB // 2
 MIN_RECORDS = 5
 WINDOW_SECONDS = 7 * 24 * 3600
+MAX_HOLDERS = 12
+
+
+class FloorReading(NamedTuple):
+    """A fresh reading of the floor record: available memory, the floor, and the epoch second the available memory was read."""
+
+    available_bytes: int
+    floor_bytes: int
+    available_at: float
 
 
 def _begun(record: Mapping) -> float:
@@ -91,3 +115,26 @@ def ci_held_peak(records: Iterable[Mapping], start: float, end: float) -> int:
         held += change
         most = max(most, held)
     return most
+
+
+def effective_budget(declared_gib: float, records: Iterable[Mapping], now: float) -> int:
+    """The declared budget in bytes less the most memory `ci: true` lines held at once over the 7 days before `now`."""
+    return max(MIN_CHARGE_BYTES, round(declared_gib * GIB) - ci_held_peak(records, now - WINDOW_SECONDS, now))
+
+
+def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading,
+               admitted: Sequence[int]) -> int | None:
+    """The index in `line` of the first waiter that may start now, or None (see the module docstring)."""
+    if len(held) >= MAX_HOLDERS:
+        return None
+    taken = sum(min(charge, budget) for charge in held)
+    free = floor.available_bytes - floor.floor_bytes - sum(admitted)
+    reserved = None
+    for index, raw in enumerate(line):
+        charge = min(raw, budget)
+        if (taken + charge <= budget and charge <= free
+                and (reserved is None or reserved + charge <= budget)):
+            return index
+        if index == 0:
+            reserved = charge
+    return None

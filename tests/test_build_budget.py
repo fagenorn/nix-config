@@ -105,5 +105,60 @@ class ChargeTest(unittest.TestCase):
             [record(argv, None, at(10), account=runner), {**lines[0], "held_seconds": None}], begin, end), 0)
 
 
+class AdmissionTest(unittest.TestCase):
+    BUDGET = 30 * GIB
+
+    def floor(self, available_gib: float = 43.0, floor_gib: float = 10.0) -> build_budget.FloorReading:
+        return build_budget.FloorReading(available_bytes=round(available_gib * GIB), floor_bytes=round(floor_gib * GIB),
+                                         available_at=NOW.timestamp())
+
+    def next_start(self, held: list[float], line: list[float], floor: build_budget.FloorReading | None = None,
+                   admitted: list[float] | None = None) -> int | None:
+        return build_budget.next_start([round(gib * GIB) for gib in held], [round(gib * GIB) for gib in line], self.BUDGET,
+                                       floor or self.floor(), [round(gib * GIB) for gib in admitted or []])
+
+    def test_a_job_starts_only_when_its_charge_fits_beside_the_held_charges_the_reservation_and_the_floor(self) -> None:
+        # a test kind starts beside a held heavy charge; a second heavy one does not
+        self.assertEqual(self.next_start([20.4], [0.1]), 0)
+        self.assertIsNone(self.next_start([20.4], [20.4]))
+        self.assertEqual(self.next_start([5.0], [10.0, 10.0]), 0)  # the first waiter fits: it goes first
+
+        # the first waiter that does not fit reserves its charge: a later small job passes, one that would not fit beside it waits
+        self.assertEqual(self.next_start([20.4], [20.4, 0.1]), 1)
+        self.assertEqual(self.next_start([5.0], [28.0, 2.0]), 1)  # 2 + 28 = 30 fits the budget
+        self.assertIsNone(self.next_start([5.0], [28.0, 3.0]))  # 3 fits beside the held 5, but not beside the reserved 28
+        # only the first waiter reserves: the second, which does not fit either, holds nothing back from the third
+        self.assertEqual(self.next_start([5.0], [28.0, 26.0, 1.0]), 2)
+
+        # the floor: the reading less the floor and less the charges admitted since covers the charge
+        self.assertEqual(self.next_start([], [15.0], self.floor(25.0)), 0)
+        self.assertIsNone(self.next_start([], [16.0], self.floor(25.0)))
+        self.assertEqual(self.next_start([], [12.0], self.floor(25.0), admitted=[3.0]), 0)
+        self.assertIsNone(self.next_start([], [13.0], self.floor(25.0), admitted=[3.0]))
+        # a first waiter the floor refuses still lets a later job that the floor covers pass
+        self.assertEqual(self.next_start([], [16.0, 1.0], self.floor(25.0)), 1)
+
+        # at most 12 run at once, however small the next
+        self.assertEqual(self.next_start([0.1] * 11, [0.1]), 0)
+        self.assertIsNone(self.next_start([0.1] * 12, [0.1]))
+
+        # a charge over the budget is capped there, so it starts once nothing is held and never before
+        self.assertEqual(self.next_start([], [40.0]), 0)
+        self.assertIsNone(self.next_start([0.1], [40.0]))
+
+        # the budget is the declared figure less what `ci: true` lines held at once, and lines with no `ci` take nothing off
+        argv = ["just", "test"]
+        runner = "_github-runner-1"
+        lines = [record(argv, 3.0, ago(minutes=30), held=1200, account=runner),
+                 record(argv, 5.0, ago(minutes=20), held=1200, account=runner),
+                 record(argv, 9.0, ago(minutes=30), held=1200, account="anis"),
+                 record(argv, 7.0, ago(minutes=30), held=1200)]
+        bare = [{key: value for key, value in line.items() if key != "ci"} for line in lines]
+        self.assertEqual(build_budget.effective_budget(30, lines, NOW.timestamp()), 22 * GIB)
+        self.assertEqual(build_budget.effective_budget(30, lines[2:], NOW.timestamp()), 30 * GIB)
+        self.assertEqual(build_budget.effective_budget(30, bare, NOW.timestamp()), 30 * GIB)
+        self.assertEqual(build_budget.effective_budget(8, lines, NOW.timestamp()), build_budget.MIN_CHARGE_BYTES)
+
+
 if __name__ == "__main__":
     unittest.main()
