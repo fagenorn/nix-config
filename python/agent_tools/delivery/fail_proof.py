@@ -19,7 +19,7 @@ the host is held (item 3). An `error` result always carries `reason`, `tests`,
 `passing` and `named` (`named` empty unless a sync conflict names its files, and then `files` and `tip`, the commit tried).
 
     fail-proof prove --repo-root <path> --integration-branch <name> (--head <sha> | --branch <name>)
-                     --run-dir <path> [--documents <json>]
+                     --run-dir <path> [--documents <json>] [--accepted <json>]
 
 `--branch` names the local branch whose tip is the head: the engine's build steps pass it, since a head an agent
 step reported is model text, which never rides this command's line.
@@ -76,7 +76,7 @@ step reported is model text, which never rides this command's line.
    passing and never failing with the change, left out of `tests`, `passing` and every stop, listed in the result's
    `unmeasured` (written only when not empty) and named by `reason` (`no test ran in <names>`); a proof whose every row
    ran no test is `unmeasured` (issue 2262); the `error` of a test that fails with the change still lists such rows in
-   `unmeasured`. A results
+   `unmeasured`, and names the failing tests, sorted, in `failing`. A results
    file is read and cleared only where no symbolic link lies on its path.
 6. `--documents` is the answer of the implementer's `prove-answer` step (the engine's `documents` input): a JSON list of
    `{"test", "behaviour"}` or `{"test", "behaviour", "text"}`, each naming a test that passes without the change and the
@@ -96,6 +96,16 @@ step reported is model text, which never rides this command's line.
    `<git common dir>/agent-fail-proof/<escaped branch>.json` (the branch percent-encoded whole): `{verdict, head, tests}`
    with the 40-hex head and every test row, replaced whole by each measured proof of that branch. An `unmeasured`
    or `error` result leaves the file as it is, and a `--head` call writes none. A file that cannot be written is the `error` verdict.
+9. `--accepted` is the engine's `accepted` input (ADR-delivery-049): a JSON list of `{"test", "head"}`, each a test the lead
+   accepted as failing with the change at `head`. It reaches the command on standard input (`stdin_args`), since it is
+   model text. A malformed list is an `error`; an entry whose `test` is blank or whose `head` is not 40 lowercase hex
+   accepts nothing. After the run with the change, a test that fails or ran nothing is kept when an entry names it, the
+   entry's `head` is an ancestor of the proof's head, and `git diff --name-only --no-renames <head> <proof head>` changes
+   none of the test's files: the proof's changed test paths its name starts with, or every one of them when none does
+   (the test files that hold the accepted tests, not the code they exercise). A kept test is unmeasured like a row
+   marked `"ran": false` (in no `tests`, `passing` or stop), is listed in `unmeasured` and in `accepted`, and `reason`
+   names it as accepted at that head. Any other failing test is still the `error`. A proof whose every row is kept or ran
+   nothing is `unmeasured` and makes no run without the change.
 """
 
 import argparse
@@ -140,6 +150,7 @@ class ProofError(Exception):
     test, kept in the error result beside the genuine failure."""
 
     unmeasured: list[str] = []
+    failing: list[str] = []
 
 
 class NoTestsSelected(ProofError):
@@ -486,6 +497,49 @@ def read_documents(raw: object) -> dict[str, tuple[str, str | None]]:
             if one["test"].strip() and one["behaviour"].strip()}
 
 
+def read_accepted(raw: object) -> list[tuple[str, str]]:
+    """The (test, head) of each acceptance that can accept: a list that is not `{test, head}` strings is a `ProofError`; an
+    entry with a blank test or a head that is not 40-hex accepts nothing."""
+    if not (isinstance(raw, list) and all(
+            isinstance(one, dict) and set(one) == {"test", "head"} and all(isinstance(one[key], str) for key in one)
+            for one in raw)):
+        raise ProofError("--accepted is not a list of {test, head} texts")
+    return [(one["test"], one["head"]) for one in raw if one["test"].strip() and HEAD.fullmatch(one["head"])]
+
+
+def kept_accepted(root: Path, accepted: list[tuple[str, str]], names: list[str], head: str,
+                  test_paths: list[str]) -> dict[str, str]:
+    """The head each of `names` is accepted at: an entry names it, the entry's head is an ancestor of `head`, and no
+    file of the test changed from that head to `head` (ADR-delivery-049; `test_paths` are the proof's changed tests)."""
+    changed_since: dict[str, set[str] | None] = {}
+    kept: dict[str, str] = {}
+    for name in names:
+        files = {path for path in test_paths if name.startswith(path)} or set(test_paths)
+        for test, since in accepted:
+            if test != name:
+                continue
+            if since not in changed_since:
+                ancestor = git(root, "merge-base", "--is-ancestor", since, head, check=False).returncode == 0
+                changed_since[since] = {path for _status, path in changed_paths(root, since, head)} if ancestor else None
+            if changed_since[since] is not None and not changed_since[since] & files:
+                kept[name] = since
+                break
+    return kept
+
+
+def accepted_reason(kept: dict[str, str]) -> str:
+    return "; ".join(f"{', '.join(sorted(name for name in kept if kept[name] == since))} accepted at {since}"
+                     for since in sorted(set(kept.values())))
+
+
+def unmeasured_result(idle: list[str], kept: dict[str, str], with_change: dict[str, dict],
+                      without: dict[str, dict]) -> dict:
+    """The `unmeasured` verdict of a proof whose every row ran no test or was accepted."""
+    reason = "; ".join(part for part in (no_test_ran(idle, with_change, without) if idle else "",
+                                         accepted_reason(kept)) if part)
+    return {**unmeasured(reason), "unmeasured": sorted({*idle, *kept}), **({"accepted": sorted(kept)} if kept else {})}
+
+
 def no_test_ran(names: list[str], *runs: dict[str, dict]) -> str:
     """`no test ran in <names>`, with `: <reason>` for the reasons the rows of `names` in `runs` carry (issue 2526)."""
     why = sorted({row["reason"] for run in runs for name in names if (row := run.get(name)) and row["reason"]})
@@ -503,7 +557,7 @@ def proof_path(root: Path, branch: str) -> Path:
 
 
 def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: str,
-          branch: str | None = None, documents: object = None) -> dict:
+          branch: str | None = None, documents: object = None, accepted: object = None) -> dict:
     snapshot = resolve_project.resolve(repo_root)
     if snapshot["bindings"]["workflow"].get("tests") is None:
         return unmeasured(NO_DECLARATION)
@@ -511,11 +565,11 @@ def prove(repo_root: str, integration_branch: str, head: str | None, run_dir: st
     # `NoBuildSlot`, not waited for, when every slot is held. That comes before its first change: the clearing of
     # another call's checkouts and the merge of the integration branch (ADR-delivery-042).
     with build_slot.hold(build_slot.declared(), on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
-        return _prove(snapshot, integration_branch, head, run_dir, branch, documents)
+        return _prove(snapshot, integration_branch, head, run_dir, branch, documents, accepted)
 
 
 def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: str,
-           branch: str | None, documents: object) -> dict:
+           branch: str | None, documents: object, accepted: object) -> dict:
     declared = snapshot["bindings"]["workflow"]["tests"]
     root = Path(snapshot["project"]["root"])
     fail_proof_dir = Path(os.path.abspath(run_dir)) / "fail-proof"
@@ -544,6 +598,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
             limit = run_limit(len(test_paths), test_paths)
     non_test = [(status, path) for status, path in changed if not is_test[path]]
     documented = read_documents([] if documents is None else documents)
+    acceptances = read_accepted([] if accepted is None else accepted)
     entry = snapshot["bindings"]["commands"][declared["run"]]
     checkout = fail_proof_dir / f"checkout-{head}"
     fail_proof_dir.mkdir(parents=True, exist_ok=True)
@@ -557,12 +612,18 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
         except NoTestsSelected:
             return unmeasured(f"{NO_CHANGED_TEST} case: the run selected none of {', '.join(test_paths)}")
         failing = sorted(name for name, row in with_change.items() if row["ran"] and not row["passed"])
+        idle = sorted(name for name, row in with_change.items() if not row["ran"])
+        kept = kept_accepted(root, acceptances, sorted({*failing, *idle}), head, test_paths) if acceptances else {}
+        failing = [name for name in failing if name not in kept]
+        idle = [name for name in idle if name not in kept]
         if failing:
-            idle = sorted(name for name, row in with_change.items() if not row["ran"])
             reason = f"{', '.join(failing)} does not pass with the change"
             error = ProofError(f"{reason}; {no_test_ran(idle, with_change)}" if idle else reason)
-            error.unmeasured = idle
+            error.unmeasured, error.failing = idle, failing
             raise error
+        with_change = {name: row for name, row in with_change.items() if name not in kept}
+        if kept and not any(row["ran"] for row in with_change.values()):
+            return unmeasured_result(idle, kept, with_change, {})
         # The run without the change starts from a clean checkout: what the first run built or edited must not reach it.
         remove_checkout(root, checkout)
         add_checkout(root, checkout, head)
@@ -588,7 +649,7 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
               **({} if row["text"] is None else {"text": row["text"]})}
              for name, row in sorted(with_change.items()) if name not in ran_nothing]
     if len(ran_nothing) == len(with_change):
-        return {**unmeasured(no_test_ran(ran_nothing, with_change, without)), "unmeasured": ran_nothing}
+        return unmeasured_result(ran_nothing, kept, with_change, without)
     for row in tests:
         name = row["name"]
         if with_change[name]["untouched"]:
@@ -603,9 +664,9 @@ def _prove(snapshot: dict, integration_branch: str, head: str | None, run_dir: s
               "tests": tests, "passing": passing, "warnings": warnings}
     if passing:
         result["named"] = [{"finding": name, "restates": "a test that passes without the change"} for name in passing]
-    if ran_nothing:
-        result["unmeasured"] = ran_nothing
-        result["reason"] = no_test_ran(ran_nothing, with_change, without)
+    if ran_nothing or kept:
+        left = unmeasured_result(ran_nothing, kept, with_change, without)
+        result.update({key: left[key] for key in ("unmeasured", "reason", "accepted") if key in left})
     if keep_for is not None:
         try:
             suite_record.write_proof(proof_path(root, keep_for), head, result)
@@ -633,6 +694,7 @@ def build_parser() -> argparse.ArgumentParser:
                        else parser.error("--head must be 40 lowercase hex"))
     which.add_argument("--branch")
     sub.add_argument("--documents", type=json_list)
+    sub.add_argument("--accepted", type=json_list)
     sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     return parser
 
@@ -642,7 +704,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(stdin_args.expand(argv, parser))
     try:
         result = prove(args.repo_root, args.integration_branch, args.head, args.run_dir, args.branch,
-                       args.documents)
+                       args.documents, args.accepted)
     except resolve_project.ContractError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
                                    "tests": [], "passing": [], "named": [], "error": {
@@ -669,7 +731,8 @@ def main(argv: list[str] | None = None) -> int:
     except ProofError as error:
         resolve_project.emit_json({"verdict": "error", "measured": False, "reason": str(error),
                                    "tests": [], "passing": [], "named": [],
-                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {})})
+                                   **({"unmeasured": error.unmeasured} if error.unmeasured else {}),
+                                   **({"failing": error.failing} if error.failing else {})})
         return 1
     resolve_project.emit_json(result)
     return 0

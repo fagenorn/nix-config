@@ -88,7 +88,9 @@ def snapshot(root, tests, adapter="adapter.sh"):
             "bindings": {"commands": commands, "workflow": {"tests": tests} if tests else {}}}
 
 
-class ProveTest(unittest.TestCase):
+class ProveFixture:
+    """The git repository, the shell adapter and the helpers every proof case builds on."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -134,7 +136,8 @@ class ProveTest(unittest.TestCase):
         git(self.root, "checkout", "-q", "issue")
         return tip
 
-    def prove(self, tests, expect=0, documents=None, which=None, no_run="", fail="", untouched="", texts=""):
+    def prove(self, tests, expect=0, documents=None, which=None, no_run="", fail="", untouched="", texts="",
+              accepted=None):
         out = io.StringIO()
         with mock.patch.object(fail_proof.resolve_project, "resolve",
                                return_value=snapshot(self.root, tests)), \
@@ -145,7 +148,8 @@ class ProveTest(unittest.TestCase):
                                     "--integration-branch", "main",
                                     *(which or ["--head", self.head]),
                                     "--run-dir", str(self.run_dir),
-                                    *([] if documents is None else ["--documents", json.dumps(documents)])])
+                                    *([] if documents is None else ["--documents", json.dumps(documents)]),
+                                    *([] if accepted is None else ["--accepted", json.dumps(accepted)])])
         self.assertEqual(code, expect, out.getvalue())
         return json.loads(out.getvalue())
 
@@ -178,6 +182,8 @@ class ProveTest(unittest.TestCase):
             time.sleep(0.05)
         return holder, ready.read_text(encoding="utf-8")
 
+
+class ProveTest(ProveFixture, unittest.TestCase):
     def test_a_fail_proof_that_carries_a_holders_value_is_refused_while_the_slot_is_full_where_the_process_tables_answer(self):
         _, token = self.hold_the_only_host_slot()
         with mock.patch.dict(os.environ, {build_slot.ENV: token}), contextlib.redirect_stderr(io.StringIO()):
@@ -895,6 +901,60 @@ class ProveTest(unittest.TestCase):
         self.assertEqual(self.log.read_text(encoding="utf-8").splitlines(),
                          [f"{tip} {' '.join(expected)}"] * 2)
         self.assertEqual(timeouts, [1140, 1140])
+
+
+class AcceptedProofTest(ProveFixture, unittest.TestCase):
+    """ADR-delivery-049: a test the lead accepted as failing at an earlier head is kept unmeasured."""
+
+    def commit(self, message, **files):
+        for name, text in files.items():
+            self.write(name.replace("__", "/").replace("_dot_", "."), text)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", message)
+        return git(self.root, "rev-parse", "HEAD")
+
+    def test_an_accepted_failing_test_is_kept_unmeasured_until_a_fix_edits_its_file_or_another_test_fails(self):
+        git(self.root, "rm", "-q", "-f", "tests/indep.sh")
+        accepted_at = self.commit("only dep")
+        entry = {"test": "tests/dep.sh", "head": accepted_at}
+        fix = self.commit("review fix", src__lib_dot_txt="fixed\n")
+        failing = "tests/dep.sh"
+        # Without the acceptance the failing test is the error, and it is named in `failing`.
+        result = self.prove(self.declared(), expect=1, fail=failing, which=["--head", fix])
+        self.assertEqual((result["verdict"], result["failing"]), ("error", ["tests/dep.sh"]))
+        # A later commit that changes only a non-test file keeps it, unmeasured.
+        result = self.prove(self.declared(), fail=failing, which=["--head", fix], accepted=[entry])
+        self.assertEqual((result["verdict"], result["measured"], result["tests"], result["passing"]),
+                         ("unmeasured", False, [], []))
+        self.assertEqual((result["unmeasured"], result["accepted"]), (["tests/dep.sh"], ["tests/dep.sh"]))
+        self.assertIn(f"tests/dep.sh accepted at {accepted_at}", result["reason"])
+        # The head it was accepted at keeps it too.
+        result = self.prove(self.declared(), fail=failing, which=["--head", accepted_at], accepted=[entry])
+        self.assertEqual(result["verdict"], "unmeasured")
+        # A commit that edits the test's file is the error again.
+        edited = self.commit("edit the test", tests__dep_dot_sh="dep edited\n")
+        result = self.prove(self.declared(), expect=1, fail=failing, which=["--head", edited], accepted=[entry])
+        self.assertEqual((result["verdict"], result["failing"]), ("error", ["tests/dep.sh"]))
+        # A commit that adds another failing test names it, and only it.
+        git(self.root, "checkout", "-q", "-b", "added", fix)
+        added = self.commit("another test", tests__other_dot_sh="other\n")
+        result = self.prove(self.declared(), expect=1, fail="tests/dep.sh tests/other.sh", which=["--head", added],
+                            accepted=[entry])
+        self.assertEqual((result["verdict"], result["failing"]), ("error", ["tests/other.sh"]))
+
+    def test_an_acceptance_that_is_malformed_blank_or_not_of_an_ancestor_head_accepts_nothing(self):
+        git(self.root, "rm", "-q", "-f", "tests/indep.sh")
+        accepted_at = self.commit("only dep")
+        fix = self.commit("review fix", src__lib_dot_txt="fixed\n")
+        git(self.root, "checkout", "-q", "-b", "aside", accepted_at)
+        aside = self.commit("aside", src__aside_dot_txt="a\n")
+        for bad in ([{"test": "tests/dep.sh"}], {"test": "tests/dep.sh", "head": accepted_at}, ["tests/dep.sh"]):
+            result = self.prove(self.declared(), expect=1, accepted=bad, which=["--head", fix])
+            self.assertIn("--accepted is not a list", result["reason"])
+        for entry in ({"test": "  ", "head": accepted_at}, {"test": "tests/dep.sh", "head": "abc"},
+                      {"test": "tests/dep.sh", "head": aside}):
+            result = self.prove(self.declared(), expect=1, fail="tests/dep.sh", accepted=[entry], which=["--head", fix])
+            self.assertEqual((result["verdict"], result["failing"]), ("error", ["tests/dep.sh"]))
 
 
 class RunLimitTest(unittest.TestCase):
