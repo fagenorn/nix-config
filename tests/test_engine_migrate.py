@@ -205,7 +205,8 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
                                           engine_core.group_ids(procedure))
         self.assertEqual(engine_core.reentry(procedure, inputs, events, None).step, "renew")
         chain = [("renew", "renewed", {}), ("looked", "open", {**placed, "pr": 7, "head": head}),
-                 ("reread", "needed", {"answer": None, "words": None}), ("standing", "conflicted", {}),
+                 ("reread", "needed", {"answer": None, "words": None}), ("rekeep", "needed", {}),
+                 ("standing", "conflicted", {}),
                  ("prepare", "ready", {**placed, "title": "t", "body": "b"}), ("expect", "clean", {"head": head}),
                  ("push", "ok", {}), ("pushed", "pushed", {}), ("find-pull", "open", {"pr": 7}),
                  ("refresh", "unchanged", {}), ("opened", "open", {"pr": 7}), ("gate", "conflicted", {})]

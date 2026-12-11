@@ -14,7 +14,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
     look-approval carry --repo <owner/name> --issue <n> --pr <n> --from <sha> --head <sha> --own-files
     look-approval latest --repo <owner/name> --issue <n> --pr <n>
     look-approval keep --repo <owner/name> --issue <n> --pr <n> --head <sha>
-    look-approval rematch --repo <owner/name> --issue <n> --pr <n> --head <sha> --run-dir <path>
+    look-approval rematch --repo <owner/name> --issue <n> --pr <n> --head <sha> --run-dir <path>   (`--root-dir` is the same flag: the engine passes `run.root_dir` by that name)
     look-approval judge            (no options; reads stdin; no network)
 
 1. `post` writes `look_marker.approval_body(...)` with `forge_markers.post`, then reads the issue's
