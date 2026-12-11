@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import service
+from agent_tools.console import service, suite_time
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
 
 from . import console_test_support as support
@@ -419,6 +419,46 @@ class IdleRebuildTest(Case):
         self.assertIn("settle_writes: the write", str(unsettled.exception))
         self.assertIn("(marked by hook) was not drawn within 0 s", str(unsettled.exception))
         self.assertEqual(settling.unsettled_writes, [str(unsettled.exception)])
+
+
+class InputCompareTest(Case):
+    """Each input the signature compares asks for a plan when it changes alone (ADR-console-128, #2647).
+
+    `verify_signature` is off: verifying plans on an equal signature too, which would hide a member taken out of `VIEW_INPUTS`."""
+
+    def plans_after(self, change):
+        """The `_plan` calls of the next unforced pass over equal inputs, then of the next one after `change` (made under `_ingest`)."""
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: 1_800_000_000.0, session_poll_seconds=3600, verify_signature=False)  # the clock stays still
+        svc.open_reader()
+        for _ in range(2):  # the first readings are changes, and a choice noted after one is seen by the next
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        with mock.patch.object(svc, "_plan", wraps=svc._plan) as plan:
+            svc._publish(cause="poll_sessions")  # an unforced mark with nothing changed
+            unchanged = plan.call_count
+            with svc._ingest:
+                change(svc)
+            svc._publish(cause="poll_sessions")
+            return unchanged, plan.call_count
+
+    def test_changing_account_numbers_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_account_numbers", {**svc._account_numbers, "work": 7})), (0, 1))
+
+    def test_changing_numbers_established_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_numbers_established", {**svc._numbers_established, "work": "acc-1"})), (0, 1))
+
+    def test_changing_retired_numbers_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_retired_numbers", {**svc._retired_numbers, "sprint-1": (3, "a", "b")})), (0, 1))
+
+    def test_changing_profiles_read_alone_plans_a_pass(self):
+        self.assertEqual(self.plans_after(lambda svc: setattr(svc, "_profiles_read", not svc._profiles_read)), (0, 1))
+
+    def test_changing_suite_time_alone_plans_a_pass(self):
+        def set_in_place(svc):  # as `poll_suite_time` does: a key of the same dict
+            svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
+        # The reading is in the derive's arguments, so the key differs: the pass plans once for the key compare and once to derive.
+        self.assertEqual(self.plans_after(set_in_place), (0, 2))
 
 
 def rebuilt_writes(svc):
