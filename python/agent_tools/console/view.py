@@ -984,7 +984,7 @@ pick-up promise. With `steps` (#2657: a sprint id to the `movement.OpenStep` the
 a sprint that has not ended whose unread, unheld messages include one with `delivered_at` set (a text message or a card answer), the sprint is in
 its step form: a relayed message's pick-up is the fixed `PICKUP_STEP_TEXT` (it names no step), `tell_text` is `TELL_STEP_TEXT` built from the
 step's text (the manager is in the middle of a step, named, and reads this when that step ends; no minute and no next turn) and `tell_since` is
-the step's start as an ISO time (null in every other case; the page draws the age from its own clock, ADR-console-131). `unread_text` and `unread_since` (#2657) are the fixed `UNREAD_DELIVERED_TEXT` and the earliest `delivered_at` once `sprints.confirmed_unread_since` finds a delivered message still unread (the relay confirmed it `CONFIRMED_UNREAD_AFTER_MS` ago or more), else null, and null on an ended sprint; they are fixed words and a time, so no scrub changes them. Without such a step or such a message the
+the step's start as an ISO time (null in every other case; the page draws the age from its own clock, ADR-console-131). `unread_text` and `unread_since` (#2657) are `UNREAD_DELIVERED_TEXT` (in the step form `UNREAD_STEP_TEXT` built from the same step text, its start being `tell_since`, so the row line says the three things the Tell box line does) and the earliest `delivered_at` once `sprints.confirmed_unread_since` finds a delivered message still unread (the relay confirmed it `CONFIRMED_UNREAD_AFTER_MS` ago or more), else null, and null on an ended sprint; the guest scrub replaces the step form with `UNREAD_STEP_GUEST_TEXT`. Without such a step or such a message the
 minute and turn forms below stay. An unread, unheld message of a sprint whose manager waits on its account's reset (`waits_on_reset`,
 issue 2400; not on an ended sprint) is `waiting` instead of `sent` or `not_picked_up`, whatever its age: `state_text`
 `MESSAGE_WAITING_TEXT` ("waiting for the manager's return"), `state_until` the reset (null when unknown, else null for
@@ -1238,6 +1238,7 @@ from agent_tools.console.sprints import (
     TELL_TURN_TEXT,
     TURN_ACTION_TEXT,
     UNREAD_DELIVERED_TEXT,
+    UNREAD_STEP_TEXT,
     UNSTOPPED_TEXT,
     WAITING,
     WAITING_TEXT,
@@ -2880,7 +2881,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                       else TELL_STEP_TEXT.format(step=step.text) if step is not None
                       else TELL_MINUTE_TEXT if minute else TELL_TURN_TEXT),
         "tell_since": None if step is None else _utc(step.since_ms),
-        "unread_text": None if unread_since is None else UNREAD_DELIVERED_TEXT,
+        "unread_text": (None if unread_since is None else UNREAD_DELIVERED_TEXT if step is None
+                        else UNREAD_STEP_TEXT.format(step=step.text)),
         "unread_since": unread_since,
         "reach_text": UNREACHABLE_TEXT if unreachable(state) else None,
         "stoppable": (state.stop_at is None and state.stopped_at is None and ended is None),

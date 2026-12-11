@@ -1472,9 +1472,12 @@ function drawSprint(item, entry, sprint) {
   }
   if (typeof sprint.reach_text === "string") item.appendChild(el("span", "unreachable", sprint.reach_text));
   if (typeof sprint.unread_text === "string") {
-    item.appendChild(typeof sprint.unread_since === "string"
-      ? phrase("span", "unreachable unread-delivered", sprint.unread_text, " (delivered ", timeEl("ago", sprint.unread_since, ""), ")")
-      : el("span", "unreachable unread-delivered", sprint.unread_text));
+    // In a step the line says since when the step began, else since when the message was handed.
+    item.appendChild(typeof sprint.tell_since === "string"
+      ? phrase("span", "unreachable unread-delivered", sprint.unread_text, ", started ", timeEl("ago", sprint.tell_since, ""))
+      : typeof sprint.unread_since === "string"
+        ? phrase("span", "unreachable unread-delivered", sprint.unread_text, " (handed ", timeEl("ago", sprint.unread_since, ""), ")")
+        : el("span", "unreachable unread-delivered", sprint.unread_text));
   }
   if (guestDoor) return;
   const more = el("details", "sprint-more");

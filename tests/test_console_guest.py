@@ -653,6 +653,31 @@ class ScopeTest(unittest.TestCase):
         (kept,) = sprint_nodes(guest.scrub(plain))
         self.assertEqual((kept["tell_text"], kept["tell_since"]), (sprints.TELL_MINUTE_TEXT, None))
 
+    def test_scrub_says_the_unread_line_of_a_manager_in_a_step_without_naming_the_step(self):
+        rows = message_rows(messaged_row(3, "leave the schema alone"), nudged_row(4, 3, True))
+        folded = sprints.sprint_states(rows)
+        (sprint_id,) = folded
+        now = int(datetime.fromisoformat(message_at(4)).timestamp() * 1000) + sprints.CONFIRMED_UNREAD_AFTER_MS + 1000
+        began = now - 90_000
+        secret = "Wait for zq-distinct-nightly build"
+
+        def sprint_of(steps):
+            view_ = derive_view([project_state("p00", 1)], sprints=folded, now_ms=now, nudges=True, steps=steps)
+            return view_, sprint_nodes(view_)[0]
+
+        owner, own = sprint_of({sprint_id: movement.OpenStep("Bash", secret, began)})
+        self.assertEqual(own["unread_text"], sprints.UNREAD_STEP_TEXT.format(step=secret))
+        self.assertIsInstance(own["unread_since"], str)
+        scrubbed = guest.scrub(owner)
+        (shown,) = sprint_nodes(scrubbed)
+        self.assertEqual(shown["unread_text"], guest.UNREAD_STEP_GUEST_TEXT)
+        self.assertEqual((shown["unread_since"], shown["tell_since"]), (own["unread_since"], own["tell_since"]))
+        self.assertNotIn(secret.encode(), encode_view(scrubbed))
+        plain, kept_own = sprint_of(None)
+        self.assertEqual(kept_own["unread_text"], sprints.UNREAD_DELIVERED_TEXT)
+        (kept,) = sprint_nodes(guest.scrub(plain))
+        self.assertEqual(kept["unread_text"], sprints.UNREAD_DELIVERED_TEXT)
+
     def test_scrub_hides_the_repository_that_blocks_a_coming_up_card_and_keeps_it_blocked(self):
         reason = {"text": "Not ready yet; secret/repo#7 comes first.", "issues": [],
                   "elsewhere": ["secret/repo#7", "other/hidden#9"]}

@@ -4997,20 +4997,26 @@ class PageMessageLifeTest(unittest.TestCase):
             return datetime.fromtimestamp((NOW_MS - minutes * 60_000) / 1000, timezone.utc).isoformat()
 
         step_text = "The manager is in the middle of a step (Wait for the build). It reads this when that step ends."
-        unread_text = "the manager has not read a message the relay delivered"
+        unread_text = "the manager has not yet read a message it was handed; it is in a step (Wait for the build)"
+        handed_text = "the manager has not yet read a message it was handed"
         begin = {"start": {"focused": False, "clock": NOW_MS}}
         stepped = {**LIFE_SPRINT, "tell_text": step_text, "tell_since": stamp(12),
                    "unread_text": unread_text, "unread_since": stamp(7)}
+        handed = {**LIFE_SPRINT, "tell_since": None, "unread_text": handed_text, "unread_since": stamp(7)}
         plain = {**LIFE_SPRINT, "tell_since": None, "unread_text": None, "unread_since": None}
-        said, quiet = render([
+        said, only_handed, quiet = render([
             begin, {"frame": with_sprints([stepped])}, {"click": "tell-open"}, {"snapshot": True},
+            {"frame": with_sprints([handed])}, {"snapshot": True},
             {"frame": with_sprints([plain])}, {"snapshot": True},
         ])
         (line,) = sprint_lines(said)
         (hint,) = of_class(line, "p", "tell-hint")
         self.assertEqual(full(hint), step_text + " Started 12 min ago.")
         (unread,) = of_class(line, "span", "unread-delivered")
-        self.assertEqual(full(unread), unread_text + " (delivered 7 min ago)")
+        self.assertEqual(full(unread), unread_text + ", started 12 min ago")
+        (line,) = sprint_lines(only_handed)
+        (unread,) = of_class(line, "span", "unread-delivered")
+        self.assertEqual(full(unread), handed_text + " (handed 7 min ago)")
         (line,) = sprint_lines(quiet)
         self.assertEqual(full(of_class(line, "p", "tell-hint")[0]), HINT_TEXT)
         self.assertEqual(of_class(line, "span", "unread-delivered"), [])

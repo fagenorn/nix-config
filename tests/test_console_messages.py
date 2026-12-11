@@ -1058,7 +1058,7 @@ class NudgeServiceTest(MessageRouteTest):
 
     def test_the_lines_about_a_manager_in_a_step_name_no_relay_nudge_or_session(self):
         lines = [sprints.UNREAD_DELIVERED_TEXT, sprints.PICKUP_STEP_TEXT, sprints.TELL_STEP_TEXT.format(step="Wait for the build"),
-                 guest.TELL_STEP_GUEST_TEXT]
+                 sprints.UNREAD_STEP_TEXT.format(step="Wait for the build"), guest.UNREAD_STEP_GUEST_TEXT, guest.TELL_STEP_GUEST_TEXT]
         for line in lines:
             with self.subTest(line=line):
                 self.assertIsNone(re.search(r"(?i)\b(relay\w*|nudg\w*|session\w*)\b", line))

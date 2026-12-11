@@ -1166,6 +1166,7 @@ TELL_MINUTE_TEXT = "The manager picks it up within a minute."
 TELL_TURN_TEXT = "The manager picks it up at its next turn."
 CONFIRMED_UNREAD_AFTER_MS = 300_000
 UNREAD_DELIVERED_TEXT = "the manager has not yet read a message it was handed"
+UNREAD_STEP_TEXT = "the manager has not yet read a message it was handed; it is in a step ({step})"
 PICKUP_STEP_TEXT = "the manager reads it when its current step ends"
 TELL_STEP_TEXT = "The manager is in the middle of a step ({step}). It reads this when that step ends."
 PICKED_UP_TEXT = "picked up"

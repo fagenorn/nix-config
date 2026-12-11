@@ -137,7 +137,7 @@ by that profile's account.
 `sprint_labels` gives the label of the account each running sprint's manager is on, a `retired` one
 first (a detached one has none), and `scrub` adds it as `account_label` to
 every sprint node (None for a sprint it does not know) and replaces a sprint's `stop_text` with
-`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. `scrub` sets `console_faults` to `[]`: those faults name accounts and are the owner's to act on (#2528). A sprint whose `tell_since` is a string (the step form of the Tell line, #2657) has its `tell_text` replaced by the fixed `TELL_STEP_GUEST_TEXT`, which says the manager is in the middle of a step and reads this when it ends without naming it, since the step's name is copied from the manager's own command description and is the owner's alone; `tell_since`, `PICKUP_STEP_TEXT`, `unread_text` and `unread_since` pass through, as they carry no manager words. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
+`STOP_FAILED_TEXT`, and each `unstopped` item's `text` with `UNSTOPPED_TEXT`, which carry no reason: a stop failure's reason can name a profile. `scrub` sets `console_faults` to `[]`: those faults name accounts and are the owner's to act on (#2528). A sprint whose `tell_since` is a string (the step form of the Tell line, #2657) has its `tell_text` replaced by the fixed `TELL_STEP_GUEST_TEXT`, which says the manager is in the middle of a step and reads this when it ends without naming it, since the step's name is copied from the manager's own command description and is the owner's alone; The same sprint's `unread_text`, which in the step form names the step, is likewise replaced by the fixed `UNREAD_STEP_GUEST_TEXT`; `tell_since`, `PICKUP_STEP_TEXT` and `unread_since` pass through, as they carry no manager words. A stalled sprint's `manager_text` is likewise cut to `STALLED_TEXT` and the stall card's `last_reason` becomes `MANAGER_REASON_TEXT`, since a recorded stall can read `<profile> is being removed` (a failed start's text is already `manager.plain_reason`, never the reason). `scrub` hides the other repositories' blockers of a coming-up card (`not_ready.elsewhere` and the item's own `blocked_elsewhere` become `ELSEWHERE_HIDDEN` for each, and the text `NOT_READY_ELSEWHERE_TEXT` names becomes `NOT_READY_ELSEWHERE_GUEST_TEXT`), since such a repository may not be shared; the card stays not ready. `scrub` also sets `own_signin`, a copy of its argument or None:
 the run of the profiles the guest added that his page shows, the newest running one else the newest (`own_signin`: `state`, `at`, `attempt`, never
 a profile name). `profile_labels(numbers, mine)` and `retired_labels(retired, numbers, mine)` apply
 the `yours` rule to a sprint's label as `pool_view` does to a row's, so every profile of a
@@ -732,6 +732,7 @@ NOT_READY_ELSEWHERE_GUEST_TEXT = "Not ready yet; an issue of another repository 
 ELSEWHERE_HIDDEN = "another repository"
 UNSTOPPED_TEXT = "The manager of a dropped sprint could not be stopped; trying again"
 TELL_STEP_GUEST_TEXT = "The manager is in the middle of a step. It reads this when that step ends."
+UNREAD_STEP_GUEST_TEXT = "the manager has not yet read a message it was handed; it is in the middle of a step"
 
 
 def _accounts(capacity: Mapping) -> list[tuple[bool, list[str], str]]:
@@ -947,6 +948,8 @@ def scrub(view: Mapping, pool: Mapping | None = None,
                     result["manager_text"] = STALLED_TEXT
                 if isinstance(node.get("tell_since"), str):
                     result["tell_text"] = TELL_STEP_GUEST_TEXT
+                    if isinstance(node.get("unread_text"), str):
+                        result["unread_text"] = UNREAD_STEP_GUEST_TEXT
             if node.get("type") == "inbox_item" and node.get("reason") == "manager":
                 result["last_reason"] = MANAGER_REASON_TEXT
             reason = node.get("not_ready")

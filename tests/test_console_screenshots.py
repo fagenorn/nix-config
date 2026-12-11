@@ -3328,7 +3328,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
                         sprint["tell_text"],
                         "The manager is in the middle of a step (Wait for the nightly build). It reads this when that step ends.")
                     self.assertAlmostEqual(datetime.fromisoformat(sprint["tell_since"]).timestamp(), now_s - 14 * 60, delta=1)
-                    self.assertEqual(sprint["unread_text"], "the manager has not yet read a message it was handed")
+                    self.assertEqual(
+                        sprint["unread_text"],
+                        "the manager has not yet read a message it was handed; it is in a step (Wait for the nightly build)")
                     self.assertAlmostEqual(datetime.fromisoformat(sprint["unread_since"]).timestamp(), now_s - 11 * 60, delta=1)
                 elif state == "manager-step-read":
                     (sprint,) = running
