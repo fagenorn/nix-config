@@ -729,6 +729,15 @@ class BuildSlotTest(unittest.TestCase):
         self.addCleanup(os.close, got[1])
         self.assertIn(got[0].name, [f"slot-{index}.lock" for index in range(build_budget.FALLBACK_COUNT)])
 
+    def test_on_the_count_fallback_a_waiter_beside_a_held_alone_claim_is_told_that_and_not_the_count(self) -> None:
+        directory = build_slot.slot_dir()
+        alone = build_slot._take(directory, 12, build_slot.Claim("heavy", 30 << 30, time.time(), None, True))
+        self.addCleanup(os.close, alone[1])
+        waiting = build_slot.join(directory, "fallback", False, 1, None, "small")
+        self.addCleanup(build_slot.leave, waiting)
+        self.assertIsNone(build_slot.try_admit(directory, 12, waiting, self.budget_admission(None)))
+        self.assertEqual(waiting.blocked, build_slot.BUDGET_ALONE_HELD_TEXT)
+
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()
         occupants = [build_slot._take(directory, 2) for _ in range(2)]

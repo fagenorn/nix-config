@@ -329,10 +329,10 @@ def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, 
     floor now. `alone_held` is true while a holder runs alone, and `alone_ahead` is the charge of a first waiter that runs
     alone and that nothing may pass now (None otherwise)."""
     gib = build_budget.GIB
-    if admission.budget is None or admission.floor is None:
-        return f"{build_budget.FALLBACK_COUNT} jobs at a time while the history or the floor record cannot be read"
     if alone_held:
         return BUDGET_ALONE_HELD_TEXT
+    if admission.budget is None or admission.floor is None:
+        return f"{build_budget.FALLBACK_COUNT} jobs at a time while the history or the floor record cannot be read"
     if alone_ahead is not None:
         return BUDGET_ALONE_AHEAD_TEXT.format(ahead=alone_ahead / gib)
     ever = build_budget.most_free(held, admission.floor)
