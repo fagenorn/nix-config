@@ -20,7 +20,7 @@ from unittest import mock
 
 from agent_tools.delivery import host_admission, size_caps, verify_history
 from agent_tools.delivery.engine_ledger import RunState
-from agent_tools.hosts import build_slot, slot_ancestry
+from agent_tools.hosts import build_budget, build_slot, slot_ancestry
 
 TIER = "fast"  # standard library only; the holders are small child processes
 
@@ -425,6 +425,62 @@ class BuildSlotTest(unittest.TestCase):
         self.assertAlmostEqual(seen["raised"]["charge"] / gib, 20.4, places=6)  # raised in place for the nested start
         self.assertEqual(seen["restored"], seen["small"])  # and put back
         self.assertEqual(sorted(path.name for path in self.slots.glob("ticket-*.lock")), [])
+
+    def budget_admission(self, budget_gib: float | None, table: dict[str, int] | None = None) -> build_budget.Admission:
+        """An admission over a fresh floor reading of 43 GiB free over 10 GiB (None: the fallback count)."""
+        if budget_gib is None:
+            return build_budget.Admission(None)
+        floor = build_budget.FloorReading(43 << 30, 10 << 30, time.time() - 1)
+        return build_budget.Admission(round(budget_gib * (1 << 30)), table or {}, floor)
+
+    def test_a_stream_of_small_jobs_cannot_hold_the_first_waiter_back_once_the_holder_it_waited_on_ends(self) -> None:
+        gib = 1 << 30
+        directory = build_slot.slot_dir()
+        admission = self.budget_admission(30)
+        holder = build_slot._take(directory, 12, build_slot.Claim("a", 6 * gib, time.time() - 100, 1))  # before the first waiter
+        released = threading.Event()  # set once the body closes the holder's descriptor itself
+        self.addCleanup(lambda: released.is_set() or os.close(holder[1]))
+        heavy = build_slot.join(directory, "heavy", False, 10, 25 * gib, "heavy")
+        smalls = [build_slot.join(directory, f"small-{index}", False, 11 + index, 5 * gib, "small") for index in range(4)]
+        for waiting in (heavy, *smalls):
+            self.addCleanup(build_slot.leave, waiting)
+        self.assertIsNone(build_slot.try_admit(directory, 12, heavy, admission))  # 6 + 25 does not fit
+
+        # one small job fits beside the first waiter's reservation (25 + 5 = 30) ...
+        first = build_slot.try_admit(directory, 12, smalls[0], admission)
+        self.assertIsNotNone(first)
+        self.addCleanup(os.close, first[1])
+        # ... but a second would take what the first waiter needs once the holder ends: it waits
+        for small in smalls[1:]:
+            self.assertIsNone(build_slot.try_admit(directory, 12, small, admission))
+
+        # the holder ends: the first waiter starts at once, however many small jobs wait behind it
+        os.close(holder[1])
+        released.set()
+        taken = build_slot.try_admit(directory, 12, heavy, admission)
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, taken[1])
+
+    def test_with_the_floor_or_history_unreadable_four_run_at_a_time_counting_holders_in_every_slot_file(self) -> None:
+        directory = build_slot.slot_dir()
+        admission = self.budget_admission(None)
+        claim = build_slot.Claim("held", 1 << 30, time.time())
+        # budget mode left 8 holders in slot-4..11 (the first four ended): four more must not start beside them
+        taken = [build_slot._take(directory, 12, claim) for _ in range(12)]
+        for _path, descriptor in taken[:4]:
+            os.close(descriptor)
+        self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in taken[4:7]])
+        waiting = build_slot.join(directory, "fallback", False, 1, None, "small")
+        self.addCleanup(build_slot.leave, waiting)
+        self.assertIsNone(build_slot.try_admit(directory, 12, waiting, admission))
+
+        # with three holders left, the fourth starts, in a file of the first four
+        for _path, descriptor in taken[7:]:
+            os.close(descriptor)
+        got = build_slot.try_admit(directory, 12, waiting, admission)
+        self.assertIsNotNone(got)
+        self.addCleanup(os.close, got[1])
+        self.assertIn(got[0].name, [f"slot-{index}.lock" for index in range(build_budget.FALLBACK_COUNT)])
 
     def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
         directory = build_slot.slot_dir()

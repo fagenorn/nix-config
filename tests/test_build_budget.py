@@ -155,9 +155,10 @@ class AdmissionTest(unittest.TestCase):
                                          available_at=NOW.timestamp())
 
     def next_start(self, held: list[float], line: list[float], floor: build_budget.FloorReading | None = None,
-                   admitted: list[float] | None = None) -> int | None:
+                   admitted: list[float] | None = None, passed: list[float] | None = None) -> int | None:
         return build_budget.next_start([round(gib * GIB) for gib in held], [round(gib * GIB) for gib in line], self.BUDGET,
-                                       floor or self.floor(), [round(gib * GIB) for gib in admitted or []])
+                                       floor or self.floor(), [round(gib * GIB) for gib in admitted or []],
+                                       [round(gib * GIB) for gib in passed or []])
 
     def test_a_job_starts_only_when_its_charge_fits_beside_the_held_charges_the_reservation_and_the_floor(self) -> None:
         # a test kind starts beside a held heavy charge; a second heavy one does not
@@ -169,6 +170,9 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(self.next_start([20.4], [20.4, 0.1]), 1)
         self.assertEqual(self.next_start([5.0], [28.0, 2.0]), 1)  # 2 + 28 = 30 fits the budget
         self.assertIsNone(self.next_start([5.0], [28.0, 3.0]))  # 3 fits beside the held 5, but not beside the reserved 28
+        # what started past the first waiter counts against its reservation: 25 + 5 + 5 > 30, so a second small job waits
+        self.assertEqual(self.next_start([6.0], [25.0, 5.0], passed=[]), 1)
+        self.assertIsNone(self.next_start([6.0, 5.0], [25.0, 5.0], passed=[5.0]))
         # only the first waiter reserves: the second, which does not fit either, holds nothing back from the third
         self.assertEqual(self.next_start([5.0], [28.0, 26.0, 1.0]), 2)
 

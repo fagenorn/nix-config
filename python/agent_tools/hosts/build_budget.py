@@ -26,16 +26,19 @@ does not overlap it.
 `effective_budget(declared_gib, records, now)` is the declared `memory_budget_gib` less the 7-day `ci_held_peak`, never under
 `MIN_CHARGE_BYTES`. Nothing is counted as already within the declared figure: the 04:24 derivation of the figure held no CI line.
 
-`next_start(held, line, budget, floor, admitted)` answers which waiter of `line` may start now, as its index, or None. `held` is the
-charge of each running holder, `line` the charges of the waiters in service order, `floor` a `FloorReading` and `admitted` the charges
-of the holders admitted at or after the reading's `available_at`. Every charge is capped at `budget`, so a kind charged over it starts
+`next_start(held, line, budget, floor, admitted, passed)` answers which waiter of `line` may start now, as its index, or None. `held`
+is the charge of each running holder, `line` the charges of the waiters in service order, `floor` a `FloorReading`, `admitted` the
+charges of the holders admitted at or after the reading's `available_at` and `passed` the charges of the holders that arrived after
+the first waiter (the ones that started past it). Every charge is capped at `budget`, so a kind charged over it starts
 once nothing is held rather than starving. A waiter may start when
 - fewer than `MAX_HOLDERS` are held;
 - the held charges and its own fit `budget`;
 - the reading's `available_bytes` less its `floor_bytes` and less `admitted` covers its own charge;
 - and, for a waiter after the first, the first waiter's charge, which it reserves because the first waiter cannot start, fits beside
-  its own. Only the first waiter reserves. The issue says later jobs "start only if they fit beside it": the held charges are not
-  added to that sum, as the first waiter does not fit beside them and no later job could ever pass.
+  its own and beside the `passed` charges. Only the first waiter reserves. The holders the first waiter waits on are not added to
+  that sum, as it does not fit beside them and no later job could ever pass; the `passed` ones are, so the jobs that start past the
+  first waiter never hold more than the budget less its charge, and it starts once the holders ahead of it end, however many small
+  jobs follow.
 
 `inputs(declaration, directory, now)` reads what the decision needs: the slot history in `directory` and the floor record that
 `verify_memory` names, the one the watcher enforces. It answers None for a host that states no `memory_budget_gib` (both counts
@@ -182,17 +185,18 @@ def effective_budget(declared_gib: float, records: Iterable[Mapping], now: float
 
 
 def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading,
-               admitted: Sequence[int]) -> int | None:
+               admitted: Sequence[int], passed: Sequence[int] = ()) -> int | None:
     """The index in `line` of the first waiter that may start now, or None (see the module docstring)."""
     if len(held) >= MAX_HOLDERS:
         return None
     taken = sum(min(charge, budget) for charge in held)
     free = floor.available_bytes - floor.floor_bytes - sum(admitted)
     reserved = None
+    behind = sum(min(charge, budget) for charge in passed)
     for index, raw in enumerate(line):
         charge = min(raw, budget)
         if (taken + charge <= budget and charge <= free
-                and (reserved is None or reserved + charge <= budget)):
+                and (reserved is None or reserved + behind + charge <= budget)):
             return index
         if index == 0:
             reserved = charge
@@ -220,11 +224,12 @@ class Admission:
         raw = self.table.get(kind, UNMEASURED_BYTES)
         return raw if self.budget is None else min(raw, self.budget)
 
-    def next_start(self, held: Sequence[int], line: Sequence[int], admitted: Sequence[int] = ()) -> int | None:
+    def next_start(self, held: Sequence[int], line: Sequence[int], admitted: Sequence[int] = (),
+                   passed: Sequence[int] = ()) -> int | None:
         """The index in `line` of the waiter that may start now, or None (`next_start` by memory, else the count)."""
         if self.budget is None or self.floor is None:
             return 0 if line and len(held) < FALLBACK_COUNT else None
-        return next_start(held, line, self.budget, self.floor, admitted)
+        return next_start(held, line, self.budget, self.floor, admitted, passed)
 
 
 def _read_history(directory: Path) -> list[dict]:

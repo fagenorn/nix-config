@@ -52,13 +52,15 @@ polls first, and an older ordinary waiter can take one ahead of the line.
 
 The memory budget (issue 2638, ADR-delivery-048, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
 `count` is `build_budget.MAX_HOLDERS`, the pool `slot-0..11.lock`, and `kind` (`verify_history.job_kind`; none charges as an
-unmeasured kind) names what a holder is charged. Under `queue.lock` the taker writes the JSON `kind`, `charge` and
-`admitted_at` of its claim into the slot file it took (a count-only taker leaves it empty), and a ticket carries the waiter's
+unmeasured kind) names what a holder is charged. Under `queue.lock` the taker writes the JSON `kind`, `charge`,
+`admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it empty), and a ticket carries the waiter's
 `charge`. `try_admit` then lets the waiter start that `Admission.next_start` picks over the live line, reservation included,
 from the charges held in the locked slot files only (a locked file with no charge, an older generation's, counts 8 GiB) and the
-charges admitted since the floor reading. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
+charges admitted since the floor reading, and the charges of the holders that arrived after the first waiter (it reserves room
+against them: `build_budget.next_start`). A nested start (`inherited`) never waits: one of a kind charged more than its holder's
 claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
-the admission is `build_budget.FALLBACK_COUNT` files at a time under today's first-waiter rule."""
+the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
+one of the first four files) under today's first-waiter rule."""
 
 from __future__ import annotations
 
@@ -197,15 +199,18 @@ def fds() -> tuple[int, ...]:
 
 @dataclass(frozen=True)
 class Claim:
-    """What a holder of a slot file is charged: its `kind`, its `charge` in bytes and the epoch second it was admitted."""
+    """What a holder of a slot file is charged: its `kind`, its `charge` in bytes, the epoch second it was admitted and the
+    arrival stamp of its ticket (`arrival_stamp`, None when it had none), which says whether it passed a waiter."""
 
     kind: str | None
     charge: int
     admitted_at: float | None
+    arrived: int | None = None
 
 
 def _claim_bytes(claim: Claim) -> bytes:
-    return json.dumps({"admitted_at": claim.admitted_at, "charge": claim.charge, "kind": claim.kind}, sort_keys=True).encode("utf-8")
+    return json.dumps({"admitted_at": claim.admitted_at, "arrived": claim.arrived, "charge": claim.charge, "kind": claim.kind},
+                      sort_keys=True).encode("utf-8")
 
 
 def _write(descriptor: int, data: bytes) -> None:
@@ -222,7 +227,10 @@ def _read_claim(descriptor: int) -> Claim:
             raise ValueError(charge)
         if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
             stamp = None
-        return Claim(kind if isinstance(kind, str) else None, charge, stamp)
+        arrived = record.get("arrived")
+        if isinstance(arrived, bool) or not isinstance(arrived, int):
+            arrived = None
+        return Claim(kind if isinstance(kind, str) else None, charge, stamp, arrived)
     except (OSError, ValueError, KeyError, TypeError):
         return Claim(None, build_budget.UNMEASURED_BYTES, None)
 
@@ -291,7 +299,7 @@ def _raise_claim(descriptor: int, charge: int, kind: str) -> Callable[[], None]:
     held = _read_claim(descriptor)
     if charge <= held.charge:
         return lambda: None
-    _write(descriptor, _claim_bytes(Claim(held.kind or kind, charge, held.admitted_at)))
+    _write(descriptor, _claim_bytes(Claim(held.kind or kind, charge, held.admitted_at, held.arrived)))
     return lambda: _write(descriptor, original)
 
 
@@ -535,16 +543,18 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
                      admission: build_budget.Admission, now: float) -> tuple[Path, int] | None:
     """The slot file this waiter takes when `admission` lets it start now, else None; the caller holds `queue.lock`."""
     ticket = waiting.ticket
-    pool = count if admission.budget is not None else min(count, build_budget.FALLBACK_COUNT)
     service = verify_queue.service_order(queue)
     line = [build_budget.UNMEASURED_BYTES if waiter.charge is None else waiter.charge for waiter in service]
-    held = held_claims(directory, pool)
+    held = held_claims(directory, count)  # every file of the pool: budget mode may have left holders in any of them
     since = None if admission.floor is None else admission.floor.available_at
     admitted = [claim.charge for claim in held if since is not None and claim.admitted_at is not None and claim.admitted_at >= since]
-    chosen = admission.next_start([claim.charge for claim in held], line, admitted)
+    first = service[0].arrived
+    passed = [claim.charge for claim in held if first is not None and claim.arrived is not None and claim.arrived > first]
+    chosen = admission.next_start([claim.charge for claim in held], line, admitted, passed)
     if chosen is None or service[chosen].seq != ticket.seq:
         return None
-    return _take(directory, pool, Claim(waiting.kind, line[chosen], now))
+    pool = count if admission.budget is not None else min(count, build_budget.FALLBACK_COUNT)  # a fallback start takes one of the first four
+    return _take(directory, pool, Claim(waiting.kind, line[chosen], now, ticket.arrived))
 
 
 def leave(waiting: Waiting) -> None:
