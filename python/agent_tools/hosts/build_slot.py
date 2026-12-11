@@ -27,16 +27,21 @@ which cannot hold a lock another process has. With every slot taken `take` calls
 Arrival order (issue 2492, ADR-delivery-042, applying ADR-delivery-022). Waiters are granted slots in the order they
 arrived, because a first-free-poller-wins race passed a waiter for 30 minutes on 8 Dec: a waiter that polled just
 after each release was always beaten by a later one whose poll fell right after it. A waiter first `announce`s its
-arrival (an exclusively locked `arriving-<live>-<stamp>-<pid>.lock`, taken without `queue.lock`, the stamp being the
+arrival (an exclusively locked `arriving-<rank>-<stamp>-<pid>.lock`, taken without `queue.lock`, the stamp being the
 host's monotonic clock) and then `join`s the line: under `queue.lock` it takes a numbered `ticket-<12 digits>.lock`
 (`verify_queue.join`; the content is its `key`, the caller's identity, by default its pid, its `live` flag and its
 arrival stamp) and holds an exclusive `flock` on it while it waits, so a ticket whose holder died is no waiter and the
 next queue read removes it (a queue read probes with a shared lock, so a status reader's own shared probe never makes a
-dead ticket look held). Service order is live first, then arrival stamp (`verify_queue.service_order`), so a waiter that
+dead ticket look held). Service order is an activation first, then live, then arrival stamp (`verify_queue.service_order`), so a waiter that
 found `queue.lock` taken and got its ticket late is still ahead of those who arrived after it. `try_admit` runs under
 `queue.lock`: the waiter's `place` in that order decides, and only the first waiter takes a slot, when one is free (so
 several slots freed at once still go in arrival order, one poll apart), and none while an announced waiter ahead of it
-has no ticket yet; a free slot with nobody ahead is taken at once. A waiter is reported waiting (`on_wait`) only once it
+has no ticket yet; a free slot with nobody ahead is taken at once. An activation (issue 2634, ADR-delivery-042: the
+`activation` flag of its ticket, announced as `arriving-2-...`) takes the next free slot ahead of every waiter, live
+ones included, and skips the `LIVE_MARKER` check; it still takes only a free slot and ends no holder. One activation at a time: it also takes an exclusive `flock` on
+`activation-holding.lock` (`ACTIVATION_MARKER`, under `queue.lock`) and keeps it until its slot is freed or its process dies; while another
+process holds it, an activation takes nothing and activation waiters and announcements are left out of the order, so
+the deliveries behind it are not blocked. A waiter is reported waiting (`on_wait`) only once it
 has its ticket. A `queue.lock` another process holds is never waited for: `join` and `try_admit` give up that poll, so
 the limit and the stop are seen even while its holder is suspended. `leave` removes the ticket. A live-fault run keeps
 its priority through the ticket's `live` flag, and holds `LIVE_MARKER` shared while it waits, so an ordinary waiter of
@@ -73,14 +78,17 @@ DIR_ENV = "BUILD_SLOT_DIR"
 ENV = slot_ancestry.ENV
 HANDED_ENV = slot_ancestry.HANDED_ENV
 LIVE_MARKER = "live-waiting.lock"
+ACTIVATION_MARKER = "activation-holding.lock"
+ACTIVATION_ENV = "AGENT_BUILD_ACTIVATION"
 POLL_SECONDS = 0.2
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
 # Every command started inside a held slot gets these.
 DOTNET_ENV = {"UseSharedCompilation": "false", "MSBUILDDISABLENODEREUSE": "1", "DOTNET_CLI_USE_MSBUILD_SERVER": "0"}
 QUEUE_RETRY_SECONDS = 0.01
-ARRIVING = "arriving-{live:1d}-{stamp:020d}-{pid}.lock"
-_ARRIVING = re.compile(r"arriving-([01])-(\d{20})-\d+\.lock")
+ARRIVING = "arriving-{rank:1d}-{stamp:020d}-{pid}.lock"
+_ARRIVING = re.compile(r"arriving-([012])-(\d{20})-\d+\.lock")
+ORDINARY_RANK, LIVE_RANK, ACTIVATION_RANK = 0, 1, 2
 
 
 class NoBuildSlot(Exception):
@@ -199,12 +207,43 @@ def _register(directory: Path) -> int | None:
     return marker
 
 
+def _hold_activation(directory: Path) -> int | None:
+    """The `ACTIVATION_MARKER` descriptor holding its exclusive lock, None while another process holds the marker."""
+    marker = verify_queue.open_shared(directory / ACTIVATION_MARKER)
+    try:
+        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(marker)
+        return None
+    except BaseException:
+        os.close(marker)
+        raise
+    return marker
+
+
+def _activation_held(directory: Path) -> bool:
+    """Whether a process holds `ACTIVATION_MARKER`: a shared probe that its exclusive lock refuses."""
+    try:
+        marker = os.open(directory / ACTIVATION_MARKER, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:  # no activation ever took it: a delivery's probe creates nothing
+        return False
+    try:
+        fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(marker)
+    return False
+
+
 @dataclass
 class Waiting:
-    """One waiter's place in the line: its ticket (None once it has left) and its shared `LIVE_MARKER` descriptor."""
+    """One waiter's place in the line: its ticket (None once it has left), its shared `LIVE_MARKER` descriptor and,
+    once an activation took a slot, its exclusive `ACTIVATION_MARKER` descriptor (`holding`, which stays with the slot)."""
 
     ticket: verify_queue.Ticket | None
     marker: int | None = None
+    holding: int | None = None
 
 
 @contextlib.contextmanager
@@ -224,11 +263,16 @@ def arrival_stamp() -> int:
     return time.monotonic_ns()
 
 
-def announce(directory: Path, arrived: int, live: bool) -> tuple[Path, int]:
+def _rank(live: bool, activation: bool) -> int:
+    """The class of a waiter in service order: an activation, then a live waiter, then an ordinary one."""
+    return ACTIVATION_RANK if activation else LIVE_RANK if live else ORDINARY_RANK
+
+
+def announce(directory: Path, arrived: int, live: bool, activation: bool = False) -> tuple[Path, int]:
     """Publish an arrival before any attempt to join: `(file, descriptor)` of an exclusively locked
-    `arriving-<live>-<stamp>-<pid>.lock`, taken without `queue.lock`, so a waiter that has not yet got a ticket is still
-    ahead of every later arrival (`_announced_ahead`)."""
-    path = directory / ARRIVING.format(live=int(live), stamp=arrived, pid=os.getpid())
+    `arriving-<rank>-<stamp>-<pid>.lock` (rank 2 an activation, 1 a live waiter, 0 an ordinary one), taken without
+    `queue.lock`, so a waiter that has not yet got a ticket is still ahead of every later arrival (`_announced_ahead`)."""
+    path = directory / ARRIVING.format(rank=_rank(live, activation), stamp=arrived, pid=os.getpid())
     while True:
         descriptor = verify_queue.open_shared(path)
         try:
@@ -256,9 +300,11 @@ def withdraw(announced: tuple[Path, int]) -> None:
         os.close(descriptor)
 
 
-def _announced_ahead(directory: Path, ticket: verify_queue.Ticket) -> bool:
-    """True when a live announcement is ahead of `ticket` in service order (a live one for an ordinary waiter, else an
-    earlier one of its kind); an announcement nobody holds is removed. The caller holds `queue.lock`."""
+def _announced_ahead(directory: Path, ticket: verify_queue.Ticket, activations: bool = True) -> bool:
+    """True when an announcement is ahead of `ticket` in service order (one of a higher class: an activation ahead of a
+    live or ordinary waiter, a live one ahead of an ordinary waiter; else an earlier one of its class); an
+    announcement nobody holds is removed; an activation announcement is left out when `activations` is false (another
+    process holds `ACTIVATION_MARKER`). The caller holds `queue.lock`."""
     ahead = False
     for path in directory.glob("arriving-*.lock"):
         match = _ARRIVING.fullmatch(path.name)
@@ -272,8 +318,11 @@ def _announced_ahead(directory: Path, ticket: verify_queue.Ticket) -> bool:
         if not probed[1]:
             verify_queue._unlink(path)
             continue
-        live, stamp = match.group(1) == "1", int(match.group(2))
-        ahead = ahead or (live and not ticket.live) or (live == ticket.live and stamp < (ticket.arrived or 0))
+        rank, stamp = int(match.group(1)), int(match.group(2))
+        if rank == ACTIVATION_RANK and not activations:
+            continue
+        own = _rank(ticket.live, ticket.activation)
+        ahead = ahead or rank > own or (rank == own and stamp < (ticket.arrived or 0))
     return ahead
 
 
@@ -292,9 +341,9 @@ def _live_waiting(directory: Path) -> bool:
     return False
 
 
-def join(directory: Path, key: str, live: bool, arrived: int | None = None) -> Waiting | None:
+def join(directory: Path, key: str, live: bool, arrived: int | None = None, activation: bool = False) -> Waiting | None:
     """Join the line: number a ticket stamped with the arrival (`arrived`, by default now) under `queue.lock`, and
-    register a live waiter in line.
+    register a live waiter in line. An `activation` ticket is served ahead of every other waiter.
 
     None while another process holds `queue.lock`: the caller polls again."""
     stamp = arrival_stamp() if arrived is None else arrived
@@ -303,7 +352,7 @@ def join(directory: Path, key: str, live: bool, arrived: int | None = None) -> W
             return None
         while True:
             try:
-                ticket = verify_queue.join(directory, key, live, None, time.time(), arrived=stamp)
+                ticket = verify_queue.join(directory, key, live, None, time.time(), arrived=stamp, activation=activation)
                 break
             except BlockingIOError:  # `place` probed the new ticket before it was locked: its probe is over in a moment
                 time.sleep(QUEUE_RETRY_SECONDS)
@@ -323,8 +372,14 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
     Under `queue.lock`: only the first waiter in service order takes a slot, and only when one is free, so a waiter
     never passes one that arrived before it, whatever the order of their polls or the number of slots freed at once,
     nor one that arrived before it and has no ticket yet (`announce`). An ordinary waiter also takes none while a live
-    waiter holds `LIVE_MARKER` and is not in this line (a live waiter of an older module of this file has no ticket).
-    None as well while another process holds `queue.lock`."""
+    waiter holds `LIVE_MARKER` and is not in this line (a live waiter of an older module of this file has no ticket);
+    an activation is served ahead of every waiter, live ones included, so it skips that check. It still takes only a
+    free slot (`_take`): it never takes a held one and ends no holder. One activation at a time: it also takes an
+    exclusive `flock` on `ACTIVATION_MARKER` (`Waiting.holding`, kept with the slot), under `queue.lock`; while another
+    process holds the marker an activation takes nothing, and activation waiters and announcements are left out of the
+    order, so the deliveries behind a waiting activation are not blocked. The marker's descriptor is the caller's to close
+    when its slot is freed (`take` does; `leave` must not, as the waiter leaves as the slot is taken). None as well while
+    another process holds `queue.lock`."""
     ticket = waiting.ticket
     if ticket is None:
         raise ValueError("this waiter has left the line")
@@ -333,15 +388,30 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
     with _queue(directory) as locked:
         if not locked:
             return None
-        queue = verify_queue.waiters(directory, ticket, time.time())
-        if verify_queue.place(queue, ticket.seq) > 1 or _announced_ahead(directory, ticket):
-            return None
-        if not ticket.live and _live_waiting(directory):
-            return None
-        taken = _take(directory, count)
-        if taken is not None:
-            leave(waiting)
-        return taken
+        holding = None
+        if ticket.activation:
+            holding = _hold_activation(directory)
+            if holding is None:
+                return None
+            activations = True
+        else:
+            activations = not _activation_held(directory)
+        try:
+            queue = verify_queue.waiters(directory, ticket, time.time())
+            if not activations:
+                queue = [waiter for waiter in queue if not waiter.activation]
+            if verify_queue.place(queue, ticket.seq) > 1 or _announced_ahead(directory, ticket, activations):
+                return None
+            if not ticket.live and not ticket.activation and _live_waiting(directory):
+                return None
+            taken = _take(directory, count)
+            if taken is not None:
+                leave(waiting)
+                waiting.holding, holding = holding, None
+            return taken
+        finally:
+            if holding is not None:
+                os.close(holding)
 
 
 def leave(waiting: Waiting) -> None:
@@ -356,20 +426,22 @@ def leave(waiting: Waiting) -> None:
             os.close(marker)
 
 
-def place(key: str) -> int | None:
-    """The 1-based place in line of the waiter named `key`, or None when no waiter of that name is in line.
+def line() -> list[verify_queue.Waiter]:
+    """The waiters in line in service order (an activation first, then live ones, then arrival), each with its
+    `activation` flag; while a process holds `ACTIVATION_MARKER` the waiting activations come last, as `try_admit`
+    leaves them out of the order.
 
     A read-only reader for `engine status`: it takes no `queue.lock`, creates no directory or file and removes
     nothing. It lists the tickets whose lock another process holds (a ticket nobody holds is no waiter; the next
-    queue read of a waiter removes it) in service order. The only side effect is a shared `flock` probe held for
+    queue read of a waiter removes it). The only side effect is a shared `flock` probe held for
     an instant, which `join` outlasts by retrying (the reader holds no `queue.lock`, so it can probe a ticket in the
-    moment between its creation and its lock)."""
+    moment between its creation and its lock). Empty when the slot directory cannot be read."""
     directory = Path(os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR)
     waiters = []
     try:
         listed = verify_queue._tickets(directory)
     except OSError:
-        return None
+        return []
     for seq, path in listed:
         try:
             descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
@@ -382,15 +454,34 @@ def place(key: str) -> int | None:
                 record = verify_queue._parse(descriptor)
                 if record is not None and record["reserved_until"] is None:
                     waiters.append(verify_queue.Waiter(seq, record["live"], record["repository"], record["key"],
-                                                       arrived=record.get("arrived")))
+                                                       arrived=record.get("arrived"),
+                                                       activation=record.get("activation", False)))
             except OSError:
                 pass
         finally:
             os.close(descriptor)
-    for index, waiter in enumerate(verify_queue.service_order(waiters)):
+    ordered = verify_queue.service_order(waiters)
+    if any(waiter.activation for waiter in ordered) and _activation_held(directory):
+        # `try_admit` leaves a waiting activation out of the order while another holds the marker: it is shown last.
+        ordered = [*(w for w in ordered if not w.activation), *(w for w in ordered if w.activation)]
+    return ordered
+
+
+def standing(key: str) -> tuple[int | None, bool]:
+    """`(place, activation_ahead)` of the waiter named `key`, from one read of `line`: its 1-based place in line, and
+    whether an activation waits ahead of it (never for the activation itself). `(None, False)` when no waiter of that
+    name is in line."""
+    ahead = False
+    for index, waiter in enumerate(line()):
         if waiter.key == key:
-            return index + 1
-    return None
+            return index + 1, ahead
+        ahead = ahead or waiter.activation
+    return None, False
+
+
+def place(key: str) -> int | None:
+    """The 1-based place in line of the waiter named `key` (`line`), or None when no waiter of that name is in line."""
+    return standing(key)[0]
 
 
 def _exit_on_sigterm() -> object:
@@ -408,13 +499,14 @@ def _restore_sigterm(previous: object) -> None:
 
 def wait_view(state: RunState, now: datetime | None = None) -> RunState:
     """`state` (a run's `engine_ledger.RunState`) as `engine status` shows it: an open `host-build` wait gains `place`
-    (its 1-based place in the line, None when it is in none) and `seconds` (`now`, by default the clock, minus `since`,
-    never below 0); any other state is returned as it is, and `state` is not changed."""
+    (its 1-based place in the line, None when it is in none), `activation_ahead` (true when an activation waits ahead of
+    it, issue 2634) and `seconds` (`now`, by default the clock, minus `since`, never below 0); any other state is returned as it is, and `state` is not changed."""
     wait = state.wait
     if wait is None or wait["wait"] != procedure_terms.BUILD_WAIT:
         return state
     seconds = ((now or datetime.now(timezone.utc)) - parse_rfc3339_utc(wait["since"])).total_seconds()
-    return dataclasses.replace(state, wait={**wait, "place": place(state.run), "seconds": max(0, seconds)})
+    where, ahead = standing(state.run)
+    return dataclasses.replace(state, wait={**wait, "place": where, "activation_ahead": ahead, "seconds": max(0, seconds)})
 
 
 def waiting_after(events: Sequence[Mapping], last: Mapping | None) -> bool:
@@ -436,7 +528,7 @@ class Slot:
 @contextlib.contextmanager
 def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
-         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[Slot | None]:
+         key: str | None = None, exit_on_sigterm: bool = False, activation: bool = False) -> Iterator[Slot | None]:
     """Take one of the host's `count` build slots for the block, waiting in line for a free one, and yield it.
 
     Yields None at once when `count` is None (no bound) or when an ancestor holds a slot it handed no descriptor down
@@ -449,8 +541,8 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     where the Bash tool closed the descriptor and kept the name). Where the tables answer, a name no ancestor holds open
     is no holder. A leftover that inherited the name is admitted while that slot is locked. Otherwise the caller waits in line; and
     the inherited `Slot` (`inherited` true) at once when the environment names a descriptor that holds a slot. It never writes to `os.environ`, so threads of one process each
-    take a slot of their own. Waiters are granted slots in arrival order (`join`, `try_admit`, `leave`), a `live` one
-    first. `key` names the waiter in the line (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
+    take a slot of their own. Waiters are granted slots in arrival order (`join`, `try_admit`, `leave`), an `activation`
+    first, then a `live` one. `key` names the waiter in the line (default: its pid). Raises `NoBuildSlot` when `wait_limit` seconds pass without a slot (a `wait_limit` of 0 joins,
     tries once and leaves), and `WaitStopped` when `stop()` is true on a poll while no slot came. `on_waited` is called
     once on every way out of a wait that `on_wait` began (the slot taken, or any exception, a `SystemExit` from a signal
     handler included), before the ticket is removed. With `exit_on_sigterm`, a SIGTERM that comes while the wait lasts is a
@@ -473,10 +565,10 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     announced = None
     arrived = arrival_stamp()
     try:
-        announced = announce(directory, arrived, live)
+        announced = announce(directory, arrived, live, activation)
         while True:
             if waiting is None:
-                waiting = join(directory, str(os.getpid()) if key is None else key, live, arrived)
+                waiting = join(directory, str(os.getpid()) if key is None else key, live, arrived, activation)
                 if waiting is not None:
                     withdraw(announced)
                     announced = None
@@ -515,21 +607,25 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         yield Slot(path, descriptor, False)
     finally:
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
+            finally:
+                os.close(descriptor)
         finally:
-            os.close(descriptor)
+            if waiting is not None and waiting.holding is not None:
+                os.close(waiting.holding)  # the activation marker goes with the slot
 
 
 @contextlib.contextmanager
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
-         key: str | None = None, exit_on_sigterm: bool = False) -> Iterator[Slot | None]:
+         key: str | None = None, exit_on_sigterm: bool = False, activation: bool = False) -> Iterator[Slot | None]:
     """`take` a slot for the block and export `AGENT_BUILD_SLOT=<file>:<descriptor>` to the process's descendants while
     it is held (the value it found is put back as the block ends). Yields at once when `count` is None or the
     environment already names a slot. It yields `take`'s `Slot`: the one it took, the inherited one, or None when
     there is no bound or an ancestor holds a slot. The arguments, the waiting and the exceptions are `take`'s."""
     with take(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, stop=stop, live=live, key=key,
-              exit_on_sigterm=exit_on_sigterm) as slot:
+              exit_on_sigterm=exit_on_sigterm, activation=activation) as slot:
         if slot is None or slot.inherited:
             yield slot
             return

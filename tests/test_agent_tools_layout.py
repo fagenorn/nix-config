@@ -58,6 +58,7 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.verification.verify_issues",  # inbox
         "agent_tools.verification.verify_owner",  # view, inbox
         "agent_tools.verification.verify_wait",  # inbox
+        "agent_tools.hosts.build_slot",  # activation_run
         "agent_tools.hosts.host_alerts",  # console
         "agent_tools.hosts.host_alerts_panel",  # console, service
         "agent_tools.hosts.model_pricing",  # spend
