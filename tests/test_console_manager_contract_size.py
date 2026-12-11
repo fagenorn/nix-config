@@ -51,6 +51,14 @@ class ManagerContractSizeTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
 
+    def test_the_trim_kept_the_batch_rules_of_starting_work(self) -> None:
+        text = " ".join(run_sprint("contract").stdout.split())
+        for rule in ("Run at most three at once per sprint, the issues of a batch included",
+                     "through `engine deliver <n> --answer` (need `owner-decision`)",
+                     "(need `retry`)"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+
     def test_each_shared_rule_is_stated_once(self) -> None:
         text = " ".join(run_sprint("contract").stdout.split())
         for name, needle in (
