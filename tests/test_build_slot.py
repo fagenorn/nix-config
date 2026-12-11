@@ -363,6 +363,46 @@ class BuildSlotTest(unittest.TestCase):
         for _path, descriptor in (second, third):
             os.close(descriptor)
 
+    def test_an_activation_never_takes_a_held_slot_and_a_second_activation_waits_behind_the_first(self) -> None:
+        directory = build_slot.slot_dir()
+        holders = [self.start_holder(name, 2)[0] for name in ("h0", "h1")]
+        first = build_slot.join(directory, "first", False, activation=True)
+        second = build_slot.join(directory, "second", False, activation=True)
+        delivery = build_slot.join(directory, "delivery", False)
+        for waiting in (first, second, delivery):
+            self.addCleanup(build_slot.leave, waiting)
+        # Every slot is held by another process: the activations' polls take nothing and every holder keeps its slot.
+        for waiting in (first, second, delivery):
+            self.assertIsNone(build_slot.try_admit(directory, 2, waiting))
+        self.assertTrue(all(process.poll() is None for process in holders))
+        self.assertIsNone(build_slot._take(directory, 2))
+
+        # One slot frees: the first activation takes it.
+        holders[0].kill()
+        holders[0].wait()
+        taken = build_slot.try_admit(directory, 2, first)
+        self.assertIsNotNone(taken)
+
+        # Another frees while the first activation holds its slot: the second takes none, and a delivery behind it does,
+        # though a second activation announced itself ahead of it.
+        holders[1].kill()
+        holders[1].wait()
+        self.assertIsNone(build_slot.try_admit(directory, 2, second))
+        announced = build_slot.announce(directory, build_slot.arrival_stamp(), False, True)
+        self.addCleanup(build_slot.withdraw, announced)
+        taken_delivery = build_slot.try_admit(directory, 2, delivery)
+        self.assertIsNotNone(taken_delivery)
+        self.assertIsNone(build_slot.try_admit(directory, 2, second))
+
+        # The first activation's slot frees: the second takes it.
+        os.close(first.holding)
+        os.close(taken[1])
+        taken_second = build_slot.try_admit(directory, 2, second)
+        self.assertIsNotNone(taken_second)
+        for _path, descriptor in (taken_delivery, taken_second):
+            os.close(descriptor)
+        os.close(second.holding)
+
     def test_several_slots_freed_at_once_go_to_the_first_waiters_even_when_the_latest_polls_first(self) -> None:
         directory = build_slot.slot_dir()
         occupants = [build_slot._take(directory, 3) for _ in range(3)]

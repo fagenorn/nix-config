@@ -38,7 +38,10 @@ found `queue.lock` taken and got its ticket late is still ahead of those who arr
 several slots freed at once still go in arrival order, one poll apart), and none while an announced waiter ahead of it
 has no ticket yet; a free slot with nobody ahead is taken at once. An activation (issue 2634, ADR-delivery-042: the
 `activation` flag of its ticket, announced as `arriving-2-...`) takes the next free slot ahead of every waiter, live
-ones included, and skips the `LIVE_MARKER` check; it still takes only a free slot and ends no holder. A waiter is reported waiting (`on_wait`) only once it
+ones included, and skips the `LIVE_MARKER` check; it still takes only a free slot and ends no holder. One activation at a time: it also takes an exclusive `flock` on
+`activation-holding.lock` (`ACTIVATION_MARKER`, under `queue.lock`) and keeps it until its slot is freed or its process dies; while another
+process holds it, an activation takes nothing and activation waiters and announcements are left out of the order, so
+the deliveries behind it are not blocked. A waiter is reported waiting (`on_wait`) only once it
 has its ticket. A `queue.lock` another process holds is never waited for: `join` and `try_admit` give up that poll, so
 the limit and the stop are seen even while its holder is suspended. `leave` removes the ticket. A live-fault run keeps
 its priority through the ticket's `live` flag, and holds `LIVE_MARKER` shared while it waits, so an ordinary waiter of
@@ -75,6 +78,7 @@ DIR_ENV = "BUILD_SLOT_DIR"
 ENV = slot_ancestry.ENV
 HANDED_ENV = slot_ancestry.HANDED_ENV
 LIVE_MARKER = "live-waiting.lock"
+ACTIVATION_MARKER = "activation-holding.lock"
 POLL_SECONDS = 0.2
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
@@ -202,12 +206,43 @@ def _register(directory: Path) -> int | None:
     return marker
 
 
+def _hold_activation(directory: Path) -> int | None:
+    """The `ACTIVATION_MARKER` descriptor holding its exclusive lock, None while another process holds the marker."""
+    marker = verify_queue.open_shared(directory / ACTIVATION_MARKER)
+    try:
+        fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(marker)
+        return None
+    except BaseException:
+        os.close(marker)
+        raise
+    return marker
+
+
+def _activation_held(directory: Path) -> bool:
+    """Whether a process holds `ACTIVATION_MARKER`: a shared probe that its exclusive lock refuses."""
+    try:
+        marker = os.open(directory / ACTIVATION_MARKER, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:  # no activation ever took it: a delivery's probe creates nothing
+        return False
+    try:
+        fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(marker)
+    return False
+
+
 @dataclass
 class Waiting:
-    """One waiter's place in the line: its ticket (None once it has left) and its shared `LIVE_MARKER` descriptor."""
+    """One waiter's place in the line: its ticket (None once it has left), its shared `LIVE_MARKER` descriptor and,
+    once an activation took a slot, its exclusive `ACTIVATION_MARKER` descriptor (`holding`, which stays with the slot)."""
 
     ticket: verify_queue.Ticket | None
     marker: int | None = None
+    holding: int | None = None
 
 
 @contextlib.contextmanager
@@ -264,10 +299,11 @@ def withdraw(announced: tuple[Path, int]) -> None:
         os.close(descriptor)
 
 
-def _announced_ahead(directory: Path, ticket: verify_queue.Ticket) -> bool:
+def _announced_ahead(directory: Path, ticket: verify_queue.Ticket, activations: bool = True) -> bool:
     """True when an announcement is ahead of `ticket` in service order (one of a higher class: an activation ahead of a
     live or ordinary waiter, a live one ahead of an ordinary waiter; else an earlier one of its class); an
-    announcement nobody holds is removed. The caller holds `queue.lock`."""
+    announcement nobody holds is removed; an activation announcement is left out when `activations` is false (another
+    process holds `ACTIVATION_MARKER`). The caller holds `queue.lock`."""
     ahead = False
     for path in directory.glob("arriving-*.lock"):
         match = _ARRIVING.fullmatch(path.name)
@@ -282,6 +318,8 @@ def _announced_ahead(directory: Path, ticket: verify_queue.Ticket) -> bool:
             verify_queue._unlink(path)
             continue
         rank, stamp = int(match.group(1)), int(match.group(2))
+        if rank == ACTIVATION_RANK and not activations:
+            continue
         own = _rank(ticket.live, ticket.activation)
         ahead = ahead or rank > own or (rank == own and stamp < (ticket.arrived or 0))
     return ahead
@@ -335,7 +373,10 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
     nor one that arrived before it and has no ticket yet (`announce`). An ordinary waiter also takes none while a live
     waiter holds `LIVE_MARKER` and is not in this line (a live waiter of an older module of this file has no ticket);
     an activation is served ahead of every waiter, live ones included, so it skips that check. It still takes only a
-    free slot (`_take`): it never takes a held one and ends no holder. None as well while another process holds
+    free slot (`_take`): it never takes a held one and ends no holder. One activation at a time: it also takes an
+    exclusive `flock` on `ACTIVATION_MARKER` (`Waiting.holding`, kept with the slot), under `queue.lock`; while another
+    process holds the marker an activation takes nothing, and activation waiters and announcements are left out of the
+    order, so the deliveries behind a waiting activation are not blocked. None as well while another process holds
     `queue.lock`."""
     ticket = waiting.ticket
     if ticket is None:
@@ -345,15 +386,30 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
     with _queue(directory) as locked:
         if not locked:
             return None
-        queue = verify_queue.waiters(directory, ticket, time.time())
-        if verify_queue.place(queue, ticket.seq) > 1 or _announced_ahead(directory, ticket):
-            return None
-        if not ticket.live and not ticket.activation and _live_waiting(directory):
-            return None
-        taken = _take(directory, count)
-        if taken is not None:
-            leave(waiting)
-        return taken
+        holding = None
+        if ticket.activation:
+            holding = _hold_activation(directory)
+            if holding is None:
+                return None
+            activations = True
+        else:
+            activations = not _activation_held(directory)
+        try:
+            queue = verify_queue.waiters(directory, ticket, time.time())
+            if not activations:
+                queue = [waiter for waiter in queue if not waiter.activation]
+            if verify_queue.place(queue, ticket.seq) > 1 or _announced_ahead(directory, ticket, activations):
+                return None
+            if not ticket.live and not ticket.activation and _live_waiting(directory):
+                return None
+            taken = _take(directory, count)
+            if taken is not None:
+                leave(waiting)
+                waiting.holding, holding = holding, None
+            return taken
+        finally:
+            if holding is not None:
+                os.close(holding)
 
 
 def leave(waiting: Waiting) -> None:
@@ -527,9 +583,13 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         yield Slot(path, descriptor, False)
     finally:
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
+            finally:
+                os.close(descriptor)
         finally:
-            os.close(descriptor)
+            if waiting is not None and waiting.holding is not None:
+                os.close(waiting.holding)  # the activation marker goes with the slot
 
 
 @contextlib.contextmanager
