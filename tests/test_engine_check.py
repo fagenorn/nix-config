@@ -127,6 +127,11 @@ def toy_copy(mutate: Callable[[Path], None]) -> Path:
     for name in sorted(toy_closure()):
         shutil.copy2(PROCEDURES / name, target / name)
     mutate(target)
+    outside = {path.stem for path in PROCEDURES.glob("*.json")} - TOY_PROCEDURES
+    shipped_outside = {name for path in target.glob("*.json")
+                       for name in re.findall(r'"procedure"\s*:\s*"([^"]*)"', path.read_text(encoding="utf-8"))
+                       if name in outside}
+    assert not shipped_outside, f"the mutation calls shipped procedures {sorted(shipped_outside)}: use broken_copy"
     return target
 
 
@@ -1186,6 +1191,12 @@ class RefusalTableTest(unittest.TestCase):
         code, out = check(directory)
         document = json.loads(out)
         self.assertEqual((code, document["verdict"], document["procedures"]), (0, "ok", ["toy", "toy-child"]))
+
+    def test_the_toy_copy_refuses_a_mutation_that_calls_a_shipped_procedure(self):
+        def call_land(toy: dict) -> None:
+            toy["steps"].append({"id": "granted", "stage": "landing", "kind": "call", "procedure": "land"})
+        with self.assertRaisesRegex(AssertionError, r"calls shipped procedures \['land'\]"):
+            toy_copy(editing("toy", call_land))
 
     def test_every_defect_has_a_table_case(self):
         self.assertEqual({d for c in CASES for _, _, d in c.expected},

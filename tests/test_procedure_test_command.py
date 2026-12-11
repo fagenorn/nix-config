@@ -25,6 +25,10 @@ def read(name: str) -> str:
 
 
 class ProcedureTestCommand(unittest.TestCase):
+    def test_verify_fix_keeps_one_rule_for_a_failing_file_and_one_for_touched_cases(self):
+        text = read("verify-fix")
+        self.assertRegex(text, r"(?is)the test files and members the paragraph above names run as it says, a test file in full\. Besides them, run the cases your change touches")
+
     def test_each_builder_procedure_names_the_test_files_command_and_forbids_serial_unittest(self):
         naming_test_files = {path.stem for path in PROCEDURES.glob("*.md") if "test-files" in path.read_text(encoding="utf-8")}
         self.assertEqual(set(BUILDER_PROCEDURES), naming_test_files, "BUILDER_PROCEDURES is not the procedures that name test-files")
@@ -32,7 +36,7 @@ class ProcedureTestCommand(unittest.TestCase):
             text = read(name)
             with self.subTest(procedure=name):
                 self.assertIn("`test-files`", text, "does not name the test-files command")
-                self.assertRegex(text, r"(?is)run the cases your change touches, named as file::Class or file::Class\.method, with the project's declared `test-files` command.{0,200}all of them in one call.{0,200}the whole file only when your change is to that file's own fixtures \(module or class setup, shared helpers\)",
+                self.assertRegex(text, r"(?is)run the cases your change touches, named as file::Class or file::Class\.method, with the project's declared `test-files` command.{0,200}all of them in one call with a Bash timeout of at least 15 minutes, and the whole file only when your change is to that file's own fixtures \(module or class setup, shared helpers\)",
                                  "does not tell the session to run the cases its change touches in one test-files call, a whole file only for its own fixtures")
                 self.assertNotRegex(text, r"(?i)run your \.py and \.sh test files", "the unqualified whole-file clause survives")
                 self.assertRegex(text, r"(?i)any other test file.{0,80}with its own project's runner.{0,80}`test-files` accepts only \.py and \.sh files",
