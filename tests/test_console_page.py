@@ -1679,7 +1679,7 @@ class PageAskTest(unittest.TestCase):
 
 
 class PageChatTest(unittest.TestCase):
-    """The chat box: words choose the project to ask about, and Send posts it (#2625, ADR-console-130)."""
+    """The chat box: words choose the project to ask about, and Send posts it (#2625, ADR-console-132)."""
     begin = {"start": {"focused": False, "clock": NOW_MS}}
     frame = {"frame": view([{**project(0, []), "project_id": "owner/jarbird"}, project(1, [])])}
 
@@ -1780,7 +1780,7 @@ class PageChatTest(unittest.TestCase):
 
 
 class PageChatChromiumTest(unittest.TestCase):
-    """The chat box's narrow and phone layouts, which only a real browser computes (#2625, ADR-console-130)."""
+    """The chat box's narrow and phone layouts, which only a real browser computes (#2625, ADR-console-132)."""
 
     def test_at_390_px_the_box_is_behind_an_ask_button_that_opens_it_over_the_page(self) -> None:
         chromium_or_skip(self)
@@ -2467,7 +2467,7 @@ class PageFollowUpTest(unittest.TestCase):
         self.assertIn("X-Console-Token", post["headers"])
 
     def test_the_chat_box_lists_threads_newest_first_and_a_follow_up_from_it_posts_its_thread(self) -> None:
-        # Two projects, an older thread on p00 and a newer one on p01 (#2625, ADR-console-130).
+        # Two projects, an older thread on p00 and a newer one on p01 (#2625, ADR-console-132).
         newer = ask(id="q20", question="what is live on p01?", asked_at=utc(10000), state="answered",
                     state_text="Answered", answered_at=utc(5000), answer="Nothing yet.")
         older = thread(ASK_ANSWERED)

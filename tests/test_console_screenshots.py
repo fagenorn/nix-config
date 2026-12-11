@@ -1530,18 +1530,24 @@ class ScreenshotFixtureTest(unittest.TestCase):
             return datetime.fromisoformat(stamp).timestamp()
 
         window_start = now_s - 24 * 3600
+
+        def at_window_start(stamp: str) -> None:  # a stretch cut at the window's start reads from that minute's start (#2590)
+            self.assertEqual(seconds(stamp) % 60, 0)
+            self.assertGreaterEqual(seconds(stamp), window_start - 60 - 2)
+            self.assertLessEqual(seconds(stamp), window_start + 2)
+
         # Sprint A: one pause stretch cut at the window's start, filling the lane, its deadline ahead of its end.
         only = sprints["Fix the settings page"]["lane"]["stretches"]
         self.assertEqual([p["bucket"] for p in only], ["pause"])
-        self.assertAlmostEqual(seconds(only[0]["from"]), window_start, delta=2)
-        self.assertAlmostEqual(seconds(only[0]["to"]) - seconds(only[0]["from"]), 24 * 3600, delta=2)
-        self.assertGreater(seconds(only[0]["until"]), seconds(only[0]["to"]))
+        at_window_start(only[0]["from"])
+        self.assertEqual((only[0]["to"], only[0]["open"]), (None, True))  # it runs to now: the page draws its end from its clock (#2590)
+        self.assertGreater(seconds(only[0]["until"]), now_s)
         # Sprint B: three ended pauses, each with a deadline after its end: two narrow (the first from the window's start) and one wide with a label.
         pauses = [p for p in sprints["Keep the importer fast"]["lane"]["stretches"] if p["bucket"] == "pause"]
         self.assertEqual(len(pauses), 3)
         self.assertTrue(all(p["until"] is not None and seconds(p["until"]) > seconds(p["to"]) for p in pauses))
         widths = [seconds(p["to"]) - seconds(p["from"]) for p in pauses]
-        self.assertAlmostEqual(seconds(pauses[0]["from"]), window_start, delta=2)
+        at_window_start(pauses[0]["from"])
         # In time order: the narrow one cut at the window's start, the wide one with its label, the narrow one inside the lane.
         self.assertLess(widths[0], 3600)
         self.assertGreaterEqual(widths[1], 3 * 3600)

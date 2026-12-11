@@ -69,6 +69,41 @@ class BlankEvidenceTest(unittest.TestCase):
         self.assertEqual(json.loads((run / "results/draft.1.json").read_text(encoding="utf-8")), {})
         self.assertNotIn("gone-note", {e.get("step") for e in events})
 
+    def test_an_outcome_its_refuse_rule_names_with_a_set_input_is_asked_once_more_then_ends_no_reply(self):
+        gone = canned_result(structured_output={"status": "no-longer-applies", "obsolete_facts": "already fixed"})
+        for refuse, ends, graded_outcome in (({"no-longer-applies": ["run.issue"]}, "step-failed", "no-reply"),
+                                             (None, "done", "no-longer-applies")):
+            with self.subTest(refuse=refuse):
+                project = EngineProject(self)
+                project.env.pop("CLAUDE_ACCOUNT", None)
+                copy_roles(project, "implementer")
+                log = install_stub(project, gone, resumed=gone)
+                members = {"refuse": refuse} if refuse else {}
+                first = agent_step("draft", "implementer", {"done-work": "done", "no-longer-applies": "gone-note"},
+                                   **members)
+                procedures = write_procedures(
+                    project, [first, step("gone-note", "standin-record", "done")],
+                    files={"draft.md": "Draft issue {{run.issue}}.\n", "draft.reply.json": json.dumps(GONE_REPLY)})
+                with project.inside():
+                    code, line = engine_shell.deliver(2478, procedures)
+                launches = [json.loads(text) for text in log.read_text(encoding="utf-8").splitlines()]
+                (run,) = project.runs()
+                events = project.events(run)
+                self.assertEqual(line["end"], ends, line)
+                self.assertEqual([e["outcome"] for e in events if e["event"] == "outcome_graded"][0], graded_outcome)
+                if refuse is None:
+                    self.assertEqual(len(launches), 1)
+                    self.assertIn("gone-note", {e.get("step") for e in events})
+                    continue
+                self.assertEqual(code, engine_shell.EXIT_STOP)
+                self.assertEqual(len(launches), 2)
+                self.assertEqual(after(launches[1]["argv"], "--resume"), after(launches[0]["argv"], "--session-id"))
+                self.assertEqual(json.loads((run / "results/draft.1.json").read_text(encoding="utf-8")), {})
+                self.assertNotIn("gone-note", {e.get("step") for e in events})
+                problems = [json.loads(path.read_text(encoding="utf-8"))["problem"]
+                            for path in sorted((run / "sessions").glob("draft.1*.json"))]
+                self.assertEqual(problems, ["reply.status 'no-longer-applies' is refused: run.issue is set"] * 2)
+
 
 ANSWERS = {("resolve-project", "resolve"): {"verdict": "ok", "capabilities": {}},
            ("issue-setup", "preflight"): {"verdict": "clear", "base": "0" * 40, "issue_text": "t",

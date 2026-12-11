@@ -166,6 +166,17 @@ class EventSampleTest(RecordsCase):
         self.assertEqual(again["events"], [])
         self.assertEqual(self.read_state()["history_seen"]["offset"], len(line.encode()))
 
+    def test_a_build_slot_hold_is_not_a_verify_run_event(self):
+        self.history.write_text("")
+        self.take("2026-11-24T12:00:00")
+        build = json.loads(held_line("2026-11-24T12:00:10Z", 1.0, 12.0, command="just build"))
+        build.update({"lane": "build-slot", "tree_peak_bytes": 3 * GIB, "tree_peak_at": "2026-11-24T12:00:15Z"})
+        line = json.dumps(build, sort_keys=True, separators=(",", ":")) + "\n"
+        self.history.write_text(line)
+        again = self.take("2026-11-24T12:01:00")
+        self.assertEqual(again["events"], [])
+        self.assertEqual(self.read_state()["history_seen"]["offset"], len(line.encode()))
+
     def test_a_hold_too_large_to_be_a_time_is_skipped_and_the_sample_goes_on(self):
         self.history.write_text("")
         self.take("2026-11-24T12:00:00")

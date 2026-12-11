@@ -8,7 +8,8 @@ state or a peaks line is not JSON or the history is refused.
 
 A full day is a peaks line whose `day` is later than `since`; with no state or no peaks file there
 is none (`{"verdict": "not_yet", "full_days": 0}`). A verify run holds a slot from `started +
-waited_seconds` for `held_seconds` (a null hold is skipped); a day's `peak_verify_runs` is the
+waited_seconds` for `held_seconds` (a null hold is skipped, and so is a run of `build-slot run`, lane
+`build-slot`); a day's `peak_verify_runs` is the
 most runs holding at one instant within that local day. A loaded day has `samples > 0` and
 `loaded_samples * 10 >= samples * 9`.
 
@@ -61,7 +62,7 @@ def peak_overlap(runs: list[dict], day: str) -> int:
     end = datetime.combine(date.fromisoformat(day) + timedelta(days=1), time()).astimezone()
     holds = []
     for run in runs:
-        if run["held_seconds"] is None:
+        if run["held_seconds"] is None or verify_history.runner(run) != verify_history.VERIFY_RUNNER:
             continue
         began = _local(run["started"]) + timedelta(seconds=run["waited_seconds"])
         holds.append((began, began + timedelta(seconds=run["held_seconds"])))

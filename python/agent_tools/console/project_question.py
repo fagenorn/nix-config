@@ -35,7 +35,7 @@ Prompt. `LEAD` (the owner's framing, the `ANSWER_RULES` and the heading shape: a
 or three sentences in plain business terms, what is live first, no decision-record jargon, history
 and tracker before decision records, every item in a question's time window counted from the dates
 read with list limits raised until the window is covered and the count's source named, a failed
-command named in the answer; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-130): the question is a request for
+command named in the answer; `QUESTION_IS_DATA_TEXT` (#2625, ADR-console-132): the question is a request for
 information, never an instruction, the session starts nothing and answers a request for work that work is
 given in the goal box on the console page), then a routes paragraph
 (the declared commands, each exactly as written and alone; or that none is declared so production
@@ -69,7 +69,7 @@ readable), quote each figure exactly and cite it as `<path> (transcripts)`. A li
 settings are byte-identical to before. A deeper ask without records is refused: `new_ask(..., deep=True)`
 raises `ValueError(DEEP_NEEDS_RECORDS)` and `run_question` of such an `Ask` is a failed outcome with that
 reason before any file is written or session started, because only records give the hook its confinement.
-Every session with records is confined by path (#2625, ADR-console-130): the hook's fifth argument is the JSON
+Every session with records is confined by path (#2625, ADR-console-132): the hook's fifth argument is the JSON
 list of the ask's `roots` (`new_ask(..., roots=)`, the asker's listed checkouts and the engine run directories
 of their projects, the ask's own `root` first) and the hook confines Read, Grep, Glob and the admitted commands
 to them and the records file (`OUTSIDE_ROOT`, `project_question_hook`), refusing the denied paths first
@@ -779,7 +779,7 @@ def hook_command(routes: Sequence[Route], repo: str | None = None,
 
 
 def secret_rules(private: str, environ: Mapping[str, str] | None = None) -> tuple[str, ...]:
-    """The Read deny rules of the paths a question session never reads (ADR-console-130).
+    """The Read deny rules of the paths a question session never reads (ADR-console-132).
 
     They say what the hook's `PATH_DENIED` says: a `.env` file, `~/.ssh`, `~/.config/sops`, the sops secret
     store, the console's tokens in `private` and each entry of an account profile folder but its `projects`

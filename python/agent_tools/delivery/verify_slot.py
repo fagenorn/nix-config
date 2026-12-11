@@ -122,7 +122,7 @@ History. Every run that got past setup appends one line to `history.jsonl` in th
 a run that took a slot, one that reached `--wait-limit` and one signalled while it waited. A run
 that held no slot records `held_seconds: null`. The line's `place` is the place the run joined the
 queue at, the place it took back for a resumed request, or null when it never joined. Its `lane` is
-`long` or `short`, the lane the run queued in. Its `owner` is
+`long` or `short`, the lane the run queued in (`build-slot` is the lane of `build-slot run`'s lines). Its `owner` is
 `CLAUDE_CODE_SESSION_ID` when set and non-empty, else null. Its `head` and `tree` are the commit and
 tree of the working directory's repository when the command started (null outside one),
 each read with every git call bounded by `GIT_TIMEOUT_SECONDS` while the slot is held, so a stalled
@@ -141,10 +141,12 @@ caller tells that end from a command that exited 124 itself. A caller
 reads it to learn the run's wait and hold, and a path that cannot be written is reported and changes nothing.
 
 Report. `verify-slot report [--hours N]` reads `history.jsonl` and prints one stdout line per
-repository whose runs started in the last N hours (`DEFAULT_REPORT_HOURS`, 24; a positive
+repository and runner whose runs started in the last N hours (`DEFAULT_REPORT_HOURS`, 24; a positive
 integer): the runs, the median, 90th percentile and total of the hold, and the median and 90th
 percentile of the wait, in whole seconds (`agent_tools.delivery.verify_history` has the exact
-line). A repository whose hold median is strictly above the `verify_budget_seconds` member of the
+line). A repository's `build-slot` runs (lane `build-slot`, written by `build-slot run`) and its
+`verify-slot` runs (lane `long`, `short` or none) are two lines, each labelled `runner=<runner>`. A
+`verify-slot` line whose hold median is strictly above the `verify_budget_seconds` member of the
 host declaration is marked ` over budget <budget>s`; with no declaration file or no such member
 nothing is marked. A line of the history that cannot be read is skipped, and `REPORT_SKIPPED_LINE`
 goes once to stderr when any was. The report creates no file and no directory, and an absent
@@ -304,7 +306,7 @@ def slot_dir() -> Path:
     return Path(os.environ.get(SLOT_DIR_ENV) or DEFAULT_SLOT_DIR)
 
 
-def _prepare_dir(directory: Path) -> None:
+def prepare_dir(directory: Path) -> None:
     """Make the shared slot directory (sticky, world-writable) and refuse a non-directory."""
     directory.parent.mkdir(parents=True, exist_ok=True)
     old = os.umask(0)
@@ -894,7 +896,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             rule = MemoryRule(*declared)
     directory = slot_dir()
     try:
-        _prepare_dir(directory)
+        prepare_dir(directory)
     except OSError as error:
         raise SlotError(f"cannot create {directory}: {error}") from None
     key = verify_queue.request_key(Path.cwd(), argv)

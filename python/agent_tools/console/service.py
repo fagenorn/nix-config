@@ -30,7 +30,7 @@ place, memory only), and check the secret against it by `_manager_sprint`'s rule
 only when that snapshot shows unread messages. `retain()` re-folds neither mapping, so it replaces no snapshot.
 
 Rebuilds (#2473, ADR-console-121; #2537, ADR-console-125): `_publish` only marks the view stale (the first cause since the last plan,
-the guests ORed in, `clock` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
+the guests ORed in, `due` forcing) and counts the mark in `_marked`. `_ingest` is `_IngestLock`: its release, with the view
 stale and no pass pending, hands the passes to `rebuild_dispatch`. The default starts one daemon thread named `REBUILD_THREAD`
 (`console-rebuild`) at a time, which keeps passing while the view is stale, so a write answers once its rows are stored and
 folded. A pass starts at once when none has run yet or the last one ended `rebuild_interval` (`REBUILD_INTERVAL_SECONDS`, 1.5 s)
@@ -39,15 +39,25 @@ the pass on the releasing thread, the thread skips the wait and drains every sta
 closes. A pass is claimed only while the view is stale and a reader is connected (`open_reader` and `close_reader`
 around each owner and guest `/api/stream`) or a call asked for one (`need_view`, used by `GET /api/state`, a guest state read, a
 stream before its first frame and `cancel_registration`, which waits for `_drawn` to reach the marks counted at the ask); with
-neither, stored changes, hooks and poll rounds (their forced `clock` marks too) only mark the view stale (ADR-console-126). The pass
+neither, stored changes, hooks and poll rounds (their forced `due` marks too) only mark the view stale (ADR-console-126). The pass
 plans under `_ingest`, releases it, derives and encodes from the unpickled key, and publishes under `_published`, setting `_drawn`
 to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a key that cannot be pickled is replaced by a
 `copy.deepcopy` of the derive arguments taken under the lock, and a derive runs under the lock only when both fail. The key is pickled
 without `fast`, whose C pickler fails with a `KeyError` at the live sprints' frozensets (ADR-console-126). A pass is skipped when the
 arguments of its `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the
 service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
-digests; it derives, encodes, bumps and counts nothing. A `clock` publish is never skipped: `poll_clock` ends each `_poll_loop` round with one, so the
-clock texts keep the `session_poll_seconds` refresh, and it retries a failed account-numbers write; both happen only while a pass is
+digests; it derives, encodes, bumps and counts nothing. Before anything is planned the pass compares a cheap signature (ADR-console-130):
+`guests`, whether a guest server stands and each attribute of `VIEW_INPUTS` (what `_plan` and `_view_inputs` read; the clock is not one),
+each by identity and then by equality against the last pass's, pinned beside `_last_rebuild` as `_last_signature` (a deep copy for an
+`IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
+`_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `verify_signature`
+(on in `console_test_support`) also computes the key on an equal signature and raises `SignatureMissed` when it differs. The clock forces no
+pass (ADR-console-131): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
+`clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
+bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
+alone. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
+`session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
+instant. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
 3 s) and then answers from the published view, a stream's first frame does the same after `view_wait` (`VIEW_WAIT_SECONDS`, 10 s), and
@@ -224,7 +234,7 @@ refusal stops the rest and earlier answers stay; refusals are 409, a `ForgeError
 Guest writes (#1263). Thirteen page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
 `/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager`,
-`/api/continue` and `/api/project-question` (#2625, ADR-console-130: `ask_project_question` with `by`, `409`
+`/api/continue` and `/api/project-question` (#2625, ADR-console-132: `ask_project_question` with `by`, `409`
 `guest.NOT_YOUR_PROJECT_TEXT` for a project not on the guest's list before any other check; the deletion of a thread,
 `/api/project-question-delete`, stays the owner's). The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
 `retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
@@ -2161,6 +2171,7 @@ import hmac
 import io
 import http.server
 import json
+import math
 import socket
 import socketserver
 import stat
@@ -2183,7 +2194,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    action_permit, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -4922,6 +4933,53 @@ def _read_only(members: dict) -> types.MappingProxyType:
     return types.MappingProxyType(members)
 
 
+# The service attributes `_plan` and `_view_inputs` read (ADR-console-130): a pass compares them, through `_input_signature`, before it
+# plans. The guard test `test_every_attribute_the_plan_reads_is_a_declared_view_input` traces a plan's reads and fails on one
+# missing here. The clock stays out; `guests`, `_guest_server`'s presence and the pass's own bookkeeping are not attributes of it.
+VIEW_INPUTS: tuple[str, ...] = (
+    "_access", "_account_identities", "_account_numbers", "_account_owners", "_accounts_added", "_activation",
+    "_activation_after", "_activation_run", "_adoptions", "_answer_refusal", "_answering", "_approving", "_capacity",
+    "_closed_issues", "_copy_faults", "_deferred", "_deliveries", "_engine_earlier", "_engine_events", "_engine_roots",
+    "_engine_states", "_enrolling", "_excluded", "_guest_epoch", "_guest_reading", "_health", "_host_alerts_entry",
+    "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
+    "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
+    "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
+    "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_registering", "_registration",
+    "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
+    "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_suite_time",
+    "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
+# The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
+# gave: the signature pins a deep copy of each, since the object itself would always compare equal to itself.
+IN_PLACE_INPUTS = frozenset({
+    "_closed_issues", "_copy_faults", "_enrolling", "_health", "_identities_seen", "_issue_repos", "_last_listed",
+    "_move_notes", "_movement", "_probe_failed", "_probe_returned", "_probe_started", "_probing", "_prompt_contact",
+    "_shown_under", "_signin_generation", "_signin_live", "_suite_time", "_titles"})
+_UNPINNED = object()  # an input that cannot be copied: it equals nothing, so the pass that meets it plans
+
+
+class SignatureMissed(BaseException):
+    """`verify_signature`: a pass found its inputs unchanged by signature while its full key had changed (ADR-console-130).
+
+    A `BaseException`, so that the pass loop's `except Exception` does not turn it into a `rebuild_failed` line."""
+
+
+def _pinned(name: str, value: object) -> object:
+    if name not in IN_PLACE_INPUTS:
+        return value
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        return _UNPINNED
+
+
+def _same_signature(pinned: tuple, current: tuple) -> bool:
+    """Whether every member of `current` is the object pinned, or equals it (identity first, then equality)."""
+    try:
+        return len(pinned) == len(current) and all(a is b or a == b for a, b in zip(pinned, current))
+    except Exception:
+        return False
+
+
 def _input_key(arguments: object) -> bytes:
     """The pickled bytes of a rebuild's arguments: equal bytes mean equal values, unequal bytes may still mean equal ones.
 
@@ -4996,6 +5054,18 @@ class _RebuildPlan:
     access: object
     name: str | None
     key: bytes | None
+    due_ms: int | None = None  # the earliest instant a clock comparison of the plan, and once derived of the views, flips (#2590)
+
+
+def _earliest(*instants: int | None) -> int | None:
+    """The smallest of the instants that are named, None when none is."""
+    named = [at for at in instants if at is not None]
+    return min(named) if named else None
+
+
+def _without_clock(inputs: dict) -> dict:
+    """A derive's arguments without `now_ms`, which the key leaves out: between two due instants it is the only part of them the clock moves."""
+    return {name: value for name, value in inputs.items() if name != "now_ms"}
 
 
 @dataclasses.dataclass
@@ -5087,6 +5157,7 @@ class ConsoleService(ActionPermit):
                  probe_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  rebuild_dispatch: Callable[[Callable[[], None]], None] | None = None,
                  rebuild_interval: float = REBUILD_INTERVAL_SECONDS,
+                 verify_signature: bool = False,
                  rebuild_wait: Callable[[float], object] | None = None,
                  state_wait: float = STATE_WAIT_SECONDS,
                  view_wait: float = VIEW_WAIT_SECONDS,
@@ -5345,7 +5416,10 @@ class ConsoleService(ActionPermit):
         self._real_clock = clock
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
+        self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
+        self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-131)
+        self._numbers_retry_ms: int | None = None  # the instant after which an account-numbers write that did not land is tried again (ADR-console-131)
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
@@ -5393,6 +5467,9 @@ class ConsoleService(ActionPermit):
         self._drawn = 0  # the writes the published view covers (set under `_published`)
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
+        self._verify_signature = verify_signature
+        self._verify_key: bytes | None = None  # the last drawn key, kept only to compare values when verifying (ADR-console-131)
+        self.signature_misses: list[str] = []
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
         self.state_wait = state_wait  # how long a state read waits for the pass it asked for (ADR-console-126)
         self.view_wait = view_wait  # how long any other wait for the drawn page lasts (ADR-console-126)
@@ -5803,26 +5880,28 @@ class ConsoleService(ActionPermit):
             running = profile in self._probing
             if not running and profile in self._probe_returned:
                 continue
+            due = None if running else probe.next_due(profile, self._probe_started, self._probe_since, now)
+            if due is not None:  # the view names it to the second: it holds until `now` passes that second (an overdue read tracks `now`)
+                clock_due.passes(now * 1000, math.ceil(due) * 1000)
             attempts[profile] = capacity.ReadAttempt(
-                running, profile in self._probe_failed, self._probe_failed.get(profile),
-                None if running else probe.next_due(profile, self._probe_started, self._probe_since, now))
+                running, profile in self._probe_failed, self._probe_failed.get(profile), due)
         return attempts
 
     def _publish(self, *, guests: bool = True, cause: str = "write") -> None:
         """Mark the views stale; the release of `_ingest` runs one rebuild pass that publishes them (ADR-console-125).
 
         `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook,
-        `permit` for a judged permit and `clock` for the poll round's rebuild for its clock texts. The mark keeps
-        the first cause since the last plan, ORs the `guests` in and is forced by a `clock` cause (a pass of a
-        forced mark is never skipped, and it is what moves the age texts, ADR-console-121). A caller that does not
-        hold `_ingest` is given it for the mark.
+        `permit` for a judged permit and `due` for the poll round that found the clock at the instant the last pass named.
+        The mark keeps the first cause since the last plan, ORs the `guests` in and is forced by a `due` cause (a pass
+        of a forced mark is never skipped: its change is the clock, which the signature leaves out, ADR-console-131).
+        A caller that does not hold `_ingest` is given it for the mark.
         """
         if not self._ingest_lock.held_here():
             with self._ingest:
                 self._publish(guests=guests, cause=cause)
             return
         self._marked += 1
-        forced = cause == "clock"
+        forced = cause == "due"
         if self._failed_guests is not None:  # the next mark retries a failed pass, forced, with its guests
             guests, forced, self._failed_guests = guests or self._failed_guests, True, None
         if self._stale is None:
@@ -5960,7 +6039,7 @@ class ConsoleService(ActionPermit):
         The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
         (no derive, no encode, no version bump, no count) when the arguments of its `derive_view` calls, read at
         the last rebuild's clock, equal the last rebuild's. A pass counts under the cause that first marked it
-        (`clock` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
+        (`due` when forced), and one over `request_timing.SLOW_REBUILD_SECONDS` writes
         `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
         from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
         """
@@ -5971,11 +6050,20 @@ class ConsoleService(ActionPermit):
                 self._stale = None
                 self._page_asked = False
                 covered = self._marked
-                cause = "clock" if forced else first
+                cause = "due" if forced else first
                 last = self._last_rebuild
+                signature = self._input_signature(guests)
                 if not forced and last is not None:
+                    if self._last_signature is not None and _same_signature(self._last_signature, signature):
+                        if self._verify_signature:
+                            self._check_signature(guests, last)
+                        with self._published:
+                            self._drawn = covered
+                            self._published.notify_all()
+                        return
                     key = self._plan(guests, last[1]).key
                     if key is not None and hashlib.sha256(key).digest() == last[0]:
+                        self._last_signature = self._pin_signature(signature)
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -5983,6 +6071,7 @@ class ConsoleService(ActionPermit):
                 started = time.monotonic()
                 plan = self._plan(guests, self._real_clock())
                 self._keep_numbers(plan)
+                pinned = self._pin_signature(self._input_signature(guests))  # after the numbers the plan kept, which are inputs too
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
                 derived = snapshot = None
                 if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
@@ -5992,12 +6081,16 @@ class ConsoleService(ActionPermit):
                         self._warn_once("rebuild_copy", f"console: rebuild_copy_unavailable {type(error).__name__}: {error}")
                         derived = self._derive(plan.owner, plan.guests, guests)  # neither works: derive under the lock
             if derived is None:
-                if snapshot is None:
+                if snapshot is None:  # the key leaves the clock out: the plan's own `now_ms` goes back into each derive's arguments
                     _, owner, members = pickle.loads(plan.key)
+                    now_ms = plan.owner["now_ms"]
+                    owner["now_ms"] = now_ms
+                    members = [(login, {**inputs, "now_ms": now_ms}, *rest) for login, inputs, *rest in members]
                 else:
                     owner, members = snapshot
                 derived = self._derive(owner, members, guests)
-            self._publish_derived(plan, derived, tailnet, epoch, guests, covered)
+            plan = dataclasses.replace(plan, due_ms=_earliest(plan.due_ms, derived[3], self._numbers_retry_ms))  # the plan's and the views' earliest flip, and a numbers write's retry
+            self._publish_derived(plan, derived[:3], tailnet, epoch, guests, covered, pinned)
         except BaseException:
             if covered is not None:
                 self._abandon_pass(guests, covered)
@@ -6010,6 +6103,30 @@ class ConsoleService(ActionPermit):
                 tally[1] += seconds
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _input_signature(self, guests: bool) -> tuple:
+        """The inputs a pass derives from, read before anything is planned: `guests`, whether a guest server stands, and
+        each of `VIEW_INPUTS` as it is now. The clock is not one of them. `_ingest` held; nothing is read from disk (ADR-console-130)."""
+        return (guests, self._guest_server is not None, *(getattr(self, name) for name in VIEW_INPUTS))
+
+    @staticmethod
+    def _pin_signature(signature: tuple) -> tuple:
+        """`signature` as a later pass compares against it: the objects themselves, and a copy of each input changed in place."""
+        return (*signature[:2], *(_pinned(name, value) for name, value in zip(VIEW_INPUTS, signature[2:])))
+
+    def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
+        """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
+        key = self._plan(guests, last[1]).key
+        if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
+            line = "console: signature_missed an input changed that VIEW_INPUTS does not see (changed in place?)"
+            self.signature_misses.append(line)
+            raise SignatureMissed(line)
+
+    def _same_values(self, key: bytes) -> bool:
+        """Whether `key` unpickles to values equal to the last drawn key's: equal values pickle to unequal bytes when one
+        object stands in two places in one key and an equal copy in the other, which is no change in an input."""
+        kept = self._verify_key
+        return kept is not None and pickle.loads(key) == pickle.loads(kept)
 
     def _abandon_pass(self, guests: bool, covered: int) -> None:
         """A pass that failed after its plan counts its writes drawn, so nothing waits on it, and has the view retried.
@@ -6027,9 +6144,14 @@ class ConsoleService(ActionPermit):
             else:
                 self._stale[1] = self._stale[1] or guests
                 self._stale[2] = True
+            self._due_ms = _earliest(self._due_ms, self._retry_instant())  # the poll round that finds it marks the retry (ADR-console-131)
         with self._published:
             self._drawn = max(self._drawn, covered)
             self._published.notify_all()
+
+    def _retry_instant(self) -> int:
+        """The instant, in milliseconds, one `session_poll_seconds` after now: where a failed pass or an unwritten numbers write is tried again."""
+        return int(self._real_clock() * 1000) + int(self._session_poll_seconds * 1000)
 
     def _keep_numbers(self, plan: "_RebuildPlan") -> None:
         """Keep the plan's account numbers and write them when they differ from the last written; `_ingest` held.
@@ -6054,36 +6176,40 @@ class ConsoleService(ActionPermit):
         """
         if plan.numbers is not None:
             self._account_numbers, self._numbers_established, self._retired_numbers = plan.numbers
+        self._numbers_retry_ms = None
         if (self._account_numbers, self._retired_numbers) != self._numbers_saved:
             try:
                 guest.write_numbers(self._numbers_path, self._account_numbers,
                                     self._retired_numbers)
             except OSError as error:
+                self._numbers_retry_ms = self._retry_instant()  # a pass plans again one poll period on, with no write (ADR-console-131)
                 self._warn_once(
                     "numbers", f"console: numbers_unwritten {type(error).__name__}: {error}")
             else:
                 self._numbers_saved = (dict(self._account_numbers), dict(self._retired_numbers))
                 self._unreadable.discard("numbers")
 
-    def _derive(self, owner: dict, members: list, guests: bool) -> tuple[bytes, dict, dict]:
-        """The owner's encoded view, and the guests' encoded views and picture ids when `guests`.
+    def _derive(self, owner: dict, members: list, guests: bool) -> tuple[bytes, dict, dict, int | None]:
+        """The owner's encoded view, and the guests' encoded views and picture ids when `guests`, then the earliest
+        instant a clock comparison of any of those derives next flips (None when none named one, #2590).
 
         A guest view is derived from the clock (a sprint's age text), so recomputing it for a
         guest-port reading would change a guest's bytes: the cached guest views are kept.
         """
-        view = encode_view(derive_view(**owner))
-        views: dict[str, bytes] = {}
-        seen_pictures: dict[str, frozenset[str]] = {}
-        if guests:
-            for login, kwargs, pool, running, own, started, steered in members:
-                derived = guest.mark_steer(
-                    guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
-                views[login] = encode_view(derived)
-                seen_pictures[login] = guest.picture_ids(derived)
-        return view, views, seen_pictures
+        with clock_due.collecting() as due:
+            view = encode_view(derive_view(**owner))
+            views: dict[str, bytes] = {}
+            seen_pictures: dict[str, frozenset[str]] = {}
+            if guests:
+                for login, kwargs, pool, running, own, started, steered in members:
+                    derived = guest.mark_steer(
+                        guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
+                    views[login] = encode_view(derived)
+                    seen_pictures[login] = guest.picture_ids(derived)
+        return view, views, seen_pictures, due.at_ms
 
     def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
-                         epoch: int, guests: bool, covered: int) -> None:
+                         epoch: int, guests: bool, covered: int, signature: tuple | None = None) -> None:
         """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
         view, views, seen_pictures = derived
         with self._published:
@@ -6109,6 +6235,10 @@ class ConsoleService(ActionPermit):
             self._drawn = covered
             self._published.notify_all()
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
+        self._last_signature = signature if plan.key is not None else None
+        if self._verify_signature:
+            self._verify_key = plan.key
+        self._due_ms = plan.due_ms  # replaced by each pass that plans (ADR-console-131)
 
     def _narrow_guest_snapshot(self) -> None:
         """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.
@@ -6163,58 +6293,59 @@ class ConsoleService(ActionPermit):
         the published bytes depend on (None when it cannot be pickled, which never equals another key)."""
         self._holding.at = at
         try:
-            inputs = self._view_inputs()
-            numbers = None
-            if inputs["capacity"]["profiles"] or self._profiles_read:
-                numbers = self._next_numbers(inputs["capacity"])
-            account_numbers, _, retired = numbers or (
-                self._account_numbers, self._numbers_established, self._retired_numbers)
-            latest = self._registration
-            access = self._access
-            name = self._tailnet_name
-            owner = dict(inputs, engine_events=self._engine_events, engine_roots=self._engine_roots,
-                         engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name,
-                         sharing=guest.sharing_entry(
-                             access, name,
-                             guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
-                             self._guest_reading, self.guest_socket,
-                             other_device_seen=self._other_device_seen))
-            found = self._adoptions.get(latest["plan_id"]) if latest is not None else None
-            evidence_key = None
-            if found is not None and found["step"] == "apply_failed" and found.get("evidence") is not None:
-                evidence_key = next((item["key"] for item in inputs["apply_items"]), None)
-            members = []
-            if guests and self._guest_server is not None and access.shared and name is not None:
-                tracker_starters = {}
-                for slot, record in self._inbox.items():
-                    sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
-                    if sprint is not None and sprint.started_by is not None:
-                        tracker_starters[slot] = sprint.started_by
-                owners = self._owners_now()
-                for login, projects in access.colleagues.items():
-                    mine = {profile for profile, owner_login in owners.items() if owner_login == login}
-                    started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
-                                        if sprint.started_by == login)
-                    members.append((
-                        login,
-                        dict(guest.scoped(inputs, projects, started), activity=self._worked),
-                        guest.pool_view(
-                            inputs["capacity"], account_numbers, mine,
-                            guest.own_tokens(account_numbers, self._bound_identities(), mine)),
-                        guest.sprint_labels(
-                            self._sprints, guest.profile_labels(account_numbers, mine),
-                            guest.retired_labels(retired, account_numbers, mine)),
-                        guest.own_signin(inputs["signin_runs"], owners, login),
-                        started,
-                        frozenset(slot for slot, starter in tracker_starters.items() if starter == login)))
-            shared = (guests, evidence_key, access, name, self._tailnet_addresses, self._guest_epoch,
-                      self._guest_server is not None)
-            try:
-                key = _input_key((shared, owner, members))
-            except Exception as error:
-                self._warn_once("rebuild_key", f"console: rebuild_key_unavailable {type(error).__name__}: {error}")
-                key = None
-            return _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, key)
+            with clock_due.collecting() as due:
+                inputs = self._view_inputs()
+                numbers = None
+                if inputs["capacity"]["profiles"] or self._profiles_read:
+                    numbers = self._next_numbers(inputs["capacity"])
+                account_numbers, _, retired = numbers or (
+                    self._account_numbers, self._numbers_established, self._retired_numbers)
+                latest = self._registration
+                access = self._access
+                name = self._tailnet_name
+                owner = dict(inputs, engine_events=self._engine_events, engine_roots=self._engine_roots,
+                             engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name,
+                             sharing=guest.sharing_entry(
+                                 access, name,
+                                 guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
+                                 self._guest_reading, self.guest_socket,
+                                 other_device_seen=self._other_device_seen))
+                found = self._adoptions.get(latest["plan_id"]) if latest is not None else None
+                evidence_key = None
+                if found is not None and found["step"] == "apply_failed" and found.get("evidence") is not None:
+                    evidence_key = next((item["key"] for item in inputs["apply_items"]), None)
+                members = []
+                if guests and self._guest_server is not None and access.shared and name is not None:
+                    tracker_starters = {}
+                    for slot, record in self._inbox.items():
+                        sprint = guest.tracker_sprint(self._sprints.values(), slot[0], record.item.get("issue"))
+                        if sprint is not None and sprint.started_by is not None:
+                            tracker_starters[slot] = sprint.started_by
+                    owners = self._owners_now()
+                    for login, projects in access.colleagues.items():
+                        mine = {profile for profile, owner_login in owners.items() if owner_login == login}
+                        started = frozenset(sprint_id for sprint_id, sprint in self._sprints.items()
+                                            if sprint.started_by == login)
+                        members.append((
+                            login,
+                            dict(guest.scoped(inputs, projects, started), activity=self._worked),
+                            guest.pool_view(
+                                inputs["capacity"], account_numbers, mine,
+                                guest.own_tokens(account_numbers, self._bound_identities(), mine)),
+                            guest.sprint_labels(
+                                self._sprints, guest.profile_labels(account_numbers, mine),
+                                guest.retired_labels(retired, account_numbers, mine)),
+                            guest.own_signin(inputs["signin_runs"], owners, login),
+                            started,
+                            frozenset(slot for slot, starter in tracker_starters.items() if starter == login)))
+                shared = (guests, evidence_key, access, name, self._tailnet_addresses, self._guest_epoch,
+                          self._guest_server is not None)
+                try:
+                    key = _input_key((shared, _without_clock(owner), [(login, _without_clock(inputs), *rest) for login, inputs, *rest in members]))
+                except Exception as error:
+                    self._warn_once("rebuild_key", f"console: rebuild_key_unavailable {type(error).__name__}: {error}")
+                    key = None
+                return _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, key, due.at_ms)
         finally:
             self._holding.at = None
 
@@ -6303,7 +6434,7 @@ class ConsoleService(ActionPermit):
         """Append the capacity rows a limit report describes; ValueError if it is not one.
 
         A reading equal to the profile's last one, apart from its time, is stored and folded but does not mark the
-        view stale; the poll round's `clock` pass still draws its age text.
+        view stale; the `due` pass the poll round marks at its next flip still draws its age text.
         """
         report = capacity.parse_report(json.loads(body.decode("utf-8")))
         with self._ingest:
@@ -6752,7 +6883,7 @@ class ConsoleService(ActionPermit):
         asker and of all askers, read from the spend view and the asked rows (`question_zone`: the zone whose midnight
         ends the day, default this computer's). A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
         `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
-        (#2625, ADR-console-130), so a refused question appends nothing and starts no session. A guest's question is
+        (#2625, ADR-console-132), so a refused question appends nothing and starts no session. A guest's question is
         refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
         the profile of `_session_choice` with their login as `starter` (their own account first, ADR-console-087), and
         its session's roots are their listed projects' checkouts (`_question_roots`) and its records file is the
@@ -6917,7 +7048,7 @@ class ConsoleService(ActionPermit):
 
     def _question_roots(self, guest_login: str | None = None) -> tuple[str, ...]:
         """The paths a question session may read: the checkout of each project it may ask about and the engine run
-        directories whose run names one of those projects (ADR-console-130): the owner's every registered project,
+        directories whose run names one of those projects (ADR-console-132): the owner's every registered project,
         a guest's the projects listed for them now."""
         with self._ingest:
             listed = (frozenset(self._states) if guest_login is None
@@ -12412,17 +12543,26 @@ class ConsoleService(ActionPermit):
         self._apply(self.log.append(rows))
         return [sid for sid in dict.fromkeys(row[2]["sprint_id"] for row in rows) if self._reserve_nudge(sid)]
 
-    def poll_clock(self) -> None:
-        """Rebuild the views for their clock texts, ending each poll round (ADR-console-121)."""
+    def poll_due(self) -> None:
+        """Mark the view `due`, ending each poll round, once the clock has reached the instant the last pass named (ADR-console-131).
+
+        That instant is the earliest at which a clock comparison of the plan or the derive flips, or a retry one
+        `session_poll_seconds` after a failed pass or an unwritten numbers write. Before it the round marks nothing: the
+        clock alone forces no pass. The mark is forced, so the pass plans and derives, and it clears the instant, which the
+        pass it runs replaces.
+        """
         with self._ingest:
-            if not self._closed:
-                self._publish(cause="clock")
+            due = self._due_ms
+            if self._closed or due is None or int(self._clock() * 1000) < due:
+                return
+            self._due_ms = None
+            self._publish(cause="due")
 
     def _poll_loop(self) -> None:
         polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
                  ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
                  ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
-                 ("poll_clock", "clock_poll"))
+                 ("poll_due", "due_poll"))
         while not self._stop.wait(self._session_poll_seconds):
             for method, label in polls:
                 try:

@@ -41,7 +41,7 @@ from before `session_starting` to the end of its last launch, waiting with `wait
 `outcome_from` member of its structured reply, so neither the prose nor the exit code selects an outcome. A stored
 reply's finding whose `rule` names no id of the platform or project standards layer is stored with `rule` blank when the
 step's schema admits the blank, and the outcome is unchanged. A reading with no usable reply (none, or one that breaks
-the schema or the step's `nonblank` rule, so a blank answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
+the schema, the step's `nonblank` rule or its `refuse` rule, so a blank or a refused answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
 (`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
 measurements the sums of both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any other
 reading with no usable reply is a `Fault`. A session denied a tool call (any tool, the resume launches included) is not
@@ -1416,7 +1416,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
             _record(run_dir, "session_starting", step=name, visit=visit, session=session, role=role.name,
                     account=os.environ.get("CLAUDE_ACCOUNT") or "console")
         launched, reading, stopped, no_reply = _launch_until_answered(
-            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"]), scope.stop,
+            run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args), scope.stop,
             defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
                 build_slot.session_holds(scope.repo), key=scope.root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
     if stopped is not None:
@@ -1441,7 +1441,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         reason = engine_session.diagnostic(launched.stderr)
         raise Fault(f"step {name} gave no structured reply, exit {launched.exit_code}"
                     + (f": {reason}" if reason else ""))
-    problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"])
+    problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"], step.get("refuse"), args)
     if problem is None and engine_reply.cites_rules(reply):
         blanked = engine_reply.without_unknown_rules(reply, rule_reader.known_ids(
             agent_platform.standards_dir(), Path(root) / rule_reader.PROJECT_STANDARDS))

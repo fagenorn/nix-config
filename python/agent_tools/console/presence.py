@@ -6,7 +6,7 @@ a gone manager as idle. The full listing (`claude agents --json --all`, `nudge.r
 every session of a profile, stopped ones included, so a manager session it shows under no profile is gone.
 
 Nothing here reads a clock, a file or a process: the service passes every time in milliseconds and every
-listing it read.
+listing it read. `is_gone` names the instant its comparison with the clock next flips to `clock_due` (#2590).
 
 `GONE_READINGS` (2) consecutive readings that show a session under no profile are one `session.unlisted`
 row; `PRESENCE_EVERY_MS` (60 s) is the least time between two readings of one session.
@@ -34,7 +34,7 @@ later of `last_listed_ms` and the manager's start.
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
-from agent_tools.console import sessions, sprints
+from agent_tools.console import clock_due, sessions, sprints
 from agent_tools.console.sprints import SprintState
 
 GONE_READINGS = 2
@@ -92,4 +92,4 @@ def is_gone(state: SprintState, listed: bool, unlisted: bool, last_listed_ms: in
             or _stopping(state)):
         return False
     since = max(last_listed_ms, sprints._ms(state.manager.at))
-    return unlisted or now_ms - since >= after_ms
+    return unlisted or clock_due.reaches(now_ms, since, after_ms)

@@ -15,7 +15,7 @@ project's GitHub repository as `owner/name`, or the empty string when its contra
 together or not at all, are the console's private directory and the question's own records file
 (`parse_confinement`, `ValueError` unless both are absolute and the file lies strictly inside the
 directory); they are the confinement of #1271 and ADR-console-089. An optional `argv[5]`, the allowed roots of
-every question session (#2625, ADR-console-130; the deeper session's one checkout root of #1274 before), is a
+every question session (#2625, ADR-console-132; the deeper session's one checkout root of #1274 before), is a
 JSON list of absolute paths, none inside the private directory, each kept as its real path
 (`Confinement.roots`, `parse_roots`, `ValueError` otherwise): the asker's listed checkouts and the engine run
 directories of those projects. The confinement also holds the
@@ -115,7 +115,7 @@ directory or an identity cannot be read (any `OSError` but a path that vanished)
 descendant of a directory that does not reach cannot lie inside the private directory unless it is
 a mount of it, which the identity check names, so only symlinks and directory identities are checked.
 
-The denied paths (#2625, ADR-console-130). With a confinement, after the records check and before the roots, a
+The denied paths (#2625, ADR-console-132). With a confinement, after the records check and before the roots, a
 path is `PATH_DENIED` when its real path (`_secret`) is the name `.env` or `.env.<anything>`, a file named
 `secrets.yaml` in a folder named `secrets`, or is, lies inside or is an ancestor of one of `Confinement.denied`
 (`secret_paths`): `~/.config/sops`, `~/.config/sops-nix`, `~/.ssh`, `profiles` under `$CLAUDE_ACCOUNTS_DIR`,

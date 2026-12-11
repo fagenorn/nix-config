@@ -3662,7 +3662,7 @@ class QuestionThreadServiceTest(QuestionCase):
 
 
 class QuestionLimitServiceTest(QuestionCase):
-    """A person's questions are limited by what the folded rows say, before any session (#2625, ADR-console-130)."""
+    """A person's questions are limited by what the folded rows say, before any session (#2625, ADR-console-132)."""
 
     def local(self, moment):
         return datetime.fromtimestamp(moment).astimezone().strftime("%H:%M")

@@ -271,7 +271,7 @@ class ProtectionFileTest(unittest.TestCase):
         checks = before["required_status_checks"]["checks"]
         self.assertEqual(after["required_status_checks"]["checks"],
                          [*checks, {"context": "Conformance"}])
-        self.assertEqual(len(checks), 4)
+        self.assertEqual(len(checks), 5)
         self.assertTrue(all(entry["app_id"] == 15368 for entry in checks))
         after["required_status_checks"]["checks"] = checks
         self.assertEqual(after, before)
@@ -282,7 +282,7 @@ class ProtectionFileTest(unittest.TestCase):
             target.write_bytes(result)
             self.assertEqual(derived_values.required_checks(Path(raw)),
                              ["Nix Eval", "Agent Workflow Tests", ".NET Solution", "Agent Workflow Tests .NET",
-                              "Conformance"])
+                              "Console Browser Gate", "Conformance"])
 
     def test_a_contexts_list_beside_checks_is_kept_in_step(self):
         document = {"required_status_checks": {
