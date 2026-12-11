@@ -2,7 +2,10 @@
 
 It reads the console's published view (`GET /api/state`, the same bytes the page draws) and nothing else: the build
 lines come from each running delivery's `build_wait_since`, the `since` of its open `host-build` wait in the engine's
-ledger, never from the host's build slot directory or declaration (the package layout rule keeps the console off both).
+ledger, never from the host's build slot directory or declaration (the package layout rule keeps the console off both). The
+activation line comes from the view's top-level `activation` line the same way: while its state is `running` (the
+console's own Activate run, the only activation the host's build slots rank first) it is listed under the build slots
+line; a pending, failed, activated or absent activation prints nothing.
 It takes no lock: the view is read off the console's published copy, so it answers while the console holds its ingest
 lock, and it writes nothing. Nothing here reads a clock: `now` is epoch seconds, given.
 
@@ -16,6 +19,7 @@ The lines, in order:
     build slots: <n> of this sprint's deliveries wait for one | build slots: none of this sprint's deliveries waits for one
       issue <n> is not waiting for a build slot
       issue <n> waits for a build slot, for <age>
+      activation of <commit12> is running: it takes the next free build slot ahead of every delivery
 
 An account has room as `manager.has_room` and the console's choice say (ADR-console-023): a reading that is not out, not
 signed out, not excluded, and not a second profile on an account already counted; the manager's own account, under any
@@ -108,13 +112,17 @@ def delivery_lines(sprint: Mapping, now: float) -> list[str]:
     return lines
 
 
-def build_lines(sprint: Mapping, now: float) -> list[str]:
-    """How many of the sprint's running deliveries wait for a build slot, and each delivery's own state."""
+def build_lines(sprint: Mapping, now: float, activation: Mapping | None = None) -> list[str]:
+    """How many of the sprint's running deliveries wait for a build slot, each delivery's own state, and a running
+    activation (the published view's `activation` line), which takes the next free slot ahead of every delivery."""
     running = sprint.get("running") or []
     waiting = sorted((run for run in running if run.get("build_wait_since") is not None),
                      key=lambda run: (-(_seconds_since(run["build_wait_since"], now) or 0), run["run"]))
     lines = [f"build slots: {len(waiting)} of this sprint's deliveries wait for one" if waiting
              else "build slots: none of this sprint's deliveries waits for one"]
+    if activation and activation.get("state") == "running":
+        lines.append(f"  activation of {str(activation.get('commit', ''))[:12]} is running: "
+                     "it takes the next free build slot ahead of every delivery")
     lines += [f"  issue {run['issue']} is not waiting for a build slot"
               for run in running if run.get("build_wait_since") is None]
     lines += [f"  issue {run['issue']} waits for a build slot, for {_age(run['build_wait_since'], now)}"
@@ -127,4 +135,4 @@ def limits_lines(view: Mapping, sprint_id: str, now: float) -> list[str] | None:
     sprint = find_sprint(view, sprint_id)
     if sprint is None:
         return None
-    return [*account_lines(view, sprint), *delivery_lines(sprint, now), *build_lines(sprint, now)]
+    return [*account_lines(view, sprint), *delivery_lines(sprint, now), *build_lines(sprint, now, view.get("activation"))]
