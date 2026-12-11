@@ -131,7 +131,9 @@ timestamp. A call made with `run_in_background` is answered at once, so it is ne
 call is open or the file is absent or unreadable; a line that does not parse is skipped. Each file is
 read incrementally like the turn reading (`_STEP_SEEN`, per file identity, holding the open calls
 through the last complete line); a file that shrank or was replaced is read again from its start, and an
-incomplete last line is read but not kept.
+incomplete last line is read but not kept. An `assistant` record whose `message.id` differs from the id its
+open calls were made under closes those calls (a manager killed in a call and resumed leaves it unanswered
+for good); a call or record with no message id never closes or is closed by this rule.
 
 Issue titles. `read_titles` asks the tracker what its issues are called, so a sprint's now line can
 name the work; no title is read from a report. One GraphQL query (`titles_query`, `titles_argv`) holds one
@@ -158,7 +160,7 @@ import json
 import os
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
@@ -893,6 +895,7 @@ class OpenStep:
     tool: str
     text: str
     since_ms: int
+    message: str = field(default="", compare=False)  # the assistant message the call belongs to
 
 
 # path -> (dev, inode, bytes through the last newline, open calls by id in the order they were made)
@@ -906,17 +909,22 @@ def _step_text(name: str, description: object) -> str:
 
 def _steps_after(open_calls: dict[str, OpenStep], raw: bytes) -> dict[str, OpenStep]:
     use, result = b'"tool_use"' in raw, b'"tool_result"' in raw
-    if not use and not result:
+    if not use and not result and not open_calls:
         return open_calls
     try:
         record = json.loads(raw)
     except (ValueError, RecursionError):
         return open_calls
     message = record.get("message") if isinstance(record, dict) else None
+    kind = record.get("type") if isinstance(record, dict) else None
+    made = message.get("id") if isinstance(message, dict) else None
+    if kind == "assistant" and isinstance(made, str) and made:
+        # A newer assistant message means every earlier message's calls were answered or abandoned (a kill, a resume).
+        for call_id in [key for key, call in open_calls.items() if call.message and call.message != made]:
+            del open_calls[call_id]
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, list):
         return open_calls
-    kind = record.get("type")
     stamp = record.get("timestamp")
     at = at_ms(stamp) if isinstance(stamp, str) else None
     for item in content:
@@ -928,7 +936,7 @@ def _steps_after(open_calls: dict[str, OpenStep], raw: bytes) -> dict[str, OpenS
                 given = item.get("input")
                 text = _step_text(name, given.get("description") if isinstance(given, dict) else None)
                 open_calls.pop(call_id, None)
-                open_calls[call_id] = OpenStep(name, text, at)
+                open_calls[call_id] = OpenStep(name, text, at, made if isinstance(made, str) else "")
         elif kind == "user" and item.get("type") == "tool_result":
             call_id = item.get("tool_use_id")
             if isinstance(call_id, str):

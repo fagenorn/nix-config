@@ -1662,6 +1662,16 @@ class MessageLifeViewTest(unittest.TestCase):
         self.assertEqual(read["tell_text"], "The manager picks it up within a minute.")
         self.assertIsNone(read["tell_since"])
 
+    def test_a_lost_message_with_the_manager_in_a_step_keeps_the_plain_line_not_the_step_pickup(self):
+        rows = message_rows(messaged_row(3, TEXT), nudged_row(4, 3, True))
+        rows.append(message_row(5, event_log.SPRINT_TURN_LOST, {"covers": [3], "error": "server_error"}))
+        (sprint_id,) = sprint_states(rows)
+        step = movement.OpenStep("Bash", "Wait for the build to finish", AT - 90_000)
+        lost = life(rows, AT + 60_000, steps={sprint_id: step})
+        self.assertNotIn("Wait for the build", lost["tell_text"])
+        self.assertNotIn("reads this when", lost["tell_text"])
+        self.assertIsNone(lost["tell_since"])
+
     def test_a_fetched_unconfirmed_message_reads_not_yet_picked_up(self):
         rows = message_rows(messaged_row(3, TEXT))
         rows.append(message_row(4, event_log.SPRINT_FETCHED,

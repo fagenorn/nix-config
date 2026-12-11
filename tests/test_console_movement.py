@@ -648,9 +648,10 @@ class SessionHeldTest(unittest.TestCase):
         self.assertEqual([s.held for s in two.sessions], [False])
 
 
-def tool_use(call_id, seconds, name="Bash", **inputs):
+def tool_use(call_id, seconds, name="Bash", message_id=None, **inputs):
     stamp = datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
-    return {"type": "assistant", "timestamp": stamp, "message": {"role": "assistant", "content": [
+    ident = {} if message_id is None else {"id": message_id}
+    return {"type": "assistant", "timestamp": stamp, "message": {**ident, "role": "assistant", "content": [
         {"type": "text", "text": "working"},
         {"type": "tool_use", "id": call_id, "name": name, "input": inputs}]}}
 
@@ -695,6 +696,26 @@ class OpenStepTest(unittest.TestCase):
                        tool_result("c", self.T + 3), raw="not json\n")
             self.assertEqual(movement.open_step([root], "s1"),
                              movement.OpenStep("Bash", "x" * 140, (self.T + 1) * 1000))
+
+    def test_a_call_left_unanswered_by_a_resume_is_closed_by_a_later_assistant_message(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = transcript(root, tool_use("a", self.T, message_id="m1", description="killed"))
+            self.assertEqual(movement.open_step([root], "s1").text, "killed")
+            # the same message's other call (a parallel call) leaves the first open
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(tool_use("b", self.T + 1, message_id="m1", description="twin")) + "\n")
+            self.assertEqual(movement.open_step([root], "s1").text, "twin")
+            # a newer message with only text, after the resume, closes both calls nobody answered
+            later = {"type": "assistant", "timestamp": "2027-01-15T08:00:10+00:00",
+                     "message": {"id": "m2", "role": "assistant", "content": [{"type": "text", "text": "back"}]}}
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(later) + "\n")
+            self.assertIsNone(movement.open_step([root], "s1"))
+            # and a call of that newer message is the step on its own
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(tool_use("c", self.T + 20, message_id="m2", description="now")) + "\n")
+            self.assertEqual(movement.open_step([root], "s1").text, "now")
 
     def test_a_growing_transcript_is_read_on_and_a_half_written_line_is_not_kept(self):
         with tempfile.TemporaryDirectory() as tmp:

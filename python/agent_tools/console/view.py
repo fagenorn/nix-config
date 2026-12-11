@@ -2802,7 +2802,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
     # The manager is in a step and a relayed message waits for it (#2657): the step form of the Tell line and pick-up.
-    step = (None if ended is not None or not any(m.delivered_at is not None for m in unread(state))
+    step = (None if ended is not None or not any(m.delivered_at is not None and m.lost_at is None for m in unread(state))
             else (steps or {}).get(state.sprint_id))
     # A message the relay delivered that stays unread past `CONFIRMED_UNREAD_AFTER_MS` (#2657); the bound names its next change.
     unread_since = (None if ended is not None or now_ms is None else confirmed_unread_since(state, now_ms))

@@ -12027,7 +12027,7 @@ class ConsoleService(ActionPermit):
             # The managers a relayed message waits for while their session works: the ones read for an open step (#2657).
             asked = {sprint.sprint_id: sprint.manager_session for sprint in self._sprints.values()
                      if sprint.manager_session is not None and sprints.ended_at(sprint) is None
-                     and any(message.delivered_at is not None for message in sprints.unread(sprint))
+                     and any(message.delivered_at is not None and message.lost_at is None for message in sprints.unread(sprint))
                      and (held := self._sessions.get(sprint.manager_session)) is not None
                      and held.state == sessions.WORKING}
         turns = {sid: (seq, turn) for sid, seq in waits.items()
