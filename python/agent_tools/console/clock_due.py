@@ -1,4 +1,4 @@
-"""The instant a derive's clock comparisons next flip (#2590, ADR-console-129).
+"""The instant a derive's clock comparisons next flip (#2590, ADR-console-131).
 
 A view is a pure function of its inputs and the clock `now_ms`. Between two thresholds (a quiet sprint's fifteen minutes, a day after
 a sprint ended, a reset passing) it does not depend on the clock, so a pass need not run until the earliest of them. The derive

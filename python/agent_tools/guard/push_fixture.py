@@ -73,6 +73,15 @@ class PushFixture:
         self._checked("commit", "--allow-empty", "-q", "-m", message)
         return self._checked("rev-parse", "HEAD").strip()
 
+    def commit_file(self, relative: str, message: str) -> str:
+        """Commit a file written at `relative` on the current branch and return its sha."""
+        target = self.work / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(message + "\n", encoding="utf-8")
+        self._checked("add", "--", relative)
+        self._checked("commit", "-q", "-m", message)
+        return self._checked("rev-parse", "HEAD").strip()
+
     def remote_ref(self, slug: str, ref: str) -> str | None:
         """The sha `ref` names in `slug`'s bare repository, or None."""
         bare = self.root / "remotes" / f"{slug}.git"

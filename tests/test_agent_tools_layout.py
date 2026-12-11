@@ -103,9 +103,10 @@ ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
         "agent_tools.delivery.engine_ledger",  # build_slot
         "agent_tools.delivery.host_admission",  # build_slot
         "agent_tools.delivery.procedure_terms",  # build_slot
-        "agent_tools.delivery.verify_history",  # omlx_memory_day
+        "agent_tools.delivery.verify_history",  # omlx_memory_day, build_slot_run
         "agent_tools.delivery.verify_queue",  # memory_floor, build_slot
-        "agent_tools.delivery.verify_slot",  # omlx_memory_day, memory_floor
+        "agent_tools.delivery.verify_slot",  # omlx_memory_day, memory_floor, build_slot_run
+        "agent_tools.delivery.verify_tree",  # build_slot_run
     }),
     "project_contract": frozenset({
         "agent_tools.console.activation_check",  # lock_bump

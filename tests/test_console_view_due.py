@@ -1,4 +1,4 @@
-"""The view names the earliest instant a clock comparison of its derive next flips (#2590, ADR-console-129).
+"""The view names the earliest instant a clock comparison of its derive next flips (#2590, ADR-console-131).
 
 The fixtures are those of `test_console_view`.
 """

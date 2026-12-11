@@ -46,13 +46,13 @@ to the writes it covers; no derive runs inside `_ingest` (ADR-console-126): a ke
 without `fast`, whose C pickler fails with a `KeyError` at the live sprints' frozensets (ADR-console-126). A pass is skipped when the
 arguments of its `derive_view` calls (the owner's and the guests'), read at the last rebuild's clock, equal the last rebuild's; the
 service keeps only the 32-byte SHA-256 digest of the last key and its clock between passes (`_last_rebuild`), and the skip compares
-digests; it derives, encodes, bumps and counts nothing. Before anything is planned the pass compares a cheap signature (ADR-console-128):
+digests; it derives, encodes, bumps and counts nothing. Before anything is planned the pass compares a cheap signature (ADR-console-130):
 `guests`, whether a guest server stands and each attribute of `VIEW_INPUTS` (what `_plan` and `_view_inputs` read; the clock is not one),
 each by identity and then by equality against the last pass's, pinned beside `_last_rebuild` as `_last_signature` (a deep copy for an
 `IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
 `_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `verify_signature`
 (on in `console_test_support`) also computes the key on an equal signature and raises `SignatureMissed` when it differs. The clock forces no
-pass (ADR-console-129): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
+pass (ADR-console-131): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
 `clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
 bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
 alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the plan's clock, so a pass the signature compare would
@@ -2485,7 +2485,7 @@ REBUILD_THREAD = "console-rebuild"
 # is idle about 47 percent of each cycle (1.5 of 3.22 s).
 REBUILD_INTERVAL_SECONDS = 1.5
 # The longest a view goes without a full pass (a forced `due` mark, no compare) after the last pass that planned: a backstop for an input the
-# signature compare misses, drawn within this plus one poll round, at most 60 passes an hour (ADR-console-129).
+# signature compare misses, drawn within this plus one poll round, at most 60 passes an hour (ADR-console-131).
 FULL_PASS_FLOOR_SECONDS = 60
 # A state read waits at most this long for the pass it asked for, then answers from the published view (ADR-console-126): the
 # callers of `/api/state` time out at 5 s, and the rest of a running pass, the interval and one more pass can pass 4.9 s.
@@ -4935,7 +4935,7 @@ def _read_only(members: dict) -> types.MappingProxyType:
     return types.MappingProxyType(members)
 
 
-# The service attributes `_plan` and `_view_inputs` read (ADR-console-128): a pass compares them, through `_input_signature`, before it
+# The service attributes `_plan` and `_view_inputs` read (ADR-console-130): a pass compares them, through `_input_signature`, before it
 # plans. The guard test `test_every_attribute_the_plan_reads_is_a_declared_view_input` traces a plan's reads and fails on one
 # missing here. The clock stays out; `guests`, `_guest_server`'s presence and the pass's own bookkeeping are not attributes of it.
 VIEW_INPUTS: tuple[str, ...] = (
@@ -4948,7 +4948,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
     "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_registering", "_registration",
     "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
-    "_signin_generation", "_signin_live", "_signins", "_spend_view", "_sprints", "_states", "_suite_time",
+    "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
 # The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
 # gave: the signature pins a deep copy of each, since the object itself would always compare equal to itself.
@@ -4960,7 +4960,7 @@ _UNPINNED = object()  # an input that cannot be copied: it equals nothing, so th
 
 
 class SignatureMissed(BaseException):
-    """`verify_signature`: a pass found its inputs unchanged by signature while its full key had changed (ADR-console-128).
+    """`verify_signature`: a pass found its inputs unchanged by signature while its full key had changed (ADR-console-130).
 
     A `BaseException`, so that the pass loop's `except Exception` does not turn it into a `rebuild_failed` line."""
 
@@ -5416,10 +5416,10 @@ class ConsoleService(ActionPermit):
         self._real_clock = clock
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
-        self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-128)
+        self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
-        self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-129)
-        self._numbers_retry_ms: int | None = None  # the instant after which an account-numbers write that did not land is tried again (ADR-console-129)
+        self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-131)
+        self._numbers_retry_ms: int | None = None  # the instant after which an account-numbers write that did not land is tried again (ADR-console-131)
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
         self._digest_seconds = digest_seconds
@@ -5468,7 +5468,7 @@ class ConsoleService(ActionPermit):
         self._rebuild_dispatch = self._on_rebuild_thread if rebuild_dispatch is None else rebuild_dispatch
         self._rebuild_interval = rebuild_interval
         self._verify_signature = verify_signature
-        self._verify_key: bytes | None = None  # the last drawn key, kept only to compare values when verifying (ADR-console-129)
+        self._verify_key: bytes | None = None  # the last drawn key, kept only to compare values when verifying (ADR-console-131)
         self.signature_misses: list[str] = []
         self._rebuild_wait = self._stop.wait if rebuild_wait is None else rebuild_wait
         self.state_wait = state_wait  # how long a state read waits for the pass it asked for (ADR-console-126)
@@ -5887,7 +5887,7 @@ class ConsoleService(ActionPermit):
         `cause` is `write` for a write, the poll step's own name for a poll step, `hook` for a hook,
         `permit` for a judged permit and `due` for the poll round that found the clock at the instant the last pass named.
         The mark keeps the first cause since the last plan, ORs the `guests` in and is forced by a `due` cause (a pass
-        of a forced mark is never skipped: its change is the clock, which the signature leaves out, ADR-console-129).
+        of a forced mark is never skipped: its change is the clock, which the signature leaves out, ADR-console-131).
         A caller that does not hold `_ingest` is given it for the mark.
         """
         if not self._ingest_lock.held_here():
@@ -6125,7 +6125,7 @@ class ConsoleService(ActionPermit):
 
     def _input_signature(self, guests: bool) -> tuple:
         """The inputs a pass derives from, read before anything is planned: `guests`, whether a guest server stands, and
-        each of `VIEW_INPUTS` as it is now. The clock is not one of them. `_ingest` held; nothing is read from disk (ADR-console-128)."""
+        each of `VIEW_INPUTS` as it is now. The clock is not one of them. `_ingest` held; nothing is read from disk (ADR-console-130)."""
         return (guests, self._guest_server is not None, *(getattr(self, name) for name in VIEW_INPUTS))
 
     @staticmethod
@@ -6163,7 +6163,7 @@ class ConsoleService(ActionPermit):
             else:
                 self._stale[1] = self._stale[1] or guests
                 self._stale[2] = True
-            self._due_ms = _earliest(self._due_ms, self._retry_instant())  # the poll round that finds it marks the retry (ADR-console-129)
+            self._due_ms = _earliest(self._due_ms, self._retry_instant())  # the poll round that finds it marks the retry (ADR-console-131)
         with self._published:
             self._drawn = max(self._drawn, covered)
             self._published.notify_all()
@@ -6201,7 +6201,7 @@ class ConsoleService(ActionPermit):
                 guest.write_numbers(self._numbers_path, self._account_numbers,
                                     self._retired_numbers)
             except OSError as error:
-                self._numbers_retry_ms = self._retry_instant()  # a pass plans again one poll period on, with no write (ADR-console-129)
+                self._numbers_retry_ms = self._retry_instant()  # a pass plans again one poll period on, with no write (ADR-console-131)
                 self._warn_once(
                     "numbers", f"console: numbers_unwritten {type(error).__name__}: {error}")
             else:
@@ -6257,7 +6257,7 @@ class ConsoleService(ActionPermit):
         self._last_signature = signature if plan.key is not None else None
         if self._verify_signature:
             self._verify_key = plan.key
-        self._due_ms = plan.due_ms  # replaced by each pass that plans (ADR-console-129)
+        self._due_ms = plan.due_ms  # replaced by each pass that plans (ADR-console-131)
 
     def _narrow_guest_snapshot(self) -> None:
         """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.
@@ -12522,7 +12522,7 @@ class ConsoleService(ActionPermit):
         return [sid for sid in dict.fromkeys(row[2]["sprint_id"] for row in rows) if self._reserve_nudge(sid)]
 
     def poll_due(self) -> None:
-        """Mark the view `due`, ending each poll round, once the clock has reached the instant the last pass named (ADR-console-129).
+        """Mark the view `due`, ending each poll round, once the clock has reached the instant the last pass named (ADR-console-131).
 
         That instant is the earliest at which a clock comparison of the plan or the derive flips, a retry one
         `session_poll_seconds` after a failed pass or an unwritten numbers write, or the floor, `FULL_PASS_FLOOR_SECONDS`

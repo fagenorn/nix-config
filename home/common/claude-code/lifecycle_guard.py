@@ -505,9 +505,26 @@ the ids of `FORM_TABLE["push"]`) and judges them through the predicates the text
 row check, so no push rule is written twice: a branch deleted is `delete`, a branch created or fast-forwarded is
 `branch`, a tag created is `tag` (its tag object is the pushed sha), and a forced update, a moved or deleted tag and
 any other ref namespace match no form and are refused. The order is standing authorization, then the push URL, then
-each ref line in the order git handed them, and the first refusal wins; empty stdin admits once the repository checks
-pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64, or that
-lacks its newline is refused as `cannot read the refs git handed the pre-push hook`.
+the compiled policy, then each ref line in the order git handed them. A compiled policy that does not load (missing,
+unreadable or malformed) refuses the push whatever the repository, with the loader's reason and `repair: run
+claude-guard-policy`, instead of checking nothing. A repository with a derived row whose compiled
+`production.key_files` differ from those of the row the row check re-derives from the contract (lists, a missing
+production as `[]`) is refused with both lists: the compiled rows lag the contract until the next activation
+(`claude-guard-policy`). For each ref line that is not a delete and whose form passed, when the repository's compiled
+`production.key_files` is non-empty, the hook asks the remote itself for its tip of the integration branch the row
+declares, else the default branch (`git ls-remote <push url> refs/heads/<integration>`; the local
+`refs/remotes/origin/<integration>` is a ref the agent can move, so it is never read), takes `git merge-base <tip>
+<local sha>` and lists each commit of `<base>..<local sha>` with the paths it changes (`--no-renames`, NUL-separated
+behind a random per-run marker no path can spell, a merge by its combined diff, so a clean merge of the integration
+branch names nothing). Every git query of the check runs with `--no-replace-objects`, so a `refs/replace` object
+cannot swap the history it reads. Then the paths where the pushed tree differs from `<base>` (`git diff`) are judged
+too, which catches a merge that keeps one parent's key file (`-s ours`) and so undoes the integration branch's change.
+The first path, in commit order and then in that net list, that matches a glob (`fnmatchcase`, declared
+order) refuses the push with the key file sentence below and `Commit <sha> changes it.` (or `The pushed <sha> differs
+from <base> there.`); a lookup that fails, times out, finds no remote tip or no merge base (a remote tip the clone has
+not fetched: `repair: run git fetch`) refuses (`the key file check cannot ...`). The first refusal wins; empty stdin admits once
+the repository checks pass, and a line that is not four space-separated fields, whose two shas are not hex of equal length 40 or 64,
+or that lacks its newline is refused as `cannot read the refs git handed the pre-push hook`.
 
 The hook judges only an agent session, one whose environment holds a non-empty `CLAUDECODE` (Claude Code exports it to
 every Bash child); outside one it judges nothing and no compiled policy or row check is read. git exports
@@ -707,8 +724,9 @@ out or cannot start) for a candidate refuses; a compiled policy that does not lo
     through the release profile <release_profile> with release transaction preview
     and release transaction run.
 
-Known limits: a key file written by a Bash command, a hard link to a key file under
-another name, and an MCP tool reached under another name are not seen.
+A key file written by a Bash command is judged at the push instead: the pre-push hook refuses a push whose commits
+or net tree (from the merge base with the remote's own integration tip) change a key file. Known limits: a hard link to a key file under
+another name and an MCP tool reached under another name are not seen.
 
 Guard policy
 ------------
@@ -4683,6 +4701,9 @@ class Context:
             self.cwd = cwd
         rows, self.compiled_problem = load_compiled_policy(args.policy)
         self.derived_row = rows.get(self.repository)
+        # The row the row check's confirmed report carries; None when no row check ran
+        # or it did not confirm the row.
+        self.rechecked_row = None
         self.row_problem = self._row_problem(base, args)
         if self.named and self.derived_row is not None and self.row_problem is None:
             self.base_branch = self.derived_row["default_branch"]
@@ -4734,11 +4755,12 @@ class Context:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise DeadlineExhausted()
-        return row_check_problem(
+        problem, self.rechecked_row = row_check_problem(
             args.derive_bin, self.repository, row,
             min(args.derive_timeout_seconds, remaining),
             getattr(args, "row_check_dropped_env", ()),
         )
+        return problem
 
 
 def _refusal_with_detail(item):
@@ -4762,7 +4784,9 @@ def _report_mismatch(report, status, repository, row):
     alone. A shape failure, a `row.required_checks` that is not a list of strings
     included, is an unreadable report. The branches are compared first, then the
     required checks as lists, order included (issue 552 D5); `evidence` is never
-    compared.
+    compared. A row whose `production` is present and malformed is an unreadable report,
+    but its `production` is never part of the comparison here (the pre-push hook
+    compares `key_files` itself).
     """
     unreadable = f"unreadable report (exit {status})"
     if not isinstance(report, dict) or report.get("repository") != repository:
@@ -4778,6 +4802,7 @@ def _report_mismatch(report, status, repository, row):
             or not all(isinstance(derived.get(key), str) for key in branches)
             or not isinstance(derived.get("required_checks"), list)
             or not all(isinstance(check, str) for check in derived["required_checks"])
+            or ("production" in derived and production_problem(derived["production"]) is not None)
         ):
             return unreadable, False
         if any(derived[key] != row[key] for key in branches):
@@ -4834,7 +4859,8 @@ def row_check_env(dropped=()):
 
 
 def row_check_problem(derive_bin, repository, row, timeout, dropped_env=()):
-    """Why the row check does not confirm `row` for `repository`, or None when it does.
+    """`(problem, row)`: why the row check does not confirm `row` for `repository`, or
+    None when it does, and the row its confirmed report carries (None otherwise).
 
     The check is `derive_bin --repository <repository>`, run once with no stdin,
     the environment of `row_check_env`, its output captured and its own session,
@@ -4848,6 +4874,7 @@ def row_check_problem(derive_bin, repository, row, timeout, dropped_env=()):
     claude-guard-policy repair.
     """
     why = None
+    confirmed = None
     remedy = "repair: run claude-guard-policy"
     try:
         child = subprocess.Popen(
@@ -4882,12 +4909,14 @@ def row_check_problem(derive_bin, repository, row, timeout, dropped_env=()):
             why, transient = _report_mismatch(report, child.returncode, repository, row)
             if transient:
                 remedy = ROW_CHECK_TRANSIENT_REMEDY
+            if why is None:
+                confirmed = report["row"]
     if why is None:
-        return None
+        return None, confirmed
     return (
         f"repository {repository}: the row check did not confirm its derived "
         f"policy row: {why}; {remedy}"
-    )
+    ), None
 
 
 def ownership_problem(context):
@@ -5656,12 +5685,170 @@ def pre_push_form(remote_ref, local_sha, remote_sha, cwd, context):
         f"remote ref {shown_value(remote_ref)} is neither a branch nor a release tag")
 
 
+def row_key_files(row):
+    """The `production.key_files` of a derived row; a missing production or member is []."""
+    return (row or {}).get("production", {}).get("key_files", [])
+
+
+def key_files_lag_problem(context):
+    """Why the compiled key files differ from the contract's, or None.
+
+    The contract's key files are those of the row the row check re-derives from the
+    contract on origin's registered branch; the compiled row copies them at the last
+    activation, so a difference means the compiled rows lag the contract.
+    """
+    if context.derived_row is None or context.rechecked_row is None:
+        return None
+    compiled = row_key_files(context.derived_row)
+    contract = row_key_files(context.rechecked_row)
+    if compiled == contract:
+        return None
+    lists = (json.dumps(names, separators=(",", ":")) for names in (compiled, contract))
+    compiled_text, contract_text = lists
+    return (
+        f"repository {context.repository}: the compiled key files {compiled_text} differ "
+        f"from the project contract's {contract_text}; the compiled rows lag the contract "
+        "until the next activation; repair: run claude-guard-policy"
+    )
+
+
+def key_file_git(context, cwd, args, failure, *, text=True):
+    """`(completed, problem)`: one `git` query of the key file check, replace refs ignored.
+
+    `--no-replace-objects` keeps a `refs/replace` object, which the agent can write, from
+    swapping the history the check reads. A timeout, a start failure or a non-zero exit is
+    the problem, worded as `failure` and the reason.
+    """
+    try:
+        child = subprocess.run(
+            [context.git_bin, "--no-replace-objects", "-C", cwd, *args],
+            capture_output=True, text=text, timeout=context.timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return None, f"{failure}: git timed out"
+    except OSError:
+        return None, f"{failure}: git could not start"
+    if child.returncode != 0:
+        return None, f"{failure}: git {args[0]} exited {child.returncode}"
+    return child, None
+
+
+def key_file_remote_tip(context, cwd, url, integration):
+    """`(tip, problem)`: the sha the remote itself reports for `refs/heads/<integration>`.
+
+    The local `refs/remotes/origin/<integration>` is a ref the agent can move, so the
+    range is bounded by what `git ls-remote <push url>` says the remote holds.
+    """
+    ref = f"refs/heads/{integration}"
+    failure = f"the key file check cannot find the tip of {ref} on the remote"
+    child, problem = key_file_git(context, cwd, ["ls-remote", "--", url, ref], failure)
+    if problem is not None:
+        return None, problem
+    for line in child.stdout.splitlines():
+        tip, _tab, name = line.partition("\t")
+        if name == ref and PRE_PUSH_SHA.fullmatch(tip) is not None:
+            return tip, None
+    return None, failure
+
+
+def key_file_range_commits(context, cwd, url, integration, local_sha):
+    """`(base, commits, net_paths, problem)` of a push, or a problem and why the lookup failed.
+
+    The base is the merge base of the remote's own tip of the integration branch
+    (`key_file_remote_tip`) and the pushed sha. `commits` are those of
+    `<base>..<local_sha>` oldest first, each as (sha, paths it changes); a merge counts by
+    its combined diff (`--cc`), so a clean merge of the integration branch names no path.
+    `net_paths` are the paths where the pushed tree differs from the base's, which names
+    what a merge that keeps one parent's file (`-s ours`) undoes. The log is NUL-separated
+    and each commit leads with a random marker no path can spell, so a path never reads
+    as a sha; the first path of a plain commit carries a newline git adds, so that field
+    is judged both with and without it.
+    """
+    tip, problem = key_file_remote_tip(context, cwd, url, integration)
+    if problem is not None:
+        return None, None, None, problem
+    failure = (f"the key file check cannot find the merge base with the remote tip {tip}; "
+               "repair: run git fetch")
+    found, problem = key_file_git(context, cwd, ["merge-base", tip, local_sha], failure)
+    if problem is not None:
+        return None, None, None, problem
+    base = found.stdout.strip()
+    if PRE_PUSH_SHA.fullmatch(base) is None:
+        return None, None, None, f"{failure}: git merge-base printed no sha"
+    failure = f"the key file check cannot list the commits of {base}..{local_sha}"
+    marker = os.urandom(16).hex().encode("ascii")
+    listed, problem = key_file_git(
+        context, cwd,
+        ["log", "-z", "--reverse", "--no-renames", "--name-only", "--cc",
+         f"--format={marker.decode('ascii')}%H", f"{base}..{local_sha}", "--"],
+        failure, text=False)
+    if problem is not None:
+        return None, None, None, problem
+    commits = []
+    fresh = False
+    for field in listed.stdout.split(b"\0"):
+        if field.startswith(marker):
+            commits.append((field[len(marker):].decode("ascii", "replace"), []))
+            fresh = True
+        elif not field:
+            continue
+        elif not commits:
+            return None, None, None, f"{failure}: unreadable git log output"
+        else:
+            paths = commits[-1][1]
+            if fresh and field.startswith(b"\n"):
+                paths.append(field[1:].decode("utf-8", "surrogateescape"))
+            paths.append(field.decode("utf-8", "surrogateescape"))
+            fresh = False
+    failure = f"the key file check cannot compare {base} with {local_sha}"
+    net, problem = key_file_git(
+        context, cwd, ["diff", "-z", "--name-only", "--no-renames", base, local_sha, "--"],
+        failure, text=False)
+    if problem is not None:
+        return None, None, None, problem
+    net_paths = [field.decode("utf-8", "surrogateescape")
+                 for field in net.stdout.split(b"\0") if field]
+    return base, commits, net_paths, None
+
+
+def key_file_range_problem(context, cwd, url, local_sha):
+    """Why the commits a push adds change a key file of the repository, or None.
+
+    The globs are the compiled row's `production.key_files`; with none the push is not
+    judged. The first path, in commit order, that matches a glob (`fnmatchcase`, declared
+    order) refuses, naming the path, the glob, the commit and the release profile route;
+    then a path the pushed tree holds differently from the base, whatever commit made it,
+    refuses the same way. A lookup that fails or times out refuses.
+    """
+    globs = row_key_files(context.derived_row)
+    if not globs:
+        return None
+    integration = declared_integration(context) or context.base_branch
+    if integration is None:
+        return "the key file check cannot name the integration branch of " + context.repository
+    base, commits, net_paths, problem = key_file_range_commits(
+        context, cwd, url, integration, local_sha)
+    if problem is not None:
+        return problem
+    release_profile = context.derived_row["production"]["release_profile"]
+    found = [(path, f" Commit {sha} changes it.") for sha, paths in commits for path in paths]
+    found += [(path, f" The pushed {local_sha} differs from {base} there.")
+              for path in net_paths]
+    for path, tail in found:
+        for glob in globs:
+            if fnmatch.fnmatchcase(path, glob):
+                return key_file_refusal_text(
+                    path, context.repository, glob, release_profile) + tail
+    return None
+
+
 def judge_pre_push(args, base, url, lines, cwd):
     """Judge one push in `cwd`: 0 when admitted, else the first refusal's status (1).
 
-    The order is the text mode's: standing authorization, the push URL, then each
-    ref line in the order git handed them. `lines` are (local_ref, local_sha,
-    remote_ref, remote_sha) tuples.
+    The order is the text mode's: standing authorization, the push URL, a compiled
+    policy that loads, then each ref line in the order git handed them, a line's form
+    first and then the key files its commits change. `lines` are
+    (local_ref, local_sha, remote_ref, remote_sha) tuples.
     """
     deadline = time.monotonic() + INVOCATION_DEADLINE_SECONDS
     try:
@@ -5669,6 +5856,11 @@ def judge_pre_push(args, base, url, lines, cwd):
         problem = ownership_problem(context)
         if problem is None:
             problem = push_url_slug_problem(url, context.repository)
+        if problem is None and context.compiled_problem is not None:
+            problem = (f"the compiled policy does not load: {context.compiled_problem}"
+                       "; repair: run claude-guard-policy")
+        if problem is None:
+            problem = key_files_lag_problem(context)
         if problem is not None:
             return pre_push_refuse(problem)
         for _local_ref, local_sha, remote_ref, remote_sha in lines:
@@ -5676,6 +5868,8 @@ def judge_pre_push(args, base, url, lines, cwd):
                 remote_ref, local_sha, remote_sha, cwd, context)
             if problem is None:
                 problem, _offer = push_arm_problem(context, form_id, value, local_sha)
+            if problem is None and form_id != "delete":
+                problem = key_file_range_problem(context, cwd, url, local_sha)
             if problem is not None:
                 return pre_push_refuse(problem)
     except DeadlineExhausted:

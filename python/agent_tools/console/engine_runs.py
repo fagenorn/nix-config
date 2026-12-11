@@ -272,6 +272,7 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
     text, since = line_text(state, card), None
     if now_ms is not None and kind == "stopped" and who(state, card) == "manager" and state.last_event:
         last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000
+        clock_due.passes(now_ms, last_ms + STOPPED_SINCE_MS)  # the line reads since when from the first millisecond past the day (#2590)
         if now_ms - last_ms > STOPPED_SINCE_MS:
             text, since = STOPPED_SINCE_TEXT, state.last_event
     return {"run_id": state.run, "issue": state.issue, "stage": state.stage,
