@@ -29,6 +29,14 @@ processes; a run measures its own child, so every account can measure its own ru
 The peak is the largest reading and `at` is the UTC time of the read that first reached it
 (`%Y-%m-%dT%H:%M:%SZ`); a later equal reading keeps the earlier time. With no reading both are None.
 `VERIFY_SLOT_FOOTPRINT` names another footprint program, a test seam.
+
+One sampler reads a tree. A runner that starts a sampler exports `AGENT_TREE_SAMPLED=<its own pid>` (`SAMPLED_ENV`,
+`sampled_env`) to its command, and a descendant `build-slot run` that finds the variable naming a live pid
+(`outer_sampled`) starts no sampler: the outer `footprint -t` already covers its tree. It still writes its history
+line, with null peak keys and `tree_peak_outer` true. A pid that is not alive, for example a daemon that kept the
+variable after its outer run ended, or a value that is no pid, is ignored and the run samples. The cost is that a pid
+reused by an unrelated process leaves a later run unmeasured; walking the process ancestry instead would read the
+process table on every run.
 """
 from __future__ import annotations
 
@@ -48,6 +56,7 @@ SCHEDULE_ENV = "VERIFY_SLOT_TREE_SECONDS"
 TREE_TIMEOUT_SECONDS = 10
 JOIN_SECONDS = TREE_TIMEOUT_SECONDS + 1
 FOOTPRINT_ENV = "VERIFY_SLOT_FOOTPRINT"
+SAMPLED_ENV = "AGENT_TREE_SAMPLED"
 DEFAULT_FOOTPRINT = "/usr/bin/footprint"
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -70,6 +79,26 @@ def schedule(environ: Mapping[str, str] | None = None) -> tuple[float, float]:
         if all(math.isfinite(value) and value > 0 for value in (first, interval)):
             return first, interval
     return TREE_FIRST_SECONDS, TREE_SECONDS
+
+
+def outer_sampled(environ: Mapping[str, str] | None = None) -> bool:
+    """True when `SAMPLED_ENV` names a pid that is alive: an outer run's sampler reads this process's tree."""
+    environ = os.environ if environ is None else environ
+    try:
+        pid = int(environ.get(SAMPLED_ENV, ""))
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+    except (ValueError, OverflowError, ProcessLookupError):
+        return False
+    except PermissionError:  # alive, owned by another account
+        return True
+    return True
+
+
+def sampled_env(environ: Mapping[str, str], pid: int) -> dict[str, str]:
+    """A copy of `environ` that names `pid`, the runner whose sampler reads the command's tree, as the outer sampler."""
+    return {**environ, SAMPLED_ENV: str(pid)}
 
 
 def parse_tree(document: object) -> int | None:
