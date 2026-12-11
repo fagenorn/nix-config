@@ -5,6 +5,7 @@ Give each finding a kind, one of edge-or-failure-path, weak-test, missing-test, 
 Report a task whose file in the plan text below lacks its `decided_in`, `extends` or `expensive_reason`, each as a finding naming the task: a plan whose reviewed task files do not hold all three fields is not approved.
 Report a part whose `decided_in`, `extends` and `expensive_reason` fields show a test at the expensive level with no reason, or a new test where the test named in `extends` could take an assertion, judged against the project's testing standard.
 Report a test that costs more than the fault needs, of kind costly-test: one at the wrong level, a duplicate of an existing test, or broader than the decision it proves, judged against the project's testing standard.
+A finding with no single file or failing input writes `none` for the member it lacks; a blank one is refused.
 The issue, with its comments:
 {{plan-preflight.issue_text}}
 

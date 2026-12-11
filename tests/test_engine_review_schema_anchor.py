@@ -2,13 +2,13 @@
 
 A finding item that carries both members requires them as the non-empty string form the reply subset admits
 (`{"type": "string", "minLength": 1}`), so a reply with a blank one is refused by the reply check and the shell asks
-the reviewer again on the same session instead of running the step once more.
+the reviewer again on the same session instead of running the step once more. A finding with no single file or
+input writes `none` there, and every review prompt says so.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import unittest
 from pathlib import Path
 
@@ -83,13 +83,36 @@ class ReviewSchemaAnchorTest(unittest.TestCase):
                 self.assertIsNone(engine_reply.reply_problem(
                     schema, reply_with(schema, file="a.py", failing_input="f(1)")))
 
-    def test_no_review_prompt_describes_the_discard_except_the_answer_reviews(self):
-        carriers = {path.name: path.read_text(encoding="utf-8") for path in sorted(PROCEDURES.glob("*.md"))
-                    if re.search(r"names neither|is discarded", path.read_text(encoding="utf-8"))}
-        self.assertEqual(sorted(carriers), ["land-answer-review.md", "look-answer-review.md"])
-        for name, text in carriers.items():
+    def test_every_review_prompt_names_the_value_for_a_finding_with_no_single_file_or_input(self):
+        """A finding with no single file or failing input has one accepted value, so no reviewer invents one."""
+        prompts = review_prompts()
+        self.assertGreaterEqual(len(prompts), 16)
+        for name in prompts:
             with self.subTest(prompt=name):
-                self.assertIn("stops for the owner", text)
+                text = (PROCEDURES / name).read_text(encoding="utf-8")
+                self.assertIn("writes `none` for the member it lacks", text)
+                self.assertNotIn("names neither", text)
+
+
+def review_prompts() -> set[str]:
+    """The prompt files of every procedure step whose reply schema is one of the shipped review schemas."""
+    schemas = set(shipped_review_schemas())
+    found = set()
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            if node.get("reply") in schemas and "prompt" in node:
+                found.add(node["prompt"])
+            for child in node.values():
+                walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child)
+
+    for path in PROCEDURES.glob("*.json"):
+        if not path.name.endswith(".reply.json"):
+            walk(json.loads(path.read_text(encoding="utf-8")))
+    return found
 
 
 class MinLengthSubsetTest(unittest.TestCase):

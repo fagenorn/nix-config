@@ -67,6 +67,23 @@ class ManagerContractSizeTest(unittest.TestCase):
         questions = run_sprint("contract").stdout.partition("\n## Questions\n")[2].partition("\n## ")[0]
         self.assertIn("never ask for a key's text in an answer", questions)
 
+    def test_the_review_restored_the_rules_the_trim_dropped(self) -> None:
+        text = " ".join(run_sprint("contract").stdout.split())
+        for rule in ("says it repeats an earlier ask and why",
+                     "stall card (an hour of held work with no card open) never replaces yours",
+                     "the console sends you this message once",
+                     "the fix stops the harm and nothing more",
+                     "one whose overlap the rule cannot settle",
+                     "both keep working",
+                     "in the nix-config repository",
+                     "If you cannot read those documents from your session, apply these sentences",
+                     "Only pictures of this sprint are accepted",
+                     "the same questions in the same order",
+                     "check `sprint recap` and your own replies first"):
+            with self.subTest(rule=rule):
+                self.assertIn(rule, text)
+        self.assertNotIn(". a picture", text)
+
     def test_each_shared_rule_is_stated_once(self) -> None:
         text = " ".join(run_sprint("contract").stdout.split())
         for name, needle in (
