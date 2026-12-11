@@ -8,7 +8,9 @@ for a project command (agent-helpers rule 5).
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -23,7 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import size_caps, engine_commands, engine_stop
+from agent_tools.delivery import size_caps, engine, engine_batch, engine_commands, engine_stop
 from agent_tools.delivery.engine_commands import (
     LIFECYCLE_ARGV, LIFECYCLE_WALL_SECONDS, PLATFORM_MODULES, PLATFORM_WALL_SECONDS, PROJECT_WALL_SECONDS, CommandTable, Invocation,
     Injection, UnknownCommand, argument, command_text, grade, run)
@@ -855,6 +857,18 @@ class GradeTest(unittest.TestCase):
         self.assertEqual(argument(7), "7")
         self.assertEqual(argument(True), "true")
         self.assertEqual(argument({"b": 1, "a": [2]}), '{"a":[2],"b":1}')
+
+
+class RetiredBatchOptionTest(unittest.TestCase):
+    def test_each_retired_batch_option_is_refused_with_one_sentence_naming_it(self):
+        for argv, option in ((["batch", "--unattended", "41"], "--unattended"), (["batch", "--label", "ready"], "--label"),
+                             (["batch", "--label=ready"], "--label")):
+            with self.subTest(argv=argv), mock.patch.object(engine_batch, "run") as ran, \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                code = engine.main(argv)
+            self.assertEqual((code, out.getvalue(), ran.called), (2, "", False))
+            self.assertEqual(len(err.getvalue().splitlines()), 1)
+            self.assertIn(f"{option} was retired", err.getvalue())
 
 
 if __name__ == "__main__":
