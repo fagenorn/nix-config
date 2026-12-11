@@ -44,7 +44,8 @@ sys.exit(0 if slug in rows else 1)
 
 class PrePushWorld:
     def __init__(self, test_case: unittest.TestCase, *, owners=("fagenorn",), rows=None,
-                 policy=None, derive_bin=None, derive_timeout=None, lfs_bin=None) -> None:
+                 policy=None, derive_bin=None, derive_timeout=None, lfs_bin=None,
+                 derived_rows=None) -> None:
         tmp = tempfile.TemporaryDirectory()
         test_case.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
@@ -64,7 +65,8 @@ class PrePushWorld:
         if derive_bin is None:
             derive_bin = self.tmp / "fake-derive"
             derive_bin.write_text(
-                FAKE_DERIVE.format(python=sys.executable, rows=json.dumps(rows or {})),
+                FAKE_DERIVE.format(python=sys.executable, rows=json.dumps(
+                    derived_rows if derived_rows is not None else rows or {})),
                 encoding="utf-8")
             derive_bin.chmod(0o755)
         self.derive_bin = Path(derive_bin)

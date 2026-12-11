@@ -801,6 +801,11 @@ function spendLine(kind, id) {
 function engineUntil(run) {
   return typeof run.wait_until === "string" ? [" until ", timeEl("weekday", run.wait_until, "now-until")] : [];
 }
+// What follows an engine run's statement: its optional `since` day (the page's own day form), then any until time, then its optional `unread` words.
+function engineTail(run) {
+  const day = typeof run.since === "string" ? [" ", timeEl("day", run.since)] : [];
+  return [...day, ...engineUntil(run), ...(typeof run.unread === "string" ? ["; " + run.unread] : [])];
+}
 function testsNote(run) {
   return run.tests_measured === false ? [el("span", "tests-note", "tests not measured: " + (run.tests_reason || ""))] : [];
 }
@@ -818,12 +823,12 @@ function lineFold(key, nameNode, words, outside, root, engineRuns) {
   const doneRuns = engineRuns.filter((run) => run.who === "done");
   const openRuns = engineRuns.filter((run) => run.who !== "done");
   const doneCount = doneRuns.length + " done";
-  for (const run of openRuns) summary.appendChild(phrase("span", "run-sum" + whoClass(run), "#" + run.issue + " " + run.text, ...engineUntil(run)));
+  for (const run of openRuns) summary.appendChild(phrase("span", "run-sum" + whoClass(run), "#" + run.issue + " " + run.text, ...engineTail(run)));
   if (doneRuns.length > 0) summary.appendChild(el("span", "run-sum who-done", doneCount));
   fold.appendChild(summary);
   fold.appendChild(el("span", "root", root));
   if (engineRuns.length > 0) {
-    const engineItem = (run) => phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage" + whoClass(run), run.text, ...engineUntil(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null));
+    const engineItem = (run) => phrase("li", "run engine", el("span", "issue", "#" + run.issue), phrase("span", "stage" + whoClass(run), run.text, ...engineTail(run)), ...testsNote(run), spendFigure("run", run.run_id, run.spend || null));
     const engineList = el("ul");
     for (const run of openRuns) engineList.appendChild(engineItem(run));
     const outsideBox = phrase("div", "outside", el("h3", "", "Work running outside a sprint"), engineList);
@@ -1212,20 +1217,9 @@ function laneClock(stamp) {
 function lanePercent(part) {
   return String(+(part * 100).toFixed(2)) + "%";
 }
-// The legend, the shared axis and the biggest-wait sentence, which sit above the rows.
-function drawLaneTop(time, now) {
-  const top = el("div", "lane-top");
-  const legend = el("ul", "lane-legend");
-  for (const entry of Array.isArray(time.legend) ? time.legend : []) {
-    if (LANE_FAMILY[entry.bucket] === undefined) continue;
-    const key = el("li", "lane-key");
-    key.appendChild(el("i", "lane-swatch " + LANE_FAMILY[entry.bucket]));
-    key.appendChild(el("span", "", String(entry.words)));
-    legend.appendChild(key);
-  }
-  top.appendChild(legend);
+// The axis marks for a clock: local multiples of six hours inside the 24 hours, and "now" at the right. `tick` draws them again as the page's clock moves on.
+function laneMarks(now) {
   const start = laneAxisStart(now);
-  const axis = el("div", "lane-axis");
   const marks = [];
   const tick = new Date(start);
   tick.setMinutes(0, 0, 0);
@@ -1241,10 +1235,54 @@ function drawLaneTop(time, now) {
   marks.push(end);
   // A phone keeps three marks: the first, the middle one and now (CSS hides the rest).
   for (const [i, cls] of [[0, "lane-mark-first"], [Math.floor((marks.length - 1) / 2), "lane-mark-middle"], [marks.length - 1, "lane-mark-last"]]) marks[i].className += " " + cls;
-  for (const mark of marks) axis.appendChild(mark);
+  return marks;
+}
+// The legend, the shared axis and the biggest-wait sentence, which sit above the rows.
+function drawLaneTop(time, now) {
+  const top = el("div", "lane-top");
+  const legend = el("ul", "lane-legend");
+  for (const entry of Array.isArray(time.legend) ? time.legend : []) {
+    if (LANE_FAMILY[entry.bucket] === undefined) continue;
+    const key = el("li", "lane-key");
+    key.appendChild(el("i", "lane-swatch " + LANE_FAMILY[entry.bucket]));
+    key.appendChild(el("span", "", String(entry.words)));
+    legend.appendChild(key);
+  }
+  top.appendChild(legend);
+  const axis = el("div", "lane-axis");
+  for (const mark of laneMarks(now)) axis.appendChild(mark);
   top.appendChild(axis);
   top.appendChild(el("p", "lane-sentence", String(time.text)));
   return top;
+}
+// A stretch the view marks `open` runs to now: its end, width and length come from the page's clock (`LANE_LABEL_MINUTES` is `LABEL_MINUTES` in view.py), its words from the view.
+const LANE_LABEL_MINUTES = 60;
+function placeStretch(node, now) {
+  const part = node.lanePart;
+  const start = laneAxisStart(now);
+  const from = Date.parse(part.from);
+  const to = part.open === true ? now : Date.parse(part.to);
+  const low = Math.max(from, start);
+  const high = Math.min(to, now);
+  node.style.display = high <= low ? "none" : "";
+  node.style.left = lanePercent((low - start) / (now - start));
+  node.style.width = lanePercent((high - low) / (now - start));
+  node.laneWords = String(part.words) + ", " + laneClock(from) + " to " + laneClock(to);
+  node.setAttribute("title", node.laneWords);
+  if (node.laneNote !== undefined && node.laneNote.laneFor === node) node.laneNote.textContent = node.laneWords;
+  let label = typeof part.label === "string" ? part.label : null;
+  if (part.open === true) {
+    const minutes = Math.max(0, Math.floor((high - low) / 60000));
+    label = minutes >= LANE_LABEL_MINUTES ? String(part.words) + " " + Math.floor(minutes / 60) + " h " + pad(minutes % 60) : null;
+  }
+  node.replaceChildren();
+  if (node.laneBig && label !== null) node.appendChild(el("span", "lane-label", label + ", since " + laneClock(from)));
+  else if (part.bucket === "pause") {
+    // A pause still running names its stated deadline, one that has ended its own end.
+    const stated = Date.parse(part.until);
+    if (Number.isFinite(stated) && stated > to) node.appendChild(el("span", "lane-end", "until " + laneClock(stated)));
+    else if (to < now - 60000) node.appendChild(el("span", "lane-end", "until " + laneClock(to)));
+  }
 }
 // One sprint's lane: a stretch per placed stretch, hatched with its end for a pause; a tap shows the stretch's words and times where a hover cannot. An opened row's lane is the enlarged one (`big`), each long stretch labelled with its words and local start time.
 function drawLane(lane, now, big = false) {
@@ -1252,30 +1290,23 @@ function drawLane(lane, now, big = false) {
   const box = el("div", big ? "sp-lane lane-big" : "sp-lane");
   const track = el("div", "lane-track");
   const note = el("p", "lane-note");
+  note.laneFor = null;
   for (const part of Array.isArray(lane.stretches) ? lane.stretches : []) {
     const from = Date.parse(part.from);
-    const to = Date.parse(part.to);
-    const low = Math.max(from, start);
-    const high = Math.min(to, now);
-    if (LANE_FAMILY[part.bucket] === undefined || !Number.isFinite(from) || !Number.isFinite(to) || high <= low) continue;
+    const to = part.open === true ? now : Date.parse(part.to);
+    if (LANE_FAMILY[part.bucket] === undefined || !Number.isFinite(from) || !Number.isFinite(to) || to <= start) continue;  // one with no width yet (a clock behind the server's) keeps its node, which `placeStretch` hides until it grows
     const node = el("span", "lane-stretch " + LANE_FAMILY[part.bucket]);
-    node.style.left = lanePercent((low - start) / (now - start));
-    node.style.width = lanePercent((high - low) / (now - start));
-    const words = String(part.words) + ", " + laneClock(from) + " to " + laneClock(to);
-    node.setAttribute("title", words);
+    node.lanePart = part;
+    node.laneBig = big;
+    node.laneNote = note;
+    placeStretch(node, now);
     node.setAttribute("tabindex", "0");
-    if (big && typeof part.label === "string") node.appendChild(el("span", "lane-label", part.label + ", since " + laneClock(from)));
-    else if (part.bucket === "pause") {
-      // A pause still running names its stated deadline, one that has ended its own end.
-      const stated = Date.parse(part.until);
-      if (Number.isFinite(stated) && stated > to) node.appendChild(el("span", "lane-end", "until " + laneClock(stated)));
-      else if (to < now - 60000) node.appendChild(el("span", "lane-end", "until " + laneClock(to)));
-    }
     node.addEventListener("click", (event) => {
       if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-      if (note.parentNode === box && note.textContent === words) box.removeChild(note);
+      if (note.parentNode === box && note.laneFor === node) note.remove();
       else {
-        note.textContent = words;
+        note.laneFor = node;
+        note.textContent = node.laneWords;
         if (note.parentNode !== box) box.appendChild(note);
       }
     });
@@ -1283,6 +1314,12 @@ function drawLane(lane, now, big = false) {
   }
   box.appendChild(track);
   return box;
+}
+// The lanes move with the page's clock between views: each stretch and the axis are placed again, so an open stretch grows with no new view.
+function moveLanes() {
+  const now = Date.now();
+  for (const node of document.querySelectorAll(".lane-stretch")) if (node.lanePart !== undefined) placeStretch(node, now);
+  for (const axis of document.querySelectorAll(".lane-axis")) axis.replaceChildren(...laneMarks(now));
 }
 function drawSprint(item, entry, sprint) {
   const state = withdrawals.get(sprint.sprint_id);
@@ -7482,6 +7519,7 @@ function render(view) {
 }
 function tick() {
   for (const t of document.querySelectorAll("time")) t.textContent = timeWords(t.dataset.form, t.dataset.stamp);
+  moveLanes();
   const lapsed = lapsedNow(lastView);
   if (lapsed !== lapsedDrawn) {
     lapsedDrawn = lapsed;

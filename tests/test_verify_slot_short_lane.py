@@ -451,7 +451,7 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
             [sys.executable, "-m", "agent_tools.delivery.verify_slot", "report", "--hours", "100000"],
             env=self.env(), cwd=self.home, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(result.stdout.startswith("example/alpha runs=2 "), result.stdout)
+        self.assertTrue(result.stdout.startswith("example/alpha runner=verify-slot runs=2 "), result.stdout)
         self.assertIn(REPORT_SKIPPED_LINE.format(count=3, path=self.slots / "history.jsonl"),
                       result.stderr.splitlines())
 

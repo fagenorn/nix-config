@@ -806,7 +806,7 @@ from fractions import Fraction
 from pathlib import Path
 
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import action_card, deliveries
+from agent_tools.console import action_card, clock_due, deliveries
 from agent_tools.console.action_card import ActionPermitRequest, QuestionAction
 from agent_tools.console.deliveries import DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED,
@@ -2398,7 +2398,7 @@ def message_state(message: Message, now_ms: int | None, reset_wait: bool = False
         return NOT_CONFIRMED
     if reset_wait and not message.held:
         return MESSAGE_WAITING
-    if now_ms is not None and now_ms - _ms(message.at) >= NOT_PICKED_UP_AFTER_MS:
+    if now_ms is not None and clock_due.reaches(now_ms, _ms(message.at), NOT_PICKED_UP_AFTER_MS):
         return NOT_PICKED_UP
     return SENT
 
@@ -3760,6 +3760,8 @@ def stated_hold(state: SprintState, now_ms: int | None) -> tuple[str, str] | Non
         return None
     if report.paused is not None:
         return PAUSED, report.paused
+    if report.wait_until is not None and now_ms is not None and (until := _wait_us(report.wait_until)) is not None:
+        clock_due.flips_at(now_ms, -(-until // 1000))  # released at the first whole millisecond not under the deadline
     if report.wait_until is not None and (
             now_ms is None or now_ms * 1000 < _wait_us(report.wait_until)):
         return WAIT_UNTIL, report.wait_until
@@ -3894,6 +3896,8 @@ def manager_status(state: SprintState, listed: bool, now_ms: int | None,
     stopping = (state.stop_at is not None or state.stopped_at is not None
                 or state.closing is not None)
     since = state.stated_at if manager is None or manager.state != STARTED else manager.at
+    if now_ms is not None and state.brief is None and not listed:
+        clock_due.flips_at(now_ms, _ms(since) + NO_MANAGER_AFTER_MS + 1)  # overdue once more than `NO_MANAGER_AFTER_MS` have passed
     overdue = (now_ms is not None and now_ms - _ms(since) > NO_MANAGER_AFTER_MS
                and state.brief is None and not listed)
     if state.stalled is not None:

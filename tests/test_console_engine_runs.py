@@ -188,8 +188,9 @@ class ReadingTest(unittest.TestCase):
         state = bare_state(stage="setup", engine_alive=True, last_event=LAST_AT,
                            stop={"name": "dirty", "need": "owner-decision", "answerable": False},
                            answer_unread="verify-fix")
-        self.assertEqual(engine_runs.line_text(state),
-                         "its manager is working on it; your instruction was not read by any step")
+        self.assertEqual(engine_runs.line_text(state), "its manager is working on it")
+        self.assertEqual(engine_runs.engine_entry(state, None)["unread"], "an answer given to it was not taken up")
+        self.assertIsNone(engine_runs.engine_entry(bare_state(stage="setup", engine_alive=True, last_event=LAST_AT), None)["unread"])
 
     def test_a_faulted_or_crashed_run_reads_stopped_waiting_on_a_retry(self):
         for fixture, probe, text in (("faulted.jsonl", DEAD, "its manager is working on it"),
@@ -210,8 +211,8 @@ class ReadingTest(unittest.TestCase):
         entry = engine_runs.engine_entry(poll_state("moving.jsonl", LIVE), None)
         self.assertEqual(entry, {
             "run_id": RUN_ID, "issue": 41, "stage": "planning", "stage_text": "planning",
-            "reading": "moving", "text": "its manager is working on it, planning", "who": "manager",
-            "wait_until": None,
+            "reading": "moving", "text": "its manager is working on it, planning", "since": None, "unread": None,
+            "who": "manager", "wait_until": None,
             "need": None, "last_event_at": LAST_AT, "spend": None,
             "tests_measured": None, "tests_reason": None})
 
@@ -227,11 +228,14 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(procedure_check.STAGES, (
             "setup", "planning", "plan review", "building", "final review", "verifying",
             "awaiting look", "landing", "closing out", "done"))
+        self.assertEqual(set(engine_runs.STAGE_LINE_WORDS), set(procedure_terms.STAGES))
         for stage in procedure_check.STAGES:
             with self.subTest(stage=stage):
                 state = bare_state(stage=stage, engine_alive=True)
                 self.assertEqual(engine_runs.stage_text(state), deliveries.stage_words(stage))
-                self.assertEqual(engine_runs.line_text(state), f"its manager is working on it, {deliveries.stage_words(stage)}")
+                words = engine_runs.STAGE_LINE_WORDS[stage]
+                self.assertEqual(engine_runs.line_text(state),
+                                 "its manager is working on it" + ("" if words is None else f", {words}"))
         self.assertIsNone(engine_runs.stage_text(bare_state()))
         fanned = poll_state("fanout.jsonl", LIVE)
         self.assertEqual(engine_runs.line_text(fanned), "its manager is working on it, building task 2 of 3")
@@ -720,6 +724,38 @@ class ViewLineTest(unittest.TestCase):
         for entry in projects:
             self.assertEqual(entry.pop("engine_runs"), [])
 
+    def test_no_run_line_names_an_engine_stage_after_its_statement(self):
+        statements = set(engine_runs.WHO_TEXT.values())
+        stage_words_allowed = {"planning", "building", "testing", "going in"}
+        wait = {"wait": "usage-limit", "since": LAST_AT, "until": "2026-11-21T18:00:00Z"}
+        for stage in procedure_terms.STAGES:
+            for kind, members in (("moving", {}), ("waiting", {"wait": wait})):
+                with self.subTest(stage=stage, kind=kind):
+                    state = bare_state(stage=stage, engine_alive=True, last_event=LAST_AT, **members)
+                    derived = self.derive([view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)],
+                                          engine_runs=[state])
+                    text = derived["entries"][0]["engine_runs"][0]["text"]
+                    statement, _, rest = text.partition(", ")
+                    self.assertIn(statement, statements)
+                    self.assertIn(rest, stage_words_allowed | {""})
+                    self.assertNotIn("awaiting look", text)
+
+    def test_no_run_line_says_your_without_an_open_card(self):
+        wait = {"wait": "lock", "since": LAST_AT, "until": None}
+        runs = {f"stopped {need}": dict(stage="landing", stop={"name": "claim-lost", "need": need}, last_event=LAST_AT)
+                for need in procedure_terms.NEEDS}
+        runs["moving"] = dict(stage="building", engine_alive=True, last_event=LAST_AT)
+        runs["waiting"] = dict(stage="landing", engine_alive=True, last_event=LAST_AT, wait=wait)
+        for name, members in runs.items():
+            with self.subTest(run=name):
+                state = bare_state(answer_unread="verify-fix", **members)
+                derived = self.derive([view.ProjectState("acme/app", "/srv/app", 1, "2026-11-21T10:00:00Z", 0)],
+                                      engine_runs=[state])
+                (drawn,) = derived["entries"][0]["engine_runs"]
+                self.assertNotRegex(drawn["text"], r"(?i)\byour\b")
+                self.assertEqual(drawn["unread"], "an answer given to it was not taken up")
+                self.assertNotIn("answer", drawn["text"])
+
 
 def stopped_state(need):
     return bare_state(stage="landing", stop={"name": "claim-lost", "need": need}, last_event=LAST_AT)
@@ -786,6 +822,29 @@ class EnginePageTest(unittest.TestCase):
         item = self.drawn({"issue": 42, "text": "stopped at claim lost, with its manager", "wait_until": None})
         self.assertEqual([(c["cls"], page.full(c)) for c in item["children"]],
                          [("issue", "#42"), ("stage", "stopped at claim lost, with its manager")])
+
+    def test_a_stopped_runs_day_and_its_unread_words_follow_its_statement(self):
+        since = "2026-11-18T09:30:00Z"
+        until = "2026-11-24T22:04:00Z"
+        unread = "an answer given to it was not taken up"
+        run = {"issue": 42, "text": "stopped, with its manager, since", "wait_until": None, "who": "manager",
+               "since": since, "unread": unread}
+
+        def stage_of(drawn):
+            (stage,) = [c for c in drawn["children"] if page.has_class(c, "stage")]
+            return stage, [n for n in page.nodes(stage) if n["tag"] == "time"]
+
+        stage, times = stage_of(self.drawn(run))
+        (day,) = times
+        self.assertRegex(day["text"], r"^[A-Z][a-z]{2} \d{1,2} [A-Z][a-z]{2}$")
+        self.assertRegex(day["title"], r"^2026-11-1[89] \d\d:\d\d$")
+        self.assertEqual(page.full(stage), f"stopped, with its manager, since {day['text']}; {unread}")
+        stage, times = stage_of(self.drawn({**run, "wait_until": until}))
+        self.assertEqual(len(times), 2)
+        self.assertTrue(page.full(stage).startswith(f"stopped, with its manager, since {times[0]['text']} until {times[1]['text']}"))
+        self.assertTrue(page.full(stage).endswith(f"; {unread}"))
+        stage, times = stage_of(self.drawn({k: v for k, v in run.items() if k not in ("since", "unread")}))
+        self.assertEqual((page.full(stage), times), ("stopped, with its manager, since", []))
 
     def test_an_engine_runs_spend_figure_links_to_its_spend_item(self):
         run = {"issue": 42, "run_id": RUN_ID, "text": "building, moving", "wait_until": None,
@@ -915,7 +974,8 @@ class ServiceLineTest(unittest.TestCase):
         runs = self.root / "runs"
         child = self.holder()
         self.make_run(runs, child)
-        svc = support.service(self, self.store, self.registry, engine_runs_root=runs)
+        svc = support.service(self, self.store, self.registry, engine_runs_root=runs,
+                              clock=lambda: (LAST_MS + 60 * 1000) / 1000)
         svc.poll_engine_runs()
         self.assertEqual(self.entry(svc)["engine_runs"][0]["text"], "its manager is working on it, planning")
         os.close(self.lock)  # the engine process ends: its lock is released

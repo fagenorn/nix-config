@@ -38,7 +38,8 @@ from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_route_walk import PREFLIGHT, Replayed, preflighted, reported
 from tests.engine_step_coverage import StepCoverage, test_ids
 from tests.engine_guards import payloads
-from tests.engine_stubbed_scenario import Landing, Scenario, direct_stubbed_runs, model_of
+from tests.engine_stubbed_scenario import (FINDING, Landing, Scenario, committing, direct_stubbed_runs, lite_findings,
+                                           model_of)
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT, install_platform_manifest_in_environ
 from tests.test_engine_check import SHIPPED_INPUTS, load
@@ -62,6 +63,9 @@ def part_finished() -> None:
 
 
 STEPS = StepCoverage(PROCEDURES, ("setup",))
+GONE = {"reply": {"status": "no-longer-applies", "start_head": "", "commit": "", "notes": "", "acceptance": [],
+                  "sensitive": False, "ineligible": False, "tests": [],
+                  "obsolete_facts": "greet() already returns the greeting."}}
 SETUP_WALK = [("contract", "ok"), ("review", "clear"), ("preflight", "clear"), ("existing", "absent"),
               ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")]
 
@@ -132,6 +136,32 @@ class StubbedRunTest(Landing):
             self.assertEqual(outcomes[step], outcome, step)
         self.assertNotIn("create", outcomes)  # the draft pull request was opened before the review
 
+
+    def test_a_no_longer_applies_answer_after_the_run_published_its_draft_is_refused_and_posts_no_note(self):
+        run = self.stubbed(replies={
+            "lite-review": lite_findings(),
+            "lite-fix": committing("fixture/second.py", "SECOND = 2\n"),
+            "lite-rereview": {"verdict": "findings", "findings": [dict(FINDING, restates="lite-review:1")]}})
+        self.finish(run, "direct-review", "owner-decision")  # lite-publish opened the draft before the review
+        (draft,) = run.pulls()
+        self.assertEqual(draft["state"], "OPEN")
+        run.answer("implement", GONE)
+        run.answer("answer-apply", committing("fixture/third.py", "THIRD = 3\n"))
+        answer = run.tmp / "answer.txt"
+        answer.write_text("Decline lite-review:1.", encoding="utf-8")
+
+        done = run.deliver(answer=answer)
+
+        self.stopped(run, done, "task", "owner-decision")
+        direct = self.child(run, "direct", last=True)  # the continued run's own direct run
+        graded = [e["outcome"] for e in run.events(direct) if e["event"] == "outcome_graded" and e["step"] == "implement"]
+        self.assertEqual(graded, ["no-reply"])
+        problems = [json.loads(path.read_text("utf-8"))["problem"]
+                    for path in sorted((direct / "sessions").glob("implement.1*.json"))]
+        self.assertEqual(problems, ["reply.status 'no-longer-applies' is refused: preflight.published is set"] * 2)
+        self.assertNotIn("gone-note", {e.get("step") for e in run.events(direct)})
+        self.assertEqual([c for c in run.forge.stored() if GONE["reply"]["obsolete_facts"] in c["body"]], [])
+        self.assertEqual([(p["number"], p["state"]) for p in run.pulls()], [(draft["number"], "OPEN")])
 
     def test_a_stubbed_delivery_started_inside_a_split_part_stores_its_verified_pass_and_lands(self):
         # the variables a split part (`suite_runner`) sets for its member; `verified_tree` stores no pass while

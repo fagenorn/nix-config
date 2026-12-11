@@ -1,4 +1,5 @@
-"""The `project-run-lines` console screenshot: one project's run lines, a run stopped at a stop of each kind, a moving run and done runs (#2453).
+"""The `project-run-lines` console screenshot: one project's run lines, a run stopped at a stop of each kind, a moving run and done runs (#2453),
+a run stopped with its manager for days and a run with an unread answer (#2603).
 
 The stand-in tracker reads every one of those issues open, so the started console draws a line for each, and the shot's picture is the lead's
 before and after look: a base console draws the old "stopped at ..." lines.
@@ -43,9 +44,19 @@ class RunLinesShotTest(unittest.TestCase):
         self.assertEqual((runs[run_lines.UNCARDED_ISSUE]["who"], runs[run_lines.UNCARDED_ISSUE]["text"]),
                          ("manager", "its manager is working on it"))
         self.assertEqual(runs[run_lines.MOVING_ISSUE]["text"], "its manager is working on it, building")
+        # A run stopped with its manager for days says since when; one stopped today and the moving run keep their words (#2603).
+        stale = runs[run_lines.STALE_ISSUE]
+        self.assertEqual((stale["text"], stale["who"], stale["since"] is not None), ("stopped, with its manager, since", "manager", True))
+        self.assertIsNone(runs[run_lines.STOP_ISSUES["hold"]]["since"])
+        unread = runs[run_lines.UNREAD_ISSUE]
+        self.assertEqual((unread["text"], unread["since"], unread["unread"]),
+                         ("its manager is working on it", None, "an answer given to it was not taken up"))
+        for run in runs.values():
+            with self.subTest(issue=run["issue"]):
+                self.assertNotRegex(run["text"] + (run["unread"] or ""), r"(?i)\byour\b")
         self.assertEqual([runs[issue]["text"] for issue in run_lines.DONE_ISSUES], ["done"] * len(run_lines.DONE_ISSUES))
         self.assertGreaterEqual(len(run_lines.DONE_ISSUES), 3)
-        self.assertEqual(len(runs), len(STOP_STATEMENTS) + 2 + len(run_lines.DONE_ISSUES))
+        self.assertEqual(len(runs), len(STOP_STATEMENTS) + 4 + len(run_lines.DONE_ISSUES))
         self.assertEqual([run["text"] for run in runs.values() if "stopped at" in run["text"]], [])
 
 

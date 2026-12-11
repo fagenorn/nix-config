@@ -557,6 +557,14 @@ CASES = [
         ("empty_object", {}, "invalid_field"),
         ("empty_member_list", {"drafted": []}, "invalid_field"),
         ("not_an_object", ["summary"], "invalid_field"))),
+    *(Case(f"refuse_{name}", editing("toy", _set(lambda toy: step(toy, "draft"), "refuse", rule)),
+           [("toy", "draft", defect)]) for name, rule, defect in (
+        ("outcome_outside_the_enum", {"nope": ["run.issue"]}, "invalid_reply"),
+        ("path_not_in_the_steps_in", {"stuck": ["run.range"]}, "invalid_reply"),
+        ("empty_object", {}, "invalid_field"),
+        ("empty_path_list", {"stuck": []}, "invalid_field"),
+        ("repeated_path", {"stuck": ["run.issue", "run.issue"]}, "invalid_field"),
+        ("not_an_object", ["run.issue"], "invalid_field"))),
     Case("unknown_grader",
          editing("toy", _set(lambda toy: step(toy, "tally"), "grader", "nope")),
          [("toy", "tally", "unknown_grader")]),
@@ -1440,7 +1448,7 @@ SHIPPED_MEMBERS = {
     "contract": ({"capabilities": {"review.code": {"state": "available"}, "review.plan": {"state": "available"}}},
                  {"capabilities": {"review.code": {"state": "blocked"}, "review.plan": {"state": "available"}}}),
     **{pre: ({"branch": "b", "worktree_path": "/w", "integration_branch": "main", "issue_text": "t", "plan": "p", "routed": None, "route_detail": "", **extra},)
-       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main"}), ("plan-preflight", {}))},
+       for pre, extra in (("preflight", {"fail_proof": "builder", "base": "origin/main", "published": None}), ("plan-preflight", {}))},
     "plan": ({"evidence": "p", "task_numbers": [1], "tasks": [PLAN_TASK]},
              {"evidence": "p", "task_numbers": [1], "tasks": [{"n": 1, "title": "t", "file": "task-1.md"}]}),
     **{read: ({"text": "p", "digest": "d"},) for read in ("plan-read", "plan-reread")},

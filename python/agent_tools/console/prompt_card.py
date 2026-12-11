@@ -88,7 +88,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import card_parts, command_summary, event_log, manager
+from agent_tools.console import card_parts, clock_due, command_summary, event_log, manager
 from agent_tools.console import sprints as sprint_module
 from agent_tools.console.event_log import Event
 from agent_tools.console.sessions import ENDED, SessionState, at_ms
@@ -294,10 +294,10 @@ def open_prompts(prompts: Mapping[int, Prompt], now_ms: int,
         if prompt.state != OPEN:
             continue
         asked_ms = at_ms(prompt.at)
-        if asked_ms is None or asked_ms <= now_ms - HOLD_SECONDS * 1000:
+        if asked_ms is None or clock_due.reaches(now_ms, asked_ms, HOLD_SECONDS * 1000):
             continue
         heard = contact.get(prompt.prompt_id)
-        if type(heard) is not int or heard <= now_ms - CONTACT_SECONDS * 1000:
+        if type(heard) is not int or clock_due.reaches(now_ms, heard, CONTACT_SECONDS * 1000):
             continue
         sprint = sprints.get(prompt.sprint_id)
         if sprint is None or not active(sprint) or prompt.session_id != sprint.manager_session:
@@ -321,7 +321,7 @@ def answered_prompts(prompts: Mapping[int, Prompt], now_ms: int,
         asked_ms = at_ms(prompt.at)
         sprint = sprints.get(prompt.sprint_id)
         if (prompt.state in (ALLOWED, REFUSED) and asked_ms is not None
-                and asked_ms > now_ms - HOLD_SECONDS * 1000
+                and not clock_due.reaches(now_ms, asked_ms, HOLD_SECONDS * 1000)
                 and sprint is not None and active(sprint)):
             found.append(prompt)
     return found

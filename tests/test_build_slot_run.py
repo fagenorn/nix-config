@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -13,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.canonical import parse_rfc3339_utc
+from agent_tools.delivery import verify_history
 from agent_tools.hosts import build_slot, build_slot_run
 
 TIER = "fast"  # standard library only; the holder and the wrapper are small child processes
@@ -62,6 +65,20 @@ except BlockingIOError:
 """
 
 
+# The outer command runs a `build-slot run` of its own inside the slot it holds, lives long enough for a footprint read,
+# and exits 3.
+OUTER_AND_NESTED = """
+import subprocess, sys, time
+from agent_tools.hosts import build_slot
+subprocess.run([sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c", "pass"],
+               pass_fds=build_slot.fds(), check=True)
+time.sleep(0.5)
+sys.exit(3)
+"""
+GIB = 1 << 30
+FOOTPRINT_REPORT = {"unit": "byte", "bytes per unit": 1, "errors": [], "total footprint": 3 * GIB, "processes": []}
+
+
 class BuildSlotRunTest(unittest.TestCase):
     def setUp(self) -> None:
         scratch = tempfile.TemporaryDirectory()
@@ -70,7 +87,15 @@ class BuildSlotRunTest(unittest.TestCase):
         self.slots = self.tmp / "slots"
         self.procs: list[subprocess.Popen] = []
         self.addCleanup(self.kill_all)
-        patched = mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.slots)})
+        self.history = self.tmp / "verify-slots" / "history.jsonl"
+        footprint = self.tmp / "footprint"
+        footprint.write_text(  # answers every read with one report, as `footprint -j <file>` would
+            '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-j" ]; then dest="$2"; fi; shift; done\n'
+            f"printf '%s' '{json.dumps(FOOTPRINT_REPORT)}' > \"$dest\"\n")
+        footprint.chmod(0o755)
+        patched = mock.patch.dict(os.environ, {
+            build_slot.DIR_ENV: str(self.slots), "VERIFY_SLOT_DIR": str(self.history.parent),
+            "VERIFY_SLOT_FOOTPRINT": str(footprint)})
         patched.start()
         self.addCleanup(patched.stop)
         for name in SLOT_AND_DOTNET_ENV:  # the proof itself may run inside a held slot, which sets these for its children
@@ -203,6 +228,112 @@ class BuildSlotRunTest(unittest.TestCase):
                     env={**self.env(self.home(name, build_slots=build_slots)), "UseSharedCompilation": "true"},
                     capture_output=True, text=True, timeout=60)
                 self.assertEqual((completed.returncode, completed.stdout), (0, expected), completed.stderr)
+
+    def test_a_run_that_takes_a_slot_appends_one_record_and_a_run_inside_it_appends_none(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
+             sys.executable, "-c", OUTER_AND_NESTED],
+            env=self.env(self.home("agent", build_slots=1)), cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 3, completed.stderr)
+        records, skipped = verify_history.read(self.history)
+        self.assertEqual((len(records), skipped), (1, 0))
+        record = records[0]
+        self.assertEqual(record["lane"], "build-slot")
+        self.assertEqual(record["exit"], 3)
+        self.assertEqual(record["command"], f"{sys.executable} -c import")  # the outer run's, cut to three words
+        self.assertGreaterEqual(record["held_seconds"], 0.5)  # the outer command's sleep, so not the nested run's hold
+        self.assertLess(record["waited_seconds"], 30)
+        self.assertEqual(record["tree_peak_bytes"], 3 * GIB)
+        started = parse_rfc3339_utc(record["started"])
+        peak_at = parse_rfc3339_utc(record["tree_peak_at"])
+        self.assertLessEqual(started, peak_at)
+
+    def test_a_run_that_gives_up_waiting_appends_its_wait_and_no_hold(self) -> None:
+        ready = self.tmp / "ready"
+        holder = subprocess.Popen([sys.executable, str(HOLDER), "1", str(ready)], env=self.env(self.home("holder")))
+        self.procs.append(holder)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "the holder never held the slot")
+        marker = self.tmp / "marker"
+        command = [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--wait-limit", "1", "--",
+                   sys.executable, "-c", PROBE, str(marker)]
+        env = self.env(self.home("agent", build_slots=1))
+
+        def only_record(code: int) -> dict:
+            self.assertFalse(marker.exists(), "the command ran without a slot")
+            records, skipped = verify_history.read(self.history)
+            self.assertEqual((len(records), skipped), (1, 0))
+            record = records[0]
+            self.assertEqual((record["lane"], record["exit"], record["held_seconds"], record["tree_peak_bytes"]),
+                             ("build-slot", code, None, None))
+            return record
+
+        with self.subTest(ending="wait limit"):
+            completed = subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(completed.returncode, 75, completed.stderr)
+            self.assertGreaterEqual(only_record(75)["waited_seconds"], 1)
+        self.history.unlink()
+        with self.subTest(ending="SIGTERM"):
+            wrapped = subprocess.Popen(command[:5] + ["60"] + command[6:], env=env, stderr=subprocess.PIPE, text=True)
+            self.procs.append(wrapped)
+            self.assertEqual(wrapped.stderr.readline().rstrip("\n"), build_slot_run.WAITING_LINE.format(count=1))
+            time.sleep(1.1)
+            wrapped.send_signal(signal.SIGTERM)
+            self.assertEqual(wrapped.wait(30), 143)
+            self.assertGreaterEqual(only_record(143)["waited_seconds"], 1)
+
+    def test_a_held_run_that_is_interrupted_appends_its_hold_and_exits_130(self) -> None:
+        ready = self.tmp / "ready"
+        wrapped = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c",
+             "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(60)", str(ready)],
+            env=self.env(self.home("agent", build_slots=1)), cwd=self.tmp, stderr=subprocess.PIPE, text=True)
+        self.procs.append(wrapped)
+        deadline = time.monotonic() + 30
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(ready.exists(), "the command never started")
+        wrapped.send_signal(signal.SIGINT)
+        self.assertEqual(wrapped.wait(30), 130, wrapped.stderr.read())
+        records, skipped = verify_history.read(self.history)
+        self.assertEqual((len(records), skipped), (1, 0))
+        record = records[0]
+        self.assertEqual((record["lane"], record["exit"]), ("build-slot", 130))
+        self.assertGreater(record["held_seconds"], 0)
+
+    def test_a_command_killed_by_a_signal_records_the_exit_code_the_run_returns(self) -> None:
+        wrapped = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c",
+             "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"],
+            env=self.env(self.home("agent", build_slots=1)), cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(wrapped.returncode, 128 + signal.SIGKILL, wrapped.stderr)
+        records, skipped = verify_history.read(self.history)
+        self.assertEqual((len(records), skipped), (1, 0))
+        self.assertEqual((records[0]["lane"], records[0]["exit"]), ("build-slot", 128 + signal.SIGKILL))
+
+    def test_a_run_whose_history_cannot_be_written_runs_and_exits_with_the_commands_code(self) -> None:
+        command = [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--",
+                   sys.executable, "-c", "print('ran'); raise SystemExit(7)"]
+        env = self.env(self.home("agent", build_slots=1))
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.write_text("")
+        self.history.parent.mkdir()
+        self.history.symlink_to(elsewhere)  # the history never follows a link
+        broken = self.tmp / "not-a-directory"
+        broken.write_text("")
+        for case, environment, path in (
+                ("a history that is a link", env, self.history),
+                ("a slot directory that is a file", {**env, "VERIFY_SLOT_DIR": str(broken)}, broken / "history.jsonl")):
+            with self.subTest(case):
+                completed = subprocess.run(command, env=environment, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+                self.assertEqual((completed.returncode, completed.stdout), (7, "ran\n"), completed.stderr)
+                lost = [line for line in completed.stderr.splitlines() if line.startswith("build-slot: cannot record")]
+                self.assertEqual(len(lost), 1, completed.stderr)
+                self.assertTrue(lost[0].startswith(f"build-slot: cannot record this run in {path}: "), lost[0])
+                self.assertNotIn("cannot take a build slot", completed.stderr)
+        self.assertEqual(elsewhere.read_text(), "")
 
 
 if __name__ == "__main__":
