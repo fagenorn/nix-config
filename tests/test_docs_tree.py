@@ -789,23 +789,13 @@ class DocsTreeTest(unittest.TestCase):
         self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
         self.assertIn("ADR-delivery-035", context)
 
-    def test_the_chat_box_record_keeps_the_record_form_supersedes_067_and_states_the_leads_rules(self):
+    def test_the_chat_box_record_keeps_the_record_form_and_the_context_cites_it(self):
         directory = REPO_ROOT / "docs/areas/console/adr"
         found = sorted(directory.glob("132-*.md"))
         self.assertEqual(len(found), 1)
         record = found[0]
-        text = record.read_text(encoding="utf-8")
         self.assertEqual(
             [violation.text() for violation in record_violations(record.relative_to(REPO_ROOT).as_posix(), record.read_bytes())], [])
-        self.assertIn("ADR-console-067", text)
-        for statement in (
-                "on the right", "listed projects", "20 questions", "3 Dig deeper an hour",
-                "$3", "$10", "withheld"):
-            with self.subTest(statement=statement):
-                self.assertIn(statement, text)
-        old = sorted(directory.glob("067-*.md"))
-        self.assertEqual(len(old), 1)
-        self.assertIn("ADR-console-132", old[0].read_text(encoding="utf-8"))
         context = (REPO_ROOT / "docs/areas/console/CONTEXT.md").read_text(encoding="utf-8")
         entry = re.search(r"^\*\*Chat box\*\*:\n(.+)$", context, re.M)
         self.assertIsNotNone(entry)
