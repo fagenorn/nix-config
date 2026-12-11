@@ -51,7 +51,7 @@ DESK_READINGS: dict[str, tuple[str, str, str]] = {
 
 
 def fixture_paths(fixture):
-    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "faulting", "reading", "spend_unread")
+    paths = [value for field in dataclasses.fields(fixture) if field.name not in ("holding", "deaf", "activating", "registering", "adopting", "refusing", "prompting", "titled", "stopping", "stepping", "faulting", "reading", "spend_unread")
              for value in ([getattr(fixture, field.name)] if field.name != "projects"
                            else list(fixture.projects))
              if getattr(fixture, field.name) is not None]  # engine_runs is None outside the lanes state
@@ -1139,7 +1139,7 @@ class ScreenshotsTest(unittest.TestCase):
 
 class ScreenshotFixtureTest(unittest.TestCase):
     def test_the_set_is_eighty_states_at_two_widths(self) -> None:
-        self.assertEqual(len(shots.STATES), 82)
+        self.assertEqual(len(shots.STATES), 84)
         self.assertEqual(shots.STATES[shots.STATES.index("stopped-runs") + 1], "console-faults")
         self.assertEqual(shots.STATES.index("accounts-reads"), shots.STATES.index("accounts-panel") + 1)
         self.assertEqual(shots.STATES[shots.STATES.index("manager-cannot-hear") + 1:][:5],
@@ -1175,6 +1175,9 @@ class ScreenshotFixtureTest(unittest.TestCase):
                                               "register-draft", "register-reconcile-apply", "register-reconcile-draft",
                                               "adoption-merge", "adoption-moved", "adoption-failed"))
         self.assertEqual(shots.STATES.index("tell-box-open"), shots.STATES.index("held-sprint") + 1)
+        after = shots.STATES.index("message-not-picked-up") + 1
+        self.assertEqual(shots.STATES[after:after + 2], ("manager-in-step", "manager-step-read"))
+        self.assertEqual(shots.STEP_STATES, ("manager-in-step", "manager-step-read"))
         self.assertEqual(shots.STATES[shots.STATES.index("desk-busy-idle"):][:3], ("desk-busy-idle", DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE))
         self.assertEqual(shots.STATES.index("spend-page"), shots.STATES.index(DESK_PAUSED_DELIVERY_STATE) + 1)
         self.assertEqual(shots.WIDTHS, (1440, 480))
@@ -3319,6 +3322,20 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 elif state == "message-not-picked-up":
                     self.assertEqual(latest[-1]["state"], "not_picked_up")
                     self.assertTrue(latest[-1]["action_text"])
+                elif state == "manager-in-step":
+                    (sprint,) = running
+                    self.assertEqual(
+                        sprint["tell_text"],
+                        "The manager is in the middle of a step (Wait for the nightly build). It reads this when that step ends.")
+                    self.assertAlmostEqual(datetime.fromisoformat(sprint["tell_since"]).timestamp(), now_s - 14 * 60, delta=1)
+                    self.assertEqual(
+                        sprint["unread_text"],
+                        "the manager has not yet read a message it was handed; it is in a step (Wait for the nightly build)")
+                    self.assertAlmostEqual(datetime.fromisoformat(sprint["unread_since"]).timestamp(), now_s - 11 * 60, delta=1)
+                elif state == "manager-step-read":
+                    (sprint,) = running
+                    self.assertEqual((sprint["tell_since"], sprint["unread_text"], sprint["unread_since"]), (None, None, None))
+                    self.assertNotIn("in the middle of a step", sprint["tell_text"])
                 elif state == "finished-list":
                     self.assertGreaterEqual(len(ended), 2)
                     self.assertTrue(any(s["closing"] for s in ended))

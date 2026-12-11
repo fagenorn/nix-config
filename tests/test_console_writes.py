@@ -579,7 +579,7 @@ class GoalRouteTest(Case):
             "finished_text": None, "next_text": None, "done_text": None, "report_groups": None,
             "next": None, "milestone": None, "tracker_url": None, "issues": [], "waiting": 0,
             "sessions": [], "messages": [], "approval": None,
-            "tell_text": "The manager picks it up at its next turn.", "reach_text": None,
+            "tell_text": "The manager picks it up at its next turn.", "tell_since": None, "unread_text": None, "unread_since": None, "reach_text": None,
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,
             "state_until": None, "pictures": [], "goal_pictures": [], "checks": [], "waits": [],
             "live_faults": [], "permission_text": None,

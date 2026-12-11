@@ -6,8 +6,10 @@ import ast
 import contextlib
 import io
 import json
+import os
 import dataclasses
 import pathlib
+import re
 import socket
 import threading
 import sys
@@ -16,7 +18,7 @@ import unittest
 from unittest import mock
 from datetime import datetime, timezone
 
-from agent_tools.console import capacity, manager, nudge, permission, sessions, sprints, write_guard
+from agent_tools.console import capacity, guest, manager, movement, nudge, permission, sessions, sprints, write_guard
 from agent_tools.console.event_log import EventLog
 
 from . import console_test_support as support
@@ -1054,6 +1056,79 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_the_lines_about_a_manager_in_a_step_name_no_relay_nudge_or_session(self):
+        lines = [sprints.UNREAD_DELIVERED_TEXT, sprints.PICKUP_STEP_TEXT, sprints.TELL_STEP_TEXT.format(step="Wait for the build"),
+                 sprints.UNREAD_STEP_TEXT.format(step="Wait for the build"), guest.UNREAD_STEP_GUEST_TEXT, guest.TELL_STEP_GUEST_TEXT]
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIsNone(re.search(r"(?i)\b(relay\w*|nudg\w*|session\w*)\b", line))
+
+    def test_a_confirmed_nudge_unread_past_the_bound_is_said_on_the_row_and_logged_once(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        message = svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        delivered = self.log_clock()
+        row = lambda: view_of(svc)["entries"][0]["sprints"][0]
+        saying = lambda stderr: [line for line in stderr.getvalue().splitlines() if "confirmed_unread" in line]
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.now[0] = T0 + 299
+            svc.renudge()
+            svc.poll_due()
+            self.assertEqual((row()["unread_text"], row()["unread_since"], saying(stderr)), (None, None, []))
+            self.now[0] = T0 + 300
+            svc.renudge()
+            svc.poll_due()
+            said = row()
+            self.assertEqual(said["unread_text"], "the manager has not yet read a message it was handed")
+            self.assertEqual(said["unread_since"], delivered)
+            self.assertEqual(saying(stderr), [f"console: confirmed_unread {sid} {message}"])
+            svc.renudge()
+            self.assertEqual(len(saying(stderr)), 1)
+        secret = self.secret(sid)
+        self.inbox(svc, sid, secret)
+        self.confirm(svc, sid, secret, message)
+        svc.renudge()
+        read = row()
+        self.assertEqual((read["unread_text"], read["unread_since"]), (None, None))
+
+    def test_a_manager_in_a_step_is_said_under_the_box_and_the_minute_returns_when_the_step_ends(self):
+        sessions_dir = support.profile_dir(self.store, "work") / "sessions"
+        svc = self.begin(session_dirs=[sessions_dir])
+        sid = self.running(svc)
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        path = sessions_dir.parent / "projects" / "-srv-p01" / "s-1.jsonl"
+        path.parent.mkdir(parents=True)
+        began = datetime.fromtimestamp(T0 - 30, timezone.utc).isoformat(timespec="seconds")
+        call = {"type": "assistant", "timestamp": began, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash",
+             "input": {"command": "sleep 900", "description": "Wait for the nightly build"}}]}}
+        path.write_text(json.dumps(call) + "\n", encoding="utf-8")
+        tell = lambda: {k: view_of(svc)["entries"][0]["sprints"][0][k] for k in ("tell_text", "tell_since")}
+
+        def session(status):
+            support.write_session(sessions_dir, pid=os.getpid(), session_id="s-1", cwd="/srv/p01",
+                                  status=status, name=self.name(sid))
+
+        minute = {"tell_text": "The manager picks it up within a minute.", "tell_since": None}
+        session("idle")
+        svc.poll_sessions()
+        self.assertEqual(tell(), minute)
+        session("busy")
+        svc.poll_sessions()
+        said = tell()
+        self.assertIn("Wait for the nightly build", said["tell_text"])
+        self.assertNotIn("within a minute", said["tell_text"])
+        self.assertEqual(said["tell_since"], datetime.fromtimestamp(T0 - 30, timezone.utc).isoformat())
+        result = {"type": "user", "timestamp": began, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "done"}]}}
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(result) + "\n")
+        svc.poll_sessions()
+        self.assertEqual(tell(), minute)
+
     def test_an_unconfirmed_read_is_nudged_again_after_the_usual_wait(self):
         svc = self.begin()
         sid = self.running(svc)
@@ -1552,9 +1627,9 @@ def approval(*more):
         message_row(4, event_log.BRIEF_APPROVED, {"version": 1, "goal": "g"}), *more)
 
 
-def life(rows, now_ms, nudges=True):
+def life(rows, now_ms, nudges=True, steps=None):
     return derive_view([state("p00", 1)], sprints=sprint_states(rows), now_ms=now_ms,
-                       nudges=nudges)["entries"][0]["sprints"][0]
+                       nudges=nudges, steps=steps)["entries"][0]["sprints"][0]
 
 
 class MessageLifeViewTest(unittest.TestCase):
@@ -1572,6 +1647,38 @@ class MessageLifeViewTest(unittest.TestCase):
         (replied,) = life(rows, AT + 60_000)["messages"]
         self.assertEqual((replied["state"], replied["state_text"], replied["reply"]),
                          ("replied", "replied", ANSWER))
+
+    def test_an_unread_nudged_message_with_the_manager_in_a_step_names_the_step_not_a_minute(self):
+        rows = message_rows(messaged_row(3, TEXT), nudged_row(4, 3, True))
+        sid = sprint_states(rows)
+        (sprint_id,) = sid
+        began = AT - 90_000
+        step = movement.OpenStep("Bash", "Wait for the build to finish", began)
+        plain = life(rows, AT + 60_000)
+        self.assertEqual(plain["tell_text"], "The manager picks it up within a minute.")
+        self.assertIsNone(plain["tell_since"])
+        inside = life(rows, AT + 60_000, steps={sprint_id: step})
+        self.assertIn("Wait for the build to finish", inside["tell_text"])
+        self.assertIn("reads this when", inside["tell_text"])
+        self.assertNotIn("within a minute", inside["tell_text"])
+        self.assertEqual(inside["tell_since"], datetime.fromtimestamp(began / 1000, timezone.utc).isoformat())
+        (sent,) = inside["messages"]
+        self.assertEqual(sent["state_text"], "sent, " + sprints.PICKUP_STEP_TEXT)
+        self.assertNotIn("Wait for the build", sent["state_text"])
+        rows.append(message_row(5, event_log.SPRINT_READ, {"through": 3}))
+        read = life(rows, AT + 60_000, steps={sprint_id: step})
+        self.assertEqual(read["tell_text"], "The manager picks it up within a minute.")
+        self.assertIsNone(read["tell_since"])
+
+    def test_a_lost_message_with_the_manager_in_a_step_keeps_the_plain_line_not_the_step_pickup(self):
+        rows = message_rows(messaged_row(3, TEXT), nudged_row(4, 3, True))
+        rows.append(message_row(5, event_log.SPRINT_TURN_LOST, {"covers": [3], "error": "server_error"}))
+        (sprint_id,) = sprint_states(rows)
+        step = movement.OpenStep("Bash", "Wait for the build to finish", AT - 90_000)
+        lost = life(rows, AT + 60_000, steps={sprint_id: step})
+        self.assertNotIn("Wait for the build", lost["tell_text"])
+        self.assertNotIn("reads this when", lost["tell_text"])
+        self.assertIsNone(lost["tell_since"])
 
     def test_a_fetched_unconfirmed_message_reads_not_yet_picked_up(self):
         rows = message_rows(messaged_row(3, TEXT))

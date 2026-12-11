@@ -3023,7 +3023,7 @@ class SprintViewTest(unittest.TestCase):
             "checks": [], "waits": [], "live_faults": [], "now_titled": False, "legend": None,
             "finished_text": None, "next_text": None, "done_text": None, "report_groups": None,
             "sessions": [], "messages": [], "approval": None, "reach_text": None,
-            "tell_text": "The manager picks it up at its next turn.",
+            "tell_text": "The manager picks it up at its next turn.", "tell_since": None, "unread_text": None, "unread_since": None,
             "stoppable": True, "ended_at": None, "stop_text": None, "closing": None,
             "state_until": None, "pictures": [], "goal_pictures": [], "permission_text": None,
         "movement": {"sessions": [], "nudged_at": None,
