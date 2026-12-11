@@ -398,7 +398,7 @@ summary { min-height: 24px; }
 .chat-dock > * { pointer-events: auto; }
 .chat-ask { min-height: 32px; padding: 0 16px; }
 .chat { display: none; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
-.chat[data-open] { display: flex; position: absolute; top: 40px; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - 120px); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+.chat[data-open] { display: flex; position: absolute; top: 40px; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - var(--top-h, 56px) - 64px); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
 .chat-title { margin: 0; font-weight: 600; }
 .chat-close { align-self: flex-end; justify-content: center; }
 .chat-for { margin: 0; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; }

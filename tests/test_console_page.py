@@ -1843,12 +1843,20 @@ class PageChatChromiumTest(unittest.TestCase):
                 for width in (520, 640):
                     with self.subTest(width=width, header="wrapped"):
                         page = self.open_page(browser, width, 900)
+                        longer = [ask(id=f"q{n}", question=f"question {n}?", state="answered", state_text="Answered", answered_at=utc(30000), answer="An answer long enough to fill a line of the box. " * 4) for n in range(20)]
+                        page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", view([asking(project(0, []), thread(*longer)), *[project(n, []) for n in range(1, 12)]]))
                         page.evaluate("() => { document.querySelector('#spend-note').textContent = 'Today $12.34 of $50 spent'; for (const id of ['spend-note', 'sharing-open', 'host-alerts-open']) document.getElementById(id).hidden = false; return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }")
                         page.evaluate("() => window.scrollTo(0, 900)")
                         self.assertGreater(page.evaluate("() => window.scrollY"), 0)
                         self.assertGreater(page.evaluate(box, "header.top")["height"], 64)
                         centre = page.evaluate("() => { const r = document.querySelector('button.chat-ask').getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest('button.chat-ask') !== null; }")
                         self.assertTrue(centre)
+                        page.click("button.chat-ask")
+                        page.locator("#chat .chat-thread").first.click()
+                        self.assertGreater(page.evaluate("() => { const c = document.querySelector('#chat'); return c.scrollHeight - c.clientHeight; }"), 0)
+                        self.assertLessEqual(page.evaluate(box, "#chat")["bottom"], 900)
+                        page.fill("#chat textarea.chat-text", "and more?")
+                        page.click("#chat .chat-send")
                         page.close()
             finally:
                 browser.close()
