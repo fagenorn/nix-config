@@ -96,7 +96,7 @@ step reported is model text, which never rides this command's line.
    `<git common dir>/agent-fail-proof/<escaped branch>.json` (the branch percent-encoded whole): `{verdict, head, tests}`
    with the 40-hex head and every test row, replaced whole by each measured proof of that branch. An `unmeasured`
    or `error` result leaves the file as it is, and a `--head` call writes none. A file that cannot be written is the `error` verdict.
-9. `--accepted` is the engine's `accepted` input (ADR-delivery-049): a JSON list of `{"test", "head"}`, each a test the lead
+9. `--accepted` is the engine's `accepted` input (ADR-delivery-050): a JSON list of `{"test", "head"}`, each a test the lead
    accepted as failing with the change at `head`. It reaches the command on standard input (`stdin_args`), since it is
    model text. A malformed list is an `error`; an entry whose `test` is blank or whose `head` is not 40 lowercase hex
    accepts nothing. After the run with the change, a test that fails or ran nothing is kept when an entry names it, the
@@ -510,7 +510,7 @@ def read_accepted(raw: object) -> list[tuple[str, str]]:
 def kept_accepted(root: Path, accepted: list[tuple[str, str]], names: list[str], head: str,
                   test_paths: list[str]) -> dict[str, str]:
     """The head each of `names` is accepted at: an entry names it, the entry's head is an ancestor of `head`, and no
-    file of the test changed from that head to `head` (ADR-delivery-049; `test_paths` are the proof's changed tests)."""
+    file of the test changed from that head to `head` (ADR-delivery-050; `test_paths` are the proof's changed tests)."""
     changed_since: dict[str, set[str] | None] = {}
     kept: dict[str, str] = {}
     for name in names:

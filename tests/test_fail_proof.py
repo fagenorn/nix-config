@@ -904,7 +904,7 @@ class ProveTest(ProveFixture, unittest.TestCase):
 
 
 class AcceptedProofTest(ProveFixture, unittest.TestCase):
-    """ADR-delivery-049: a test the lead accepted as failing at an earlier head is kept unmeasured."""
+    """ADR-delivery-050: a test the lead accepted as failing at an earlier head is kept unmeasured."""
 
     def commit(self, message, **files):
         for name, text in files.items():

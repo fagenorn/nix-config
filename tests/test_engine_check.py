@@ -1580,7 +1580,7 @@ GRANT_ENTERED = tuple(("answer-round", outcome) for outcome in (
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
-# `SHIPPED_INPUTS` holds no answer, so `prove-failed` never answers and `prove-fix` is never entered (ADR-delivery-049); the
+# `SHIPPED_INPUTS` holds no answer, so `prove-failed` never answers and `prove-fix` is never entered (ADR-delivery-050); the
 # replays of tests/test_engine_direct_procedures.py walk the acceptance route.
 PROVE_FIX_ROUTE = (("prove-failed", "answer"), ("prove-failed", "resolve"), ("prove-failed", "exhausted"),
                    *(("prove-fix", outcome) for outcome in ("done", "accepted", "blocked", "no-reply", "out-of-bounds", "exhausted")),

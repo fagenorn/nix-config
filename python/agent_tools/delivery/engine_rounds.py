@@ -32,7 +32,7 @@ to `run.json` or given to a child run:
   in ledger order), a later document of a test replacing an earlier one, an entry with a blank `test` or `behaviour`
   dropped, or `[]`. Each carries `text`, the test's row `text` in the latest `prove` result stored before its answer,
   so `fail-proof` applies it only while that text is unchanged; one with no `text` lives only in its own run.
-- `accepted` (ADR-delivery-049): one `{"test", "head"}` per `failing` name of the latest `prove` result stored before a
+- `accepted` (ADR-delivery-050): one `{"test", "head"}` per `failing` name of the latest `prove` result stored before a
   `prove-accepted` `transition_taken` with outcome `accepted`, when the latest `prove-fix` result before it has status
   `accepted`; `head` is that result's `commit`. The same family scan as `documents`, a later acceptance of a test replacing
   an earlier one, or `[]`. `fail-proof` stops applying an entry whose test file the fix changed.

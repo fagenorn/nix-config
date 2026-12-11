@@ -325,7 +325,7 @@ class OutlineBuildRouteTest(Replayed):
 
 
 class ReproveAcceptedRouteTest(Replayed):
-    """ADR-delivery-049: a build whose first proof the lead accepted proves its review fix with the acceptance."""
+    """ADR-delivery-050: a build whose first proof the lead accepted proves its review fix with the acceptance."""
 
     ACCEPTANCE = [{"test": "checks/check_a.py", "head": SHA}]
     ERRORED = {"verdict": "error", "measured": False, "reason": "checks/check_a.py does not pass with the change",
