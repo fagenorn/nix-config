@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import pty
+import shlex
 import signal
 import subprocess
 import sys
@@ -500,6 +501,35 @@ class DoingTest(SlotHarness, unittest.TestCase):
         self.assertIn("fixture#build", after[0])
         self.assertEqual(report["doing"], {"member": "fixture-member", "lock": None, "build": "fixture#build"})
         self.assertEqual(list(self.slots.glob("*doing*")), [])
+
+
+PREPARED_COMMAND = """
+import os, sys
+marks = sys.argv[1]
+open(os.path.join(marks, "command.ran"), "w").close()
+ok = os.path.exists(os.path.join(marks, "prepared")) and os.environ.get("VERIFY_SLOT_BOUND_SECONDS") == "1"
+sys.exit(0 if ok else 9)
+"""
+SLOW_PREPARE = "import sys, time; time.sleep(2); open(sys.argv[1] + '/prepared', 'w').close()"
+
+
+class PrepareTest(SlotHarness, unittest.TestCase):
+    def test_a_declared_prepare_runs_before_the_bound_and_a_failed_one_stops_the_command(self):
+        command = [sys.executable, "-c", PREPARED_COMMAND, str(self.marks)]
+        slow = [sys.executable, "-c", SLOW_PREPARE, str(self.marks)]
+        failing = [sys.executable, "-c", "import sys; sys.exit(3)"]
+        stopped = [*command, "stopped"]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [
+            {"argv": command, "prepare": slow}, {"argv": stopped, "prepare": failing}]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        code, err = self.finish(self.start("prepared", argv=command, cwd=alpha), timeout=20)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.marks / "prepared").exists())
+        (self.marks / "command.ran").unlink()
+        code, err = self.finish(self.start("stopped", argv=stopped, cwd=alpha), timeout=20)
+        self.assertEqual(code, 3, err)
+        self.assertIn(verify_slot.PREPARE_FAILED_LINE.format(argv=shlex.join(failing), code=3), err.splitlines())
+        self.assertFalse((self.marks / "command.ran").exists())
 
 
 class _OffsetClock:

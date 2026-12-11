@@ -103,6 +103,14 @@ nor defers to one. Within the lane free slots go to the first waiters in service
 waiters first, then ticket number. Any other run, including the same argv in another repository,
 takes the long lane as before.
 
+Prepare (issue 2642). A short command's entry in the declaration may carry a `prepare` argv, which builds what the
+command needs before the command's bound starts. Before the run joins the short queue, `run` runs the prepare in the
+working directory with this process's stdin, stdout and stderr, no bound, no verify slot and no history entry. A
+signal during it is forwarded to it and ends the run with `128 + signal`; a prepare that cannot start ends the run
+with 127 and the cannot-start line; a prepare that exits non-zero makes the run print `PREPARE_FAILED_LINE` (its argv
+and its code) and exit with that code, and the command never starts. A bounded child's environment has
+`VERIFY_SLOT_BOUND_SECONDS` (`BOUND_ENV`) set to its bound, and an unbounded child's has it removed.
+
 Doing log (issue 2642). A short command that has a bound gets a per-run doing log: an append-only file of
 JSON lines (`agent_tools.delivery.bound_doing`) in the slot directory, created when the child starts (`O_EXCL`,
 `O_NOFOLLOW`, mode 0600, named `doing-<pid>-<start microseconds>.jsonl`) and named in `VERIFY_SLOT_DOING` in the
@@ -228,6 +236,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -272,6 +281,8 @@ USAGE_EXIT = 2
 CANNOT_START_EXIT = 127
 SHORT_BOUND_LINE = "verify-slot: this short command ran past its {bound}s bound and was ended"
 SHORT_DOING_LINE = "verify-slot: at the bound it was doing: {doing}"
+PREPARE_FAILED_LINE = "verify-slot: the prepare {argv} failed with exit {code}"
+BOUND_ENV = "VERIFY_SLOT_BOUND_SECONDS"
 BOUND_EXIT = 124
 SHORT_GRACE_SECONDS = 5.0
 
@@ -845,6 +856,32 @@ def _doing_file(directory: Path, run: _Run) -> None:
     run.doing_path = str(path)
 
 
+def _prepare(argv: list[str], run: _Run) -> int | None:
+    """Run a short command's declared prepare to its end; `None` when it exited 0, else the code the run exits with."""
+    if run.received is not None:
+        return 128 + run.received
+    # The prepare builds what the bounded command needs, so it sees neither the bound nor a doing log.
+    env = {name: value for name, value in os.environ.items() if name not in (BOUND_ENV, bound_doing.ENV)}
+    try:
+        child = subprocess.Popen(argv, env=env)
+    except OSError as error:
+        _say(f"verify-slot: cannot start {argv[0]}: {error}")
+        return CANNOT_START_EXIT
+    run.child = child
+    if run.received is not None:  # a signal that arrived while the child was being created found no child
+        run.handle(run.received, None)
+    try:
+        code = _wait_forwarded(child, run)
+    finally:
+        run.child = None
+    if run.received is not None:
+        return 128 + run.received
+    code = 128 - code if code < 0 else code
+    if code:
+        _say(PREPARE_FAILED_LINE.format(argv=shlex.join(argv), code=code))
+    return code or None
+
+
 def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: Path | None = None) -> int:
     if run.received is not None:
         return 128 + run.received
@@ -854,6 +891,9 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
         slots = build_slot.fds()
         env = build_slot.dotnet_off(os.environ)  # a .NET build leaves no server holding the slot
         env.pop(bound_doing.ENV, None)  # only a bounded child has a doing log, and it is this run's own
+        env.pop(BOUND_ENV, None)
+        if bound is not None:
+            env[BOUND_ENV] = str(bound)
         if bound is not None and directory is not None:
             _doing_file(directory, run)
             if run.doing_path:
@@ -965,6 +1005,8 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     build_held = contextlib.ExitStack()
     remaining = wait_limit
     try:
+        if short is not None and short[2] is not None and (prepared := _prepare(short[2], run)) is not None:
+            return prepared
         try:
             if build and short is None:
                 build_held.enter_context(build_slot.hold(
