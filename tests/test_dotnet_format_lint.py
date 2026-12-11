@@ -658,6 +658,75 @@ class LockTest(LintCase):
         self.assertEqual(read_log(self.nix_log), [])
 
 
+class BoundedTest(LintCase):
+    HOLDER = REPO_ROOT / "tests" / "fixtures" / "build-slot" / "holder.py"
+
+    def hold_lock(self):
+        self.cache.mkdir(parents=True, exist_ok=True)
+        handle = open(self.cache / ".lock", "w", encoding="utf-8")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.addCleanup(handle.close)
+        return handle
+
+    def lint_env(self, **extra: str) -> dict[str, str]:
+        return {"PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.home),
+                "PYTHONPATH": str(REPO_ROOT / "python"), "TMPDIR": str(self.temp),
+                "BUILD_SLOT_DIR": str(self.base / "slots"), **extra}
+
+    def lint(self, *args: str, **extra: str) -> subprocess.Popen:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.dotnet_format_lint", "--root", str(self.root), *args],
+            env=self.lint_env(**extra), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.kill)
+        return process
+
+    def declare_one_build_slot(self) -> None:
+        declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text("utf-8"))
+        target = self.home / ".agents" / "share" / "host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({**declaration, "build_slots": 1}), "utf-8")
+
+    def take_the_only_slot(self) -> subprocess.Popen:
+        ready = self.base / "slot-ready"
+        holder = subprocess.Popen([sys.executable, str(self.HOLDER), "1", str(ready)], env=self.lint_env())
+        self.addCleanup(holder.kill)
+        for _ in range(200):
+            if ready.exists():
+                return holder
+            self.assertIsNone(holder.poll())
+            subprocess.run(["sleep", "0.05"], check=True)
+        self.fail("the fixture holder never took the build slot")
+
+    def test_a_bounded_lint_neither_waits_on_the_sdk_lock_nor_builds_and_prepare_builds_in_a_build_slot(self):
+        self.planted()
+        self.nix(0, [str(self.tools())], link=True)
+        self.declare_one_build_slot()
+        lock = self.hold_lock()
+        bounded = self.lint(VERIFY_SLOT_BOUND_SECONDS="30")
+        out, err = bounded.communicate(timeout=10)
+        self.assertEqual((bounded.returncode, out), (2, ""), err)
+        self.assertEqual(err.splitlines(), ["dotnet-format-lint: tools_unprepared"])
+        self.assertEqual(read_log(self.nix_log), [])
+        lock.close()
+        holder = self.take_the_only_slot()
+        prepare = self.lint("--prepare")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            prepare.wait(timeout=2)
+        self.assertEqual(read_log(self.nix_log), [])
+        holder.kill()
+        holder.wait()
+        out, err = prepare.communicate(timeout=60)
+        self.assertEqual(prepare.returncode, 0, err)
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+        self.assertEqual(len([path for path in self.cache.iterdir() if path.is_symlink()]), 1)
+        lock = self.hold_lock()
+        for args, extra in (((), {"VERIFY_SLOT_BOUND_SECONDS": "30"}), (("--prepare",), {})):
+            process = self.lint(*args, **extra)
+            out, err = process.communicate(timeout=10)
+            self.assertEqual(process.returncode, 0, err)
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+
+
 class RootTest(LintCase):
     def test_a_relative_or_missing_root_exits_2(self):
         for value in (".", str(self.base / "missing")):
