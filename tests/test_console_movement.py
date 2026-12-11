@@ -648,6 +648,77 @@ class SessionHeldTest(unittest.TestCase):
         self.assertEqual([s.held for s in two.sessions], [False])
 
 
+def tool_use(call_id, seconds, name="Bash", **inputs):
+    stamp = datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
+    return {"type": "assistant", "timestamp": stamp, "message": {"role": "assistant", "content": [
+        {"type": "text", "text": "working"},
+        {"type": "tool_use", "id": call_id, "name": name, "input": inputs}]}}
+
+
+def tool_result(call_id, seconds):
+    stamp = datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec="seconds")
+    return {"type": "user", "timestamp": stamp, "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": call_id, "content": "ok"}]}}
+
+
+class OpenStepTest(unittest.TestCase):
+    """The manager's latest tool call with no result yet, read from its own transcript (#2657)."""
+    T = 1_800_000_000
+
+    def test_an_open_tool_call_is_the_step_until_its_result_is_written(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = transcript(root, OTHER, tool_use("t1", self.T, command="sleep 900",
+                                                    description="Wait for\n  the   build"))
+            self.assertEqual(movement.open_step([root], "s1"),
+                             movement.OpenStep("Bash", "Wait for the build", self.T * 1000))
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(tool_result("t1", self.T + 5)) + "\n")
+            self.assertIsNone(movement.open_step([root], "s1"))
+            # a background call is answered at once, so it is never the open step
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(tool_use("t2", self.T + 6, command="make",
+                                                 description="Build", run_in_background=True)) + "\n")
+                handle.write(json.dumps(tool_result("t2", self.T + 6)) + "\n")
+            self.assertIsNone(movement.open_step([root], "s1"))
+            # a transcript replaced by a shorter one is read again from its start
+            transcript(root, tool_use("t9", self.T + 9, name="Task"))
+            self.assertEqual(movement.open_step([root], "s1"),
+                             movement.OpenStep("Task", "Task", (self.T + 9) * 1000))
+
+    def test_the_newest_open_call_wins_and_the_text_is_capped_or_the_tool_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transcript(root, tool_use("a", self.T, description="first"),
+                       tool_use("b", self.T + 1, description="x" * 300),
+                       tool_use("c", self.T + 2, name="Workflow", description="  "),
+                       tool_result("c", self.T + 3), raw="not json\n")
+            self.assertEqual(movement.open_step([root], "s1"),
+                             movement.OpenStep("Bash", "x" * 140, (self.T + 1) * 1000))
+
+    def test_a_growing_transcript_is_read_on_and_a_half_written_line_is_not_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = transcript(root, tool_use("a", self.T, description="first"))
+            self.assertEqual(movement.open_step([root], "s1").text, "first")
+            line = json.dumps(tool_result("a", self.T + 1))
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line[:30])
+            self.assertEqual(movement.open_step([root], "s1").text, "first")
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line[30:] + "\n")
+            self.assertIsNone(movement.open_step([root], "s1"))
+
+    def test_an_absent_file_or_an_id_naming_no_path_reads_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            transcript(root, tool_use("a", self.T, description="first"))
+            self.assertIsNone(movement.open_step([root], "s2"))
+            self.assertIsNone(movement.open_step([root / "missing"], "s1"))
+            for bad in ("", ".", "..", "a/b", "s\x001"):
+                self.assertIsNone(movement.open_step([root], bad), bad)
+
+
 class ProcessTableTest(unittest.TestCase):
     def test_the_stat_helper_writes_proc5_positions(self):
         with tempfile.TemporaryDirectory() as tmp:
