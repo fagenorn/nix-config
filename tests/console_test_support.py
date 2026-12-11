@@ -382,6 +382,7 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
     kwargs.setdefault("dispatch", lambda job: job())
     kwargs.setdefault("rebuild_dispatch", lambda job: job())  # the suite reads the view right after a write (ADR-console-125)
     kwargs.setdefault("rebuild_interval", 0)
+    kwargs.setdefault("verify_signature", True)  # a pass whose inputs compare equal also checks the full key and raises when it differs (ADR-console-130)
     kwargs.setdefault("peer_reader", OWNER_PEER)
     kwargs.setdefault("ping_log", lambda: None)
     kwargs.setdefault("spend_first_seconds", kwargs.get("spend_seconds", console_service.SPEND_SECONDS))  # suite services keep the first read a spend interval after start, not at once (#2606)
@@ -396,6 +397,7 @@ def service(test, store, registry, session_dirs=(), repo_of=lambda cwd: cwd, pro
     if not own_seam:
         settle_writes(svc)  # each write asks for its pass and waits for it, with no reader connected (ADR-console-126)
         test.addCleanup(lambda: test.assertEqual(svc.unsettled_writes, [], "a write was not drawn within the bound"))
+    test.addCleanup(lambda: test.assertEqual(svc.signature_misses, [], "an input changed that VIEW_INPUTS does not see"))
     svc.start()
     test.addCleanup(svc.close)
     return svc

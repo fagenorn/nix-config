@@ -94,7 +94,7 @@ from pathlib import Path
 from typing import BinaryIO, Callable, Collection, Iterable, Mapping, NamedTuple, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.console import spend as spend_module, sprints
+from agent_tools.console import clock_due, spend as spend_module, sprints
 from agent_tools.console.deliveries import stage_words
 from agent_tools.console.event_log import Event
 from agent_tools.delivery import engine_ledger, procedure_terms
@@ -267,11 +267,12 @@ def engine_entry(state: RunState, now_ms: int | None, spend: Mapping | None = No
         return None
     if now_ms is not None and _ended(state, kind):
         last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000  # type: ignore[arg-type]
-        if now_ms - last_ms >= ENDED_SHOWN_MS:
+        if clock_due.reaches(now_ms, last_ms, ENDED_SHOWN_MS):
             return None
     text, since = line_text(state, card), None
     if now_ms is not None and kind == "stopped" and who(state, card) == "manager" and state.last_event:
         last_ms = parse_rfc3339_utc(state.last_event).timestamp() * 1000
+        clock_due.passes(now_ms, last_ms + STOPPED_SINCE_MS)  # the line reads since when from the first millisecond past the day (#2590)
         if now_ms - last_ms > STOPPED_SINCE_MS:
             text, since = STOPPED_SINCE_TEXT, state.last_event
     return {"run_id": state.run, "issue": state.issue, "stage": state.stage,

@@ -2,7 +2,7 @@
 
 import unittest
 
-from agent_tools.console import engine_runs, view
+from agent_tools.console import clock_due, engine_runs, view
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_engine_runs import LAST_AT, LAST_MS, bare_state
@@ -58,6 +58,18 @@ class StoppedRunViewTest(unittest.TestCase):
                 (run_line,) = derived["entries"][0]["engine_runs"]
                 self.assertEqual((run_line["text"], run_line["since"], run_line["who"]), (text, since, "manager"))
                 self.assertEqual(derived["statement"]["inbox_items"], 0)
+
+    def test_the_view_names_the_instant_a_run_stopped_with_its_manager_starts_saying_since_when(self):
+        state = bare_state(project="acme/app", issue=41, stage="landing", last_event=LAST_AT,
+                           stop={"name": "claim-lost", "need": "owner-decision"})
+        flip = LAST_MS + engine_runs.STOPPED_SINCE_MS + 1  # the comparison is `>`: the first millisecond past the day
+        for now_ms in (LAST_MS + 1, LAST_MS + engine_runs.STOPPED_SINCE_MS):
+            with self.subTest(now_ms), clock_due.collecting() as found:
+                (run_line,) = view.derive_view(states=PROJECTS, now_ms=now_ms, engine_runs=[state])["entries"][0]["engine_runs"]
+                self.assertEqual((run_line["since"], found.at_ms), (None, flip))
+        with clock_due.collecting() as found:
+            (run_line,) = view.derive_view(states=PROJECTS, now_ms=flip, engine_runs=[state])["entries"][0]["engine_runs"]
+        self.assertEqual((run_line["since"], found.at_ms), (LAST_AT, None))
 
 
 if __name__ == "__main__":
