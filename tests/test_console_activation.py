@@ -23,6 +23,7 @@ from agent_tools.console.activation import (
     Activation, blob_id, console_files, origin_files, reader_for, reading)
 from agent_tools.console.event_log import Event, EventLog
 from agent_tools.console.activation_run import NEXT_STEP, Activator, LastRun, Outcome, Refused, Stopped
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 
 from . import accounts_sandbox
@@ -1469,6 +1470,16 @@ class ActivationRunTest(Trees):
             restarted.wait(run, threading.Event()),
             Outcome(self.commit, False, "the activation command exited 4 (switch-to-configuration failed)",
                     NEXT_STEP.format(log=self.state / "activation.log")))
+
+    def test_the_recorded_activation_command_runs_marked_as_the_build_slot_activation(self):
+        log, result = self.tmp / "marked.log", self.tmp / "marked.result"
+        argv = self.script(f"import os; print(os.environ.get({build_slot.ACTIVATION_ENV!r}, 'absent'))")
+        with mock.patch.dict(os.environ):
+            os.environ.pop(build_slot.ACTIVATION_ENV, None)
+            code = activation_run.record(argv, cwd=str(self.tmp), log=log, result=result, commit=self.commit)
+        self.assertEqual(
+            (code, log.read_text(encoding="utf-8").strip(), json.loads(result.read_text(encoding="utf-8"))),
+            (0, "1", {"commit": self.commit, "exit": 0}))
 
     def test_a_scoped_launch_runs_in_its_own_user_scope(self):
         launched = {}

@@ -123,7 +123,7 @@ SLOW_ON_LAST_FULL_RUN: tuple[str, ...] = (
     "tests/test_touched_tests.py",
     "home/common/agent-skills/tests/test_adopt_apply.py",
     "tests/test_dotnet_tools_path.py",
-    "tests/test_engine_claim_handover_on_dotnet.py",
+    "tests/test_engine_claim_park_on_dotnet.py",
     "tests/test_verify_slot_short_lane.py",
     "tests/test_verify_pending_card_fix.py",
     "tests/test_engine_stubbed_planned_on_dotnet.py",

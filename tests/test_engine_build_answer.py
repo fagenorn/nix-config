@@ -156,7 +156,7 @@ class BuildAnswerReplayTest(unittest.TestCase):
                 cut = preflight + events_of((LOCATED,)) + [{"type": "entered", "step": "answer-apply"}]
                 inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": [], "answered": "task", "stopped": "task"}
 
-                point = engine_core.reentry(load(PROCEDURES, procedure), inputs, cut, None)
+                point = engine_core.reentry(load(PROCEDURES, procedure), inputs, cut)
                 # the rewind keeps the preflight and the placement the tally grades unread (a cut answer-apply)
                 again = self.replay_events(procedure, "task", preflight + events_of((LOCATED,)))
 

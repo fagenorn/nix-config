@@ -898,7 +898,7 @@ class AdoptStagedTest(unittest.TestCase):
 
     def test_a_pending_visits_staged_result_is_recorded_as_staged(self):
         self.enter("a", 1)
-        self.store("a", 1, outcome="made", head="1" * 40, wall_seconds=2.5, turns=0,
+        self.store("a", 1, outcome="made", wall_seconds=2.5, turns=0,
                    tokens={"input": 1, "cache_write": 2, "cache_read": 3, "output": 4}, spend_usd=0.25)
         ledger = self.cut_before_result()
         staged = engine_ledger.staged_event(self.run, "a", 1)

@@ -3,8 +3,7 @@ using global::System.Text.RegularExpressions;
 namespace AgentTools.Claims;
 
 /// <summary>The pure rules of the removed Python <c>claim_takeover</c> over an <see cref="IClaimHost"/>: who the caller is,
-/// whether a claim is one the caller may take over now (<see cref="Qualifies"/>) or was parked for it
-/// (<see cref="HandoverEligible"/>), and whether a holder is a batch.</summary>
+/// whether a claim is one the caller may take over now (<see cref="Qualifies"/>), and whether a holder is a batch.</summary>
 public static partial class ClaimTakeover
 {
     public const string SessionEnv = "CLAUDE_CODE_SESSION_ID";
@@ -23,23 +22,6 @@ public static partial class ClaimTakeover
     {
         var parts = (holder ?? "").Split('/', 2);
         return parts.Length == 2 && parts[1].Length > 0 && !parts[1].StartsWith("session-", StringComparison.Ordinal);
-    }
-
-    /// <summary>Whether <paramref name="claim"/> is one its run parked (<c>stopped</c>) on this host, in the caller's sprint.</summary>
-    public static bool HandoverEligible(Marker claim, IClaimHost host)
-    {
-        var sprint = Field(claim, "sprint");
-        if (Field(claim, StoppedField) is null || sprint is null || !IsSprint(sprint))
-        {
-            return false;
-        }
-
-        if (!host.Identity().TryGetValue("sprint", out var own) || own != sprint)
-        {
-            return false;
-        }
-
-        return HostOf(Field(claim, "holder")) == host.ThisHost;
     }
 
     /// <summary>Whether the caller may take <paramref name="claim"/> over now: same host and sprint, another session, holder

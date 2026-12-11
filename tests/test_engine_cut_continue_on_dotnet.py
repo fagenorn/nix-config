@@ -57,7 +57,7 @@ def issue_read() -> list[dict]:
 
 class ReentryTest(unittest.TestCase):
     def reentry(self, events: list[dict]) -> engine_core.Reentry:
-        return engine_core.reentry(deliver_document(), INPUTS, events, "a" * 40)
+        return engine_core.reentry(deliver_document(), INPUTS, events)
 
     def setup_walk(self) -> list[dict]:
         return [*called("start", worktree_path="/w"), *issue_read()]
@@ -120,7 +120,7 @@ class ReentryTest(unittest.TestCase):
         document, events = self.marked_walk()
         events += [*called("looking"), *called("land-gate", "free"), *called("landing"), {"type": "entered", "step": "closing"}]
 
-        self.assertEqual(engine_core.reentry(document, INPUTS, events, "a" * 40),
+        self.assertEqual(engine_core.reentry(document, INPUTS, events),
                          engine_core.Reentry("closing", 1, ()))
 
     def test_a_marked_run_stopped_at_an_unpinned_look_stop_re_enters_the_look_call(self):
@@ -129,7 +129,7 @@ class ReentryTest(unittest.TestCase):
                 document, events = self.marked_walk()
                 events += called("looking", stop)
 
-                point = engine_core.reentry(document, INPUTS, events, "a" * 40)
+                point = engine_core.reentry(document, INPUTS, events)
 
                 self.assertEqual((point.step, point.visit), ("looking", 1))
 
@@ -137,7 +137,7 @@ class ReentryTest(unittest.TestCase):
         document, events = self.marked_walk()
         events += called("looking", "awaiting-look")
 
-        self.assertEqual(engine_core.reentry(document, INPUTS, events, "a" * 40),
+        self.assertEqual(engine_core.reentry(document, INPUTS, events),
                          engine_core.Reentry("looking", 1, ()))
 
     def test_a_run_stopped_at_a_pinned_landing_stop_re_enters_the_landing(self):

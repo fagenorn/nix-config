@@ -391,7 +391,7 @@ class LedgerContractTest(unittest.TestCase):
                     engine_run_evidence.event(raw)
 
     def test_it_validates_each_member_of_each_event_as_the_ledger_does(self):
-        at, head = stamp(HOUR), "a" * 40
+        at = stamp(HOUR)
         tokens = {"input": 1, "cache_write": 0, "cache_read": 0, "output": 2}
         step = {"step": "s", "visit": 1}
         valid = {
@@ -402,7 +402,7 @@ class LedgerContractTest(unittest.TestCase):
             "session_resuming": {**step, "session": "x", "attempt": 2},
             "session_answered": {**step, "session": "x", "attempt": 1, "account": "a"},
             "result_stored": {**step, "result": "results/s.1.json", "wall_seconds": 1.5, "turns": 2,
-                              "tokens": tokens, "spend_usd": 0, "head": head, "outcome": "o", "startup_seconds": 0.5},
+                              "tokens": tokens, "spend_usd": 0, "outcome": "o", "startup_seconds": 0.5},
             "outcome_graded": {**step, "outcome": "o"},
             "transition_taken": {**step, "outcome": "o", "to": "t"},
             "wait_started": {"wait": "lock", "until": at},
@@ -417,7 +417,6 @@ class LedgerContractTest(unittest.TestCase):
                                  "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
             "run_reloaded": {"from": {"host-declaration.json": "a" * 64, "platform-revision.json": None},
                              "to": {"host-declaration.json": "b" * 64, "platform-revision.json": "c" * 64}},
-            "claim_handover": {"claim": 7, "holder": "host/run-1"},
             "review_round": {"stop": "x", "findings": []},
             "issue_read": {"state": "open", "digest": "0123456789abcdef"},
             "run_started": {"trials": {"one-builder": False}},

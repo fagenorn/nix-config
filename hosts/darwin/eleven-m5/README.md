@@ -419,9 +419,11 @@ that pid is a live process: other Virtualization processes are not Colima's. `ci
 entries of the floor record. `verify_started` and `verify_ended` come from the live `verify-slot run`
 local processes of that listing (not a remote run through `ssh`), and `verify_run` (when the slot was
 held, from `held_from` to `held_until`, with `tree_peak_bytes` and `tree_peak_at`) from
-the lines the verify-slot history gains. `verify-slot run` measures its command's tree every 2 s while the
-command runs and writes the largest reading into its history line, so a verify run is never missed between
-two samples (a peak shorter than one read interval can be). A peak before midnight read after it stays out
+the lines the verify-slot history gains. `verify-slot run` and `build-slot run` read their command's tree
+with `footprint` 5 s after it starts and then every 30 s while it runs (one read never overlaps the next) and
+write the largest reading into their history line, so a run shorter than 5 s records no peak and a peak
+between two reads can be missed. A run started inside an already-sampled run starts no sampler: its line
+carries a null peak and `tree_peak_outer` true, and the outer run's peak covers its tree. A peak before midnight read after it stays out
 of both days. The first sample of a source records a baseline and no event, and a
 source that could not be read changes nothing. A CI job or a RAM disk that starts and ends between two samples
 is not recorded, because those are read as a snapshot each minute.

@@ -39,8 +39,9 @@ if (os.environ.get("UseSharedCompilation"), os.environ.get("MSBUILDDISABLENODERE
                               stderr=subprocess.DEVNULL)
     open(sys.argv[1], "w").write(str(server.pid))
 """
-# What a command inside a held slot inherits: the slot, its hand-down marker and the .NET switches.
-SLOT_AND_DOTNET_ENV = (build_slot.ENV, build_slot.HANDED_ENV, *build_slot.DOTNET_ENV)
+# What a command inside a held slot inherits: the slot, its hand-down marker and the .NET switches; the activation mark is
+# the console's, and an inherited one must never reach a test.
+SLOT_AND_DOTNET_ENV = (build_slot.ENV, build_slot.HANDED_ENV, build_slot.ACTIVATION_ENV, *build_slot.DOTNET_ENV)
 # A command that starts a server of its own that keeps the slot's descriptor and outlives it, whatever the .NET switches.
 DETACHING = """
 import subprocess, sys
@@ -95,10 +96,10 @@ class BuildSlotRunTest(unittest.TestCase):
         footprint.chmod(0o755)
         patched = mock.patch.dict(os.environ, {
             build_slot.DIR_ENV: str(self.slots), "VERIFY_SLOT_DIR": str(self.history.parent),
-            "VERIFY_SLOT_FOOTPRINT": str(footprint)})
+            "VERIFY_SLOT_FOOTPRINT": str(footprint), "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"})
         patched.start()
         self.addCleanup(patched.stop)
-        for name in SLOT_AND_DOTNET_ENV:  # the proof itself may run inside a held slot, which sets these for its children
+        for name in (*SLOT_AND_DOTNET_ENV, "AGENT_TREE_SAMPLED"):  # the proof itself may run inside a held, sampled slot
             os.environ.pop(name, None)
 
     def kill_all(self) -> None:
@@ -248,6 +249,59 @@ class BuildSlotRunTest(unittest.TestCase):
         peak_at = parse_rfc3339_utc(record["tree_peak_at"])
         self.assertLessEqual(started, peak_at)
 
+    def logging_footprint(self) -> Path:
+        """A fixture footprint that appends its arguments to a log, one line per call, and answers like the setUp one."""
+        log = self.tmp / "footprint-calls"
+        script = self.tmp / "logging-footprint"
+        script.write_text(
+            '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-j" ]; then dest="$2"; fi; shift; done\n'
+            f"echo call >> \"{log}\"\n"
+            f"printf '%s' '{json.dumps(FOOTPRINT_REPORT)}' > \"$dest\"\n")
+        script.chmod(0o755)
+        return log
+
+    def run_sleeping(self, marker: str | None, home: str) -> tuple[subprocess.CompletedProcess, dict]:
+        env = {**self.env(self.home(home, build_slots=1)), "VERIFY_SLOT_FOOTPRINT": str(self.tmp / "logging-footprint")}
+        if marker is not None:
+            env["AGENT_TREE_SAMPLED"] = marker
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c",
+             "import os, time; time.sleep(0.6); print(os.environ.get('AGENT_TREE_SAMPLED', ''))"],
+            env=env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        records, skipped = verify_history.read(self.history)
+        self.assertEqual((len(records), skipped), (1, 0))
+        return completed, records[0]
+
+    def test_a_run_inside_an_already_sampled_command_makes_no_footprint_call_and_notes_the_outer_run(self) -> None:
+        log = self.logging_footprint()
+        with self.subTest(marker="a live pid"):
+            completed, record = self.run_sleeping(str(os.getpid()), "live")
+            self.assertFalse(log.exists(), "a run inside a sampled command read the tree")
+            self.assertEqual((record["tree_peak_bytes"], record["tree_peak_at"], record["tree_peak_outer"]),
+                             (None, None, True))
+            self.assertEqual(completed.stdout.strip(), str(os.getpid()))  # the outer marker passes through unchanged
+        self.history.unlink()
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        for name, marker in (("a dead pid", str(gone.pid)), ("no pid", "not-a-pid")):
+            with self.subTest(marker=name):
+                self.history.unlink(missing_ok=True)
+                completed, record = self.run_sleeping(marker, name.replace(" ", "-"))
+                self.assertTrue(log.exists(), "a run with no live outer sampler read nothing")
+                self.assertEqual((record["tree_peak_bytes"], record["tree_peak_outer"]), (3 * GIB, False))
+                self.assertRegex(completed.stdout.strip(), r"^\d+$")
+                self.assertNotEqual(completed.stdout.strip(), marker)  # it exported its own pid to its command
+
+    def test_a_run_that_samples_exports_its_own_pid_as_the_marker(self) -> None:
+        wrapped = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c",
+             "import os; print(os.environ['AGENT_TREE_SAMPLED'])"],
+            env=self.env(self.home("agent", build_slots=1)), cwd=self.tmp, stdout=subprocess.PIPE, text=True)
+        self.procs.append(wrapped)
+        self.assertEqual(wrapped.stdout.read().strip(), str(wrapped.pid))
+        self.assertEqual(wrapped.wait(30), 0)
+
     def test_a_run_that_gives_up_waiting_appends_its_wait_and_no_hold(self) -> None:
         ready = self.tmp / "ready"
         holder = subprocess.Popen([sys.executable, str(HOLDER), "1", str(ready)], env=self.env(self.home("holder")))
@@ -334,6 +388,20 @@ class BuildSlotRunTest(unittest.TestCase):
                 self.assertTrue(lost[0].startswith(f"build-slot: cannot record this run in {path}: "), lost[0])
                 self.assertNotIn("cannot take a build slot", completed.stderr)
         self.assertEqual(elsewhere.read_text(), "")
+
+    def test_a_run_marked_as_the_activation_holds_its_slot_as_the_activation_and_its_command_does_not_see_the_mark(self) -> None:
+        seen = self.tmp / "seen"
+        command = [sys.executable, "-c",
+                   f"import os; open({str(seen)!r}, 'w').write(os.environ.get({build_slot.ACTIVATION_ENV!r}, 'absent'))"]
+        with mock.patch.object(build_slot, "declared", return_value=1), \
+                mock.patch.object(build_slot, "hold", wraps=build_slot.hold) as hold:
+            with mock.patch.dict(os.environ, {build_slot.ACTIVATION_ENV: "1"}):
+                self.assertEqual(build_slot_run.run_command(command, 5), 0)
+            marked = hold.call_args.kwargs["activation"]
+            marked_sees = seen.read_text(encoding="utf-8")
+            self.assertEqual(build_slot_run.run_command(command, 5), 0)
+            unmarked = hold.call_args.kwargs["activation"]
+        self.assertEqual((marked, marked_sees, unmarked), (True, "absent", False))
 
 
 if __name__ == "__main__":
