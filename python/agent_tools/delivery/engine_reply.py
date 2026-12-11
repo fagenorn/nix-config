@@ -8,6 +8,8 @@ The subset. The root is an object node. A node is one of:
 
 - `{"type": "string"}`, `{"type": "integer"}` or `{"type": "boolean"}` (exactly the key `type`);
   an integer node takes any integral number, so `2.0` conforms and `true` does not;
+- `{"type": "string", "minLength": 1}`, a string that is not empty (exactly that value, on a string node only; any
+  other `minLength` is outside the subset, issue 2481);
 - `{"enum": [...]}`, optionally with `"type": "string"`: a non-empty list of distinct strings;
 - `{"type": "array", "items": <node>}` (exactly those keys);
 - `{"type": "object", "properties": {<name>: <node>}, "additionalProperties": false}` with an
@@ -97,7 +99,7 @@ def _node_problem(node: object, where: str) -> str | None:
             return f"the type {kind!r} at {where}"
         return f"the keyword '{sorted(node)[0]}' at {where}" if node else f"a node with no type at {where}"
     if kind in _SCALARS:
-        allowed = {"type"}
+        allowed = {"type", "minLength"} if kind == "string" and _is_one(node.get("minLength")) else {"type"}
     elif kind == "array":
         allowed = {"type", "items"}
     elif kind == "object":
@@ -113,6 +115,10 @@ def _node_problem(node: object, where: str) -> str | None:
     if kind == "object":
         return _object_problem(node, where)
     return None
+
+
+def _is_one(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == 1
 
 
 def _object_problem(node: dict, where: str) -> str | None:
@@ -142,7 +148,9 @@ def _value_problem(node: Mapping, value: object, where: str) -> str | None:
         return None
     kind = node["type"]
     if kind in _SCALARS:
-        return None if _SCALARS[kind](value) else f"{where} is not of type {kind}"
+        if not _SCALARS[kind](value):
+            return f"{where} is not of type {kind}"
+        return f"{where} is an empty string" if "minLength" in node and value == "" else None
     if kind == "array":
         if not isinstance(value, list):
             return f"{where} is not of type array"
