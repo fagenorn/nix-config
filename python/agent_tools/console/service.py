@@ -61,7 +61,7 @@ alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the 
 skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
 misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> held <bytes>` line to
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to
 stderr when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
 match; run is a pass that planned and derived, published or failed. Each run pass is counted under the name of what asked for it (#2667),
 the first of: `first` (no pass has planned in this process), `unkeyed` (the last pass left no signature), the first member of the signature
@@ -2581,9 +2581,13 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         console = self.server.console
         asked = console.request_clock()
         found = peer.refusal(self._peer_attempt(console), console.owner_uid)
-        if found is not None and found[0] in ("unreadable", "not_found"):
+        second = found is not None and found[0] in ("unreadable", "not_found")
+        if second:
             found = peer.refusal(self._peer_attempt(console), console.owner_uid)
         request_timing.add_peer(console.request_clock() - asked)
+        if found is not None or second:
+            with console._pass_counts_lock:
+                console._peer_counts["rescued" if found is None else found[0]] += 1
         if found is None:
             self._peer_admitted = True
             return True
@@ -5522,6 +5526,7 @@ class ConsoleService(ActionPermit):
         self._pending_writes: list[tuple[int, float]] = []  # (mark, request clock at its answer) of the writes whose view is not drawn yet (#2667)
         self._writes_resolved = 0  # the highest mark a published or skipped pass has covered, for `note_write_answered`
         self._write_seconds: list[float] = []  # the hour's write-to-view seconds, for the hourly line
+        self._peer_counts: collections.Counter[str] = collections.Counter()  # the hour's final door refusals by kind and `rescued` requests, for the hourly line (#2691)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -6208,7 +6213,7 @@ class ConsoleService(ActionPermit):
             self._pending_writes = [(mark, sent) for mark, sent in self._pending_writes if mark > covered]
 
     def poll_pass_counts(self) -> None:
-        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
+        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
 
         The first line after a start covers the partial hour from the start (#2647).
         """
@@ -6222,10 +6227,11 @@ class ConsoleService(ActionPermit):
             if hour == self._passes_hour:
                 return
             line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
-                                                     self._write_seconds, held)
+                                                     self._write_seconds, self._peer_counts, held)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._pass_reasons.clear()
             self._write_seconds = []
+            self._peer_counts.clear()
         print(line, file=sys.stderr)
 
     def _held_bytes(self) -> int:
