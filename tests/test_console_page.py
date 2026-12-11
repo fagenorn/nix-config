@@ -12271,3 +12271,36 @@ class StreamRetryTest(unittest.TestCase):
         expected += [(streams, ""), (streams, "Not connected"), (streams + 1, "Reconnecting…")]
         got = render(steps)
         self.assertEqual([(s["streams"], s["conn"]["text"]) for s in got], expected)
+
+    def test_a_broken_stream_says_since_when_the_view_is_not_up_to_date_until_a_fresh_view(self) -> None:
+        def at(day: int, hour: int, minute: int) -> int:  # an instant read from the calendar, not from the page
+            return int(datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc).timestamp() * 1000)
+
+        def frame(headline: str) -> dict:
+            shown = view([])
+            shown["statement"]["headline"] = headline
+            return {"frame": shown}
+
+        snap = {"snapshot": True}
+        closed = {"stream_break": True, "closed": True}
+        wait = 1000  # the first wait of a closed stream
+        steps = [{"start": {"focused": False, "clock": at(11, 14, 0)}},
+                 closed, snap,                                        # no view yet
+                 {"clock": at(11, 14, 0) + wait}, frame("First"), snap,     # the retry, a first view
+                 {"clock": at(11, 14, 22)}, frame("Opened at 14:22"), snap,           # the frame at 14:22
+                 {"clock": at(11, 14, 40)}, closed, snap,             # the closed break at 14:40
+                 {"clock": at(11, 14, 40) + wait}, frame("Fresh"), snap,    # the retry and a new frame
+                 {"clock": at(11, 14, 50)}, {"stream_break": True}, snap,  # a break the browser retries itself
+                 {"clock": at(12, 9, 5)}, closed, snap]              # the next morning
+        got = render(steps)
+        shown = [(s["offline"]["hidden"], s["offline"]["text"], " ".join(c["text"] for c in s["statement"]["children"]))
+                 for s in got]
+        self.assertEqual(shown, [
+            (False, "Not connected yet. Trying again.", ""),
+            (True, "Not connected yet. Trying again.", "First ok"),
+            (True, "Not connected yet. Trying again.", "Opened at 14:22 ok"),
+            (False, "Not up to date since 14:22. Trying again.", "Opened at 14:22 ok"),
+            (True, "Not up to date since 14:22. Trying again.", "Fresh ok"),
+            (False, "Not up to date since 14:40. Trying again.", "Fresh ok"),
+            (False, "Not up to date since Fri 14:40. Trying again.", "Fresh ok"),
+        ])

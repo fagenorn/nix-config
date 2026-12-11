@@ -8,7 +8,8 @@
 // {stream_break: true} and {stream_open: true} call the newest stream's onerror and onopen ({stream_open} also
 // sets its readyState to OPEN; {stream_break: true, closed: true} sets it to CLOSED first, as a browser does for a
 // refused reconnect; {frame} also goes to the newest stream). The EventSource stub has readyState, the CONNECTING,
-// OPEN and CLOSED constants and close(); a snapshot adds streams (the number of sources opened) and conn (#conn),
+// OPEN and CLOSED constants and close(); a snapshot adds streams (the number of sources opened), conn (#conn) and
+// offline (#offline, with its hidden flag),
 // follow: true (the target is the focused element, else a BODY as a browser reports),
 // {click: "<class>"} (the click listeners of the first attached element with
 // that class; none throws), {respond: {status, text}} (queues the answer of
@@ -706,6 +707,7 @@ async function run() {
         top_who: byId("top-who") ? node(byId("top-who")) : null,
         streams: sources.length,
         conn: byId("conn") ? node(byId("conn")) : null,
+        offline: byId("offline") ? node(byId("offline")) : null,
         page: step.snapshot === "page"
           ? { tag: "page", cls: "", text: "", children: root.kids.filter((c) => !c.isText).map(node) } : null,
         promoted: byId("promoted") ? node(byId("promoted")) : null,
