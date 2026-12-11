@@ -59,13 +59,16 @@ alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the 
 skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
 misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,...` line to
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s>` line to
 stderr when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
 match; run is a pass that planned and derived, published or failed. Each run pass is counted under the name of what asked for it (#2667),
 the first of: `first` (no pass has planned in this process), `unkeyed` (the last pass left no signature), the first member of the signature
 that differs from the last pass's (`guests`, `guest_server` or an attribute of `VIEW_INPUTS` without its leading underscore), then the term of
 the forced mark: `floor`, `clock` or `retry` (`_due_term`, set with `_due_ms` from the earliest instant, a clock or a retry winning a tie with
 the floor; a failed pass's re-force is `retry`). The names follow `by`, most frequent first and ties by name, or `by -` when no pass ran.
+Each write to the desk made while a reader is connected is timed from its answer to the pass that draws or skips it, read on `request_clock`
+(`note_write_answered`, `_resolve_writes`): the count, median and worst of the hour's follow `writes` with two decimals (`writes 0 median - worst -`
+when none); a write whose pass failed waits for the retry's, and one still unresolved when the last reader leaves is not timed (#2667).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -2658,6 +2661,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._keep()
         finally:
             timing = request_timing.end()
+            console = self.server.console
+            if timing is not None:
+                console.note_write_answered(timing[0].mark, console.request_clock())
             route = self.path.split("?", 1)[0]
             if (timing is not None and route in MANAGER_WRITES
                     and timing[1] > request_timing.SLOW_REQUEST_SECONDS):
@@ -5496,6 +5502,9 @@ class ConsoleService(ActionPermit):
         self._pass_counts_lock = threading.Lock()
         self._passes_skipped = self._passes_run = 0  # passes since the hour began, for the hourly line; in memory, a restart starts a new count (#2647)
         self._pass_reasons: collections.Counter[str] = collections.Counter()  # the hour's run passes by the name of what asked for them (#2667)
+        self._pending_writes: list[tuple[int, float]] = []  # (mark, request clock at its answer) of the writes whose view is not drawn yet (#2667)
+        self._writes_resolved = 0  # the highest mark a published or skipped pass has covered, for `note_write_answered`
+        self._write_seconds: list[float] = []  # the hour's write-to-view seconds, for the hourly line
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -5911,6 +5920,8 @@ class ConsoleService(ActionPermit):
                 self._publish(guests=guests, cause=cause)
             return
         self._marked += 1
+        if cause == "write" and self._readers > 0:
+            request_timing.mark(self._marked)  # a write made inside a request is timed from its answer to the view that shows it (#2667)
         forced = cause == "due"
         if forced:
             self._forced_by = self._due_term
@@ -5943,6 +5954,9 @@ class ConsoleService(ActionPermit):
         """Release one reader's count when its connection ends."""
         with self._ingest:
             self._readers = max(0, self._readers - 1)
+            if self._readers == 0:
+                with self._pass_counts_lock:
+                    self._pending_writes.clear()  # a write whose desk closed is not timed (#2667)
 
     def need_view(self, wait: float | None = None) -> bool:
         """Return once the published view covers every write stored before this call (ADR-console-126).
@@ -6074,6 +6088,7 @@ class ConsoleService(ActionPermit):
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
+                        self._resolve_writes(covered)
                         return
                     key = self._plan(guests, last[1]).key
                     if key is not None and hashlib.sha256(key).digest() == last[0]:
@@ -6082,6 +6097,7 @@ class ConsoleService(ActionPermit):
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
+                        self._resolve_writes(covered)
                         return
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
@@ -6151,8 +6167,31 @@ class ConsoleService(ActionPermit):
                 return name
         return forced_by or "floor"
 
+    def note_write_answered(self, mark: int | None, sent: float) -> None:
+        """A write to the desk was answered at `sent` on the request clock; `mark` is the write mark it made, or None (#2667).
+
+        A pass that already drew or skipped past `mark` makes the time 0; otherwise the write is kept until one does
+        (`_resolve_writes`) or the last reader leaves (`close_reader`)."""
+        if mark is None:
+            return
+        with self._pass_counts_lock:
+            if mark <= self._writes_resolved:
+                self._write_seconds.append(0.0)
+            else:
+                self._pending_writes.append((mark, sent))
+
+    def _resolve_writes(self, covered: int) -> None:
+        """A pass drew or skipped every write up to `covered`: end the time of each pending one at the request clock now (#2667)."""
+        now = self.request_clock()
+        with self._pass_counts_lock:
+            self._writes_resolved = max(self._writes_resolved, covered)
+            for mark, sent in self._pending_writes:
+                if mark <= covered:
+                    self._write_seconds.append(now - sent)
+            self._pending_writes = [(mark, sent) for mark, sent in self._pending_writes if mark > covered]
+
     def poll_pass_counts(self) -> None:
-        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,...` line to stderr when the UTC hour the counts began in has ended, then reset them.
+        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s>` line to stderr when the UTC hour the counts began in has ended, then reset them.
 
         The first line after a start covers the partial hour from the start (#2647).
         """
@@ -6160,9 +6199,11 @@ class ConsoleService(ActionPermit):
         with self._pass_counts_lock:
             if hour == self._passes_hour:
                 return
-            line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons)
+            line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
+                                                     self._write_seconds)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._pass_reasons.clear()
+            self._write_seconds = []
         print(line, file=sys.stderr)
 
     def _input_signature(self, guests: bool) -> tuple:
@@ -6298,6 +6339,7 @@ class ConsoleService(ActionPermit):
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
+        self._resolve_writes(covered)
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
         if self._verify_signature:

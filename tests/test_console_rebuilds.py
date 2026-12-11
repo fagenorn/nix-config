@@ -8,6 +8,7 @@ import http.client
 import io
 import json
 import os
+import threading
 import time
 import unittest
 from unittest import mock
@@ -540,13 +541,13 @@ class PassCountTest(Case):
             now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
             self.assertEqual(lines(), [], "no line without the step")
             svc.poll_pass_counts()
-            self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1"])
+            self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -"])
             skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
             now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
             svc.poll_pass_counts()
             svc.poll_pass_counts()
-        self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1",
-                                   "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1"])
+        self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -",
+                                   "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst -"])
 
 
     def test_each_run_pass_is_counted_under_the_input_or_term_that_asked_for_it(self):
@@ -580,6 +581,45 @@ class PassCountTest(Case):
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
         self.assertEqual(len(lines), 1)
         self.assertIn(" by account_numbers=3,floor=1,profiles_read=1", lines[0])
+
+
+    def test_the_hourly_line_carries_the_count_median_and_worst_write_to_view_seconds(self):
+        support.write_registry(self.registry, support.entries(5))
+        now, requested, held = [self.START], [100.0], []
+        svc = self.start(clock=lambda: now[0], request_clock=lambda: requested[0], rebuild_dispatch=held.append,
+                         session_poll_seconds=3600, verify_signature=False)
+        while held:
+            held.pop(0)()  # the pass that starts the service
+        answered, real = threading.Event(), svc.note_write_answered
+
+        def note(mark, sent):
+            real(mark, sent)
+            answered.set()
+
+        def write(project):
+            """An owner-port write; returns once the handler has handed the service its mark, after the answer."""
+            answered.clear()
+            status, _, _ = support.post_page(svc.address, "/api/goal", self.own(svc, **{"Content-Type": "application/json"}), json.dumps(
+                {"project_id": f"owner/p{project:02d}", "goal": "make the importer resumable"}).encode())
+            self.assertEqual(status, 204)
+            self.assertTrue(answered.wait(5), "the handler never handed over the write's mark")
+
+        with mock.patch.object(svc, "note_write_answered", note):
+            svc.close_reader()
+            write(4)  # no reader is connected: this write is not timed
+            svc.open_reader()
+            for project, seconds in ((1, 1.0), (2, 5.0), (3, 7.5)):
+                write(project)
+                requested[0] += seconds  # the pass that draws it runs this long after the answer
+                while held:
+                    held.pop(0)()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn(" writes 3 median 5.00 worst 7.50", lines[0])
 
 
 def rebuilt_writes(svc):

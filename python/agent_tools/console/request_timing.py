@@ -11,7 +11,8 @@ clock. Nothing is persisted: the record lives in memory for the length of one re
 import contextlib
 import dataclasses
 import threading
-from collections.abc import Callable, Iterator, Mapping
+import statistics
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 
 SLOW_REQUEST_SECONDS = 2.0
@@ -27,6 +28,7 @@ class Record:
     wait: float = 0.0
     held: float = 0.0
     peer: float = 0.0
+    mark: int | None = None  # the write mark the request's last write to the desk made while a reader was connected (#2667)
 
 
 def begin(clock: Callable[[], float]) -> None:
@@ -41,6 +43,13 @@ def end() -> tuple[Record, float] | None:
     if record is None:
         return None
     return record, record.clock() - record.started
+
+
+def mark(value: int) -> None:
+    """Keep `value`, a write's mark, on the current request's record; outside a request nothing is kept (#2667)."""
+    record = getattr(_local, "record", None)
+    if record is not None:
+        record.mark = value
 
 
 def add_peer(seconds: float) -> None:
@@ -80,10 +89,13 @@ def slow_rebuild_line(cause: str, seconds: float) -> str:
     return f"console: slow_rebuild {cause} {seconds:.2f}"
 
 
-def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, int]) -> str:
+def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, int], writes: Sequence[float]) -> str:
     """The stderr line for one UTC hour of rebuild passes (#2647): `hour` is whole hours since the epoch.
 
-    The run passes follow `by`, each name with its count, most frequent first and ties by name (#2667); `-` when none ran."""
+    The run passes follow `by`, each name with its count, most frequent first and ties by name (#2667); `-` when none ran.
+    The write-to-view seconds of the hour's writes to the desk follow `writes`: their count, median and worst with two
+    decimals, `-` for each when there were none (#2667)."""
     stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
     by = ",".join(f"{name}={count}" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))) or "-"
-    return f"console: passes {stamp} skipped {skipped} run {run} by {by}"
+    median, worst = (f"{statistics.median(writes):.2f}", f"{max(writes):.2f}") if writes else ("-", "-")
+    return f"console: passes {stamp} skipped {skipped} run {run} by {by} writes {len(writes)} median {median} worst {worst}"
