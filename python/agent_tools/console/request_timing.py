@@ -11,7 +11,7 @@ clock. Nothing is persisted: the record lives in memory for the length of one re
 import contextlib
 import dataclasses
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timezone
 
 SLOW_REQUEST_SECONDS = 2.0
@@ -80,7 +80,10 @@ def slow_rebuild_line(cause: str, seconds: float) -> str:
     return f"console: slow_rebuild {cause} {seconds:.2f}"
 
 
-def pass_counts_line(hour: int, skipped: int, run: int) -> str:
-    """The stderr line for one UTC hour of rebuild passes (#2647): `hour` is whole hours since the epoch."""
+def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, int]) -> str:
+    """The stderr line for one UTC hour of rebuild passes (#2647): `hour` is whole hours since the epoch.
+
+    The run passes follow `by`, each name with its count, most frequent first and ties by name (#2667); `-` when none ran."""
     stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
-    return f"console: passes {stamp} skipped {skipped} run {run}"
+    by = ",".join(f"{name}={count}" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))) or "-"
+    return f"console: passes {stamp} skipped {skipped} run {run} by {by}"
