@@ -689,7 +689,7 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "sessions": [<session entry>, ...],
                       "messages": [<message entry>, ...],
                       "reach_text": "manager not reachable" | null,
-                      "tell_text": "<text>" | null,
+                      "tell_text": "<text>" | null, "tell_since": "<ISO time>" | null,
                       "stoppable": <bool>, "ended_at": "<time>" | null,
                       "stop_text": "<text>" | null,
                       "closing": null | {"at", "summary", "first_line", "differently",
@@ -979,13 +979,18 @@ exactly when `derive_view(..., nudges=True)` (default; the service passes whethe
 and the sprint's manager is a `started` row, else the turn form (`PICKUP_TURN_TEXT`). `state_text` is
 `"sent, "` and the pick-up for `sent`, else `PICKED_UP_TEXT`, `REPLIED_TEXT` or
 `NOT_PICKED_UP_TEXT`; on an ended sprint a `sent` message reads `SENT_ENDED_TEXT` alone, with no
-pick-up promise. An unread, unheld message of a sprint whose manager waits on its account's reset (`waits_on_reset`,
+pick-up promise. With `steps` (#2657: a sprint id to the `movement.OpenStep` the service read from the manager's own transcript) and
+a sprint that has not ended whose unread, unheld messages include one with `delivered_at` set (a text message or a card answer), the sprint is in
+its step form: a relayed message's pick-up is the fixed `PICKUP_STEP_TEXT` (it names no step), `tell_text` is `TELL_STEP_TEXT` built from the
+step's text (the manager is in the middle of a step, named, and reads this when that step ends; no minute and no next turn) and `tell_since` is
+the step's start as an ISO time (null in every other case; the page draws the age from its own clock, ADR-console-131). Without such a step or such a message the
+minute and turn forms below stay. An unread, unheld message of a sprint whose manager waits on its account's reset (`waits_on_reset`,
 issue 2400; not on an ended sprint) is `waiting` instead of `sent` or `not_picked_up`, whatever its age: `state_text`
 `MESSAGE_WAITING_TEXT` ("waiting for the manager's return"), `state_until` the reset (null when unknown, else null for
 every state), and no `action_text`. `action_text` is null unless the message is `not_picked_up` on a sprint that has
 not ended (an ended one has no Tell box and no stop or drop control to point at); then
 `RETRY_ACTION_TEXT` when the sprint's `retry` is true, else `NUDGE_ACTION_TEXT` with the minute
-pick-up, else `TURN_ACTION_TEXT`. `tell_text` is null for an ended sprint, else `TELL_MINUTE_TEXT` or
+pick-up, else `TURN_ACTION_TEXT`. `tell_text` is null for an ended sprint, else `TELL_STEP_TEXT` in the step form, else `TELL_MINUTE_TEXT` or
 `TELL_TURN_TEXT` by the same pick-up (the page adds no colour to any of them). `reach_text` is `UNREACHABLE_TEXT` once `sprints.unreachable` holds, else null; it never
 changes `retry` and never hides a message.
 `words` is the message's own `words` (the owner's words sent with an option, on an `answer`
@@ -1101,7 +1106,7 @@ from agent_tools.console.event_log import (
     PROJECT_UNREGISTERED as UNREGISTERED)
 from agent_tools.console.manager import (
     ACCOUNT_OUT_PREFIX, ACCOUNT_OUT_TEXT, ACCOUNT_OUT_UNKNOWN_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, listed_working, live_profile, plain_reason, quota_wait, session_name)
-from agent_tools.console.movement import NUDGE_REPLY_MS, ProjectMovement, SessionMovement
+from agent_tools.console.movement import NUDGE_REPLY_MS, OpenStep, ProjectMovement, SessionMovement
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.console import sprint_time
 from agent_tools.console.suite_time import SuiteTime, wire as suite_time_wire
@@ -1208,6 +1213,7 @@ from agent_tools.console.sprints import (
     PICKED_UP,
     PICKED_UP_TEXT,
     PICKUP_MINUTE_TEXT,
+    PICKUP_STEP_TEXT,
     PICKUP_TURN_TEXT,
     QUIET,
     QUIET_TEXT,
@@ -1226,6 +1232,7 @@ from agent_tools.console.sprints import (
     STOPPING,
     STOPPING_TEXT,
     TELL_MINUTE_TEXT,
+    TELL_STEP_TEXT,
     TELL_TURN_TEXT,
     TURN_ACTION_TEXT,
     UNSTOPPED_TEXT,
@@ -2332,12 +2339,14 @@ def _shown_messages(messages: Sequence[Message], looked: str | None) -> list[Mes
 
 def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bool,
                    looked: str | None = None, ended: bool = False, reset_wait: bool = False,
-                   reset: str | None = None, no_room: bool = False) -> dict:
+                   reset: str | None = None, no_room: bool = False, in_step: bool = False) -> dict:
     """A message entry. `reset_wait` (`waits_on_reset`, issue 2400) and the reset time `reset` (None when unknown) make an
     unread, unheld message `waiting`, with `state_until` the reset; `state_until` is null for every other state. `no_room`
-    (#2445) words that wait as the one for an account with room, `card_entries.NO_ROOM_MESSAGE_TEXT`."""
+    (#2445) words that wait as the one for an account with room, `card_entries.NO_ROOM_MESSAGE_TEXT`.
+    `in_step` (#2657: the manager is in a step) gives a relayed message the fixed `PICKUP_STEP_TEXT`, which names no step."""
     shown = message_state(message, now_ms, reset_wait and not ended)
-    pickup = PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT
+    pickup = (PICKUP_STEP_TEXT if in_step and message.delivered_at is not None
+              else PICKUP_MINUTE_TEXT if minute else PICKUP_TURN_TEXT)
     text = {PICKED_UP: PICKED_UP_TEXT, REPLIED: REPLIED_TEXT, NOT_PICKED_UP: NOT_PICKED_UP_TEXT,
             MESSAGE_WAITING: card_entries.NO_ROOM_MESSAGE_TEXT if no_room else MESSAGE_WAITING_TEXT, NOT_ANSWERED: NOT_ANSWERED_TEXT,
             NOT_CONFIRMED: NOT_CONFIRMED_TEXT,
@@ -2356,11 +2365,11 @@ def _message_entry(message: Message, now_ms: int | None, minute: bool, retry: bo
 
 def _approval_entry(state: SprintState, now_ms: int | None, minute: bool, retry: bool,
                     looked: str | None, ended: bool, reset_wait: bool = False,
-                    reset: str | None = None, no_room: bool = False) -> dict | None:
+                    reset: str | None = None, no_room: bool = False, in_step: bool = False) -> dict | None:
     """The sprint's earliest approval as a message entry, whether or not `messages` shows it (a
     read approval with no reply is left out of `messages`), else None."""
     first = next((m for m in state.messages if m.kind == MESSAGE_APPROVED), None)
-    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended, reset_wait, reset, no_room)
+    return None if first is None else _message_entry(first, now_ms, minute, retry, looked, ended, reset_wait, reset, no_room, in_step)
 
 
 def _missed_needs(state: SprintState) -> list[dict]:
@@ -2685,7 +2694,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   associated: Sequence[str] = (), permission_held: bool = False, repo: str | None = None,
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
-                  unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS) -> dict:
+                  unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS,
+                  steps: Mapping[str, OpenStep] | None = None) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     if now_ms is not None:
@@ -2788,6 +2798,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     now_titled = (progressing and work is not None and now_text is not None and now_text in (
         work, NOW_QUIET_TEXT.format(phrase=work[0].lower() + work[1:])))
     minute = nudges and state.manager is not None and state.manager.state == STARTED
+    # The manager is in a step and a relayed message waits for it (#2657): the step form of the Tell line and pick-up.
+    step = (None if ended is not None or not any(m.delivered_at is not None for m in unread(state))
+            else (steps or {}).get(state.sprint_id))
     stated = hold is not None and hold[0] == WAIT_UNTIL and now_text == NOW_WAIT_TEXT
     stated_until = hold[1] if hold is not None and hold[0] == WAIT_UNTIL and ended is None else None
     return {
@@ -2853,11 +2866,15 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                         for f in open_faults(state)],
         "sessions": [_session_entry(s, deliveries, now_ms, STATE_TEXT, waits_of)
                      for s in _ordered(sessions)],
-        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None, reset_wait, reset, no_room)
+        "messages": [_message_entry(m, now_ms, minute, retry, looked, ended is not None, reset_wait, reset, no_room,
+                                    step is not None)
                      for m in _shown_messages(state.messages, looked)],
-        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None, reset_wait, reset, no_room),
+        "approval": _approval_entry(state, now_ms, minute, retry, looked, ended is not None, reset_wait, reset, no_room,
+                                    step is not None),
         "tell_text": (None if ended is not None
+                      else TELL_STEP_TEXT.format(step=step.text) if step is not None
                       else TELL_MINUTE_TEXT if minute else TELL_TURN_TEXT),
+        "tell_since": None if step is None else _utc(step.since_ms),
         "reach_text": UNREACHABLE_TEXT if unreachable(state) else None,
         "stoppable": (state.stop_at is None and state.stopped_at is None and ended is None),
         "ended_at": ended,
@@ -2902,7 +2919,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    held_away: Collection[tuple[str, str]] = (),
                    working_managers: Collection[str] = (), room: Collection[str] = (),
                    unmoved: Collection[str] = (), gone: Collection[str] = (), no_room: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
-                   progress: Mapping[str, tuple[int | None, int | None]] | None = None) -> dict:
+                   progress: Mapping[str, tuple[int | None, int | None]] | None = None,
+                   steps: Mapping[str, OpenStep] | None = None) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2933,7 +2951,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
                               room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone, no_room=s.sprint_id in no_room,
-                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS))
+                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS), steps=steps)
                 for s in group]
 
     return {
@@ -3391,7 +3409,7 @@ def derive_view(
     engine_earlier: Iterable[engine_runs_module.RunState] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
     owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), no_room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
-    console_faults: Iterable[Mapping] = (),
+    console_faults: Iterable[Mapping] = (), steps: Mapping[str, OpenStep] | None = None,
 ) -> dict:
     states = list(states)
     sessions = list(sessions)
@@ -3639,7 +3657,7 @@ def derive_view(
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id),
                               held_away=held_away, working_managers=working_managers, colleague_of=colleague_of,
-                              progress=progress)
+                              progress=progress, steps=steps)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,
