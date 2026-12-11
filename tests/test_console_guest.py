@@ -596,6 +596,13 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(guest.scoped(inputs, frozenset())["gone_sprints"], frozenset())
         self.assertNotIn("gone_sprints", guest.scoped({"now_ms": 1}, frozenset()))
 
+    def test_a_guest_view_keeps_the_open_steps_of_the_sprints_it_keeps(self):
+        inputs = guest_inputs()
+        step = movement.OpenStep("Bash", "wait", 1)
+        inputs["steps"] = {"s-p00": step, "s-p01": step, "unknown": step}
+        self.assertEqual(guest.scoped(inputs, frozenset({"owner/p01"}))["steps"], {"s-p01": step})
+        self.assertEqual(guest.scoped(inputs, frozenset())["steps"], {})
+
     def test_an_unclassified_input_is_refused(self):
         with self.assertRaisesRegex(ValueError, "new_member"):
             guest.scoped({"now_ms": 1, "new_member": 2}, frozenset())
