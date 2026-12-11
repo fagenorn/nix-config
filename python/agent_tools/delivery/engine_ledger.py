@@ -416,17 +416,31 @@ def _is_named(one: object) -> bool:
             and isinstance(one["file"], str) and isinstance(one["summary"], str))
 
 
+def _is_picture(one: object) -> bool:
+    """A look picture: `{kind, path}` non-empty strings, and an optional `unchanged: true` (issue 2546)."""
+    return (isinstance(one, dict) and {"kind", "path"} <= set(one) <= {"kind", "path", "unchanged"}
+            and all(isinstance(one[k], str) and one[k] for k in ("kind", "path")) and one.get("unchanged", True) is True)
+
+
+def _is_repeat(value: object) -> bool:
+    """A look's `repeat` (issue 2546): `{from: a 40-hex head, why: a non-empty string, changed: such a string or null}`."""
+    return (isinstance(value, dict) and set(value) == {"from", "why", "changed"}
+            and isinstance(value["from"], str) and bool(LOOK_HEAD_RE.fullmatch(value["from"]))
+            and all(isinstance(value[k], str) and value[k] for k in ("why", "changed") if k == "why" or value[k] is not None))
+
+
 def _is_look(value: object) -> bool:
-    """A `stop_reached.look` (issue 2169): `{head, pictures}` with a non-empty list of `{kind, path}` strings, or
-    `{head, reason}` with a non-empty string, `head` a full 40-hex commit id, and nothing else."""
+    """A `stop_reached.look` (issue 2169): `{head, pictures}` with a non-empty list of pictures and an optional `repeat`,
+    or `{head, reason}` with a non-empty string, `head` a full 40-hex commit id, and nothing else."""
     if not isinstance(value, dict) or not isinstance(value.get("head"), str) \
             or not LOOK_HEAD_RE.fullmatch(value["head"]):
         return False
     if set(value) == {"head", "reason"}:
         return isinstance(value["reason"], str) and bool(value["reason"])
-    return (set(value) == {"head", "pictures"} and isinstance(value["pictures"], list) and bool(value["pictures"])
-            and all(isinstance(one, dict) and set(one) == {"kind", "path"}
-                    and all(isinstance(one[k], str) and one[k] for k in one) for one in value["pictures"]))
+    return ({"head", "pictures"} <= set(value) <= {"head", "pictures", "repeat"}
+            and isinstance(value["pictures"], list) and bool(value["pictures"])
+            and all(_is_picture(one) for one in value["pictures"])
+            and ("repeat" not in value or _is_repeat(value["repeat"])))
 
 
 def _check_member(event: Mapping[str, object], key: str) -> None:

@@ -327,7 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--issue", required=True, type=_number)
     sub.add_argument("--pr", required=True, type=_number)
     sub.add_argument("--head", required=True)
-    sub.add_argument("--run-dir", required=True)
+    sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     verbs.add_parser("judge")
     return parser
 

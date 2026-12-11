@@ -296,6 +296,30 @@ class EventShapeTest(unittest.TestCase):
             with self.subTest(findings=findings), self.assertRaises(LedgerError):
                 engine_ledger.validate_event({**round_, "findings": findings})
 
+    def test_a_stop_look_accepts_a_repeat_and_an_unchanged_picture_and_refuses_any_other_member(self):
+        head, past = "a" * 40, "b" * 40
+        pictures = [{"kind": "before", "path": "/r/b.png", "unchanged": True}, {"kind": "after", "path": "/r/a.png"}]
+        repeat = {"from": past, "why": "tests/console_screenshots.py changed", "changed": "tests/console_screenshots.py"}
+        for name, look in (("plain", {"head": head, "pictures": pictures[1:]}),
+                           ("unchanged", {"head": head, "pictures": pictures}),
+                           ("repeat", {"head": head, "pictures": pictures, "repeat": repeat}),
+                           ("no file named", {"head": head, "pictures": pictures, "repeat": {**repeat, "changed": None}})):
+            with self.subTest(name):
+                self.assertTrue(engine_ledger._is_look(look))
+        for name, look in (("a look member", {"head": head, "pictures": pictures, "note": "x"}),
+                           ("a picture member", {"head": head, "pictures": [{**pictures[1], "size": 1}]}),
+                           ("unchanged false", {"head": head, "pictures": [{**pictures[1], "unchanged": False}]}),
+                           ("repeat member", {"head": head, "pictures": pictures, "repeat": {**repeat, "by": "x"}}),
+                           ("repeat missing a member", {"head": head, "pictures": pictures,
+                                                        "repeat": {"from": past, "why": "x"}}),
+                           ("repeat from not a head", {"head": head, "pictures": pictures,
+                                                       "repeat": {**repeat, "from": "abc"}}),
+                           ("repeat why empty", {"head": head, "pictures": pictures, "repeat": {**repeat, "why": ""}}),
+                           ("repeat on a reason", {"head": head, "reason": "x", "repeat": repeat}),
+                           ("repeat alone", {"head": head, "repeat": repeat})):
+            with self.subTest(name):
+                self.assertFalse(engine_ledger._is_look(look))
+
     def test_an_issue_read_holds_an_open_or_closed_state_and_a_sixteen_hex_digest(self):
         read = EXAMPLES["issue_read"]
         self.assertEqual(engine_ledger.validate_event({**read, "state": "closed"}), {**read, "state": "closed"})

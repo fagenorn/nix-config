@@ -62,6 +62,9 @@ def reread(answer: str, words: str | None) -> tuple:
     return "reread", "needed", {"answer": answer, "words": words}
 
 
+REKEEP = ("rekeep", "needed")
+
+
 class Replayed(unittest.TestCase):
     def run(self, result=None):
         # the runner runs only the tests it selected: select on the coverage of this module
@@ -144,15 +147,15 @@ class LookStopsTest(LedgerMaker, Replayed):
         self.assertEqual(edges_of(result)[-2:], [("opened", "open"), ("gate", "moved")])
 
     def test_a_wordless_changes_answer_stops_at_look_with_no_fix_then_a_fix_with_no_commit_stops_at_look_fix(self):
-        wordless = [("renew", "renewed"), LOOKED, reread("changes", None)]
+        wordless = [("renew", "renewed"), LOOKED, reread("changes", None), REKEEP]
 
         result = self.replay(*wordless)
 
         self.assertEqual(result.action, Stop("look", "owner-decision", "look-answered"))
-        self.assertEqual(edges_of(result)[-2:], [("reread", "needed"), ("reasked", "wordless")])
+        self.assertEqual(edges_of(result)[-2:], [("rekeep", "needed"), ("reasked", "wordless")])
         self.assertEqual(self.sessions(*wordless), [])
 
-        fixing = [("renew", "renewed"), LOOKED, reread("changes", WORDS), UNCHANGED, ("owner-fixed", "unchanged")]
+        fixing = [("renew", "renewed"), LOOKED, reread("changes", WORDS), REKEEP, UNCHANGED, ("owner-fixed", "unchanged")]
 
         result = self.replay(*fixing)
 
@@ -163,7 +166,7 @@ class LookStopsTest(LedgerMaker, Replayed):
 
     def test_review_findings_on_the_owner_fix_stop_look_fix_review_and_a_continue_publishes_nothing(self):
         findings = ("owner-review", "findings", {"verdict": "findings", "findings": [FINDING]})
-        reviewed = [("renew", "renewed"), LOOKED, reread("changes", WORDS), COMMITTED,
+        reviewed = [("renew", "renewed"), LOOKED, reread("changes", WORDS), REKEEP, COMMITTED,
                     ("owner-fixed", "committed"), findings]
 
         result = self.replay(*reviewed)
@@ -206,7 +209,7 @@ class LookStopsTest(LedgerMaker, Replayed):
                  ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"), ("opened", "open", {"pr": PR}),
                  ("gate", "conflicted")]
         carried = [("renew", "renewed"), ("looked", "open", {**PLACED, "pr": PR, "head": H1}),
-                   ("reread", "needed", {"answer": None, "words": None}), ("standing", "conflicted")]
+                   ("reread", "needed", {"answer": None, "words": None}), REKEEP, ("standing", "conflicted")]
         stopped = {
             "land-attempt at checks-pending": (attempt, [*pending, ("pending", "spent")], "checks-pending",
                                                [*published(), ("probe", "clean"), ("gate", "conflicted")]),
@@ -214,7 +217,7 @@ class LookStopsTest(LedgerMaker, Replayed):
                                                [*published(), ("probe", "clean"), ("gate", "conflicted")]),
             "look at awaiting-look": (LOOK, [("renew", "renewed"), ("looked", "open", {**PLACED, "pr": PR, "head": H1}),
                                              ("reread", "needed", {"answer": None, "words": None}),
-                                             ("standing", "clear"), ("reshoot", "none")], "awaiting-look",
+                                             REKEEP, ("standing", "clear"), ("reshoot", "none")], "awaiting-look",
                                              [*carried, *chain]),
         }
         for name, (procedure, before, stop, again) in stopped.items():
