@@ -50,14 +50,14 @@ ordinary waiter of this module likewise takes none while the marker is held, bec
 of an older module that has no ticket. An older live waiter can still take a slot ahead of an ordinary waiter that
 polls first, and an older ordinary waiter can take one ahead of the line.
 
-The memory budget (issue 2638, ADR-delivery-049, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
+The memory budget (issue 2638, ADR-delivery-051, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
 `count` is `build_budget.MAX_HOLDERS`, the pool `slot-0..11.lock`, and `kind` (`verify_history.job_kind`; none charges as an
 unmeasured kind) names what a holder is charged. Under `queue.lock` the taker writes the JSON `kind`, `charge`,
 `admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it empty), and a ticket carries the waiter's
 `charge`. `try_admit` then lets the waiter start that `Admission.next_start` picks over the live line, reservation included,
 from the charges held in the locked slot files only (a locked file with no charge, an older generation's, counts 8 GiB) and the
 charges admitted since the floor reading, and the charges of the holders that arrived after the first waiter (it reserves room
-against them: `build_budget.next_start`). A first waiter whose charge can never fit above the floor runs alone (ADR-delivery-049): the
+against them: `build_budget.next_start`). A first waiter whose charge can never fit above the floor runs alone (ADR-delivery-051): the
 waiter that reserves is then the first that can fit, jobs pass it for `build_budget.ALONE_PASS_SECONDS` of its wait, then the
 line drains, and it starts once nothing is held, writing `alone` in its claim and saying so (`BUDGET_ALONE_LINE`); while a claim says
 `alone` nothing else starts. A nested start (`inherited`) never waits: one of a kind charged more than its holder's

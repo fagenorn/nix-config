@@ -44,7 +44,7 @@ starving. Nothing starts while `alone` is true. A waiter may start when
   It also fits in free memory (the reading less the floor and the `admitted` charges) beside that charge, so a stream of small jobs
   cannot keep free memory under what it needs.
 
-A first waiter that can never fit (today the Nodo main build, 20.4 GiB, under the four-slot rule) is not refused: it runs alone, ADR-delivery-049.
+A first waiter that can never fit (today the Nodo main build, 20.4 GiB, under the four-slot rule) is not refused: it runs alone, ADR-delivery-051.
 It starts, whatever the floor says, once nothing is held (`runs_alone`; the caller records the claim as alone, so `alone` is then
 true for every other waiter until it ends). While holders remain, jobs behind it pass it, each by the rules above, for at most `ALONE_PASS_SECONDS`
 of its `waited`; after that nothing starts and the line drains until the holders have ended and it starts. It never stalls the line

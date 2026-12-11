@@ -5,9 +5,13 @@ card, and a project's notices and claim overlaps.
 and `action_entry(question)` is `{"command", "approve_index", "line"}` of one that carries an action; each
 is None for a card without one. `view` documents both entries in its module docstring.
 
-A look card that repeats an earlier ask (issue 2546) marks the pictures the owner already approved `unchanged`: its
-entry's `pictures` is `shown_pictures(question)`, only the others, and its `context` ends with `unchanged_line(question)`,
-one line counting the rest (`context_text`); the card itself still holds every picture, which `record_look` digests.
+A look card that repeats an earlier ask (issue 2546) marks pictures `unchanged`, and the console trusts only the marks it
+matches itself (issue 2674). `approved_pictures(sprints)` indexes the picture ids of every posted look card by project,
+issue, pull request and head; `matched_unchanged(project_id, question, approved)` is the ids of the question's marked
+pictures that are on the approved card of its `look.repeat.from` head. The card's entry `pictures` is
+`shown_pictures(question, matched)`, every picture but the matched ones, and its `context` ends with
+`unchanged_line(question, matched)`, one line counting the matched ones (`context_text`). A marked picture that is not
+matched is shown and not counted; the card itself still holds every picture, which `record_look` digests.
 
 `notice_entries` and `overlap_entries` are the page lines of a project's open notices and unsettled claim overlaps.
 
@@ -111,23 +115,51 @@ def look_entry(question: Question) -> dict | None:
             "approve_index": approve}
 
 
-def shown_pictures(question: Question) -> tuple[QuestionPicture, ...]:
-    """The pictures a card's page entry lists: those not marked `unchanged` (issue 2546; the card still holds every one)."""
-    return tuple(picture for picture in question.pictures if not picture.unchanged)
+Approved = Mapping[tuple[str, int, int, str], frozenset[str]]
 
 
-def unchanged_line(question: Question) -> str | None:
-    """The one line counting a card's `unchanged` pictures, None when it has none."""
-    count = sum(1 for picture in question.pictures if picture.unchanged)
+def approved_pictures(sprints: Iterable[SprintState]) -> Approved:
+    """The pictures the owner approved, by card: `(project_id, issue, pr, head)` to the ids of the pictures on every look
+    question whose `look_state` is `posted` (the owner approved it and the console recorded the approval)."""
+    approved: dict[tuple[str, int, int, str], frozenset[str]] = {}
+    for sprint in sprints:
+        for question in sprint.questions:
+            look = question.look
+            if look is None or question.look_state != "posted":
+                continue
+            key = (sprint.project_id, look.issue, look.pr, look.head)
+            approved[key] = approved.get(key, frozenset()) | {picture.picture for picture in question.pictures}
+    return approved
+
+
+def matched_unchanged(project_id: str, question: Question, approved: Approved) -> frozenset[str]:
+    """The ids of the question's pictures marked `unchanged` that were on the approved card of the same project, issue,
+    pull request and the head its look repeats (`look.repeat.from`); empty without a repeat. The match is by picture id
+    alone, the SHA-256 of the stored bytes, so the manager's mark alone hides nothing."""
+    look = question.look
+    if look is None or look.repeat is None:
+        return frozenset()
+    on_card = approved.get((project_id, look.issue, look.pr, look.repeat[0]), frozenset())
+    return frozenset(picture.picture for picture in question.pictures if picture.unchanged and picture.picture in on_card)
+
+
+def shown_pictures(question: Question, matched: frozenset[str]) -> tuple[QuestionPicture, ...]:
+    """The pictures a card's page entry lists: all but those in `matched` (issue 2546; the card still holds every one)."""
+    return tuple(picture for picture in question.pictures if not (picture.unchanged and picture.picture in matched))
+
+
+def unchanged_line(question: Question, matched: frozenset[str]) -> str | None:
+    """The one line counting a card's matched pictures, None when it has none."""
+    count = sum(1 for picture in question.pictures if picture.unchanged and picture.picture in matched)
     if count == 0:
         return None
     return (f"{count} more pictures are the same as the ones you approved" if count > 1
             else "1 more picture is the same as the one you approved")
 
 
-def context_text(question: Question, limit: int) -> str | None:
-    """A question entry's `context`: the logged one cut to `limit`, then the line counting the unchanged pictures."""
-    count = unchanged_line(question)
+def context_text(question: Question, limit: int, matched: frozenset[str]) -> str | None:
+    """A question entry's `context`: the logged one cut to `limit`, then the line counting the matched pictures."""
+    count = unchanged_line(question, matched)
     if question.context is None:
         return count
     cut_context = cut(question.context, limit)
