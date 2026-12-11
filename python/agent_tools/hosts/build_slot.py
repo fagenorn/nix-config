@@ -74,6 +74,11 @@ ENV = slot_ancestry.ENV
 HANDED_ENV = slot_ancestry.HANDED_ENV
 LIVE_MARKER = "live-waiting.lock"
 POLL_SECONDS = 0.2
+# What a command that takes a build slot says while it waits and when none comes free (`build-slot run` and
+# `dotnet-format-lint --prepare` both print them; they live here because delivery may import this module and not the run).
+WAITING_LINE = "build-slot: all {count} build slots of this host are taken; waiting"
+NO_SLOT_LINE = "build-slot: no build slot came free within {limit}s; nothing ran"
+NO_SLOT_EXIT = 75
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
 # Every command started inside a held slot gets these.

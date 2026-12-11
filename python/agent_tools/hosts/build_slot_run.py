@@ -45,11 +45,11 @@ from pathlib import Path
 from agent_tools.delivery import host_admission, verify_history, verify_slot, verify_tree
 from agent_tools.hosts import build_slot
 
-WAITING_LINE = "build-slot: all {count} build slots of this host are taken; waiting"
-NO_SLOT_LINE = "build-slot: no build slot came free within {limit}s; nothing ran"
+WAITING_LINE = build_slot.WAITING_LINE
+NO_SLOT_LINE = build_slot.NO_SLOT_LINE
 UNUSABLE_LINE = "build-slot: the host declaration is unusable ({error}); running with no build bound"
 HISTORY_LOST_LINE = "build-slot: cannot record this run in {path}: {error}"
-NO_SLOT_EXIT = 75
+NO_SLOT_EXIT = build_slot.NO_SLOT_EXIT
 USAGE_EXIT = 2
 CANNOT_START_EXIT = 127
 _WAIT_SIGNALS = (signal.SIGINT, signal.SIGHUP)

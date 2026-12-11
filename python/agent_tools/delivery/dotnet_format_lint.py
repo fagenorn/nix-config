@@ -53,7 +53,7 @@ modes. An unbounded run (`VERIFY_SLOT_BOUND_SECONDS` unset or empty) is the buil
 `--prepare` runs discovery as before and then gets the tools without running the formatter: a link hit,
 read without the lock, exits 0 at once and starts no `nix`; a miss first takes one of the host's build
 slots (`build_slot.hold`, waiting at most `BUILD_SLOT_WAIT_SECONDS`; when none comes free it prints
-`build_slot_run.NO_SLOT_LINE` and exits 75, `build_slot_run.NO_SLOT_EXIT`) and then takes the cache lock,
+`build_slot.NO_SLOT_LINE` and exits 75, `build_slot.NO_SLOT_EXIT`) and then takes the cache lock,
 looks again, builds and prunes, so the SDK link is published by the prepare (a host with no declared
 `build_slots`, or an unusable declaration, takes no slot). A bounded run, one run by `verify-slot` under a
 bound (`verify_slot.BOUND_ENV` set), only reads the link: a hit is used, and a miss prints
@@ -97,7 +97,7 @@ from agent_tools.delivery import bound_doing, host_admission
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.promotion_schema import symlinked_component
 from agent_tools.delivery.verify_slot import BOUND_ENV
-from agent_tools.hosts import build_slot, build_slot_run
+from agent_tools.hosts import build_slot
 
 COMMAND = "dotnet-format-lint"
 TOOLS_ATTRIBUTE = "agent-platform.dotnet-tools"
@@ -311,7 +311,7 @@ def _build_slot():
     except host_admission.DeclarationError:
         count = None
     return build_slot.hold(
-        count, on_wait=lambda: print(build_slot_run.WAITING_LINE.format(count=count), file=sys.stderr, flush=True),
+        count, on_wait=lambda: print(build_slot.WAITING_LINE.format(count=count), file=sys.stderr, flush=True),
         on_waited=lambda: None, wait_limit=BUILD_SLOT_WAIT_SECONDS, exit_on_sigterm=True)
 
 
@@ -422,8 +422,8 @@ def run(root: Path, prepare: bool = False) -> int:
         if prepare:
             return 0
     except build_slot.NoBuildSlot:
-        _say_raw(build_slot_run.NO_SLOT_LINE.format(limit=BUILD_SLOT_WAIT_SECONDS))
-        return build_slot_run.NO_SLOT_EXIT
+        _say_raw(build_slot.NO_SLOT_LINE.format(limit=BUILD_SLOT_WAIT_SECONDS))
+        return build_slot.NO_SLOT_EXIT
     except Refusal as refusal:
         _say(sys.stderr, f"{refusal.reason} ({refusal.detail})" if refusal.detail
              else refusal.reason)
