@@ -1399,12 +1399,14 @@ class PageAskTest(unittest.TestCase):
                 {"type": {"class": "chat-text", "text": self.question}}, *after]
 
     def test_every_project_offers_one_ask_control(self) -> None:
-        (snap,) = render([self.begin, {"frame": view([project(0, []), project(1, [], quiet=True)])},
-                          {"snapshot": "page"}])
+        snap, pressed = render([self.begin, {"frame": view([project(0, []), project(1, [], quiet=True)])},
+                                {"snapshot": "page"}, {"click": "ask-open"}, {"snapshot": "page"}])
         self.assertEqual([full(n) for n in self.rows(snap, "ask-open")],
                          ["Ask a question", "Ask a question"])
         self.assertEqual(self.rows(snap, "ask-text"), [])
         self.assertEqual([full(n) for n in self.rows(snap, "asks-project")], ["owner/p00"])
+        self.assertEqual(self.rows(pressed, "ask-text"), [])
+        self.assertEqual(len(self.found(pressed, "chat-text")), 1)
 
     def test_a_quiet_line_holds_ask_beside_give_it_a_goal(self) -> None:
         (snap,) = render([self.begin, {"frame": view([project(1, [], quiet=True)])}, {"snapshot": "page"}])
