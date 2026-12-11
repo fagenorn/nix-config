@@ -51,7 +51,7 @@ class ManagerActionContractTest(unittest.TestCase):
             "When the owner, or the sprint's starter, picks the `approve` option with no words beside it, run that "
             "command, "
             "spelled exactly as sent, once, within 60 minutes of the answer.",
-            "A second run, a run after that, any other spelling, an answer in words alone or with "
+            "Any other spelling, a second run, an answer in words alone or with "
             "words beside the option, and a message are no approval.",
             "A merge, a rerun and a release never go on such a card: they keep their own rules.",
         ):

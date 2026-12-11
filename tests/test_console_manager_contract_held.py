@@ -25,7 +25,7 @@ class HeldContractTest(unittest.TestCase):
             "A merge the guard refuses is not such a hold",
             "Send the held question as its own round now, open questions untouched,"
             " a round still carrying at most ten",
-            "leave a card that is already open as it is and send only the entries no card is open for,",
+            "and leave a card already open as it is.",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, flat)

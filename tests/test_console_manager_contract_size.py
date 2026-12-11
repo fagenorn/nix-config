@@ -53,6 +53,10 @@ class ManagerContractSizeTest(unittest.TestCase):
             with self.subTest(rule=name):
                 self.assertEqual(text.count(needle), 1, f"{name} must be stated once")
 
+    def test_the_rule_book_is_at_most_6750_words(self) -> None:
+        words = len(run_sprint("contract").stdout.split())
+        self.assertLessEqual(words, 6750, f"the rule book is {words} words")
+
 
 if __name__ == "__main__":
     unittest.main()

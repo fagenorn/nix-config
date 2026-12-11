@@ -1168,7 +1168,7 @@ class SprintCommandTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (0, "sprint: closing report sent\n", ""))
 
-    SECTION = "## After a restart or a takeover\n\n1. When the console tells you that it restarted this session, or your first prompt says you take over a sprint whose manager is gone, run `sprint recap`, then `sprint inbox`, and act on what `sprint inbox` prints first; a read cut by the restart returns its messages again, marked `repeat`. When your first prompt says the console resumed this conversation, you are the same manager and go on from what was said here, after `sprint recap` and `sprint inbox`. When your first prompt says you start fresh, say so in the status line of your first report. When a prompt lists deliveries no running session holds any more, name each in your next report before anything else: say in its status line, in plain words and without their numbers, that they stopped, and in its next step how you resume each one.\n2. `sprint recap` prints the goal, the latest brief with its decision and the owner's reply, the last report and how many of the owner's messages are unread. The console keeps this record; nothing was handed over to you.\n3. The latest brief's decision comes before the last report, because a newer brief does not remove an older report:\n   - No brief: draft one, as Drafting the brief says.\n   - Decision `changes`: revise the brief from the reply `sprint recap` printed and send the new version, even when `sprint inbox` printed nothing, because that change request was read before the restart.\n   - Decision `none`: the brief waits for the owner; end your turn.\n   - Decision `approved`: the last report may describe an earlier version of the brief, so check its next step against the approved brief's parts before following it. Continue only the work the approved brief still includes and drop what it removed; follow After approval when there is no report or nothing is left.\n"
+    SECTION = "## After a restart or a takeover\n\n1. When the console tells you that it restarted this session, or your first prompt says you take over a sprint whose manager is gone, run `sprint recap`, then `sprint inbox`, and act on what `sprint inbox` prints first. When your first prompt says the console resumed this conversation, you are the same manager: go on from what was said here, after `sprint recap` and `sprint inbox`. When it says you start fresh, say so in your first report's status line. When a prompt lists deliveries no running session holds any more, name each in your next report before anything else: say in its status line, in plain words without numbers, that they stopped, and in its next step how you resume each one.\n2. `sprint recap` prints the goal, the latest brief with its decision and the owner's reply, the last report and how many of the owner's messages are unread.\n3. The latest brief's decision comes before the last report, because a newer brief does not remove an older report:\n   - No brief: draft one, as Drafting the brief says.\n   - Decision `changes`: revise the brief from the reply `sprint recap` printed and send the new version, even when `sprint inbox` printed nothing.\n   - Decision `none`: the brief waits for the owner; end your turn.\n   - Decision `approved`: the last report may describe an earlier version, so check its next step against the approved brief before following it: continue only the work the brief still includes; follow After approval when there is no report or nothing is left.\n"
 
     def test_the_contract_says_a_bash_prompt_waits_for_the_owner_and_a_worktree_is_never_entered(self):
         section = run_sprint("contract").stdout.split("\n## ", 2)[1]
@@ -1502,7 +1502,7 @@ class ManagerContractTest(unittest.TestCase):
         step = text.partition("1. Read the goal:")[2].partition(" 2. Ground yourself")[0]
         self.assertNotEqual(step, "")
         for needle in ("`" + manager.GOAL_PICTURES_HEADER + "`", "the last line",
-                       "refuses a goal that holds that line", "in the console's picture store",
+                       "refuses a goal that holds it", "in the console's picture store",
                        "named by its SHA-256", "no other path",
                        "the text after the first `The goal: ` in your first prompt "
                        "that is not on a line beginning with `- `"):
@@ -1665,7 +1665,7 @@ class ManagerContractTest(unittest.TestCase):
         text = CONTRACT.read_text(encoding="utf-8")
         brief = text.partition("## Drafting the brief")[2].partition("\n## ")[0]
         for needle in ("`pictures`", "file", "line", "8", "140", "before", "after",
-                       "named by nothing", "A report's and a question's `pictures` take the same list"):
+                       "named by nothing", "Reports and questions take the same list"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, brief)
         for heading in ("## Reporting", "## Questions"):  # the format is stated once, in the brief's step 3
@@ -1713,7 +1713,7 @@ class ManagerContractTest(unittest.TestCase):
         for needle in ("sprint notice --notice-file -", "sprint notices",
                        "sprint withdraw-notice --notice <id>", "`claim`", "`heads-up`",
                        "`hand-off`", "280 characters", "200 characters", "140 characters",
-                       "at most 5 open notices", "never approval",
+                       "at most 5 open notices", "never the owner's permission or approval",
                        "heads-up from the owner",
                        "withdraw refused with `this notice has ended` is final",
                        "do not run `sprint withdraw-notice` for it again"):
@@ -1730,13 +1730,14 @@ class ManagerContractTest(unittest.TestCase):
             "Notices": ("Check each slice against the open claims of other sprints",
                         "Only an overlap the rule cannot settle goes to the owner",
                         "never the owner's permission or approval",
-                        "Post a `claim`", "a `heads-up` before", "a `hand-off` when",
+                        "`claim`, posted when you start a slice", "`heads-up`, posted before you change",
+                        "`hand-off`, posted when you leave work",
                         "Withdraw a notice", "as soon as it no longer holds",
                         "`hand-off for you`", "Your own notices are left out",
                         "Open notices of the other sprints of this project"),
             "Every turn": ("open notices",),
             "After approval": ("open claim",
-                               "the owner's page shows that overlap as one line"),
+                               "Notices orders it; no card asks about it"),
             "Drafting the brief": ("the text after the first `The goal: ` in your first prompt "
                                    "that is not on a line beginning with `- `",),
         }
@@ -1826,7 +1827,7 @@ class ManagerContractTest(unittest.TestCase):
                        "marks only a question that stops all work",
                        "`replaces` is only for a question that changes",
                        "A replacing question keeps the waiting time of the question it replaces",
-                       "A round never carries an unchanged open question in any form",
+                       "are never carried again in a later round, in any form",
                        "A `replaces` that changes nothing is refused with the reason"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
@@ -1850,7 +1851,7 @@ class ManagerContractTest(unittest.TestCase):
                 self.assertIn(needle, drafting)
         for needle in ("`context`", f"at most {sprints.MAX_ASK_CHARS} characters",
                        f"at most {sprints.MAX_CONTEXT_CHARS} characters",
-                       f"at most {sprints.MAX_OPTION_CHARS} characters", "Good:", "Bad:",
+                       f"at most {sprints.MAX_OPTION_CHARS} characters", "put the cause and the evidence in `context`",
                        sprints.ASK_TOO_LONG.format(n=1).split(":")[0]):
             with self.subTest(section="questions", needle=needle):
                 self.assertIn(needle, questions)
@@ -1867,7 +1868,7 @@ class ManagerContractTest(unittest.TestCase):
         self.assertIn("No steps given: ask the manager", questions)
         self.assertIn("fills", questions)
         for needle in ("Every question carries its `steps`", "A question sent without them is taken, but `sprint ask` prints a `has no steps` warning",
-                       "send the question again with its steps and `replaces`"):
+                       "send the question again at once with its steps and `replaces`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, item)
         self.assertNotIn("on every card that asks the owner to do more than pick an option", item)
@@ -1884,9 +1885,9 @@ class ManagerContractTest(unittest.TestCase):
         self.assertNotIn("is not part of the contract yet", text)
         for needle in ("`sprint: <n> messages, end of inbox`", "counts as read only once the command has written all of it",
                        "A cut read ends with `sprint: inbox output was cut; nothing confirmed` on stderr and exit 1: run `sprint inbox` again",
-                       "Do not act again on a message whose id you already acted on or replied to",
+                       "do not act again on a message whose id you already acted on or replied to",
                        "read that file in full and do not run `sprint inbox` again",
-                       "Never pipe `sprint inbox` into a reader that keeps only part"):
+                       "never pipe `sprint inbox` into a reader that keeps only part"):
             with self.subTest(inbox=needle):
                 self.assertIn(needle, text)
         after = text.partition("## After approval")[2]
@@ -1899,10 +1900,10 @@ class ManagerContractTest(unittest.TestCase):
 
     def test_the_contract_says_not_to_act_twice_and_to_read_saved_output_in_full(self):
         text = CONTRACT.read_text(encoding="utf-8")
-        for needle in ("`repeat`", "Do not act again on a message whose id you already acted on or replied to",
+        for needle in ("`repeat`", "do not act again on a message whose id you already acted on or replied to",
                        "read that file in full and do not run `sprint inbox` again",
                        "`sprint: inbox output was cut; nothing confirmed`",
-                       "is compatible with `earlier_turn_ended`",
+                       "(`repeat` may go with it)",
                        "wait for the console to restart and run `sprint inbox` again"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, text)
