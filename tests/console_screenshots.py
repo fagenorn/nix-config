@@ -335,12 +335,21 @@ ACTIVATION_REVISION = "1258125812581258125812581258125812581258"
 ACCOUNTS_READS_STATE = "accounts-reads"
 # The three profiles of that state, in the order they sort: the one whose prober raises, the one whose probe is held in flight and the one listed after the round, never probed.
 ACCOUNTS_READS_PROFILES = ("work-failed", "work-held", "work-idle")
+# A sprint whose manager sits in a long step with a message it was handed and has not read, then the same sprint once it reads the message (#2657).
+STEP_UNREAD_STATE = "manager-in-step"
+STEP_READ_STATE = "manager-step-read"
+STEP_STATES = (STEP_UNREAD_STATE, STEP_READ_STATE)
+STEP_MANAGER = "manager-2657"
+STEP_TEXT = "Wait for the nightly build"
+STEP_AGO = 14 * 60
+STEP_SENT_AGO = 12 * 60
+STEP_HANDED_AGO = 11 * 60
 SPEND_READING_STATE = "spend-reading"
 SPEND_READING_PAGE_STATE = "spend-reading-page"
 # The far-off first read of the fixture console's own spend thread: it never lands while the console is shot, so the two spend-reading states stay unread and every other state's spend is the fixture's own mark (#2606).
 SPEND_READING_FIRST_SECONDS = 10 ** 9
 STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-open", "sprint-fold-open", "sprint-goal-picture",
-          "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", "finished-list",
+          "message-sent", "message-picked-up", "message-replied", "message-not-picked-up", *STEP_STATES, "finished-list",
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
           "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, "spend-page", SPEND_READING_STATE, SPEND_READING_PAGE_STATE, "notices-fold",
@@ -711,6 +720,7 @@ class Fixture:
     faulting: bool = False  # the stand-in listing and stopper that give the console its two faults (#2528)
     engine_runs: Path | None = None  # the engine runs root the service reads, where a state writes run ledgers
     reading: bool = False  # the service gets a stand-in prober and probe dispatch, and one probe round runs (`read_accounts`)
+    stepping: bool = False  # the manager's session sits in an open step: `poll_sessions` reads it (#2657)
     spend_unread: bool = False  # the first spend read is put off for good and `poll_spend` is not called, so spend stays `reading` (#2606)
 
 
@@ -2388,9 +2398,11 @@ class _Seed:
         self.log.append([signin.entry(name, signin.Status("signed_in", None))])
 
     def message(self, project: str, sid: str, goal: str, *, sent: float, read: float | None = None,
-                replied: float | None = None) -> None:
+                replied: float | None = None, handed: float | None = None) -> None:
         base = {"sprint_id": sid}
         said = self.put(sent, "sprint.messaged", project, {**base, "goal": goal, "text": TELL_TEXT})
+        if handed is not None:
+            self.put(handed, event_log.SPRINT_NUDGED, project, {**base, "through": said.seq, "ok": True, "route": "relay"})
         if read is not None:
             self.put(read, "sprint.read", project, {**base, "through": said.seq})
         if replied is not None:
@@ -2604,6 +2616,11 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
             seed.message(web, sid, goal, sent=3 * MINUTE, read=2.5 * MINUTE, replied=MINUTE)
         else:
             seed.message(web, sid, goal, sent=6 * MINUTE)
+    elif state in STEP_STATES:
+        sid, goal = seed.sprint(web, "Add resumable uploads", started=40 * MINUTE, report=2 * MINUTE)
+        seed.message(web, sid, goal, sent=STEP_SENT_AGO, handed=STEP_HANDED_AGO,
+                     read=MINUTE if state == STEP_READ_STATE else None)
+        return (sid,)
     elif state == "finished-list":
         seed.sprint(web, "Add resumable uploads", started=40 * MINUTE, report=2 * MINUTE)
         seed.sprint(api, "Retire the old exporter", started=5 * 60 * MINUTE,
@@ -2889,6 +2906,18 @@ def _write_permission_manager(fixture: Fixture, now_s: float) -> None:
         {"type": "user", "timestamp": _iso(now_s - 5 * MINUTE), "message": {"content": "carry on"}}]))
 
 
+def _write_step_manager(fixture: Fixture, now_s: float, sprint_id: str) -> None:
+    """The manager's live busy session, named for the sprint, and its transcript: one foreground call that began `STEP_AGO` seconds ago and has no result yet."""
+    support.write_session(fixture.config / "sessions", pid=os.getpid(), session_id=STEP_MANAGER, cwd=str(fixture.projects[0]),
+                          status="busy", name=manager.session_name(PROJECTS[0], sprint_id))
+    slug = fixture.config / "projects" / "-web"
+    slug.mkdir(parents=True, exist_ok=True)
+    (slug / f"{STEP_MANAGER}.jsonl").write_bytes(_transcript([
+        {"type": "assistant", "timestamp": _iso(now_s - STEP_AGO), "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash",
+             "input": {"command": "sleep 900", "description": STEP_TEXT}}]}}]))
+
+
 def build_fixture(root: Path, state: str, now_s: float, *,
                   read: tuple[str, str] = (READ_QUESTION, READ_ANSWER)) -> Fixture:
     root = Path(root)
@@ -2908,7 +2937,7 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         activating=ACTIVATION_PATHS.get(state, ()), registering=state in REGISTER_STATES,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE),
         stopping=state in (STOPPED_RUNS_STATE, RUN_LINES_STATE), faulting=state == FAULTS_STATE, reading=state == ACCOUNTS_READS_STATE,
-        spend_unread=state in (SPEND_READING_STATE, SPEND_READING_PAGE_STATE),
+        spend_unread=state in (SPEND_READING_STATE, SPEND_READING_PAGE_STATE), stepping=state in STEP_STATES,
         engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE, RUN_LINES_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
@@ -2952,6 +2981,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         _write_held_manager(fixture, now_s)
     if state == "permission-stale":
         _write_permission_manager(fixture, now_s)
+    if state in STEP_STATES:
+        _write_step_manager(fixture, now_s, sprint_ids[0])
     if state == FAULTS_STATE:
         create_secret(fixture.secrets, fault_shot.GONE_SPRINT)  # the wake refreshes the sprint's settings from it
     if state in HELD_PROMPTS:
@@ -3178,6 +3209,8 @@ def start_service(fixture: Fixture, now_s: float, launches: list | None = None, 
         service.poll_movement()
     elif fixture.deaf:
         service.poll_movement()
+    if fixture.stepping:
+        service.poll_sessions()
     support.wait_drawn(service)  # a pass another thread has in flight leaves the last marks to its own next loop (#2594)
     return service
 
@@ -3534,7 +3567,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             open_sprint_folds(page)
             if state != "desk-spend":
                 page.evaluate(OPEN_THREAD_FOLDS)
-        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE):
+        elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", *STEP_STATES, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE):
             page.click(SPRINT_FOLD)
         if pooled:
             for selector in ("#pool:not([hidden])", "#pool .pool-session time", ".sprint-account"):
@@ -3605,6 +3638,9 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             page.click("button.tell-open")
             page.wait_for_selector(".tell-hint")
             tell = tuple(page.evaluate(TELL_READING))
+        if state in STEP_STATES:  # the box line under the open Tell box, and the unread line on the row
+            page.click("button.tell-open")
+            page.wait_for_selector(".tell-hint")
         if state in ("sprint-fold-open", "sprint-goal-picture"):
             open_end_fold(page)
         if state == "sprint-goal-picture" and shows_goal_pictures():

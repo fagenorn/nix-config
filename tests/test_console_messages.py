@@ -9,6 +9,7 @@ import json
 import os
 import dataclasses
 import pathlib
+import re
 import socket
 import threading
 import sys
@@ -17,7 +18,7 @@ import unittest
 from unittest import mock
 from datetime import datetime, timezone
 
-from agent_tools.console import capacity, manager, movement, nudge, permission, sessions, sprints, write_guard
+from agent_tools.console import capacity, guest, manager, movement, nudge, permission, sessions, sprints, write_guard
 from agent_tools.console.event_log import EventLog
 
 from . import console_test_support as support
@@ -1055,6 +1056,13 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_the_lines_about_a_manager_in_a_step_name_no_relay_nudge_or_session(self):
+        lines = [sprints.UNREAD_DELIVERED_TEXT, sprints.PICKUP_STEP_TEXT, sprints.TELL_STEP_TEXT.format(step="Wait for the build"),
+                 guest.TELL_STEP_GUEST_TEXT]
+        for line in lines:
+            with self.subTest(line=line):
+                self.assertIsNone(re.search(r"(?i)\b(relay\w*|nudg\w*|session\w*)\b", line))
+
     def test_a_confirmed_nudge_unread_past_the_bound_is_said_on_the_row_and_logged_once(self):
         svc = self.begin()
         sid = self.running(svc)
@@ -1073,7 +1081,7 @@ class NudgeServiceTest(MessageRouteTest):
             svc.renudge()
             svc.poll_due()
             said = row()
-            self.assertEqual(said["unread_text"], "the manager has not read a message the relay delivered")
+            self.assertEqual(said["unread_text"], "the manager has not yet read a message it was handed")
             self.assertEqual(said["unread_since"], delivered)
             self.assertEqual(saying(stderr), [f"console: confirmed_unread {sid} {message}"])
             svc.renudge()
