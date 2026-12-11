@@ -635,6 +635,21 @@ class KeptTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.kept(reads, "fix"), lm.Kept(False, ()))
 
+    def test_a_fix_answer_is_not_kept_across_a_merge_after_the_fix_commit(self):
+        # Issue 2673: the merge changes only a file outside the look globs (a page import), so the file rule sees a
+        # clean merge; a merge that follows the fix commit carries nothing, and the owner is asked again.
+        merged = world([(F, [A]), (H, [F, X])], [PAGE, DOC],
+                       {(A, F): [PAGE], (F, H): [DOC], (X, H): [DOC], (F, X): [DOC], (X, F): [DOC]})
+        self.assertEqual(self.kept(merged, "fix"), lm.Kept(False, ()))
+        self.assertEqual(self.kept(merged, "approved"), lm.Kept(False, ()))
+
+    def test_a_fix_answer_is_not_kept_across_a_merge_before_the_fix_commit(self):
+        # A merge anywhere in the chain brings in files nobody looked at, so the fix commit that follows it does not
+        # keep the answer: the owner is asked again (the glossary and ADR-delivery-048 say so).
+        merged_first = world([(F, [A, X]), (H, [F])], [PAGE, DOC],
+                             {(A, X): [DOC], (X, A): [DOC], (A, F): [DOC], (X, F): [DOC], (F, H): [PAGE]})
+        self.assertEqual(self.kept(merged_first, "fix"), lm.Kept(False, ()))
+
     def test_judge_lists_candidates_and_needs(self):
         comments = (approval(10, A),)
         facts = [lm.IssueFacts(1200, BODY, comments)]
@@ -1111,12 +1126,13 @@ class SettleTest(unittest.TestCase):
 
 
 class OwnFilesLineTest(unittest.TestCase):
-    """An own-files line carries an approval over merges that touch none of the pull request's files."""
+    """An own-files line carries nothing at an open head, whatever the merges touched; only a merged pull request reads it."""
 
-    def test_judge_refuses_when_a_merged_in_path_is_an_own_path(self):
+    def test_judge_refuses_an_own_files_line_whether_or_not_a_merged_in_path_is_an_own_path(self):
         facts = [lm.IssueFacts(1200, BODY, (pics_approval(10), own_files_comment(11)))]
         reads = merges_world([(H, [A, X])])
-        self.assertEqual(lm.judge(1300, H, facts, lm.Carry(B, reads)), lm.Verdict(True, marked=(1200,)))
+        refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
+        self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
         reads[lm.compare_path(A, H)] = cmp([PAGE])
         refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
         self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
@@ -1128,11 +1144,14 @@ class OwnFilesLineTest(unittest.TestCase):
         refused = lm.judge(1300, H, facts, lm.Carry(B, reads))
         self.assertEqual((refused.admit, refused.issue, refused.need), (False, 1200, ()))
 
-    def test_a_pictureless_approval_is_kept_by_its_own_files_line_before_any_set_file_read(self):
+    def test_a_pictureless_approval_is_not_kept_by_its_own_files_line(self):
         comments = [approval(10, A), own_files_comment(11)]
         found = lm.carry_candidate(comments, 1200, 1300, H)
-        self.assertEqual(lm.kept(found, H, lm.Carry(B, {})), lm.Kept(False, three_reads()))
-        self.assertEqual(lm.kept(found, H, lm.Carry(B, merges_world([(H, [A, X])]))), lm.Kept(True, ()))
+        self.assertEqual(found.own_line, 11)
+        # The line is no ground: the answer falls to the look-files reads of the issue 1211 rule, not the three compares.
+        self.assertEqual(lm.kept(found, H, lm.Carry(B, {})), lm.Kept(False, (lm.contents_path(B), *three_reads())))
+        self.assertEqual(lm.kept(found, H, lm.Carry(B, merges_world([(H, [A, X])]))),
+                         lm.Kept(False, (lm.contents_path(B),)))
 
 
 def pull(head=H, sha=MC):
