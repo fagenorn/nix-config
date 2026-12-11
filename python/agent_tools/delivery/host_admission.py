@@ -19,11 +19,13 @@ memory floor's record, the GiB one long-lane run needs beyond the floor and, per
 differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `suite_jobs`, a plain int >= 1, is the
 number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
 `agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
-session, so a supported engine route is valid with one slot or more."""
+session, so a supported engine route is valid with one slot or more. `memory_budget_gib`, a positive number, is accepted
+and checked but read by nothing yet: a branch that takes it in tolerates a declaration that carries it."""
 from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -71,7 +73,7 @@ SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds"})
 
 _OPTIONAL_DECLARATION_MEMBERS = frozenset(
     {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane", "build_slot_wrapped_repositories",
-     "verify_memory", "suite_jobs", "build_slots"})
+     "verify_memory", "suite_jobs", "build_slots", "memory_budget_gib"})
 VERIFY_MEMORY_MEMBERS = frozenset({"floor_record", "default_run_gib", "repository_run_gib"})
 _SUPPORTED_MEMBERS = frozenset({"support", "agent_slots"})
 _UNSUPPORTED_MEMBERS = frozenset({"support"})
@@ -168,6 +170,10 @@ def _plain_gib(value: object) -> bool:
     return type(value) is int and value >= 1
 
 
+def _positive_number(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
 def _verify_memory_valid(value: object) -> bool:
     if not isinstance(value, dict) or set(value) != VERIFY_MEMORY_MEMBERS:
         return False
@@ -182,7 +188,7 @@ def validate_declaration(value: object) -> dict:
     """Return `value` when it is a valid declaration; raise `DeclarationError`.
 
     Exact members at every level (D2): the top is `{schema_version, routes}` plus the optional `verify_slots`,
-    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `build_slot_wrapped_repositories`, a list of unique lowercase `owner/repo` strings, `verify_repository_slots`, an object whose keys
+    `verify_budget_seconds`, `suite_jobs` and `build_slots`, each a plain int >= 1, `memory_budget_gib`, a finite number > 0, `build_slot_wrapped_repositories`, a list of unique lowercase `owner/repo` strings, `verify_repository_slots`, an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_memory`, exactly
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
@@ -204,6 +210,8 @@ def validate_declaration(value: object) -> dict:
         raise _invalid("build_slot_wrapped_repositories")
     if "verify_short_lane" in value and not _short_lane_valid(value["verify_short_lane"]):
         raise _invalid("verify_short_lane")
+    if "memory_budget_gib" in value and not _positive_number(value["memory_budget_gib"]):
+        raise _invalid("memory_budget_gib")
     if "verify_memory" in value and not _verify_memory_valid(value["verify_memory"]):
         raise _invalid("verify_memory")
     if "verify_repository_slots" in value:
