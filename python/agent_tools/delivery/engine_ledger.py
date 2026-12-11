@@ -31,7 +31,7 @@ caller serialises the creation of an issue's runs. `sequence` counts every run o
 `<root>/.<run id>.tmp` and renamed into place, so a run directory is either complete or absent.
 
 Every event has `event` (its type) and `at` (RFC3339 UTC); `EVENT_MEMBERS` lists, per type, the other members it always carries and `EVENT_OPTIONAL` the ones it may carry
-besides. `result_stored` carries the visit's graded `outcome` and, for a step that reports one, the worktree `head`. `transition_taken` carries `dropped` when its step's grader
+besides. `result_stored` carries the visit's graded `outcome`. `transition_taken` carries `dropped` when its step's grader
 dropped findings: the `<step>:<place>` of each and the criteria it named. `transition_taken` and `stop_reached` carry `named` when the transition's grader named restated
 findings (a re-review finding that restates an earlier one, `engine_graders.restated`): each is `{finding, restates, file, summary}`, and a stop reached through a call carries
 those of its child runs' stops. `stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a non-empty list of
@@ -39,12 +39,12 @@ those of its child runs' stops. `stop_reached` may also carry `look` (issue 2169
 the third build entry in a row to reach the same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no other value is accepted. `fault` is the one line of
 the error that ended the walk, on the stop `engine-fault` (`record_fault`; the fold puts it on `RunState.stop`). `answerable: false` is carried when the procedure declares the stop not answerable (issue 2331); no other value is accepted. `echoes` (issue 2529) is the run id of the child run whose stop a call step's stop repeats (`engine_shell._walk`: the first child run of the call visit that did not end `done`); a stop reached alone carries none, and `owner_stops` counts an echo not at all.
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step` a
-continued run re-enters and, when it rewinds, the `visit` it rewinds to; a recorded one without them is still read, but `append_event` writes none without a `step`. It carries
+continued run re-enters and, when it rewinds, the `visit` it rewinds to; one without a `step` is refused when read and when appended. It carries
 `answer`, a non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`), and `carry` `{step, child, seen}` when it carries the stopped child
 run (`engine_carry`), and `grant` `{by}` (issue 2573), `by` one of `GRANTERS` (`lead` or `owner`), when the continue is a self-asserted grant that starts one landing fix round (`engine deliver --answer --grant`): any other shape is refused, and the fold derives `RunState.grants` again on every read, one `{by, stop, at}` per granted continue, `stop` the last `stop_reached` before it (`engine status` prints them; nothing is rewritten or invalidated). `stop_reached` carries `head`, the commit of the worktree the stop's last `again` step ran in (`engine_carry.stop_head`). `process_started` of an agent
 step's first launch carries `answered: true` when the run's standing answer (`engine_rounds.standing_answer`) reached the brief it delivered; that of a step that names a
 worktree carries `cwd`, the worktree's real path (append-only: a run recorded without it has no worktree to scan for strays, `engine_strays`). `answer_unread`
-(`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`, `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated` (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from` is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears the run's `stop` on it as on `run_continued`. `claim_handover` records, for the run whose setup `forge-claim acquire` answered with a handover (`takeover.reason` `handover`), the `claim` id taken and its `holder`; the run's own `forge-claim` was handed a claim its stopped run had parked (`engine_runs.park_claim`), and nothing folds from it.
+(`engine_rounds.record_unread`) names the `stop` whose answer no agent step read, and is appended just before the root run's next `stop_reached` or `run_done`. `process_stopped` (`engine_shell`) records that the tree of a step's process was ended (`engine_stop.end_tree`): the `step` and `visit`, the `cause` (`request`, `bound`, `signal`, `exit` or `stray`, one of `STOP_CAUSES`) and `ended`, the list of pids ended. It is appended once the tree is ended and before the visit's `stop_reached` or stored result, is append-only and nothing folds from it, and a resume decision reads past it (`last_decisive`); a ledger written before it has none. `procedure_migrated` (`engine_migrate`) is a swap's intent. `procedure_reentered` (`engine_migrate`) follows it when the migrated ledger no longer replays through the new copy: `from` and `to` are the same digests, `step` the step of the new copy the run re-enters at and `stood` the step it stood in (a different one when the new copy lacks it); every later replay starts at the latest one (`engine_core`). `engine_reloading` records the `from` and `to` fingerprints of the installed files (`engine_shell`): each maps a file name to its sha256, or null for a missing file. `run_reloaded` records, with the same `from` and `to` members, that the reloaded engine continued a run whose last stop was `engine-updated`: `from` is the fingerprint of the `engine_reloading` that led to the stop and `to` the continuing process's; the fold clears the run's `stop` on it as on `run_continued`.
 `run_started` records the `trials` a run was created under, a map of each trial switch to whether it was on (`engine_trials`); a run created with a record has it as its very first event, ahead of `issue_read`, a child run's included, and a run made before it has none. It is housekeeping (`NOT_DECISIVE`) and the history line's `trials` is read from it (`RunState.trials`).
 `issue_read` records the `state` (open or closed) and the `digest` (16 lowercase hex characters, `engine_housekeeping.issue_digest`) of the issue's title and body as the call
 that created a root run read them; it is that run's first event, appended to the staged directory before the run is published, and a root run created while the issue was
@@ -114,12 +114,11 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
     "stop_reached": frozenset(("step", "stop", "need")),
     "call": frozenset(("step", "visit", "child", "index", "items")),
     "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
-    "run_continued": frozenset(),
+    "run_continued": frozenset(("step",)),
     "procedure_migrated": frozenset(("from", "to", "changed")),
     "procedure_reentered": frozenset(("from", "to", "step", "stood")),
     "engine_reloading": frozenset(("from", "to")),
     "run_reloaded": frozenset(("from", "to")),
-    "claim_handover": frozenset(("claim", "holder")),
     "review_round": frozenset(("stop", "findings")),
     "issue_read": frozenset(("state", "digest")),
     "answer_unread": frozenset(("stop",)),
@@ -128,14 +127,12 @@ EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
 }
 # Members an event may carry besides `EVENT_MEMBERS`.
 EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
-    "result_stored": frozenset(("head", "outcome", "startup_seconds")),
+    "result_stored": frozenset(("outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
     "stop_reached": frozenset(("named", "look", "head", "repeated", "fault", "answerable", "echoes")),
-    "run_continued": frozenset(("step", "visit", "answer", "carry", "grant")),
+    "run_continued": frozenset(("visit", "answer", "carry", "grant")),
 }
-# Members `append_event` requires beyond what a reader requires, so a ledger written before them stays readable.
-APPEND_REQUIRED: Mapping[str, frozenset[str]] = {"run_continued": frozenset(("step",))}
 GRANTERS = ("lead", "owner")  # who may give a landing grant (`run_continued.grant.by`)
 REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -575,8 +572,6 @@ def validate_event(event: object) -> dict:
     allowed = required | EVENT_OPTIONAL.get(kind, frozenset())
     if not required <= set(event) <= allowed:
         raise LedgerError(f"{kind} does not have exactly its members")
-    if kind == "run_continued" and "visit" in event and "step" not in event:
-        raise LedgerError("run_continued names a visit without a step")
     # `step` and `visit` are checked before `result`, which is derived from them.
     for key in sorted(event, key=lambda name: name == "result"):
         _check_member(event, key)
@@ -625,8 +620,6 @@ def _append_line(events_path: Path, line: bytes) -> None:
 def append_event(run_dir: Path, event: Mapping[str, object]) -> None:
     run_dir = Path(run_dir)
     checked = validate_event(event)
-    if not APPEND_REQUIRED.get(checked["event"], frozenset()) <= set(checked):
-        raise LedgerError(f"{checked['event']} is appended with its required members")
     if checked["event"] == "result_stored" and not (run_dir / str(checked["result"])).is_file():
         raise LedgerError("result_stored names a result file that is not stored")
     _append_line(run_dir / "events.jsonl", _compact(checked).encode("utf-8"))
@@ -713,16 +706,16 @@ def _results_lock(run_dir: Path):
 
 def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: str,
                  wall_seconds: float, turns: int, tokens: Mapping[str, int],
-                 spend_usd: float, head: str | None = None,
+                 spend_usd: float,
                  outcome: str | None = None, startup_seconds: float | None = None,
                  adopt: bool = False) -> Path:
     """Stage the step visit's `result_stored` event, write its result file, then append the event.
 
-    `head`, `outcome` and `startup_seconds` are in the event only when given. With `adopt` a result file already
+    `outcome` and `startup_seconds` are in the event only when given. With `adopt` a result file already
     published for the visit (a killed engine's, never recorded) is kept as it is and only the event is appended."""
     run_dir = Path(run_dir)
     relative = f"results/{step}.{visit}.json"
-    optional = {key: value for key, value in (("head", head), ("outcome", outcome),
+    optional = {key: value for key, value in (("outcome", outcome),
                                               ("startup_seconds", startup_seconds))
                 if value is not None}
     event = validate_event({"event": "result_stored", "at": at, "step": step, "visit": visit,

@@ -167,7 +167,7 @@ class LookMovesTest(Replayed):
 
     def continued(self, events: list[dict]) -> list[dict]:
         """`events` and the `continued` event of the step the delivery re-enters at its stop."""
-        where = engine_core.reentry(DELIVER, HOLDER, events, None)
+        where = engine_core.reentry(DELIVER, HOLDER, events)
         self.assertEqual(where.step, "looking")
         return [*events, {"type": "continued", "step": where.step, "visit": where.visit}]
 

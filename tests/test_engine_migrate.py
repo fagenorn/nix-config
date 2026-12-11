@@ -203,7 +203,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         inputs = engine_rounds.run_inputs(graded, procedure, INPUTS)
         events = engine_shell.core_events(graded, engine_ledger.replay(graded / "events.jsonl"),
                                           engine_core.group_ids(procedure))
-        self.assertEqual(engine_core.reentry(procedure, inputs, events, None).step, "renew")
+        self.assertEqual(engine_core.reentry(procedure, inputs, events).step, "renew")
         chain = [("renew", "renewed", {}), ("looked", "open", {**placed, "pr": 7, "head": head}),
                  ("reread", "needed", {"answer": None, "words": None}), ("rekeep", "needed", {}),
                  ("standing", "conflicted", {}),
@@ -529,7 +529,7 @@ class MigrateTest(LedgerMaker, unittest.TestCase):
         procedure = json.loads((run / "procedure/deliver.json").read_text(encoding="utf-8"))
         inputs = engine_rounds.run_inputs(run, procedure, INPUTS)
         events = engine_shell.core_events(run, engine_ledger.replay(run / "events.jsonl"), engine_core.group_ids(procedure))
-        return engine_core.reentry(procedure, inputs, events, None)
+        return engine_core.reentry(procedure, inputs, events)
 
     def test_a_run_stopped_at_verify_on_a_copy_that_checks_but_re_enters_the_checks_is_migrated_to_the_sync(self):
         older, source = self.procedures("before-continue-sync", self.before_continue_sync_edit), self.procedures("source")

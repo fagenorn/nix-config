@@ -676,7 +676,7 @@ class ContinuedFixTest(BriefWorld):
                 # a plain continue: `engine_shell._continue_at` asks `reentry`, whose stale reads it checks first
                 # (`engine_resume.unchanged`), and with them unchanged leaves the brief, never entered, in place
                 steps = {step["id"]: step for step in procedure["steps"]}
-                point = engine_core.reentry(procedure, inputs, events, None)
+                point = engine_core.reentry(procedure, inputs, events)
                 self.assertEqual(bool(point.stale), steps["preflight"]["holds"] == "read")
                 self.assertEqual({steps[stale]["holds"] for stale in point.stale} - {"read"}, set())
                 self.assertEqual((point.step, point.visit) == (action.step, action.visit), not point.stale)

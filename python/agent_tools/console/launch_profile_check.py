@@ -12,7 +12,9 @@ accounts root's named profiles, the names matching `[a-z0-9_-]+` other than `def
 `chosen-profile` file naming the first of them that is not the console's profile, so the launcher's
 fallback differs from the console's answer and a launch that ignores `/api/profile` cannot pass on the
 fallback), `CLAUDE_BIN` the stub, `CLAUDE_CACHE_PROXY=0`, and `CLAUDE_ACCOUNT`,
-`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_DIRS`, `CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET` removed.
+`CLAUDE_ACCOUNT_HOST_SETTINGS` (an engine session's guard switch, which would make the launcher refuse a
+stub that loads no settings under an isolated `HOME`), `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_PLUGIN_DIRS`,
+`CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET` removed.
 The stub writes the `CLAUDE_CONFIG_DIR` it was started with, as one line, to the file the launch names.
 
 Launches. A is the installed entry point, `claude`, with the console as it is. B is a copy of the whole
@@ -62,7 +64,7 @@ FETCH_SECONDS = 5
 NAME = re.compile(r"[a-z0-9_-]+")
 EXEC_LINE = re.compile(r"^exec (/\S+)/bin/claude-account( |$)", re.MULTILINE)
 CONSOLE_LINE = "\nCONSOLE_URL=" + DEFAULT_URL + "\n"
-DROPPED = ("CLAUDE_ACCOUNT", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_DIRS",
+DROPPED = ("CLAUDE_ACCOUNT", "CLAUDE_ACCOUNT_HOST_SETTINGS", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_DIRS",
            "CONSOLE_SPRINT_ID", "CONSOLE_SPRINT_SECRET")
 STUB = '#!/bin/sh\nprintf \'%s\\n\' "${CLAUDE_CONFIG_DIR-}" > "$LAUNCH_PROFILE_OUT"\nexit 0\n'
 

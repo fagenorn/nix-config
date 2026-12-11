@@ -7,7 +7,7 @@ description: Delivers a batch of one repository's tracker issues with `engine ba
 
 Claude-only; the request opts in. One issue: `deliver-standard`.
 
-Start a batch with Bash `run_in_background: true`: `engine batch <issues>` or `engine batch --label <label>`, plus `--unattended` without an owner and `--needs-file <file>` for person-only needs; ask by hand each `start_needs` it prints. Render `rows` as a table (issue, end, PR, detail) with `owner_ask`. Exit 3: open rows, no fault; exit 4: another run holds it.
+Start a batch with Bash `run_in_background: true`: `engine batch <issues>`, plus `--needs-file <file>` for person-only needs; ask by hand each `start_needs` it prints. Render `rows` as a table (issue, end, PR, detail) with `owner_ask`. Exit 3: open rows, no fault; exit 4: another run holds it.
 
 A dependent starts on its blocker's verified branch, lands after it; a `blocker-unlanded` row is open, reruns.
 

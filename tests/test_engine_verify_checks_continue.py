@@ -89,7 +89,7 @@ class ChecksContinueTest(RoundCase):
         reverified = "look-reverified" if in_look else "reverified"
         stop = engine_core.replay(procedure, inputs, events).action
         self.assertEqual((stop.name, stop.reenter), (f"look-{look}" if in_look else "checks-fix", reverified))
-        point = engine_core.reentry(procedure, inputs, events, None)
+        point = engine_core.reentry(procedure, inputs, events)
         self.assertEqual((point.step, point.visit, point.stale), (reverified, None, ()))
         events.append({"type": "continued", "step": point.step, "visit": point.visit})
         asked = engine_core.replay(procedure, inputs, events).action
@@ -144,7 +144,7 @@ class ChecksContinueTest(RoundCase):
                 stop = engine_core.replay(procedure, inputs, events).action
 
                 self.assertEqual((stop.name, stop.reenter), ("look-checks-fix", "looking"))
-                self.assertEqual(engine_core.reentry(procedure, inputs, events, None).step, "looking")
+                self.assertEqual(engine_core.reentry(procedure, inputs, events).step, "looking")
 
     def test_a_continue_from_a_checks_stop_after_a_commit_re_enters_verification(self):
         self.verified_at_head()

@@ -93,7 +93,7 @@ class CarryTest(unittest.TestCase):
 
     def test_carried_child_is_none_when_the_last_decisive_event_has_no_step(self):
         entered = {"event": "step_entered", "at": at(3), "step": "build", "visit": 1, "stage": "building"}
-        for event in ("claim_handover", "wait_started", "wait_ended", "issue_read", "engine_reloading",
+        for event in ("wait_started", "wait_ended", "issue_read", "engine_reloading",
                       "run_reloaded", "review_round", "run_done"):
             with self.subTest(event=event):
                 self.assertNotIn(event, engine_ledger.NOT_DECISIVE)

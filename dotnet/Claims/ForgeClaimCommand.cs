@@ -204,11 +204,6 @@ public sealed class ForgeClaimCommand(ForgeClaim claim, ILogger<ForgeClaimComman
             KeyValuePair.Create("worktree", Text(report.Worktree)),
             KeyValuePair.Create("uncommitted", report.Uncommitted is null ? "null" : "[" + string.Join(", ", report.Uncommitted.Select(PythonJson.Quote)) + "]"),
         ];
-        if (report.Reason is not null)
-        {
-            members.Add(KeyValuePair.Create("reason", Text(report.Reason)));
-        }
-
         return Join(members).TrimEnd('\n');
     }
 

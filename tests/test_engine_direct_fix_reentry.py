@@ -39,7 +39,7 @@ class DirectFixReentryTest(DirectWalk):
         inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
 
         self.assertEqual(engine_core.again(procedure, inputs, events), engine_core.Reentry("lite-fix", 1, ()))
-        self.assertEqual(engine_core.reentry(procedure, inputs, events, None),
+        self.assertEqual(engine_core.reentry(procedure, inputs, events),
                          engine_core.Reentry("preflight", 1, ("preflight",)))
         action = engine_core.next_action(
             procedure, {**inputs, "answers": [ANSWER]},

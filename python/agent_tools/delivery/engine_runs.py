@@ -5,7 +5,7 @@ non-finite literal is refused, as is a document that is not an object). `open_ru
 that are neither done nor superseded, and `unreadable_format` tells whether a run's procedure copy is
 in a format the engine does not read. `moved` tells whether a run's issue has been closed or edited since the
 run read it (`landed` is its part; `release_claim` ends the claim of a run it replaced, `park_claim` marks the claim of a
-root run that stopped for the owner's decision so a fresh run of the same host and sprint may take it, `family` lists the
+root run that stopped for the owner's decision, `family` lists the
 runs whose processes the replacement ends): the run's first event is the `issue_read` its
 creation recorded, `moved` compares it with the issue now, and a run that has entered the step a `pinned` stop
 of its own copy re-enters is never moved. This module does not import the shell."""
@@ -130,9 +130,8 @@ def release_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook,
 def park_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook, run_dir: Path,
                repo: str | None, issue: int, stop: str) -> None:
     """Mark the claim of the root run `run_dir`, which stopped at `stop` for the owner's decision, as `stopped=<stop>`
-    (`forge-claim park`), so a fresh run of the same host and sprint takes it over without a manual release. The run's
-    own renew on a continue clears the mark. A park that fails is logged on stderr and never raises: the stop stands
-    and the claim keeps today's manual release."""
+    (`forge-claim park`). The run's own renew on a continue clears the mark. A park that fails is logged on stderr and
+    never raises: the stop stands."""
     try:
         holder = engine_ledger.read_run(run_dir)["inputs"].get("holder")
         if not (repo and isinstance(holder, str) and holder):

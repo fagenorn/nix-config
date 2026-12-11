@@ -83,7 +83,7 @@ class RedCheckTest(Replayed):
 
         self.assertEqual(stopped.action, Stop("checks", "owner-decision", "renew"))
         self.assertEqual(self.sessions(*first), [("ci-fix", 1), ("ci-review", 1)])
-        reentered = engine_core.reentry(document("land-attempt"), HOLDER, events_of(first), None)
+        reentered = engine_core.reentry(document("land-attempt"), HOLDER, events_of(first))
         self.assertEqual(reentered.step, "renew")  # a continue starts the attempt again at the stop's re-entry step
         holder = self.ledger([*published(), ("probe", "clean"), RED], earlier=first[:-1])
         self.assertNotEqual(self.current, self.earlier)  # the child it starts is another attempt than the stopped one

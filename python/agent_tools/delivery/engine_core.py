@@ -12,11 +12,9 @@ Inputs
                  {"type": "entered", "step": <id>}
                      the shell began the pending step.
                  {"type": "outcome", "step": <id>, "outcome": <name>,
-                  "result": {...}, "head": <str>}
+                  "result": {...}}
                      the pending step finished; `result` (default `{}`) is the step's reply members or command
-                     result. An `<X>.<m>` path reads member `m` of the latest `outcome` result of step X. The
-                     optional `head` is the repository head the result was produced at; `reentry` compares it
-                     with the current one.
+                     result. An `<X>.<m>` path reads member `m` of the latest `outcome` result of step X.
                  {"type": "continued", "step": <id>, "visit": <int> | None}
                      the run was continued at step X (see Continuing).
                  {"type": "reentered", "step": <id>, "visits": {<step>: <int>}}
@@ -64,13 +62,13 @@ Groups
     member's result that is absent: no reply, a fired bound, a refusal or `exhausted` store none.
 
 Continuing
-    `continued(X, v)` rewinds the walk to the arrival of X's visit v: the visit counts, stored results, recorded heads
+    `continued(X, v)` rewinds the walk to the arrival of X's visit v: the visit counts, stored results
     and transitions return to their values at that arrival, which is then arrived at again under a new visit number
     without counting a visit (a `command`, `agent`, `group` or `call` step is pending and not entered; a `decide` step
     is graded again and the walk settles from its target). Rewinding to the pending arrival that has no `entered` event
     changes nothing. `continued(X, None)` enters X fresh and is valid only at a stop, except that `continued(X, None,
     granted=True)` is also valid while a step is pending: it discards the pending arrival as a rewind to it does (the
-    visit counts, results, heads and transitions return to their values at that arrival, and its entered steps are owed
+    visit counts, results and transitions return to their values at that arrival, and its entered steps are owed
     a recheck) and settles at X, so the discarded step has `recheck` set when the walk reaches it again. The
     shell's `core_events` gives `granted` only with no visit; the core reads nothing else as a grant. A granted continue, pending step or not, clears every visit count (the numbers of later visits go on), so each grant's round has its own `max_visits` bounds, as after a re-entry. A rewind owes a check for every entered arrival it discards: `owed[step, args]` grows by those arrivals (keyed by the step and the arguments
     resolved at the arrival), shrinks by one at each later `entered` event of the same step and arguments and is never
@@ -78,9 +76,8 @@ Continuing
     member of a pending group, with `mutates` true whose `owed` for its step is above zero; a group member entered in a
     discarded group arrival is owed too. `RunCall.recheck` is true exactly for a pending `call` step whose `owed` is
     above zero: the shell then checks the first visit of every mutating command in the call's child runs.
-    `reentry(procedure, inputs, events, head)` answers where a continue should re-enter: the earliest stale result by
-    arrival order (`live` and `read` are always stale, `head` is stale when the recorded head is absent, `head` is None
-    or they differ, `run` never; only a step's latest outcome is judged), else the pending step, else the latest
+    `reentry(procedure, inputs, events)` answers where a continue should re-enter: the earliest stale result by
+    arrival order (`live` and `read` are always stale, `run` never; only a step's latest outcome is judged), else the pending step, else the latest
     arrival of a step the stop declares `again` (its visit), else the stop's `reenter` step with its latest arrival's
     visit (None when never reached); a run at a stop declared `pinned` skips the stale rule and re-enters at the stop's
     `again` arrival or `reenter` step with an empty `stale` (the stop comes after an effect no earlier step may redo,
@@ -197,7 +194,7 @@ class _Walk:
     pending: _Pending | None
     transitions: list[Transition]
     arrivals: list[_Arrival]
-    produced: dict[str, tuple[int, int, object]]
+    produced: dict[str, tuple[int, int]]
     total: dict[str, int]
     owed: dict[tuple[str, str], int] = field(default_factory=dict)
 
@@ -218,7 +215,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
     visits: dict[str, int] = {}
     total: dict[str, int] = {}
     results: dict[str, dict] = {}
-    produced: dict[str, tuple[int, int, object]] = {}
+    produced: dict[str, tuple[int, int]] = {}
     owed: dict[tuple[str, str], int] = {}
     transitions: list[Transition] = []
     arrivals: list[_Arrival] = []
@@ -348,7 +345,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             if not isinstance(outcome, str):
                 raise CoreError(f"outcome of {name!r} is not a string")
             results[name] = result
-            produced[name] = (len(arrivals) - 1, total[name], event.get("head"))
+            produced[name] = (len(arrivals) - 1, total[name])
             pending.outcomes[name] = outcome
             del pending.waiting[name]
             return "" if pending.waiting else grade_group(pending)
@@ -367,7 +364,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             if call_outcome([entry["end"] for entry in entries]) != outcome:
                 raise CoreError(f"call {step['id']!r} outcome {outcome!r} disagrees with its ends")
         results[step["id"]] = result
-        produced[step["id"]] = (len(arrivals) - 1, current.visit, event.get("head"))
+        produced[step["id"]] = (len(arrivals) - 1, current.visit)
         return follow(step, outcome, current.visit)
 
     def rewind(arrival: _Arrival, then: str | None = None) -> tuple[str, _Pending | None]:
@@ -454,7 +451,7 @@ def _walk(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
             total[name] = max(total.get(name, 0), visit)
             arrivals.append(_Arrival(name, visit, ({name: 1}, dict(results), dict(produced), 0), (), True))
             results[name] = before.get("result", {})
-            produced[name] = (len(arrivals) - 1, visit, before.get("head"))
+            produced[name] = (len(arrivals) - 1, visit)
         where, waiting = settle(target)
         if waiting is not None:
             owe(waiting)
@@ -556,7 +553,7 @@ def result_visits(procedure: Mapping, inputs: Mapping[str, object], events: Sequ
 
     A rewind returns the stored results to their values at the arrival it rewinds to, so a later visit of a step
     that the rewind discarded is not the one held."""
-    return {name: visit for name, (_, visit, _) in _walk(procedure, inputs, events, []).produced.items()}
+    return {name: visit for name, (_, visit) in _walk(procedure, inputs, events, []).produced.items()}
 
 
 def again(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping]) -> Reentry | None:
@@ -568,17 +565,17 @@ def again(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Map
     return next((Reentry(a.step, a.visit, ()) for a in reversed(walk.arrivals) if a.step in declared), None)
 
 
-def reentry(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping], head: str | None) -> Reentry:
+def reentry(procedure: Mapping, inputs: Mapping[str, object], events: Sequence[Mapping]) -> Reentry:
     walk = _walk(procedure, inputs, events, [])
     if walk.pending is None and walk.position == "done":
         raise CoreError("a run that reached done has no re-entry point")
     steps = {item["id"]: item for item in procedure["steps"]}
     stale: list[tuple[str, int]] = []
-    for step_id, (index, _visit, recorded) in sorted(
+    for step_id, (index, _visit) in sorted(
         walk.produced.items(), key=lambda item: (item[1][0], item[1][1], item[0])
     ):
         holds = steps[step_id]["holds"]
-        if holds in ("live", "read") or (holds == "head" and (head is None or recorded != head)):
+        if holds in ("live", "read"):
             arrival = walk.arrivals[index]
             if (arrival.step, arrival.visit) not in stale:
                 stale.append((arrival.step, arrival.visit))

@@ -32,6 +32,12 @@ log, waits for it, then writes `{"commit": SHA, "exit": <code>}` (or `{"commit":
 `os.replace`. No shell is involved. `Activator.start` removes the result file before it launches, and
 a result counts for a run only when its `commit` is the run's.
 
+The mark (issue 2634, ADR-delivery-042). `record` runs ARGV with `AGENT_BUILD_ACTIVATION=1`
+(`build_slot.ACTIVATION_ENV`) added to its environment, so the `just switch` it runs passes the mark to its
+`build` dependency's `build-slot run`, which holds its slot as the activation: the next free build slot, ahead of
+every delivery. No other console path, recipe or engine module sets the variable; a `just switch` run by hand is
+unmarked and queues like any delivery.
+
 Whole-tree wait. `Activator.wait` returns only once the run's whole process tree is gone,
 descendants included (P10): the activation's last steps outlive the command's own exit, and the
 console's claim on the activation is held until then. It raises `Stopped` when the service stops
@@ -69,6 +75,7 @@ import agent_tools
 from agent_tools.console import activation
 from agent_tools.console.event_log import ACTIVATION_FINISHED, ACTIVATION_STARTED, Event
 from agent_tools.console.sessions import at_ms
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 from agent_tools.system.siblings import sibling_argv
 
@@ -254,7 +261,7 @@ def record(argv: list[str], *, cwd: str, log: Path, result: Path, commit: str) -
         with open(log, "wb") as out:
             code = subprocess.run(
                 argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                check=False).returncode
+                env={**os.environ, build_slot.ACTIVATION_ENV: "1"}, check=False).returncode
         payload = {"commit": commit, "exit": code}
     except Exception as error:
         code = _COULD_NOT_RUN
