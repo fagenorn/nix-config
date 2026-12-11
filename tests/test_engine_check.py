@@ -96,6 +96,45 @@ def broken_copy(mutate: Callable[[Path], None]) -> Path:
     return target
 
 
+def toy_closure() -> set[str]:
+    """The file names of the toy procedures and everything they reference, found by following each step's `prompt`,
+    `reply` and called `procedure` from `toy.json`. A verdict is judged across files only through a `call` step."""
+    pending, files = ["toy"], set()
+    while pending:
+        name = pending.pop()
+        if f"{name}.json" in files:
+            continue
+        files.add(f"{name}.json")
+        for item in load(PROCEDURES, name)["steps"]:
+            files.update(item[key] for key in ("prompt", "reply") if key in item)
+            if "procedure" in item:
+                pending.append(item["procedure"])
+    return files
+
+
+TOY_PROCEDURES = frozenset(name.removesuffix(".json") for name in toy_closure() if name.endswith(".json")
+                           and not name.endswith(".reply.json"))
+
+
+def toy_copy(mutate: Callable[[Path], None]) -> Path:
+    """`broken_copy` of only the toy procedures and the prompts, replies and procedures they reference, in the same
+    `<tmp>/procedures` layout. It is for a case whose refusals name only toy procedures: no shipped procedure outside
+    the set is called by, or calls, the toy, so the verdict over the set is the verdict over the whole directory."""
+    directory = Path(tempfile.mkdtemp(prefix="engine-check-"))
+    unittest.addModuleCleanup(shutil.rmtree, directory, ignore_errors=True)
+    target = directory / "procedures"
+    target.mkdir()
+    for name in sorted(toy_closure()):
+        shutil.copy2(PROCEDURES / name, target / name)
+    mutate(target)
+    return target
+
+
+def copy_for(case: "Case") -> Callable[[Callable[[Path], None]], Path]:
+    """`toy_copy` when every procedure the case's refusals name is a toy procedure, else the full `broken_copy`."""
+    return toy_copy if {procedure for procedure, _, _ in case.expected} <= TOY_PROCEDURES else broken_copy
+
+
 def run_check(*args: str) -> tuple[int, str, str]:
     done = subprocess.run(
         [sys.executable, "-m", "agent_tools.delivery.engine", "check", *args],
@@ -1111,7 +1150,7 @@ class RefusalTableTest(unittest.TestCase):
     def test_each_case_is_refused_by_step_and_defect(self):
         for case in CASES:
             with self.subTest(case.name):
-                code, out = check(str(broken_copy(case.mutate)))
+                code, out = check(str(copy_for(case)(case.mutate)))
                 document = json.loads(out)
                 self.assertEqual(code, 1)
                 self.assertEqual(document["verdict"], "refused")
@@ -1127,9 +1166,26 @@ class RefusalTableTest(unittest.TestCase):
     def test_each_over_a_list_of_its_own_subcommand_is_accepted(self):
         for member in ("guards", "problems", "results"):
             with self.subTest(member):
-                code, out = check(str(broken_copy(
+                code, out = check(str(toy_copy(
                     editing("toy", _scope_reads_a_round(f"scope.{member}")))))
                 self.assertEqual((code, json.loads(out)["verdict"]), (0, "ok"))
+
+    def test_the_toy_copy_holds_the_toy_procedures_and_all_they_reference(self):
+        toy_set = {"toy.json", "toy-child.json", "toy-draft.md", "toy-draft.reply.json", "toy-review.md",
+                   "toy-review-lite.md", "toy-review.reply.json"}
+        directory = toy_copy(lambda target: None)
+        self.assertEqual(directory.name, "procedures")
+        self.assertEqual({path.name for path in directory.iterdir()}, toy_set)
+        for path in sorted(PROCEDURES.glob("*.json")):
+            if path.name in toy_set or path.name.endswith(".reply.json"):
+                continue
+            with self.subTest(path.name):
+                called = {item["procedure"] for item in json.loads(path.read_text(encoding="utf-8"))["steps"]
+                          if "procedure" in item}
+                self.assertEqual(called & {"toy", "toy-child"}, set())
+        code, out = check(directory)
+        document = json.loads(out)
+        self.assertEqual((code, document["verdict"], document["procedures"]), (0, "ok", ["toy", "toy-child"]))
 
     def test_every_defect_has_a_table_case(self):
         self.assertEqual({d for c in CASES for _, _, d in c.expected},
