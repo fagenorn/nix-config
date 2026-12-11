@@ -134,8 +134,10 @@ class LookShapeTest(unittest.TestCase):
             with self.subTest(step=name):
                 self.assertEqual((steps[name]["command"], steps[name]["subcommand"]), ("look-approval", "rematch"))
                 self.assertEqual(steps[name]["in"], ["run.repo", "run.issue", pr, head, "run.root_dir"])
-                self.assertEqual({o: steps[name]["on"][o] for o in ("carried", "asked", "moved")},
-                                 {"carried": done, "asked": "awaiting-look", "moved": "head-moved"})
+                self.assertEqual(steps[name]["on"],
+                                 {"carried": done, "approved": done, "asked": "awaiting-look", "needed": "awaiting-look",
+                                  "moved": "head-moved", "unmarked": "look", "untrusted": "look", "error": "look",
+                                  "refused": "look", "exhausted": "look"})
         self.assertEqual(steps["answer"]["on"]["needed"], "keep")
         self.assertEqual(steps["reread"]["on"]["needed"], "rekeep")
         # the stop's look is the stored look of the step that reached it: the shoot when nothing could be matched
