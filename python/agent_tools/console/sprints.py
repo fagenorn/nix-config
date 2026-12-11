@@ -395,9 +395,9 @@ console did about a look card's approval:
                                       "owner_only"?: true, "consequential"?: true,
                                       "action"?: {"command": <str>, "approve": <str>},
                                       "pictures"?: [{"picture": <id>,
-                                      "line": <str>, "pair"?: "before" | "after"}],
+                                      "line": <str>, "pair"?: "before" | "after", "unchanged"?: true}],
                                       "look"?: {"issue": <int>, "pr": <int>, "head": <40 hex>,
-                                                "approve": <str>},
+                                                "approve": <str>, "repeat"?: {"from": <40 hex>, "why": <str>}},
                                       "replaces"?: {"round": <int>, "index": <int>},
                                       "need"?: {"issue": <int>, "credential"?: true, "start"?: true},
                                       "activate"?: {"merge": <40 hex>}}]}
@@ -420,10 +420,11 @@ The round the manager sends (inside the ask request) and the owner's answer (the
                     "blocks": "<one line>", "options": ["<one line>", ...],
                     "recommended": "<exact text of one option>",
                     "look": {"issue": <int >= 1>, "pr": <int >= 1>, "head": "<40 lowercase hex>",
-                             "approve": "<exact text of one option>"},
+                             "approve": "<exact text of one option>",
+                             "repeat"?: {"from": "<40 lowercase hex>", "why": "<one line>"}},
                     "needs_words": ["<exact text of an option>", ...],
                     "pictures": [{"picture": "<id>", "line": "<one line>",
-                                  "pair": "before" | "after"}, ...],
+                                  "pair": "before" | "after", "unchanged"?: true}, ...],
                     "replaces": {"round": <int >= 1>, "index": <int >= 0>},
                     "need": {"issue": <int >= 1>, "credential"?: true, "start"?: true},
                     "activate": {"merge": "<40 lowercase hex>"}}, ...],
@@ -454,7 +455,8 @@ with a line break or over `MAX_LINE_CHARS`), `OPTION_TWICE` (two options equal a
 `NO_RECOMMENDATION` (`recommended` not a string whose strip equals one stripped option), then (#1260) `LOOK_SHAPE`
 (`look` present and not an object of exactly `issue` and `pr`, each an int that is not a bool and at least 1,
 `head`, 40 lowercase hex, and `approve`, a string) and `LOOK_APPROVE` (`approve` whose strip equals no stripped
-option), then (#2403) `ACTIVATE_SHAPE` (`activate` present and not an object of exactly `merge`, 40 lowercase hex) and
+option), then (#2546) `LOOK_REPEAT_SHAPE` (a look's `repeat` present and not an object of exactly `from`, 40 lowercase
+hex, the approved head the card asks again about, and `why`, one line), then (#2403) `ACTIVATE_SHAPE` (`activate` present and not an object of exactly `merge`, 40 lowercase hex) and
 `ACTIVATE_BESIDE` (an `activate` beside a `look` or an `action`: a card asks the owner to switch a merged change
 on, nothing else), then `NEEDS_WORDS_SHAPE` (`needs_words` present and not a non-empty list of strings whose strips are each
 one stripped option, each named once) and (#1260) `LOOK_APPROVE_WORDS` (the look's `approve` is also in
@@ -467,7 +469,9 @@ not a list), `TOO_MANY_PICTURES` (over `MAX_PICTURES`), then per picture `m` (fr
 object, a key outside `picture, line, pair`, or `picture` or `line` missing), `PICTURE_MEMBER` for `picture` (not a
 string fully matching `pictures.PICTURE_ID`), `PICTURE_MEMBER` for `line` (not a string non-empty after stripping),
 `LINE_TOO_LONG` (over `MAX_PICTURE_LINE_CHARS`), `PICTURE_MEMBER` for `line` again (a line break, or over
-`MAX_LINE_CHARS`) and `PICTURE_MEMBER` for `pair` (present and not in `PAIRS`); after the loop `PAIR_TWICE` for the
+`MAX_LINE_CHARS`), `PICTURE_MEMBER` for `pair` (present and not in `PAIRS`) and (#2546, a question's pictures only: `unchanged`
+is also a key) `PICTURE_UNCHANGED` (`unchanged` present and not `true`: the picture is the same as the one the owner approved
+and the card's page entry shows it only as a count); after the loop `PAIR_TWICE` for the
 first `pair` given twice, then (#1260) `LOOK_PAIR` for a question with a `look` whose pictures lack a member marked
 `before` or one marked `after` (a card that approves a head shows the owner the pair, whatever its words say; a
 round read back from the log or a check with `files_withheld=True` skips it), then (#1092) `LOOK_WITHOUT_PICTURE`
@@ -479,7 +483,7 @@ names the first question whose `replaces` equals an earlier question's (also wit
 `REPLACES_REFUSED` is the service's refusal of a mark that names no open question of the sprint, and
 `REPLACES_UNCHANGED` (#2332) its refusal, after `REPEATS_OPEN`, of a replacing question for which
 `unchanged(asked, old, blocker)` holds: the checked question and its round's `blocker` equal the open `Question` it names in its question,
-context, blocks, options, recommended, `needs_words`, `need`, `what`, `why_you`, `steps`, `after`, the look's issue, pr, head and approve, and
+context, blocks, options, recommended, `needs_words`, `need`, `what`, `why_you`, `steps`, `after`, the look's issue, pr, head, approve and repeat, and
 its pictures' picture, line and pair in order; every other member is left out of the comparison. `PICTURE_UNKNOWN`
 and `PICTURE_FOREIGN` name the service's refusals of a picture it does not hold or another sprint sent. A brief and
 a report check their picture list with the same loop (#1091): `checked_pictures(owner, pictures, *, limits=True)`
@@ -493,8 +497,8 @@ order. With `limits=False` the three limit steps are replaced by today's caps: a
 "blocks", "options", "recommended"}]}` with every text stripped, a question carrying `"context"` (and likewise `"what"`, `"why_you"`, `"steps"` and `"after"`, stripped) only when the round
 gave one, `"needs_words"` (the stripped option texts, in the given order) only when it gave one, `"owner_only"`
 (`true`) only when it gave it, `"consequential"` (`true`) only when it gave it, `"action"` (`action_card`) only when
-it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped) only when it gave one, and
-`"pictures"` (`{"picture", "line"}` plus `"pair"` when given) only when it gave a non-empty list, and `"replaces"`
+it gave one, `"look"` (`{"issue", "pr", "head", "approve"}`, `approve` stripped, plus `"repeat"` (`{"from", "why"}`, `why` stripped) when given) only when it gave one, and
+`"pictures"` (`{"picture", "line"}` plus `"pair"` and `"unchanged"` when given) only when it gave a non-empty list, and `"replaces"`
 (`{"round", "index"}`) only when it gave one and `"need"` (`{"issue"}` plus `credential` and `start` as given) only when it gave one, and `"activate"` (`{"merge"}`) only when it gave one. `replaced(checked)` is the `(round, index)` each question's `replaces`
 names in a checked round, in question order. `round_pictures(checked)` is the unique picture ids of a checked round,
 in question then picture order. `parse_ask_request(body)` reads the manager's `{"sprint_id", "secret", "round"}`
@@ -1018,6 +1022,8 @@ BAD_BLOCKER = "the round's blocker is not true or false"
 QUESTION_SHAPE = ("question {n} is not an object of question, context, blocks, options, "
                   "recommended, pictures, look and replaces")
 LOOK_SHAPE = "question {n}'s look is not an object of issue, pr, head and approve"
+LOOK_REPEAT_SHAPE = ("question {n}'s look repeat is not an object of from, a 40-character lowercase hex commit id, "
+                     "and why, one line")
 LOOK_APPROVE = "question {n}'s look approve is not one of its options"
 LOOK_APPROVE_WORDS = ("question {n}'s look approve is also in its needs_words: choosing it records the "
                       "approval and takes no words, so no answer could approve")
@@ -1033,6 +1039,7 @@ PICTURES_SHAPE = "question {n}'s pictures are not a list"
 TOO_MANY_PICTURES = f"question {{n}} has more than {MAX_PICTURES} pictures"
 PICTURE_SHAPE = "question {n} picture {m} is not an object of picture, line and pair"
 PICTURE_MEMBER = "question {n} picture {m} has no valid {member}"
+PICTURE_UNCHANGED = "question {n} picture {m} has an unchanged that is not true"
 LINE_TOO_LONG = f"question {{n}} picture {{m}}'s line is over {MAX_PICTURE_LINE_CHARS} characters"
 PAIR_TWICE = "question {n} marks two pictures {pair}"
 LOOK_WITHOUT_PICTURE = ('question {n} "{ask}" names screenshots, a PNG file or a screenshots '
@@ -1311,6 +1318,7 @@ class QuestionPicture:
     picture: str
     line: str
     pair: str | None = None
+    unchanged: bool = False
 
 
 @dataclass(frozen=True)
@@ -1320,6 +1328,7 @@ class QuestionLook:
     head: str
     approve: str
     repo: str | None = None
+    repeat: tuple[str, str] | None = None  # (the approved head the card asks again about, why)
 
 
 @dataclass(frozen=True)
@@ -2029,6 +2038,8 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
     if "look" in question:
         if not _look_mark(look):
             raise Refused(LOOK_SHAPE.format(n=n))
+        if "repeat" in look and not _repeat_mark(look["repeat"]):
+            raise Refused(LOOK_REPEAT_SHAPE.format(n=n))
         if look["approve"].strip() not in stripped:
             raise Refused(LOOK_APPROVE.format(n=n))
     activate = question.get("activate")
@@ -2081,6 +2092,8 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
     if "look" in question:
         checked["look"] = {"issue": look["issue"], "pr": look["pr"], "head": look["head"],
                            "approve": look["approve"].strip()}
+        if "repeat" in look:
+            checked["look"]["repeat"] = {"from": look["repeat"]["from"], "why": look["repeat"]["why"].strip()}
     if "action" in question:
         checked["action"] = {"command": question["action"]["command"],
                              "approve": question["action"]["approve"].strip()}
@@ -2102,8 +2115,14 @@ def _need_mark(need: object) -> bool:
             and all(need[key] is True for key in ("credential", "start") if key in need))
 
 
+def _repeat_mark(repeat: object) -> bool:
+    return (isinstance(repeat, dict) and set(repeat) == {"from", "why"}
+            and isinstance(repeat["from"], str) and HEAD.fullmatch(repeat["from"]) is not None
+            and _line(repeat["why"]))
+
+
 def _look_mark(look: object) -> bool:
-    return (isinstance(look, dict) and set(look) == {"issue", "pr", "head", "approve"}
+    return (isinstance(look, dict) and set(look) - {"repeat"} == {"issue", "pr", "head", "approve"}
             and _id(look["issue"]) and look["issue"] >= 1 and _id(look["pr"]) and look["pr"] >= 1
             and isinstance(look["head"], str) and HEAD.fullmatch(look["head"]) is not None
             and isinstance(look["approve"], str))
@@ -2125,7 +2144,8 @@ def _checked_pictures(n: int, pictures: object, limits: bool) -> list[dict]:
         pictures, limits, PICTURES_SHAPE.format(n=n), TOO_MANY_PICTURES.format(n=n),
         lambda m: PICTURE_SHAPE.format(n=n, m=m),
         lambda m, member: PICTURE_MEMBER.format(n=n, m=m, member=member),
-        lambda m: LINE_TOO_LONG.format(n=n, m=m), lambda pair: PAIR_TWICE.format(n=n, pair=pair))
+        lambda m: LINE_TOO_LONG.format(n=n, m=m), lambda pair: PAIR_TWICE.format(n=n, pair=pair),
+        lambda m: PICTURE_UNCHANGED.format(n=n, m=m))
 
 
 def checked_pictures(owner: str, pictures: object, *, limits: bool = True) -> list[dict]:
@@ -2142,14 +2162,17 @@ def checked_pictures(owner: str, pictures: object, *, limits: bool = True) -> li
 def _checked_picture_list(pictures: object, limits: bool, not_a_list: str, too_many: str,
                           shape: Callable[[int], str], member_reason: Callable[[int, str], str],
                           too_long: Callable[[int], str],
-                          twice: Callable[[str], str]) -> list[dict]:
+                          twice: Callable[[str], str],
+                          unchanged: Callable[[int], str] | None = None) -> list[dict]:
+    """The checked members of a picture list; `unchanged`, given for a question's pictures, is the refusal of an
+    `unchanged` that is not `true` (#2546), and a list without it takes no such key."""
     if not isinstance(pictures, list):
         raise Refused(not_a_list)
     if len(pictures) > MAX_PICTURES:
         raise Refused(too_many)
     checked = []
     for m, row in enumerate(pictures, 1):
-        if (not isinstance(row, dict) or not set(row) <= {"picture", "line", "pair"}
+        if (not isinstance(row, dict) or not set(row) <= {"picture", "line", "pair", *(("unchanged",) if unchanged else ())}
                 or "picture" not in row or "line" not in row):
             raise Refused(shape(m))
         picture, line = row["picture"], row["line"]
@@ -2163,9 +2186,13 @@ def _checked_picture_list(pictures: object, limits: bool, not_a_list: str, too_m
             raise Refused(member_reason(m, "line"))
         if "pair" in row and row["pair"] not in PAIRS:
             raise Refused(member_reason(m, "pair"))
+        if "unchanged" in row and row["unchanged"] is not True:
+            raise Refused(unchanged(m))
         member = {"picture": picture, "line": line.strip()}
         if "pair" in row:
             member["pair"] = row["pair"]
+        if "unchanged" in row:
+            member["unchanged"] = True
         checked.append(member)
     pairs = [member["pair"] for member in checked if "pair" in member]
     for pair in pairs:
@@ -2216,8 +2243,8 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
     recommendation, `needs_words` (as a set: the card only asks whether an option is in it), `need`, the `activate` merge,
     the four card parts `what`, `why_you`, `steps` and `after`,
     `owner_only`, whether the card is consequential (the mark, or a look, an action or a before/after
-    pair: the card shows the same either way), the `action`, the look's issue, pr, head and approve, and the
-    pictures' picture, line and pair in order."""
+    pair: the card shows the same either way), the `action`, the look's issue, pr, head, approve and repeat, and the
+    pictures' picture, line, pair and unchanged in order."""
     look = asked.get("look")
     return (blocker == old.blocker
             and asked["question"] == old.question and asked.get("context") == old.context
@@ -2236,10 +2263,12 @@ def unchanged(asked: dict, old: Question, blocker: bool) -> bool:
                                         {"command": old.action.command,
                                          "approve": old.action.approve})
             and (look is None) == (old.look is None)
-            and (look is None or look == {"issue": old.look.issue, "pr": old.look.pr,
-                                          "head": old.look.head, "approve": old.look.approve})
-            and [(p["picture"], p["line"], p.get("pair")) for p in asked.get("pictures", ())]
-            == [(p.picture, p.line, p.pair) for p in old.pictures])
+            and (look is None or {k: v for k, v in look.items() if k != "repeat"}
+                 == {"issue": old.look.issue, "pr": old.look.pr, "head": old.look.head, "approve": old.look.approve})
+            and (None if look is None or "repeat" not in look else (look["repeat"]["from"], look["repeat"]["why"]))
+            == (None if old.look is None else old.look.repeat)
+            and [(p["picture"], p["line"], p.get("pair"), p.get("unchanged", False)) for p in asked.get("pictures", ())]
+            == [(p.picture, p.line, p.pair, p.unchanged) for p in old.pictures])
 
 
 def repeated_round(state: SprintState, checked: dict, same_picture: Callable[[str, str], bool] | None) -> int | None:
@@ -2267,8 +2296,8 @@ def repeated_round(state: SprintState, checked: dict, same_picture: Callable[[st
 def _as_pictured(asked: dict, old: Question, same_picture: Callable[[str, str], bool] | None) -> dict:
     """`asked` with each picture that is the stored picture `old` has in its place named as `old` names it."""
     if same_picture is None:
-        return {**asked, "pictures": [{"picture": p.picture, "line": p.line, **({} if p.pair is None else {"pair": p.pair})}
-                                      for p in old.pictures]}
+        return {**asked, "pictures": [{"picture": p.picture, "line": p.line, **({} if p.pair is None else {"pair": p.pair}),
+                                       **({"unchanged": True} if p.unchanged else {})} for p in old.pictures]}
     members = asked.get("pictures", ())
     if len(members) != len(old.pictures):
         return asked
@@ -3016,6 +3045,13 @@ def _with_message(state: SprintState, message: Message) -> SprintState:
     return replace(state, messages=tuple(messages))
 
 
+def _question_look(row: dict, repo: str | None) -> QuestionLook:
+    """The `QuestionLook` of a checked (or logged) question's `look` row, bound to `repo`."""
+    repeat = row.get("repeat")
+    return QuestionLook(row["issue"], row["pr"], row["head"], row["approve"], repo,
+                        None if repeat is None else (repeat["from"], repeat["why"]))
+
+
 def _read_back_pictures(owner: str, logged: dict) -> tuple["QuestionPicture", ...]:
     """The pictures a logged brief or report carries; none when absent or when they fail the check."""
     if "pictures" not in logged:
@@ -3292,7 +3328,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
         added = tuple(Question(event.seq, index, event.at, checked["blocker"], row["question"],
                                row["blocks"], tuple(row["options"]), row["recommended"],
                                context=row.get("context"),
-                               look=QuestionLook(**row["look"], repo=bound) if "look" in row else None,
+                               look=_question_look(row["look"], bound) if "look" in row else None,
                                needs_words=tuple(row.get("needs_words", ())),
                                owner_only=row.get("owner_only", False) is True,
                                consequential=row.get("consequential", False) is True,
@@ -3303,7 +3339,7 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
                                steps=row.get("steps"), after=row.get("after"),
                                first_asked=_first_asked(gone, row.get("replaces")),
                                pictures=tuple(QuestionPicture(p["picture"], p["line"],
-                                                              p.get("pair"))
+                                                              p.get("pair"), p.get("unchanged") is True)
                                               for p in row.get("pictures", ())))
                       for index, row in enumerate(checked["questions"]))
         return replace(state, questions=(*withdrawn, *added))

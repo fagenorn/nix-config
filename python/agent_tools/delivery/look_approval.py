@@ -13,6 +13,8 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
     look-approval carry --repo <owner/name> --issue <n> --pr <n> --from <sha> --head <sha> [--before <path>] [--after <path>] [--picture <path> ...]
     look-approval carry --repo <owner/name> --issue <n> --pr <n> --from <sha> --head <sha> --own-files
     look-approval latest --repo <owner/name> --issue <n> --pr <n>
+    look-approval keep --repo <owner/name> --issue <n> --pr <n> --head <sha>
+    look-approval rematch --repo <owner/name> --issue <n> --pr <n> --head <sha> --run-dir <path>   (`--root-dir` is the same flag: the engine passes `run.root_dir` by that name)
     look-approval judge            (no options; reads stdin; no network)
 
 1. `post` writes `look_marker.approval_body(...)` with `forge_markers.post`, then reads the issue's
@@ -195,6 +197,15 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    unreadable picture is still a usage error. An approval with no `pictures` field keeps the bare
    `own-files-touched`. The reuse check is the strict `look_marker.carry_line` of the picture-match form,
    so a digest-only line of the pair does not stop the write. `rule` may therefore be `picture-match`.
+   Page files (issue 2546): `--own-files` with no pictures given tries the page-files rule when
+   `look_marker.settle_own_files` decides false, before it answers `own-files-touched`, so the order is own
+   files, then page files. The set file at the base is read once (absent: `needed` with `no-look-files`);
+   `look_marker.page_file_changed` naming a file of a look set or one of `look_marker.PICTURE_TOOL_FILES` in
+   `A...H` is `needed` with `page-file-changed: <file>` (`rule` stays `own-files`); otherwise it is `carried`
+   with `rule` `page-files` and `pictures` null, the comment id of the candidate's `page_line` when it has one,
+   else of the line written, whose sentence names the look file globs and the fixture files compared. A compare
+   that could not be read whole keeps the bare `own-files-touched`. With pictures given the picture match is
+   tried first and the page-files rule is not.
    An approval with a `pictures` digest and no picture given (the manager took the pictures)
    is carried by the own-files rule once the pictures' inputs are also unchanged: it is decided as
    `--own-files` is, then `A...H` must list no file of a look file set at the base (`.github/look-files.json`,
@@ -204,20 +215,51 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    reason `picture-input-changed` then carries the file after a colon and a space in `reason`, for example
    `picture-input-changed: tests/console_screenshots.py`; `look_marker.own_file_changed` names an own file and
    `look_marker.picture_input_changed` a picture input, a name neither can give leaving the bare reason.
+   Picture match, generalised (issue 2546): with `--own-files` and pictures given, a merge that changed a file
+   the pull request itself did not, or one it did, no longer needs `own_file_changed` or `merge_added_file` to name
+   a file: whenever `settle_own_files` decides false, the approval has a digest and pictures were given, the
+   pictures are read and it is `carried` with `rule` `picture-match` exactly when their digest is the approval's
+   (a truncated listing and a file a merge introduced included). `--own-files` with no pictures and an
+   approval with a digest answers `carried` with `rule` `picture-match`, `pictures` that digest and the id of the line,
+   when an exact trusted picture-match line from `--from` to `--head` with the approval's digest exists
+   (`look_marker.carry_line` of `PICTURE_MATCH_RULE`); it is tried after the own-files rule and before the page-files
+   rule, so `landing.held` admits a head the look procedure re-matched.
+10. `keep` is the look procedure's step before a shoot (issue 2546): it takes no picture. It reads `status`; when that
+   reads `needed` it runs `carry_own_files` (own files, then page files) and reads `status` again. Output keys, in order:
+   `command`, `action`, `repo`, `issue`, `pr`, `head`, `verdict`, `reason`, `rule`, `comment_id`. `verdict` is `approved`
+   (status reads approved: the approval is exact or already kept; `comment_id` its marker), `carried` (the carry
+   recorded or found a line and status then reads approved; `rule`, `comment_id` its), `needed` (`reason` the carry's
+   reason, or its verdict when it has none, such as `moved`) or `unmarked`. Exit 0; a forge failure is the `status` forge error.
+11. `rematch` is the look procedure's step after a shoot (issue 2546). `--run-dir` is the run's directory, where
+   `look-shoot` keeps `<run-dir>/look/<head>/`; its pictures are read through `look_shoot.shot_pictures(run_dir, head)`, and
+   none, or one empty or unreadable, is a usage error before any `gh` call. Output keys, in order: those of `carry`
+   (`command`, `action`, `repo`, `issue`, `pr`, `head`, `verdict`, `from`, `reason`, `rule`, `pictures`, `comment_id`;
+   `pictures` the digest of the shot pictures, each with its role: `before` and `after` by kind, a `picture` with none),
+   then `look` for `asked` and `needed`. `verdict`, decided in this order: `unmarked` (exit 0), `approved` (an exact
+   approved marker names `--head`; nothing written), `asked` with `look` {`head`, `pictures`: [{`kind`, `path`}]} when there
+   is no approval to match (no candidate, or one that is not `approved` or has no digest), `moved` (exit 1) and `needed`
+   with `reason` `not-merges` (and `look`) as `carry` decides them, then `carried` (the digest is the approval's: a
+   picture-match line from the approved head to `--head` is written or reused, `rule` `picture-match`, nothing
+   posted for an existing one) or `asked` with `look.repeat` {`from` (the approved head), `why`, `changed`}, which
+   writes nothing. `changed` is the first file of `A...H` that is in a look file set at the base or in
+   `look_marker.PICTURE_TOOL_FILES`, or null; `why` names it. Each picture of `look.pictures` whose bytes equal the same
+   kind and position in `<run-dir>/look/<from>/` carries `unchanged: true`, but only when that folder's digest is
+   the approval's; otherwise none carries it and `why` says the approved pictures are not kept to compare.
 """
 import argparse
 import json
 import re
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, NoReturn
 
 from agent_tools.claims import forge_markers
-from agent_tools.delivery import look_marker as lm
+from agent_tools.delivery import look_marker as lm, look_shoot
 from agent_tools.system import forge_api
 
 COMMAND = "look-approval"
-VERBS = ("post", "status", "tick", "marked", "carry", "latest", "judge")
+VERBS = ("post", "status", "tick", "marked", "carry", "latest", "judge", "keep", "rematch")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 NUMBER = re.compile(r"[0-9]+")
 USAGE = 2
@@ -275,6 +317,17 @@ def build_parser() -> argparse.ArgumentParser:
     for flag in ("--before", "--after", "--picture"):
         sub.add_argument(flag, action="append", default=[])
     sub.add_argument("--own-files", action="store_true")
+    sub = verbs.add_parser("keep")
+    sub.add_argument("--repo", required=True, type=_repo)
+    sub.add_argument("--issue", required=True, type=_number)
+    sub.add_argument("--pr", required=True, type=_number)
+    sub.add_argument("--head", required=True)
+    sub = verbs.add_parser("rematch")
+    sub.add_argument("--repo", required=True, type=_repo)
+    sub.add_argument("--issue", required=True, type=_number)
+    sub.add_argument("--pr", required=True, type=_number)
+    sub.add_argument("--head", required=True)
+    sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     verbs.add_parser("judge")
     return parser
 
@@ -528,6 +581,7 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         return needed("pictures-unreadable")
     state["rule"] = rule
     inputs = False
+    globs: tuple[str, ...] = ()
     match = bool(args.own_files and candidate.pictures is not None and args.paths)
     if rule == lm.PICTURES_RULE:
         if args.digest is None:
@@ -538,9 +592,7 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         elif candidate.pictures != args.digest:
             return needed("pictures-differ")
     pull = forge_api.gh_json(["api", f"repos/{args.repo}/pulls/{args.pr}"])
-    head = pull.get("head") if isinstance(pull, dict) else None
-    if not isinstance(pull, dict) or pull.get("state") != "open" or not isinstance(head, dict) \
-            or head.get("sha") != args.head:
+    if not _open_at(pull, args.head):
         return finish("moved")
     read = _memo(_reader(args.repo))
     try:
@@ -549,11 +601,12 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
             return needed("not-merges")
         if rule == lm.OWN_FILES_RULE:
             if not lm.settle_own_files(args.from_head, args.head, base, read):
-                touched = lm.own_file_changed(args.from_head, args.head, _seen(args, base, read)) \
-                    if inputs or match else None
-                if match and touched is not None \
-                        and lm.merge_added_file(args.from_head, args.head, _seen(args, base, read)) is None:
-                    # A merge changed an own file: the approval stands when the pictures re-rendered byte-identical.
+                touched = lm.own_file_changed(args.from_head, args.head, _seen(args, base, read)) if inputs else None
+                matched = lm.carry_line(comments, args.issue, args.pr, args.from_head, args.head,
+                                        candidate.pictures, lm.PICTURE_MATCH_RULE) \
+                    if args.own_files and not args.paths and candidate.pictures is not None else None
+                if match:
+                    # The own files are not the whole page: the approval stands when the pictures re-rendered byte-identical.
                     rule = state["rule"] = lm.PICTURE_MATCH_RULE
                     args.digest, unrendered = _read_pictures(args.paths)
                     if unrendered is not None:
@@ -562,6 +615,21 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
                         return needed("pictures-differ: " + ", ".join(path for _, path in args.paths))
                 elif inputs and touched is not None:
                     return needed(f"own-files-touched: {touched}")
+                elif matched is not None:
+                    # The look procedure re-matched this head: its picture-match line carries it.
+                    rule = state["rule"] = lm.PICTURE_MATCH_RULE
+                    args.digest = candidate.pictures
+                elif args.own_files and not args.paths \
+                        and lm.compare_files(read(lm.compare_path(args.from_head, args.head))) is not None:
+                    # A merge changed an own file: the approval stands when it changed no file the page is made of.
+                    contents = read(lm.contents_path(base))
+                    if contents is None:
+                        return needed("no-look-files")
+                    changed = lm.page_file_changed(args.from_head, args.head, _seen(args, base, read, True))
+                    if changed is not None:
+                        return needed(f"page-file-changed: {changed}")
+                    rule = state["rule"] = lm.PAGE_FILES_RULE
+                    globs = tuple(g for group in (lm.read_look_files(contents) or {}).values() for g in group)
                 else:
                     return needed("own-files-touched")
             if inputs:
@@ -579,6 +647,8 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         raise forge_api.ForgeError("payload_invalid", str(error)) from None
     if rule == lm.OWN_FILES_RULE:
         existing = candidate.own_line
+    elif rule == lm.PAGE_FILES_RULE:
+        existing = candidate.page_line
     elif rule == lm.PICTURE_MATCH_RULE:
         existing = lm.carry_line(comments, args.issue, args.pr, args.from_head, args.head, args.digest, rule)
     else:
@@ -586,20 +656,160 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
     if existing is not None:
         return finish("carried", comment_id=existing)
     pictures = args.digest if rule in (lm.PICTURES_RULE, lm.PICTURE_MATCH_RULE) else None
-    named = rule if rule in (lm.OWN_FILES_RULE, lm.PICTURE_MATCH_RULE) else None
+    named = rule if rule in (lm.OWN_FILES_RULE, lm.PICTURE_MATCH_RULE, lm.PAGE_FILES_RULE) else None
+    verdict, written = _record(args, pictures, named, lm.carry_sentence(args.pr, args.from_head, args.head, rule, inputs, globs))
+    return finish(verdict, comment_id=written)
+
+
+def _record(args: argparse.Namespace, pictures: str | None, named: str | None, sentence: str) -> tuple[str, int | None]:
+    """Write one carry line, or find the one that won; ("carried", its comment id) or ("untrusted", None)."""
     fields = lm.carry_fields(args.issue, args.pr, args.from_head, args.head, pictures, named)
-    result = forge_markers.write(args.repo, args.issue, lm.CARRY_KIND, fields,
-                                 lm.carry_sentence(args.pr, args.from_head, args.head, rule, inputs), match=fields,
+    result = forge_markers.write(args.repo, args.issue, lm.CARRY_KIND, fields, sentence, match=fields,
                                  associations=lm.TRUSTED,
                                  accept=lambda m: lm.carry_matches(m.fields, args.issue, args.pr, args.from_head,
                                                                    args.head, pictures, named))
     if result.won:
         trusted = any(m.comment_id == result.own_id
                       for m in forge_markers.list_markers(args.repo, args.issue, lm.TRUSTED))
-        return finish("carried", comment_id=result.own_id) if trusted else finish("untrusted")
+        return ("carried", result.own_id) if trusted else ("untrusted", None)
     if result.winner is None:
-        return finish("untrusted")
-    return finish("carried", comment_id=result.winner.comment_id)
+        return "untrusted", None
+    return "carried", result.winner.comment_id
+
+
+def keep(args: argparse.Namespace) -> int:
+    """The `keep` command: emit what `keep_result` returns; always exit 0."""
+    emit(keep_result(args.repo, args.issue, args.pr, args.head))
+    return 0
+
+
+def keep_result(repo: str, issue: int, pr: int, head: str) -> dict[str, Any]:
+    """Whether the owner's approval stands at `head` without a picture: status, then the own-files and page-files carry.
+
+    `verdict` is `approved` (status reads approved; nothing written), `carried` (the carry recorded a line and
+    status then reads approved), `needed` (`reason` names why) or `unmarked`. A forge failure is a `forge_api.ForgeError`.
+    """
+    out: dict[str, Any] = {"command": COMMAND, "action": "keep", "repo": repo, "issue": issue, "pr": pr,
+                           "head": head, "verdict": None, "reason": None, "rule": None, "comment_id": None}
+    read = read_status(repo, issue, pr, head)
+    if read["verdict"] != "needed":
+        return {**out, "verdict": read["verdict"], "comment_id": read["comment_id"]}
+    done = carry_own_files(repo, issue, pr, head)
+    out.update(rule=done["rule"], comment_id=done["comment_id"])
+    if done["verdict"] == "carried" and read_status(repo, issue, pr, head)["verdict"] == "approved":
+        return {**out, "verdict": "carried"}
+    reason = done["reason"] if done["verdict"] == "needed" and done["reason"] else done["verdict"]
+    return {**out, "verdict": "needed", "reason": reason, "comment_id": None}
+
+
+def rematch(args: argparse.Namespace) -> int:
+    """The `rematch` command: emit what `rematch_result` returns; `moved` exits 1, every other verdict 0."""
+    out = rematch_result(args.repo, args.issue, args.pr, args.head, args.run_dir)
+    emit(out)
+    return 1 if out["verdict"] in ("moved", "untrusted") else 0
+
+
+def _shot_bytes(shot: list[dict]) -> list[bytes]:
+    """The bytes of a listing's pictures, in order; OSError when one cannot be read."""
+    return [Path(item["path"]).read_bytes() for item in shot]
+
+
+def _shot_digest(shot: list[dict], data: list[bytes]) -> str:
+    """The digest of a listing's pictures: `before` and `after` keep their role, a `picture` has none."""
+    return lm.picture_digest([(item["kind"] if item["kind"] != "picture" else None, lm.picture_id(raw))
+                              for item, raw in zip(shot, data)])
+
+
+def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> dict[str, Any]:
+    """Match the pictures `look-shoot` left for `head` against the owner's approval (issue 2546).
+
+    Returns the object `rematch` prints. The pictures are the `look_shoot.shot_pictures(run_dir, head)` listing;
+    none, or one that cannot be read, is a `UsageError` before any `gh` call. A forge failure is a `forge_api.ForgeError`.
+    """
+    shot = look_shoot.shot_pictures(run_dir, head)
+    if not shot:
+        raise UsageError(f"{run_dir!r} holds no shot pictures of {head}")
+    try:
+        data = _shot_bytes(shot)
+    except OSError as error:
+        raise UsageError(f"a shot picture is unreadable: {error}") from None
+    if not all(data):
+        raise UsageError("a shot picture is empty")
+    digest = _shot_digest(shot, data)
+    args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, from_head=None)
+    body = _issue_body(args)
+    state: dict[str, Any] = {"from": None, "reason": None, "rule": None, "comment_id": None, "look": None}
+
+    def finish(verdict: str, **found: Any) -> dict[str, Any]:
+        state.update(found)
+        out = {"command": COMMAND, "action": "rematch", "repo": repo, "issue": issue, "pr": pr, "head": head,
+               "verdict": verdict, "from": state["from"], "reason": state["reason"], "rule": state["rule"],
+               "pictures": digest, "comment_id": state["comment_id"]}
+        return out if state["look"] is None else {**out, "look": state["look"]}
+
+    if not lm.read_look(body).marked:
+        return finish("unmarked")
+    comments = forge_markers.list_comments(repo, issue)
+    exact = lm.look_answer(comments, issue, pr, head)
+    if exact is not None and exact.fields.get("answer") == "approved":
+        return finish("approved")
+    look: dict[str, Any] = {"head": head, "pictures": shot}
+    candidate = lm.carry_candidate(comments, issue, pr, head)
+    if candidate is None or candidate.answer != "approved" or candidate.pictures is None:
+        return finish("asked", look=look)
+    args.from_head = state["from"] = candidate.head
+    pull = forge_api.gh_json(["api", f"repos/{repo}/pulls/{pr}"])
+    if not _open_at(pull, head):
+        return finish("moved")
+    read = _memo(_reader(repo))
+    try:
+        base = _base_tip(args, pull)
+        if not lm.settle_merges(args.from_head, head, base, read):
+            return finish("needed", reason="not-merges", look=look)
+        if digest != candidate.pictures:
+            contents = read(lm.contents_path(base))
+            changed = lm.page_file_changed(args.from_head, head, _seen(args, base, read, True)) \
+                if contents is not None else None
+            return finish("asked", look={**look, "repeat": _repeat(candidate, shot, data, changed, run_dir)})
+    except lm.Unreadable as error:
+        raise forge_api.ForgeError("payload_invalid", str(error)) from None
+    state["rule"] = lm.PICTURE_MATCH_RULE
+    existing = lm.carry_line(comments, issue, pr, args.from_head, head, digest, lm.PICTURE_MATCH_RULE)
+    if existing is not None:
+        return finish("carried", comment_id=existing)
+    verdict, written = _record(args, digest, lm.PICTURE_MATCH_RULE,
+                               lm.carry_sentence(pr, args.from_head, head, lm.PICTURE_MATCH_RULE))
+    return finish(verdict, comment_id=written)
+
+
+def _repeat(candidate: lm.Candidate, shot: list[dict], data: list[bytes], changed: str | None,
+            run_dir: str) -> dict[str, Any]:
+    """The `repeat` member of a look asked again: the approved head, why, and the file that changed.
+
+    Marks `unchanged` each picture of `shot` whose bytes equal the same kind and position in the approved
+    head's shot folder, when that folder's digest is the approval's; otherwise none is marked and `why` says so.
+    """
+    approved = look_shoot.shot_pictures(run_dir, candidate.head)
+    try:
+        before = _shot_bytes(approved)
+    except OSError:
+        before = []
+    kept = bool(approved) and bool(before) and all(before) and _shot_digest(approved, before) == candidate.pictures
+    why = (f"{changed} changed and the pictures re-shot at the new head differ" if changed
+           else "the pictures re-shot at the new head differ")
+    if kept:
+        for index, item in enumerate(shot):
+            if index < len(approved) and approved[index]["kind"] == item["kind"] and before[index] == data[index]:
+                item["unchanged"] = True
+    else:
+        why += "; the approved pictures are not kept to compare, so every picture is shown"
+    return {"from": candidate.head, "why": why, "changed": changed}
+
+
+def _open_at(pull: Any, head: str) -> bool:
+    """Whether a REST pull request read is open with its head at `head`."""
+    tip = pull.get("head") if isinstance(pull, dict) else None
+    return isinstance(pull, dict) and pull.get("state") == "open" and isinstance(tip, dict) and tip.get("sha") == head
 
 
 def _int(value: Any) -> bool:
@@ -722,16 +932,18 @@ def main(argv: list[str] | None = None) -> int:
             lm.approval_body(args.issue, args.pr, args.head, args.answer, args.message, args.words)
         elif args.action == "carry":
             _carry_usage(args)
-        elif args.action in ("status", "tick"):
+        elif args.action in ("status", "tick", "keep", "rematch"):
             if not (isinstance(args.head, str) and lm.HEAD_PATTERN.fullmatch(args.head)):
                 raise UsageError(f"head {args.head!r} is not 40 lowercase hex")
-            if args.merge_commit is not None and not lm.HEAD_PATTERN.fullmatch(args.merge_commit):
+            if getattr(args, "merge_commit", None) is not None and not lm.HEAD_PATTERN.fullmatch(args.merge_commit):
                 raise UsageError(f"merge commit {args.merge_commit!r} is not 40 lowercase hex")
     except (UsageError, ValueError) as error:
         return usage_out(argv[0] if argv and argv[0] in VERBS else None, str(error))
     try:
         return {"post": post, "status": status, "tick": tick, "marked": marked, "carry": carry,
-                "latest": latest}[args.action](args)
+                "latest": latest, "keep": keep, "rematch": rematch}[args.action](args)
+    except UsageError as error:
+        return usage_out(args.action, str(error))
     except forge_api.ForgeError as error:
         return forge_out(args, error)
 
