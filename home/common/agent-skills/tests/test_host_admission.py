@@ -147,12 +147,14 @@ class HostAdmissionTest(unittest.TestCase):
         shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
         self.assertIsNone(host_admission.verify_memory(shared, "x/y"))
 
-    def test_the_eleven_m5_declaration_makes_nix_config_lint_short_at_30_seconds_and_conformance_at_90(self):
+    def test_the_eleven_m5_declaration_makes_nix_config_lint_short_at_30_seconds_and_conformance_at_90_each_with_its_prepare(self):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
         shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
         short = host_admission.short_command
-        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "lint"]), (1, 30, None))
-        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "conformance"]), (1, 90, None))
+        self.assertEqual(host_admission.validate_declaration(eleven), eleven)
+        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "lint"]), (1, 30, ["just", "lint-tools"]))
+        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "conformance"]),
+                         (1, 90, ["just", "conformance-tools"]))
         self.assertIsNone(short(eleven, "elevenyellow/jarbird", ["just", "conformance"]))
         for repository, argv in (("fagenorn/nix-config", ["just", "test-touched"]),
                                  ("fagenorn/nix-config", ["just", "test"]),

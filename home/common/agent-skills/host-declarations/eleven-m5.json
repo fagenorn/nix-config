@@ -22,8 +22,8 @@
     "bound_seconds": 30,
     "commands": {
       "fagenorn/nix-config": [
-        ["just", "lint"],
-        {"argv": ["just", "conformance"], "bound_seconds": 90}
+        {"argv": ["just", "lint"], "prepare": ["just", "lint-tools"]},
+        {"argv": ["just", "conformance"], "bound_seconds": 90, "prepare": ["just", "conformance-tools"]}
       ]
     }
   },
