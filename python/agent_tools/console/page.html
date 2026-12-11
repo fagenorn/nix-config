@@ -393,11 +393,15 @@ summary { min-height: 24px; }
 .side { margin-top: 12px; }
 .side h2 { display: flex; align-items: baseline; gap: 10px; }
 .side h2 span { font-weight: 400; font-size: .8125rem; color: var(--ov2); }
-.chat { position: sticky; top: 64px; z-index: 5; display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; padding: 12px; max-height: calc(100vh - 80px); overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
+/* The box ends the aside, beside the main column, so it adds no height above the project rows and covers none of them: the desk's four whole rows fit the first screen. */
+.chat { z-index: 5; display: flex; flex-direction: column; gap: 8px; margin-top: 16px; padding: 12px; max-height: calc(100vh - 80px); overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
 .chat-title { margin: 0; font-weight: 600; }
 .chat-ask, .chat-close { display: none; }
 .chat-for { margin: 0; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; }
-.chat-project { width: 100%; }
+/* A native select ignores .field-line's line-height and cursor; the kind check reads every field-line against a bare input, so the picker drops its native look and takes the input's, and its arrow is drawn on the wrapper. */
+.chat-pick { position: relative; }
+.chat-pick::after { content: ""; position: absolute; right: 14px; top: 50%; width: 6px; height: 6px; border: solid var(--ov2); border-width: 0 2px 2px 0; transform: translateY(-70%) rotate(45deg); pointer-events: none; }
+.chat-project { width: 100%; appearance: none; cursor: text; }
 .chat-threads { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; max-height: 12rem; overflow: auto; list-style: none; }
 .chat-thread { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; width: 100%; min-height: 32px; padding: 4px 8px; text-align: left; }
 .chat-thread[aria-expanded="true"] { background: var(--hover); }
@@ -613,8 +617,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   .side { margin-top: 48px; }
-  /* Folded under the page the box sits in the flow, not stuck over the projects below it. */
-  .chat { position: static; max-height: none; }
+  .chat { max-height: none; }
   .statement h1 { font-size: 2.375rem; letter-spacing: -.022em; }
   .statement .sub { font-size: 1rem; }
 }
@@ -676,12 +679,12 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 <section id="digest" aria-label="Since you last looked"></section>
 </main>
 <aside class="side" aria-label="Projects">
-<section class="chat" id="chat" aria-label="Chat"></section>
 <section class="pool" id="pool" aria-label="Accounts" hidden></section>
 <section class="own-account" id="own-account" aria-label="Your account" hidden></section>
 <section id="projects"></section>
 <section id="unmanaged"></section>
 <section class="register" id="register" aria-label="Register project"></section>
+<section class="chat" id="chat" aria-label="Chat"></section>
 </aside>
 </div>
 <button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button>
@@ -3233,7 +3236,9 @@ function buildChat(section) {
   const acts = el("div", "chat-acts");
   acts.appendChild(send);
   acts.appendChild(reason);
-  section.replaceChildren(actionButton("chat-close btn-quiet", "Close", closeChatOverlay), el("p", "chat-title", "Ask a question"), picker, about, threads, conversation, field, acts);
+  const pick = el("div", "chat-pick");
+  pick.appendChild(picker);
+  section.replaceChildren(actionButton("chat-close btn-quiet", "Close", closeChatOverlay), el("p", "chat-title", "Ask a question"), pick, about, threads, conversation, field, acts);
   return { picker, field, send, reason, about, threads, conversation, listed: null, drawn: null, busy: false };
 }
 // The chat box, drawn from the projects the view carries (a guest's view carries only theirs): its controls once and kept in place by later frames, its past threads and open conversation redrawn.
