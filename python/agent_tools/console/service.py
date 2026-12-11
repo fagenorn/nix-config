@@ -57,7 +57,7 @@ through `capacity.figures` (`QUIET_PROJECTIONS`, ADR-console-132): a reading equ
 (`seq`, `at`) and session, is an equal member, so it asks for no pass; the skip it makes re-pins the signature it read, and the floor's
 pass (below) draws the new time, so the age on the page is at most a floor plus one poll round old. A change in any figure differs at once.
 `verify_signature` (on in `console_test_support`) also computes the key on an equal signature, with `_capacity` as the last drawn pass held
-it (`_drawn_capacity`, which the quiet compare does not move), and raises `SignatureMissed` when it differs. The clock forces no
+it (`_drawn_capacity`, which the quiet compare does not move) and `_last_listed` likewise (`_drawn_last_listed`, its pinned copy; a listing's time alone asks for no pass), and raises `SignatureMissed` when it differs. The clock forces no
 pass (ADR-console-131): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
 `clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
 bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
@@ -5013,9 +5013,11 @@ def _same_member(pinned: object, current: object) -> bool:
 
 
 # The members compared through a projection that drops what the page does not derive from (#2701): signature name -> projection.
-QUIET_PROJECTIONS: dict[str, Callable[[object], object]] = {"capacity": capacity.figures}
+# `last_listed` keeps nothing: a listing's time never asks for a pass by itself (the floor's pass draws what it shows).
+QUIET_PROJECTIONS: dict[str, Callable[[object], object]] = {"capacity": capacity.figures, "last_listed": lambda listed: None}
 QUIET_AT = tuple(SIGNATURE_NAMES.index(name) for name in QUIET_PROJECTIONS)  # their places in a signature
 CAPACITY_AT = SIGNATURE_NAMES.index("capacity")
+LAST_LISTED_AT = SIGNATURE_NAMES.index("last_listed")
 
 
 def _same_quiet(name: str, pinned: object, current: object) -> bool:
@@ -5481,6 +5483,7 @@ class ConsoleService(ActionPermit):
         self._clock = self._read_clock
         self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
         self._drawn_capacity: capacity.CapacityState | None = None  # the `_capacity` the last drawn pass planned, for `verify_signature` (#2701); in memory only
+        self._drawn_last_listed: dict[str, int] | None = None  # likewise its `_last_listed` (the pinned copy); in memory only
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
         self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-131)
         self._due_term: str | None = None  # what `_due_ms` is, `clock`, `retry` or `floor`, for the hourly line's naming of a due pass; in memory only (#2667)
@@ -6131,7 +6134,7 @@ class ConsoleService(ActionPermit):
                     if self._last_signature is not None and _same_signature(self._last_signature, signature):
                         if self._verify_signature:
                             self._check_signature(guests, last)
-                        if any(self._last_signature[at] is not signature[at] for at in QUIET_AT):
+                        if not all(_same_member(self._last_signature[at], signature[at]) for at in QUIET_AT):
                             self._last_signature = self._pin_signature(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
                         with self._published:
@@ -6298,12 +6301,12 @@ class ConsoleService(ActionPermit):
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
-        live = self._capacity
-        self._capacity = self._drawn_capacity  # the figures' time and session are the drawn pass's: the key holds them (#2701)
+        live = self._capacity, self._last_listed
+        self._capacity, self._last_listed = self._drawn_capacity, self._drawn_last_listed  # the quiet members are the drawn pass's: the key holds them (#2701)
         try:
             key = self._plan(guests, last[1]).key
         finally:
-            self._capacity = live
+            self._capacity, self._last_listed = live
         if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
             line = "console: signature_missed an input changed that VIEW_INPUTS does not see (changed in place?)"
             self.signature_misses.append(line)
@@ -6427,7 +6430,9 @@ class ConsoleService(ActionPermit):
         self._resolve_writes(covered)
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
-        self._drawn_capacity = signature[CAPACITY_AT] if plan.key is not None and signature is not None else None
+        drawn = plan.key is not None and signature is not None
+        self._drawn_capacity = signature[CAPACITY_AT] if drawn else None
+        self._drawn_last_listed = signature[LAST_LISTED_AT] if drawn else None
         if self._verify_signature:
             self._verify_key = plan.key
         self._due_ms, self._due_term = plan.due_ms, plan.due_term  # replaced by each pass that plans (ADR-console-131)

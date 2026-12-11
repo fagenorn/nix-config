@@ -536,10 +536,13 @@ class InputCompareTest(Case):
 
     `verify_signature` is off: verifying plans on an equal signature too, which would hide a member taken out of `VIEW_INPUTS`."""
 
-    def plans_after(self, change):
-        """The `_plan` calls of the next unforced pass over equal inputs, then of the next one after `change` (made under `_ingest`)."""
+    def plans_after(self, change, verify_signature=False):
+        """The `_plan` calls of the next unforced pass over equal inputs, then of the next one after `change` (made under `_ingest`).
+
+        The service is kept as `self.svc`."""
         support.write_registry(self.registry, support.entries(2))
-        svc = self.start(clock=lambda: 1_800_000_000.0, session_poll_seconds=3600, verify_signature=False)  # the clock stays still
+        svc = self.svc = self.start(clock=lambda: 1_800_000_000.0, session_poll_seconds=3600,
+                                    verify_signature=verify_signature)  # the clock stays still
         svc.open_reader()
         for _ in range(2):  # the first readings are changes, and a choice noted after one is seen by the next
             for step in IDLE_STEPS:
@@ -569,6 +572,24 @@ class InputCompareTest(Case):
             svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
         # The reading is in the derive's arguments, so the key differs: the pass plans once for the key compare and once to derive.
         self.assertEqual(self.plans_after(set_in_place), (0, 2))
+
+    def test_changing_last_listed_alone_plans_no_pass_and_with_another_input_it_does(self):
+        def listed_later(svc):  # as `_manager_listed` does: a key of the same dict, to a later time
+            svc._last_listed["sprint-1"] = svc._last_listed.get("sprint-1", 0) + 60_000
+
+        named = []
+
+        def listed_later_and_numbered(svc):
+            listed_later(svc)
+            svc._account_numbers = {**svc._account_numbers, "work": 7}
+            named.append(svc._pass_reason(svc._input_signature(svc._last_signature[0])))  # what the pass the change asks for would be counted under
+
+        self.assertEqual(self.plans_after(listed_later), (0, 0))
+        self.assertEqual(self.plans_after(listed_later_and_numbered), (0, 1))
+        self.assertEqual(named, ["account_numbers"], "the pass is named for the input that asked for it, not for last_listed")
+        # verify_signature plans in its check, so the plans are not counted here: the quiet skip must raise no SignatureMissed
+        self.plans_after(listed_later, verify_signature=True)
+        self.assertEqual(self.svc.signature_misses, [])
 
 
 class PassCountTest(Case):
