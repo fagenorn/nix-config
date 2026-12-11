@@ -425,20 +425,21 @@ def leave(waiting: Waiting) -> None:
             os.close(marker)
 
 
-def place(key: str) -> int | None:
-    """The 1-based place in line of the waiter named `key`, or None when no waiter of that name is in line.
+def line() -> list[verify_queue.Waiter]:
+    """The waiters in line in service order (an activation first, then live ones, then arrival), each with its
+    `activation` flag.
 
     A read-only reader for `engine status`: it takes no `queue.lock`, creates no directory or file and removes
     nothing. It lists the tickets whose lock another process holds (a ticket nobody holds is no waiter; the next
-    queue read of a waiter removes it) in service order. The only side effect is a shared `flock` probe held for
+    queue read of a waiter removes it). The only side effect is a shared `flock` probe held for
     an instant, which `join` outlasts by retrying (the reader holds no `queue.lock`, so it can probe a ticket in the
-    moment between its creation and its lock)."""
+    moment between its creation and its lock). Empty when the slot directory cannot be read."""
     directory = Path(os.environ.get(DIR_ENV) or DEFAULT_SLOT_DIR)
     waiters = []
     try:
         listed = verify_queue._tickets(directory)
     except OSError:
-        return None
+        return []
     for seq, path in listed:
         try:
             descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
@@ -451,15 +452,31 @@ def place(key: str) -> int | None:
                 record = verify_queue._parse(descriptor)
                 if record is not None and record["reserved_until"] is None:
                     waiters.append(verify_queue.Waiter(seq, record["live"], record["repository"], record["key"],
-                                                       arrived=record.get("arrived")))
+                                                       arrived=record.get("arrived"),
+                                                       activation=record.get("activation", False)))
             except OSError:
                 pass
         finally:
             os.close(descriptor)
-    for index, waiter in enumerate(verify_queue.service_order(waiters)):
+    return verify_queue.service_order(waiters)
+
+
+def place(key: str) -> int | None:
+    """The 1-based place in line of the waiter named `key` (`line`), or None when no waiter of that name is in line."""
+    for index, waiter in enumerate(line()):
         if waiter.key == key:
             return index + 1
     return None
+
+
+def activation_ahead(key: str) -> bool:
+    """True when an activation waits ahead of the waiter named `key` in `line` (never for the activation itself)."""
+    for waiter in line():
+        if waiter.key == key:
+            return False
+        if waiter.activation:
+            return True
+    return False
 
 
 def _exit_on_sigterm() -> object:
@@ -477,13 +494,14 @@ def _restore_sigterm(previous: object) -> None:
 
 def wait_view(state: RunState, now: datetime | None = None) -> RunState:
     """`state` (a run's `engine_ledger.RunState`) as `engine status` shows it: an open `host-build` wait gains `place`
-    (its 1-based place in the line, None when it is in none) and `seconds` (`now`, by default the clock, minus `since`,
-    never below 0); any other state is returned as it is, and `state` is not changed."""
+    (its 1-based place in the line, None when it is in none), `activation_ahead` (true when an activation waits ahead of
+    it, issue 2634) and `seconds` (`now`, by default the clock, minus `since`, never below 0); any other state is returned as it is, and `state` is not changed."""
     wait = state.wait
     if wait is None or wait["wait"] != procedure_terms.BUILD_WAIT:
         return state
     seconds = ((now or datetime.now(timezone.utc)) - parse_rfc3339_utc(wait["since"])).total_seconds()
-    return dataclasses.replace(state, wait={**wait, "place": place(state.run), "seconds": max(0, seconds)})
+    return dataclasses.replace(state, wait={**wait, "place": place(state.run), "activation_ahead": activation_ahead(state.run),
+                                              "seconds": max(0, seconds)})
 
 
 def waiting_after(events: Sequence[Mapping], last: Mapping | None) -> bool:
