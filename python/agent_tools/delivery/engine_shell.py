@@ -1117,7 +1117,7 @@ def _visit(run_dir: Path, table: CommandTable, step: dict, action: engine_core.R
     before = read_head(table.root) if step["holds"] == "head" else None
     ran = None
     root = run_dir if root is None else root
-    with build_slot.heavy(step.get("heavy") is True, key=root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(root, event, **fields)) as slot:
+    with build_slot.heavy(step.get("heavy") is True, key=root.name, kind=name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(root, event, **fields)) as slot:
         if action.recheck:
             check = step["check"]
             ran = run(check["command"], check.get("subcommand"), table.wall_seconds(check["command"]))
@@ -1418,7 +1418,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         launched, reading, stopped, no_reply = _launch_until_answered(
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args), scope.stop,
             defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
-                build_slot.session_holds(scope.repo), key=scope.root.name, stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
+                build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
     if stopped is not None:
         return stopped
     wall = launched.wall_seconds if launched.timed_out or reading.wall_seconds is None else reading.wall_seconds

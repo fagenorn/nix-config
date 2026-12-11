@@ -150,6 +150,11 @@ def session_holds(repo_slug: str | None) -> bool:
     return repo_slug is None or repo_slug.lower() not in declaration.get("build_slot_wrapped_repositories", ())
 
 
+def session_kind(repo_slug: str | None) -> str:
+    """The job kind of an agent session of the project whose tracker is `repo_slug`: its repository and `session`."""
+    return verify_history.job_kind(repo_slug.lower() if repo_slug else None, ["session"])
+
+
 def inherited(environ: Mapping[str, str]) -> bool:
     """True when `environ` names a descriptor of this process that holds a slot of the configured directory.
 
