@@ -491,7 +491,8 @@ def credential_shaped(text: str) -> bool:
     return any(pattern.search(text) for _, pattern in CREDENTIAL_SHAPES)
 
 
-_EMAIL = re.compile(r"[^\s@<>\"']+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", re.ASCII)
+# The last label is letters, so a version pin (`actions/checkout@v4.1.1`, `react@18.2.0`) is not an address.
+_EMAIL = re.compile(r"[^\s@<>\"']+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", re.ASCII)
 WITHHELD_TEXT = "Some lines were withheld because they held a key, token or email address."
 
 

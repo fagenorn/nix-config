@@ -1856,6 +1856,15 @@ def _answered(seq, project, question_id, **payload):
 class QuestionFoldTest(unittest.TestCase):
     P1 = "owner/p01"
 
+    def test_a_version_pin_is_not_an_email_address_and_a_real_address_still_is(self):
+        pins = ("- uses actions/checkout@v4.1.1", "pin claude-code@2.0.14 now", "npm i react@18.2.0")
+        text, count = project_question.withhold("\n".join(pins))
+        self.assertEqual((text, count), ("\n".join(pins), 0))
+        for address in ("ask someone@example.org", "a.b+c@sub.example.co.uk, please", "x@y.io"):
+            with self.subTest(address=address):
+                self.assertEqual(project_question.withhold(address),
+                                 (project_question.WITHHELD_TEXT, 1))
+
     def rows(self):
         return [
             _asked(2, self.P1, "q1"),
