@@ -18,10 +18,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from agent_tools.delivery import dotnet_format_lint
 from agent_tools.delivery.dotnet_format_lint import cache_key, format_argv, main
 
 TIER = "integration"
@@ -533,7 +535,35 @@ class PruneTest(LintCase):
 
         return unlink
 
-    def test_a_build_keeps_only_the_current_keys_link(self):
+    def git(self, *args: str, cwd: Path | None = None) -> None:
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "GIT_CONFIG_NOSYSTEM": "1",
+               "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+        subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd or self.root, env=env,
+                       check=True, capture_output=True, text=True)
+
+    def test_a_build_keeps_the_link_of_every_live_worktrees_key(self):
+        self.planted()
+        out = self.tools()
+        self.nix(0, [str(out)], link=True)
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "tree")
+        second = self.base / "second"
+        self.git("worktree", "add", "-q", str(second))
+        with (second / "flake.lock").open("a", encoding="utf-8") as handle:
+            handle.write("# second\n")
+        second_key = cache_key(second)
+        self.assertNotEqual(second_key, cache_key(self.root))
+        self.cache.mkdir(parents=True)
+        os.symlink(out, self.cache / second_key)
+        os.symlink(out, self.cache / STALE_KEY)
+        result = self.run_lint()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+        self.assertEqual(self.key_links(), sorted([cache_key(self.root), second_key]))
+
+    def test_a_build_outside_git_keeps_only_the_current_keys_link(self):
         self.planted()
         out = self.tools()
         self.nix(0, [str(out)], link=True)
@@ -655,6 +685,94 @@ class LockTest(LintCase):
         stdout, err = process.communicate(timeout=60)
         self.assertEqual(process.returncode, 0, err)
         self.assertEqual(stdout.splitlines(), ["dotnet-format-lint: passed"])
+        self.assertEqual(read_log(self.nix_log), [])
+
+
+class BoundedTest(LintCase):
+    HOLDER = REPO_ROOT / "tests/fixtures/build-slot/holder.py"
+
+    def lint(self, *flags, extra_env=None, **popen) -> subprocess.Popen:
+        env = {"PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.home),
+               "PYTHONPATH": str(REPO_ROOT / "python"), "TMPDIR": str(self.temp),
+               "BUILD_SLOT_DIR": str(self.base / "slots"), **(extra_env or {})}
+        process = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.dotnet_format_lint", "--root", str(self.root), *flags],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **popen)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.stderr.close)
+        return process
+
+    def hold_slot(self) -> subprocess.Popen:
+        """A process that holds the host's one build slot until it is ended."""
+        ready = self.base / "ready"
+        ready.unlink(missing_ok=True)
+        holder = subprocess.Popen(
+            [sys.executable, str(self.HOLDER), "1", str(ready)],
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python"), "BUILD_SLOT_DIR": str(self.base / "slots"),
+                 "HOME": str(self.home)})
+        self.addCleanup(holder.wait)
+        self.addCleanup(holder.kill)
+        for _ in range(200):
+            if ready.exists():
+                return holder
+            time.sleep(0.05)
+        self.fail("the holder never took the slot")
+
+    def test_a_bounded_lint_neither_waits_on_the_sdk_lock_nor_builds_and_prepare_builds_in_a_build_slot(self):
+        self.planted()
+        out = self.tools()
+        self.nix(0, [str(out)], link=True)
+        declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+        target = self.home / ".agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({**declaration, "build_slots": 1}), "utf-8")
+        self.cache.mkdir(parents=True)
+        with open(self.cache / ".lock", "w", encoding="utf-8") as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX)
+            bounded = self.lint(extra_env={"VERIFY_SLOT_BOUND_SECONDS": "30"})
+            _, err = bounded.communicate(timeout=10)
+        self.assertEqual(bounded.returncode, 2, err)
+        self.assertEqual(err.splitlines(), ["dotnet-format-lint: tools_unprepared"])
+        self.assertEqual(read_log(self.nix_log), [])
+        holder = self.hold_slot()
+        prepare = self.lint("--prepare")
+        with self.assertRaises(subprocess.TimeoutExpired):
+            prepare.wait(timeout=1.5)
+        self.assertEqual(read_log(self.nix_log), [])
+        holder.kill()
+        holder.wait()
+        _, err = prepare.communicate(timeout=60)
+        self.assertEqual(prepare.returncode, 0, err)
+        self.assertIn("all 1 build slots of this host are taken; waiting", err)
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+        self.assertEqual(read_log(self.dotnet_log), [])
+        self.hold_slot()
+        hit = self.lint("--prepare")
+        self.assertEqual(hit.communicate(timeout=10)[0], "")
+        self.assertEqual(hit.returncode, 0)
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+        bounded = self.lint(extra_env={"VERIFY_SLOT_BOUND_SECONDS": "30"})
+        self.assertEqual(bounded.communicate(timeout=60)[0], "dotnet-format-lint: passed\n")
+        self.assertEqual(len(read_log(self.nix_log)), 1)
+
+    def test_a_prepare_that_finds_no_free_slot_exits_75_and_starts_no_nix(self):
+        self.planted()
+        self.nix(0, [str(self.tools())], link=True)
+        declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+        target = self.home / ".agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({**declaration, "build_slots": 1}), "utf-8")
+        self.hold_slot()
+        err = io.StringIO()
+        with (mock.patch.dict(os.environ, {"HOME": str(self.home), "BUILD_SLOT_DIR": str(self.base / "slots"),
+                                           "PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}"}),
+              mock.patch.object(dotnet_format_lint, "SLOT_WAIT_SECONDS", 1),
+              contextlib.redirect_stderr(err)):
+            code = main(["--root", str(self.root), "--prepare"])
+        self.assertEqual(code, 75, err.getvalue())
+        self.assertIn("dotnet-format-lint: no build slot came free within 1s; nothing built", err.getvalue())
         self.assertEqual(read_log(self.nix_log), [])
 
 

@@ -23,7 +23,9 @@ Members, in order:
 Every member runs even after an earlier one failed. Output, each line flushed before the
 next member starts:
 
-- before a member, on stderr: `<command>: run <member>`
+- before a member, on stderr: `<command>: run <member>`, and the member is noted in the doing log
+  that `verify-slot` gives a bounded run (`agent_tools.delivery.bound_doing`, `VERIFY_SLOT_DOING`),
+  so a run ended at its bound names the member it was in; nothing is noted without that variable
 - a member that exits non-zero, on stderr: `<command>: <member> failed (exit <code>)`
 - a member that cannot start, on stderr:
   `<command>: <member> failed (cannot start: <error>)`
@@ -40,6 +42,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import NamedTuple
 
+from agent_tools.delivery import bound_doing
 from agent_tools.hosts import build_slot
 from agent_tools.system.siblings import sibling_argv
 
@@ -83,6 +86,7 @@ def run(command: str, root: Path) -> list[str]:
     for member in members(command, root):
         _say(sys.stderr, f"{command}: run {member.id}")
         sys.stdout.flush()
+        bound_doing.note(bound_doing.MEMBER, member.id, bound_doing.RUNNING)
         try:
             code = subprocess.run(
                 list(member.argv), cwd=root, env={**os.environ, **dict(member.env)},

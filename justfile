@@ -125,6 +125,10 @@ build_slot := 'sh -c ' + quote('if command -v python3 >/dev/null 2>&1; then PYTH
 lint:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.verification_command lint
 
+# Prepare for `lint` (the `prepare` of `just lint` that the host declaration is to carry): build the .NET SDK link the dotnet-format member reads, in a build slot taken only on a miss (`agent_tools.delivery.dotnet_format_lint --prepare`). It takes no slot of its own.
+lint-tools:
+  PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.dotnet_format_lint --root {{quote(justfile_directory())}} --prepare
+
 # Run the build then the agent workflow suite (verification command `test`), naming each failing member.
 test:
   {{build_slot}} python3 -m agent_tools.delivery.verification_command test
@@ -148,9 +152,13 @@ test-proof base +files:
 test-touched:
   {{build_slot}} sh -c 'dir="$1"; path="$2"; shift 2; tools="$(nix build --no-link --print-out-paths "$dir#agent-platform.tools")" && test -n "$tools" && AGENT_PLATFORM_TOOLS="$tools/bin" WORKFLOW_POLICY_SURFACE=source PYTHONPATH="$path" python3 -m agent_tools.delivery.touched_tests "$@"' sh {{quote(justfile_directory())}} {{quote(agent_tools_path)}} --base origin/main --recipes justfile --rows lib/agent-tools.nix --source-root python --pair home/common/claude-code/lifecycle_guard.py=tests/test_claude_permission_guard.py --cover-table python/agent_tools/delivery/step_covers.json --new-test-judges python/agent_tools/delivery/new_test_judges.json --cover 'python/agent_tools/delivery/step_covers.json=tests/test_touched_tests.py' --cover 'tests/test_engine_*.py=tests/test_step_coverage_judged.py' --cover 'tests/engine_*.py=tests/test_step_coverage_judged.py' --cover 'python/agent_tools/delivery/procedures/*=tests/test_step_coverage_judged.py' --cover 'tests/engine_stubbed_scenario.py=tests/test_stubbed_run_guard.py' --cover 'tests/dotnet_solution_copy.py=tests/test_dotnet_solution_copy.py' --results .test-proof/results.json --build-command 'just build' --env-from 'tests/test_claude_permission_guard.py=just claude-guard-test-env' --build-when '*.nix' --build-when flake.lock --build-when .sops.yaml --build-when 'data/*' --build-when 'homebrew/*' --build-when 'patches/*' --build-when 'secrets/*' --build-when 'vars/*' --online-only-file python/agent_tools/delivery/online_only.json --member-env "tests/test_*_on_dotnet.py=AGENT_TOOLS_DOTNET={{dotnet_build}}" --dotnet-tests --dotnet-input 'tests/fixtures/forge-issue-dependencies.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/forge-markers-grammar.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/claims-parity/forge-claim.json=dotnet/Claims.Tests/Claims.Tests.csproj' --dotnet-input 'tests/fixtures/fleet-registry-cases.json=dotnet/ProjectContract.Tests/ProjectContract.Tests.csproj'
 
-# Run Conformance over every rule as the required CI check does (the conformance command). It takes no build slot: the host declares it a short command (ADR-delivery-024, ADR-delivery-042), and its bound would end it while it waited for one.
+# Prepare for `conformance` (the `prepare` of `just conformance` that the host declaration is to carry): build the agent platform in a build slot when its out path is missing, and nothing when it exists. A failed evaluation or build exits with that program's own code.
+conformance-tools:
+  out="$(nix eval --raw {{quote(justfile_directory() + "#agent-platform.outPath")}})" || exit; if [ -e "$out" ]; then exit 0; fi; {{build_slot}} nix build --no-link {{quote(justfile_directory() + "#agent-platform")}}
+
+# Run Conformance over every rule as the required CI check does (the conformance command). It takes no build slot: the host declares it a short command (ADR-delivery-024, ADR-delivery-042), and its bound would end it while it waited for one. Its tools are to be built by `conformance-tools` before its bound once the host declaration names it as the prepare. The platform is realised first, in the bound, and the realisation is noted as a build in the doing log (`agent_tools.delivery.bound_doing build`), so a stop in it names the build; the built `conformance` then runs with its `bin` first on PATH, as `nix shell` did.
 conformance:
-  nix shell {{quote(justfile_directory() + "#agent-platform")}} --command conformance run --purpose ci --lint-times
+  out="$(PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.delivery.bound_doing build {{quote(justfile_directory() + "#agent-platform")}} -- nix build --no-link --print-out-paths {{quote(justfile_directory() + "#agent-platform")}})" || exit; test -n "$out" || { echo "conformance: the agent platform build printed no out path" >&2; exit 1; }; PATH="$out/bin:$PATH" exec conformance run --purpose ci --lint-times
 
 # Print the two variables the lifecycle guard's test reads, from the built ./result (`test-touched` builds first).
 claude-guard-test-env:
