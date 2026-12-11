@@ -12,7 +12,7 @@ reads, `verify_budget_seconds`, the hold in seconds a repository's median verify
 that may hold verify slots at once, which `agent_tools.delivery.verify_slot` reads (`DEFAULT_REPOSITORY_VERIFY_SLOTS`
 for a repository it does not name), and `verify_short_lane`, which names, per repository, the short commands that run
 beside the verify slots in their own lane, with that lane's slot count and time bound (a command's entry may carry its
-own bound instead); `agent_tools.delivery.verify_slot` reads it through `short_command`. Nothing else is declared: agent
+own bound and a `prepare` argv run first instead); `agent_tools.delivery.verify_slot` reads it through `short_command`. Nothing else is declared: agent
 admission reasons over declared `agent_slots` only, never CPU, memory or load. Verify admission may also wait for memory
 when the host declares `verify_memory`: `{floor_record, default_run_gib, repository_run_gib}`, the absolute path of the
 memory floor's record, the GiB one long-lane run needs beyond the floor and, per repository, the same bound where it
@@ -70,7 +70,7 @@ REPOSITORY_NAME_PATTERN = re.compile(r"[a-z0-9_-][a-z0-9_.-]*/(?!\.{1,2}$)[a-z0-
 
 _DECLARATION_MEMBERS = frozenset({"schema_version", "routes"})
 SHORT_LANE_MEMBERS = frozenset({"slots", "bound_seconds", "commands"})
-SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds"})
+SHORT_COMMAND_MEMBERS = frozenset({"argv", "bound_seconds", "prepare"})
 
 _OPTIONAL_DECLARATION_MEMBERS = frozenset(
     {"verify_slots", "verify_budget_seconds", "verify_repository_slots", "verify_short_lane", "build_slot_wrapped_repositories",
@@ -127,16 +127,16 @@ def _argv_valid(argv: object) -> bool:
         isinstance(word, str) and word for word in argv)
 
 
-def _short_entry(entry: object) -> tuple[list, int | None] | None:
-    """`(argv, own bound or None)` of a short-command entry, `None` when it is not of the declared shape.
+def _short_entry(entry: object) -> tuple[list, int | None, list | None] | None:
+    """`(argv, own bound or None, prepare argv or None)` of a short-command entry, `None` when not of the declared shape.
 
-    An entry is an argv list, which takes the lane's bound, or exactly `{argv, bound_seconds}`."""
+    An entry is an argv list (the lane's bound, no prepare) or `{argv, bound_seconds?, prepare?}` with one optional member."""
     if isinstance(entry, dict):
-        if set(entry) != SHORT_COMMAND_MEMBERS or not _argv_valid(entry["argv"]) \
-                or not _bound_valid(entry["bound_seconds"]):
+        if not {"argv"} < set(entry) <= SHORT_COMMAND_MEMBERS or not _argv_valid(entry["argv"]) \
+                or not _bound_valid(entry.get("bound_seconds", 1)) or not _argv_valid(entry.get("prepare", ["x"])):
             return None
-        return entry["argv"], entry["bound_seconds"]
-    return (entry, None) if _argv_valid(entry) else None
+        return entry["argv"], entry.get("bound_seconds"), entry.get("prepare")
+    return (entry, None, None) if _argv_valid(entry) else None
 
 
 def _short_lane_valid(lane: object) -> bool:
@@ -157,12 +157,12 @@ def _short_lane_valid(lane: object) -> bool:
 
 
 def _bounds_agree(entries: list, lane_bound: int) -> bool:
-    """Whether no argv among `entries` is declared with two different effective bounds."""
-    bounds: dict[tuple, int] = {}
+    """Whether no argv among `entries` is declared with two different effective bounds or prepares."""
+    bounds: dict[tuple, tuple] = {}
     for entry in entries:
-        argv, own = _short_entry(entry)
-        if bounds.setdefault(tuple(argv), lane_bound if own is None else own) \
-                != (lane_bound if own is None else own):
+        argv, own, prepare = _short_entry(entry)
+        effective = (lane_bound if own is None else own, prepare)
+        if bounds.setdefault(tuple(argv), effective) != effective:
             return False
     return True
 
@@ -194,8 +194,8 @@ def validate_declaration(value: object) -> dict:
     `{floor_record, default_run_gib, repository_run_gib}`: an absolute path, a plain int >= 1, and an object whose keys
     are lowercase `owner/repo` and whose values are plain ints >= 1, and `verify_short_lane`,
     `{slots, bound_seconds, commands}` with two such ints and `commands` mapping `owner/repo` to non-empty lists of
-    entries, each a non-empty argv list (the lane's bound applies) or exactly `{argv, bound_seconds}` (its own bound
-    applies); `schema_version` is a plain int equal to 1; `routes` is a non-empty object whose keys match the route
+    entries, each a non-empty argv list (the lane's bound applies) or `{argv, bound_seconds?, prepare?}` (its own bound
+    applies, `prepare` an argv `verify-slot` runs first) with at least one optional member; `schema_version` is a plain int equal to 1; `routes` is a non-empty object whose keys match the route
     grammar and are not `direct`; a supported route is exactly `{"support": "supported", "agent_slots": <int >= floor>}`
     and an unsupported one exactly `{"support": "unsupported"}`."""
     if not isinstance(value, dict):
@@ -325,8 +325,8 @@ def verify_budget_seconds(declaration: dict) -> int | None:
 
 
 def short_command(declaration: dict, repository: str | None,
-                  argv: Sequence[str]) -> tuple[int, int] | None:
-    """`(slots, bound_seconds)` when `argv` is a declared short command of `repository`, else `None`.
+                  argv: Sequence[str]) -> tuple[int, int, list | None] | None:
+    """`(slots, bound_seconds, prepare argv or None)` when `argv` is a declared short command of `repository`, else `None`.
 
     Matching is exact: a prefix, a longer argv or another repository never matches.
     `declaration` is one `validate_declaration` already accepted."""
@@ -334,9 +334,9 @@ def short_command(declaration: dict, repository: str | None,
     if lane is None or repository is None:
         return None
     for entry in lane["commands"].get(repository, ()):
-        declared, own = _short_entry(entry)
+        declared, own, prepare = _short_entry(entry)
         if declared == list(argv):
-            return lane["slots"], lane["bound_seconds"] if own is None else own
+            return lane["slots"], lane["bound_seconds"] if own is None else own, prepare
     return None
 
 

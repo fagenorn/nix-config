@@ -15,7 +15,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import service, suite_time
+from agent_tools.console import peer, service, suite_time
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
 
 from . import console_test_support as support
@@ -549,14 +549,52 @@ class PassCountTest(Case):
             now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
             self.assertEqual(lines(), [], "no line without the step")
             svc.poll_pass_counts()
-            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -"])
+            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
             skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
             now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
             svc.poll_pass_counts()
             svc.poll_pass_counts()
         self.assertEqual(without_held(lines()), [
-            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -",
-            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst -"])
+            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0",
+            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+
+
+    def test_the_hourly_line_carries_the_hours_door_refusals_by_kind_and_the_second_try_admissions(self):
+        support.write_registry(self.registry, support.entries(2))
+        owner = (peer.Holder(os.getpid(), os.geteuid(), "python3"),)
+        stranger = (peer.Holder(4242, os.geteuid() + 1, "curl"),)
+        answers = [None, owner,  # rescued: unreadable once, then the owner
+                   None, None,  # refused unreadable twice
+                   (), (),  # refused not_found twice
+                   stranger]  # another user's process: final after the first try
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         peer_reader=lambda client, server: answers.pop(0))
+        statuses = []
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for _ in range(4):
+                connection = http.client.HTTPConnection(*svc.address, timeout=5)
+                try:
+                    connection.request("GET", "/api/state")
+                    response = connection.getresponse()
+                    response.read()
+                    statuses.append(response.status)
+                finally:
+                    connection.close()
+            self.assertEqual((statuses, answers), ([200, 403, 403, 403], []))
+            svc.poll_pass_counts()
+            self.assertEqual([line for line in err.getvalue().splitlines() if line.startswith("console: passes")], [],
+                             "no line within the hour")
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+            now[0] = self.START + 2 * self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 2)
+        first, second = without_held(lines)
+        self.assertTrue(first.endswith(" peer unreadable=1 not_found=1 other_user=1 rescued=1"), first)
+        self.assertTrue(second.endswith(" peer unreadable=0 not_found=0 other_user=0 rescued=0"), second)
 
 
     def test_each_run_pass_is_counted_under_the_input_or_term_that_asked_for_it(self):

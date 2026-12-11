@@ -677,3 +677,12 @@ regenerating or removing them. Two patches are applied: the GLM fix tracks
 upstream PR4644, and the effort patch is the local compatibility change for
 nix-config issue410. Both were last checked against oMLX 0.8.3, which still
 needs both.
+
+## Host declaration and `prepare`
+
+A short command's entry in `home/common/agent-skills/host-declarations/eleven-m5.json` may carry a
+`prepare` argv that `verify-slot` runs before the command's bound (ADR-delivery-049). The declaration
+does not carry one yet: it gains `prepare` for nix-config's `just lint` and `just conformance`
+(`just lint-tools`, `just conformance-tools`) in a second change, after the reader that accepts it is
+switched on and every branch has taken it in, because an older reader (an installed platform
+`verify-slot`, or an engine checkout copy from before this change) refuses a declaration with `prepare`.

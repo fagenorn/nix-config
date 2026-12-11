@@ -151,8 +151,8 @@ class HostAdmissionTest(unittest.TestCase):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
         shared = json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))
         short = host_admission.short_command
-        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "lint"]), (1, 30))
-        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "conformance"]), (1, 90))
+        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "lint"]), (1, 30, None))
+        self.assertEqual(short(eleven, "fagenorn/nix-config", ["just", "conformance"]), (1, 90, None))
         self.assertIsNone(short(eleven, "elevenyellow/jarbird", ["just", "conformance"]))
         for repository, argv in (("fagenorn/nix-config", ["just", "test-touched"]),
                                  ("fagenorn/nix-config", ["just", "test"]),
@@ -168,8 +168,8 @@ class HostAdmissionTest(unittest.TestCase):
             "commands": {"example/alpha": [["just", "lint"], ["make", "fmt"]]}}}
         self.assertEqual(host_admission.validate_declaration(value), value)
         short = host_admission.short_command
-        self.assertEqual(short(value, "example/alpha", ["just", "lint"]), (2, 9))
-        self.assertEqual(short(value, "example/alpha", ("make", "fmt")), (2, 9))
+        self.assertEqual(short(value, "example/alpha", ["just", "lint"]), (2, 9, None))
+        self.assertEqual(short(value, "example/alpha", ("make", "fmt")), (2, 9, None))
         for repository, argv in (("example/alpha", ["just"]),
                                  ("example/alpha", ["just", "lint", "--fix"]),
                                  ("example/beta", ["just", "lint"]),
@@ -186,8 +186,8 @@ class HostAdmissionTest(unittest.TestCase):
                 ["just", "lint"], {"argv": ["just", "slow"], "bound_seconds": 90}]}}}
         self.assertEqual(host_admission.validate_declaration(value), value)
         short = host_admission.short_command
-        self.assertEqual(short(value, "example/alpha", ["just", "lint"]), (2, 9))
-        self.assertEqual(short(value, "example/alpha", ["just", "slow"]), (2, 90))
+        self.assertEqual(short(value, "example/alpha", ["just", "lint"]), (2, 9, None))
+        self.assertEqual(short(value, "example/alpha", ["just", "slow"]), (2, 90, None))
         self.assertIsNone(short(value, "example/alpha", ["just", "slow", "--x"]))
         self.assertIsNone(short(value, "example/beta", ["just", "slow"]))
         for order in ([["just", "slow"], {"argv": ["just", "slow"], "bound_seconds": 90}],
@@ -204,12 +204,30 @@ class HostAdmissionTest(unittest.TestCase):
                 "example/alpha": [["just", "slow"], {"argv": ["just", "slow"], "bound_seconds": 9}],
                 "example/beta": [{"argv": ["just", "slow"], "bound_seconds": 90}]}}}
         self.assertEqual(host_admission.validate_declaration(agreeing), agreeing)
+        prepared = {**declaration(**supported), "verify_short_lane": {
+            "slots": 2, "bound_seconds": 9, "commands": {"example/alpha": [
+                {"argv": ["just", "lint"], "prepare": ["just", "lint-tools"]},
+                {"argv": ["just", "slow"], "bound_seconds": 90, "prepare": ["just", "slow-tools"]}]}}}
+        self.assertEqual(host_admission.validate_declaration(prepared), prepared)
+        self.assertEqual(short(prepared, "example/alpha", ["just", "lint"]), (2, 9, ["just", "lint-tools"]))
+        self.assertEqual(short(prepared, "example/alpha", ["just", "slow"]), (2, 90, ["just", "slow-tools"]))
+        for order in ([{"argv": ["just", "slow"], "prepare": ["a"]}, {"argv": ["just", "slow"], "prepare": ["b"]}],
+                      [{"argv": ["just", "slow"], "prepare": ["a"]}, ["just", "slow"]]):
+            conflicting = {**declaration(**supported), "verify_short_lane": {
+                "slots": 1, "bound_seconds": 9, "commands": {"example/alpha": order}}}
+            with self.subTest(order), self.assertRaises(host_admission.DeclarationError) as raised:
+                host_admission.validate_declaration(conflicting)
+            self.assertEqual(str(raised.exception), "verify_short_lane")
         good = {"slots": 1, "bound_seconds": 30, "commands": {}}
         cases = [("missing bound", {"argv": ["just", "slow"]}),
                  ("missing argv", {"bound_seconds": 90}),
                  ("extra member", {"argv": ["just", "slow"], "bound_seconds": 90, "live": True}),
                  ("empty argv", {"argv": [], "bound_seconds": 90}),
-                 ("word not a string", {"argv": ["just", 1], "bound_seconds": 90})]
+                 ("word not a string", {"argv": ["just", 1], "bound_seconds": 90}),
+                 ("empty prepare", {"argv": ["just", "slow"], "prepare": []}),
+                 ("prepare word not a string", {"argv": ["just", "slow"], "prepare": ["just", 1]}),
+                 ("prepare not a list", {"argv": ["just", "slow"], "prepare": "just tools"}),
+                 ("prepare without argv", {"prepare": ["just", "tools"]})]
         cases += [(f"bound {bad!r}", {"argv": ["just", "slow"], "bound_seconds": bad})
                   for bad in (0, -1, True, "90", int(threading.TIMEOUT_MAX) + 1)]
         for label, entry in cases:
