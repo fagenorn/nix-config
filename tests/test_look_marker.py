@@ -643,6 +643,13 @@ class KeptTest(unittest.TestCase):
         self.assertEqual(self.kept(merged, "fix"), lm.Kept(False, ()))
         self.assertEqual(self.kept(merged, "approved"), lm.Kept(False, ()))
 
+    def test_a_fix_answer_is_not_kept_across_a_merge_before_the_fix_commit(self):
+        # A merge anywhere in the chain brings in files nobody looked at, so the fix commit that follows it does not
+        # keep the answer: the owner is asked again (the glossary and ADR-delivery-048 say so).
+        merged_first = world([(F, [A, X]), (H, [F])], [PAGE, DOC],
+                             {(A, X): [DOC], (X, A): [DOC], (A, F): [DOC], (X, F): [DOC], (F, H): [PAGE]})
+        self.assertEqual(self.kept(merged_first, "fix"), lm.Kept(False, ()))
+
     def test_judge_lists_candidates_and_needs(self):
         comments = (approval(10, A),)
         facts = [lm.IssueFacts(1200, BODY, comments)]
