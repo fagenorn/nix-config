@@ -24,7 +24,7 @@ from tests.engine_close_out_support import CloseOut
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_land_moved_support import MAIN_GREEN, MAIN_RED
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import CLOSE_OUT_INPUTS, HEAD, MERGE, READ, CloseOutWalk, edges_of, reported
+from tests.engine_route_walk import CLOSE_OUT_INPUTS, MERGE, READ, CloseOutWalk, edges_of, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -148,8 +148,7 @@ class MainRunStepsTest(CloseOutWalk):
         stopped = self.deliver_to_closing(reported("closing", "main-red", self.ended("main-red")))
         self.assertEqual((stopped.action.need, stopped.action.reenter), ("owner-decision", "closing"))
         entry = engine_core.reentry(load(PROCEDURES, "deliver"), CLOSE_OUT_INPUTS,
-                                    self.events_to_closing() + reported("closing", "main-red", self.ended("main-red")),
-                                    HEAD)
+                                    self.events_to_closing() + reported("closing", "main-red", self.ended("main-red")))
         self.assertEqual((entry.step, entry.visit), ("closing", 1))
         cut = [reported("closing", "main-red", self.ended("main-red")),
                [{"type": "continued", "step": entry.step, "visit": entry.visit}]]

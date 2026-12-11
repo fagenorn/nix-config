@@ -183,7 +183,7 @@ class CloseOutCutTest(CloseOutWalk):
         for edge in (("hold-label", "labelled"), ("once-run", "ran"), ("close", "open-criteria")):
             self.assertIn(edge, edges_of(resumed))
         stopped = self.events_to_closing() + reported("closing", "hold", self.ended("hold"))
-        entry = engine_core.reentry(load(PROCEDURES, "deliver"), CLOSE_OUT_INPUTS, stopped, HEAD)
+        entry = engine_core.reentry(load(PROCEDURES, "deliver"), CLOSE_OUT_INPUTS, stopped)
         self.assertEqual((entry.step, entry.visit), ("closing", 1))
         cut_at_closing = [reported("closing", "hold", self.ended("hold")),
                           [{"type": "continued", "step": entry.step, "visit": entry.visit}]]
