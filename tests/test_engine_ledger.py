@@ -822,7 +822,7 @@ class ReplayTest(unittest.TestCase):
 
     def test_a_complete_last_line_without_a_newline_is_dropped(self):
         folded = state("stopped.jsonl", never,
-                       extra=b'{"at":"2026-11-21T16:09:00Z","event":"run_continued"}')
+                       extra=b'{"at":"2026-11-21T16:09:00Z","event":"run_continued","step":"draft"}')
         self.assertEqual(folded.stop, STOP)
 
     def test_the_fold_puts_answerable_false_on_the_stop(self):
