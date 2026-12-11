@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import host_admission, size_caps, verify_history
+from agent_tools.delivery.engine_ledger import RunState
 from agent_tools.hosts import build_slot, slot_ancestry
 
 TIER = "fast"  # standard library only; the holders are small child processes
@@ -425,6 +426,76 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(seen["restored"], seen["small"])  # and put back
         self.assertEqual(sorted(path.name for path in self.slots.glob("ticket-*.lock")), [])
 
+    def test_an_activation_waiting_in_line_takes_the_first_freed_slot_ahead_of_two_waiting_deliveries_which_keep_their_order(self) -> None:
+        directory = build_slot.slot_dir()
+        occupants = [build_slot._take(directory, 2) for _ in range(2)]
+        line = {"a": build_slot.join(directory, "a", False), "b": build_slot.join(directory, "b", False)}
+        line["activation"] = build_slot.join(directory, "activation", False, activation=True)
+        for waiting in line.values():
+            self.addCleanup(build_slot.leave, waiting)
+        # Both slots are held: nobody takes one, the activation included.
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["activation"]))
+
+        # One slot frees and the deliveries poll first: the activation, last to arrive, is still served first.
+        os.close(occupants[0][1])
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["a"]))
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["b"]))
+        first = build_slot.try_admit(directory, 2, line["activation"])
+        self.assertIsNotNone(first)
+        self.addCleanup(os.close, line["activation"].holding)  # the activation marker goes with its slot
+
+        # The next freed slots go to a, then b, whatever the order of their polls.
+        os.close(occupants[1][1])
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["b"]))
+        second = build_slot.try_admit(directory, 2, line["a"])
+        self.assertIsNotNone(second)
+        self.assertIsNone(build_slot.try_admit(directory, 2, line["b"]))
+        os.close(first[1])
+        third = build_slot.try_admit(directory, 2, line["b"])
+        self.assertIsNotNone(third)
+        for _path, descriptor in (second, third):
+            os.close(descriptor)
+
+    def test_an_activation_never_takes_a_held_slot_and_a_second_activation_waits_behind_the_first(self) -> None:
+        directory = build_slot.slot_dir()
+        holders = [self.start_holder(name, 2)[0] for name in ("h0", "h1")]
+        first = build_slot.join(directory, "first", False, activation=True)
+        second = build_slot.join(directory, "second", False, activation=True)
+        delivery = build_slot.join(directory, "delivery", False)
+        for waiting in (first, second, delivery):
+            self.addCleanup(build_slot.leave, waiting)
+        # Every slot is held by another process: the activations' polls take nothing and every holder keeps its slot.
+        for waiting in (first, second, delivery):
+            self.assertIsNone(build_slot.try_admit(directory, 2, waiting))
+        self.assertTrue(all(process.poll() is None for process in holders))
+        self.assertIsNone(build_slot._take(directory, 2))
+
+        # One slot frees: the first activation takes it.
+        holders[0].kill()
+        holders[0].wait()
+        taken = build_slot.try_admit(directory, 2, first)
+        self.assertIsNotNone(taken)
+
+        # Another frees while the first activation holds its slot: the second takes none, and a delivery behind it does,
+        # though a second activation announced itself ahead of it.
+        holders[1].kill()
+        holders[1].wait()
+        self.assertIsNone(build_slot.try_admit(directory, 2, second))
+        announced = build_slot.announce(directory, build_slot.arrival_stamp(), False, True)
+        self.addCleanup(build_slot.withdraw, announced)
+        taken_delivery = build_slot.try_admit(directory, 2, delivery)
+        self.assertIsNotNone(taken_delivery)
+        self.assertIsNone(build_slot.try_admit(directory, 2, second))
+
+        # The first activation's slot frees: the second takes it.
+        os.close(first.holding)
+        os.close(taken[1])
+        taken_second = build_slot.try_admit(directory, 2, second)
+        self.assertIsNotNone(taken_second)
+        for _path, descriptor in (taken_delivery, taken_second):
+            os.close(descriptor)
+        os.close(second.holding)
+
     def test_several_slots_freed_at_once_go_to_the_first_waiters_even_when_the_latest_polls_first(self) -> None:
         directory = build_slot.slot_dir()
         occupants = [build_slot._take(directory, 3) for _ in range(3)]
@@ -490,6 +561,55 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in directory.iterdir()),
                          sorted([name for name in before if name != "ticket-000000000001.lock"]
                                 + [build_slot.LIVE_MARKER]))
+
+    def test_the_line_reader_shows_a_waiting_activation_first_and_marks_it_and_creates_nothing(self) -> None:
+        directory = build_slot.slot_dir()
+        line = {name: build_slot.join(directory, name, False) for name in ("a", "b")}
+        line["activation"] = build_slot.join(directory, "activation", False, activation=True)
+        for waiting in line.values():
+            self.addCleanup(build_slot.leave, waiting)
+        before = sorted(path.name for path in directory.iterdir())
+
+        listed = [(waiter.key, waiter.activation) for waiter in build_slot.line()]
+        self.assertEqual(listed, [("activation", True), ("a", False), ("b", False)])
+        self.assertEqual([build_slot.place(name) for name in ("activation", "a", "b")], [1, 2, 3])
+
+        since = "2026-11-21T16:00:00Z"
+        viewed = {name: build_slot.wait_view(
+            RunState(run=name, project="p", issue=1, stage=None, step=None, wait={"wait": "host-build", "since": since},
+                     stop=None, done=False, last_event=None, process=None, alive=True),
+            datetime(2026, 11, 21, 16, 0, 5, tzinfo=timezone.utc)) for name in ("activation", "a")}
+        viewed = {name: state.wait for name, state in viewed.items()}
+        self.assertEqual({name: wait["activation_ahead"] for name, wait in viewed.items()},
+                         {"activation": False, "a": True})
+        self.assertEqual(sorted(path.name for path in directory.iterdir()), before)
+
+    def test_the_status_reading_of_a_run_not_in_line_shows_no_activation_ahead_of_it(self) -> None:
+        directory = build_slot.slot_dir()
+        waiting = build_slot.join(directory, "activation", False, activation=True)
+        self.addCleanup(build_slot.leave, waiting)
+        state = RunState(run="between-polls", project="p", issue=1, stage=None, step=None,
+                         wait={"wait": "host-build", "since": "2026-11-21T16:00:00Z"},
+                         stop=None, done=False, last_event=None, process=None, alive=True)
+        viewed = build_slot.wait_view(state, datetime(2026, 11, 21, 16, 0, 5, tzinfo=timezone.utc)).wait
+        self.assertEqual((viewed["place"], viewed["activation_ahead"]), (None, False))
+
+    def test_the_line_reader_ranks_a_waiting_activation_last_while_another_activation_holds_the_marker(self) -> None:
+        directory = build_slot.slot_dir()
+        first = build_slot.join(directory, "first", False, activation=True)
+        second = build_slot.join(directory, "second", False, activation=True)
+        delivery = build_slot.join(directory, "delivery", False)
+        for waiting in (first, second, delivery):
+            self.addCleanup(build_slot.leave, waiting)
+        taken = build_slot.try_admit(directory, 1, first)  # the first activation takes the slot and the marker
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, taken[1])
+        self.addCleanup(os.close, first.holding)
+
+        # try_admit passes a delivery over the second activation now, and the readers show the same order.
+        self.assertEqual([waiter.key for waiter in build_slot.line()], ["delivery", "second"])
+        self.assertEqual(build_slot.standing("delivery"), (1, False))
+        self.assertEqual(build_slot.standing("second"), (2, False))
 
     def test_a_waiter_killed_in_line_leaves_it_and_the_next_waiter_takes_the_freed_slot(self) -> None:
         occupant, _ = self.start_holder("occupant", 1)
