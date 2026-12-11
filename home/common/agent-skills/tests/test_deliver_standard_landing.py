@@ -658,7 +658,6 @@ def verified_under_the_lock(calls):
 class CleanSyncCarryTest(unittest.TestCase):
     """A moved head that needs a look leaves the land queue for the verified carry: no carry rests on file names (#2673)."""
 
-    TOUCHED = {"verdict": "needed", "from": SHA, "reason": "own-files-touched", "rule": "own-files", "comment_id": None}
     CARRIED = LookCarryLandingTest.CARRIED
     APPROVED = {"verdict": "approved", "kept_from": None}
     SYNCED = dict(base.LookResumeTest.MOVED, **{"checks-3": base.LookResumeTest.MOVED["checks-2"]})

@@ -537,6 +537,13 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
                 self.assertEqual((status, answer["verdict"]), (0, verdict), answer)
                 self.written.assert_not_called()
 
+    def test_held_in_a_marked_delivery_holds_a_fix_answer_kept_by_the_one_fix_commit_rule(self):
+        # A `fix` answer has no pictures, so no digest line can name it; the fix commit is what the owner asked for.
+        self.read.return_value = {"verdict": "approved", "pr": 12, "head": SHA, "answer": "fix", "kept_from": "3" * 40}
+        status, answer = self.held(self.holder(marked=True))
+        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "held", 12, SHA), answer)
+        self.written.assert_not_called()
+
     def test_held_in_a_marked_delivery_merges_an_approved_head(self):
         self.read.return_value = {"verdict": "approved", "pr": 12, "head": SHA}
         status, answer = self.held(self.holder(marked=True))

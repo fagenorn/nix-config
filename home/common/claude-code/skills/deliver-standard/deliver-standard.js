@@ -3119,7 +3119,6 @@ let lockOut = false
 let leftAt = false
 // The sync merges made under the lock; while there is none, a red poll shows the branch's own failure.
 let lockSyncs = 0
-// True while every head change since the approved head was a clean sync merge: no conflict, no fix, no commit on top.
 let reviewedMerges = lookAt && lookAt.merges ? lookAt.merges : [] // sync merges resolved and reviewed here
 // The head a verified carry already ran for after leaving the queue: a second needed at it stops, never carries again.
 let carriedAt = null
@@ -3174,7 +3173,7 @@ const LOOK_CARRY_VERIFY = { ...VERIFY, properties: { ...VERIFY.properties, merge
 const LOOK_REVERIFY = { ...VERIFY, properties: { ...VERIFY.properties, merge_only: { type: 'boolean' }, untouched: { type: 'boolean' } } }
 const LOOK_CARRY_SCHEMA = { type: 'object', properties: { verdict: { type: 'string' }, from: { type: ['string', 'null'] }, reason: { type: ['string', 'null'] }, rule: { type: ['string', 'null'] }, comment_id: { type: ['integer', 'null'] }, detail: { type: 'string' } }, required: ['verdict'] }
 // The reasons look-approval carry gives for a needed answer; any other reason is an unreadable reply.
-const CARRY_REASONS = ['no-approval', 'source-differs', 'pictures-unreadable', 'pictures-missing', 'pictures-differ', 'not-merges', 'no-look-files', 'look-files-differ', 'own-files-touched', 'picture-input-changed']
+const CARRY_REASONS = ['no-approval', 'source-differs', 'pictures-unreadable', 'pictures-missing', 'pictures-differ', 'not-merges', 'no-look-files', 'look-files-differ']
 // The rules a carried reply may name; with no picture passed it must be look-files.
 const CARRY_RULES = ['pictures', 'look-files']
 const USABLE_PICTURE = /^\/[^\0\r\n]+$/
