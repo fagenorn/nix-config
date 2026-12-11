@@ -59,10 +59,19 @@ alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the 
 skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
 misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n>` line to stderr
-when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
-match; run is a pass that planned and derived, published or failed. The counts live in memory, so a restart starts a new count and the
-first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> held <bytes>` line to
+stderr when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
+match; run is a pass that planned and derived, published or failed. Each run pass is counted under the name of what asked for it (#2667),
+the first of: `first` (no pass has planned in this process), `unkeyed` (the last pass left no signature), the first member of the signature
+that differs from the last pass's (`guests`, `guest_server` or an attribute of `VIEW_INPUTS` without its leading underscore), then the term of
+the forced mark: `floor`, `clock` or `retry` (`_due_term`, set with `_due_ms` from the earliest instant, a clock or a retry winning a tie with
+the floor; a failed pass's re-force is `retry`). The names follow `by`, most frequent first and ties by name, or `by -` when no pass ran.
+Each write to the desk made while a reader is connected is timed from its answer to the pass that draws or skips it, read on `request_clock`
+(`note_write_answered`, `_resolve_writes`): the count, median and worst of the hour's follow `writes` with two decimals (`writes 0 median - worst -`
+when none); a write whose pass failed waits for the retry's, and one still unresolved when the last reader leaves is not timed (#2667).
+The size of the held copy follows `held`, in bytes: read once an hour under `_ingest` (`_held_bytes`), the deep size of the members of the pinned
+signature that are not the live object, leaving out whatever the live inputs reach; 0 with no signature (#2667).
+The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
 3 s) and then answers from the published view, a stream's first frame does the same after `view_wait` (`VIEW_WAIT_SECONDS`, 10 s), and
@@ -2168,6 +2177,7 @@ import copy
 import dataclasses
 import errno
 import fcntl
+import gc
 import glob
 import hashlib
 import hmac
@@ -2654,6 +2664,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._keep()
         finally:
             timing = request_timing.end()
+            console = self.server.console
+            if timing is not None:
+                console.note_write_answered(timing[0].mark, console.request_clock())
             route = self.path.split("?", 1)[0]
             if (timing is not None and route in MANAGER_WRITES
                     and timing[1] > request_timing.SLOW_REQUEST_SECONDS):
@@ -4956,6 +4969,8 @@ IN_PLACE_INPUTS = frozenset({
     "_closed_issues", "_copy_faults", "_enrolling", "_health", "_identities_seen", "_issue_repos", "_last_listed",
     "_move_notes", "_movement", "_probe_failed", "_probe_returned", "_probe_started", "_probing", "_prompt_contact",
     "_shown_under", "_signin_generation", "_signin_live", "_suite_time", "_titles"})
+# The names a pass is counted under when a member of the signature differs (#2667), in the signature's order.
+SIGNATURE_NAMES: tuple[str, ...] = ("guests", "guest_server", *(name.removeprefix("_") for name in VIEW_INPUTS))
 _UNPINNED = object()  # an input that cannot be copied: it equals nothing, so the pass that meets it plans
 
 
@@ -4974,12 +4989,17 @@ def _pinned(name: str, value: object) -> object:
         return _UNPINNED
 
 
-def _same_signature(pinned: tuple, current: tuple) -> bool:
-    """Whether every member of `current` is the object pinned, or equals it (identity first, then equality)."""
+def _same_member(pinned: object, current: object) -> bool:
+    """Whether a member of a signature is the object pinned, or equals it (identity first, then equality); one that cannot be compared differs."""
     try:
-        return len(pinned) == len(current) and all(a is b or a == b for a, b in zip(pinned, current))
+        return pinned is current or bool(pinned == current)
     except Exception:
         return False
+
+
+def _same_signature(pinned: tuple, current: tuple) -> bool:
+    """Whether every member of `current` is the object pinned, or equals it (`_same_member`)."""
+    return len(pinned) == len(current) and all(_same_member(a, b) for a, b in zip(pinned, current))
 
 
 def _input_key(arguments: object) -> bytes:
@@ -5057,12 +5077,18 @@ class _RebuildPlan:
     name: str | None
     key: bytes | None
     due_ms: int | None = None  # the earliest instant a clock comparison of the plan, and once derived of the views, flips (#2590)
+    due_term: str = "floor"  # what `due_ms` is: `clock`, `retry` or `floor` (#2667)
 
 
 def _earliest(*instants: int | None) -> int | None:
     """The smallest of the instants that are named, None when none is."""
     named = [at for at in instants if at is not None]
     return min(named) if named else None
+
+
+def _earliest_term(*terms: tuple[str, int | None]) -> tuple[int, str]:
+    """The earliest of the named instants and its term; of equal instants the term listed first wins. At least one is named."""
+    return min((at, rank, name) for rank, (name, at) in enumerate(terms) if at is not None)[0::2]
 
 
 def _without_clock(inputs: dict) -> dict:
@@ -5421,6 +5447,9 @@ class ConsoleService(ActionPermit):
         self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
         self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-131)
+        self._due_term: str | None = None  # what `_due_ms` is, `clock`, `retry` or `floor`, for the hourly line's naming of a due pass; in memory only (#2667)
+        self._forced_by: str | None = None  # the term a forced mark carries to the pass that plans it; cleared by that plan (#2667)
+        self._planned_once = False  # a pass has planned in this process; the first one is named `first` (#2667)
         self._numbers_retry_ms: int | None = None  # the instant after which an account-numbers write that did not land is tried again (ADR-console-131)
         self._revive_since_ms = int(clock() * 1000)
         self._retention_seconds = retention_seconds
@@ -5482,6 +5511,10 @@ class ConsoleService(ActionPermit):
         self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
         self._pass_counts_lock = threading.Lock()
         self._passes_skipped = self._passes_run = 0  # passes since the hour began, for the hourly line; in memory, a restart starts a new count (#2647)
+        self._pass_reasons: collections.Counter[str] = collections.Counter()  # the hour's run passes by the name of what asked for them (#2667)
+        self._pending_writes: list[tuple[int, float]] = []  # (mark, request clock at its answer) of the writes whose view is not drawn yet (#2667)
+        self._writes_resolved = 0  # the highest mark a published or skipped pass has covered, for `note_write_answered`
+        self._write_seconds: list[float] = []  # the hour's write-to-view seconds, for the hourly line
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -5897,9 +5930,14 @@ class ConsoleService(ActionPermit):
                 self._publish(guests=guests, cause=cause)
             return
         self._marked += 1
+        if cause == "write" and self._readers > 0:
+            request_timing.mark(self._marked)  # a write made inside a request is timed from its answer to the view that shows it (#2667)
         forced = cause == "due"
+        if forced:
+            self._forced_by = self._due_term
         if self._failed_guests is not None:  # the next mark retries a failed pass, forced, with its guests
             guests, forced, self._failed_guests = guests or self._failed_guests, True, None
+            self._forced_by = "retry"
         if self._stale is None:
             self._stale = [cause, guests, forced]
         else:
@@ -5926,6 +5964,9 @@ class ConsoleService(ActionPermit):
         """Release one reader's count when its connection ends."""
         with self._ingest:
             self._readers = max(0, self._readers - 1)
+            if self._readers == 0:
+                with self._pass_counts_lock:
+                    self._pending_writes.clear()  # a write whose desk closed is not timed (#2667)
 
     def need_view(self, wait: float | None = None) -> bool:
         """Return once the published view covers every write stored before this call (ADR-console-126).
@@ -6039,7 +6080,7 @@ class ConsoleService(ActionPermit):
         `console: slow_rebuild <cause> <seconds>`. The derive runs outside `_ingest` from the key's unpickled bytes, or
         from a deep copy of the plan's derive arguments when the key cannot be pickled (ADR-console-126).
         """
-        started = covered = None
+        started = covered = reason = None
         try:
             with self._ingest:
                 first, guests, forced = self._stale
@@ -6053,19 +6094,22 @@ class ConsoleService(ActionPermit):
                     if self._last_signature is not None and _same_signature(self._last_signature, signature):
                         if self._verify_signature:
                             self._check_signature(guests, last)
-                        self._count_pass(skipped=True)
+                        self._count_skipped()
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
+                        self._resolve_writes(covered)
                         return
                     key = self._plan(guests, last[1]).key
                     if key is not None and hashlib.sha256(key).digest() == last[0]:
                         self._last_signature = self._pin_signature(signature)
-                        self._count_pass(skipped=True)
+                        self._count_skipped()
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
+                        self._resolve_writes(covered)
                         return
+                reason = self._pass_reason(signature)
                 started = time.monotonic()
                 plan = self._plan(guests, self._real_clock())
                 self._keep_numbers(plan)
@@ -6087,8 +6131,10 @@ class ConsoleService(ActionPermit):
                 else:
                     owner, members = snapshot
                 derived = self._derive(owner, members, guests)
-            plan = dataclasses.replace(plan, due_ms=_earliest(  # the plan's and the views' earliest flip, a numbers write's retry and the floor
-                plan.due_ms, derived[3], self._numbers_retry_ms, int(plan.at * 1000) + FULL_PASS_FLOOR_SECONDS * 1000))
+            due_ms, due_term = _earliest_term(  # the plan's and the views' earliest flip, a numbers write's retry and the floor
+                ("clock", _earliest(plan.due_ms, derived[3])), ("retry", self._numbers_retry_ms),
+                ("floor", int(plan.at * 1000) + FULL_PASS_FLOOR_SECONDS * 1000))
+            plan = dataclasses.replace(plan, due_ms=due_ms, due_term=due_term)
             self._publish_derived(plan, derived[:3], tailnet, epoch, guests, covered, pinned)
         except BaseException:
             if covered is not None:
@@ -6096,7 +6142,7 @@ class ConsoleService(ActionPermit):
             raise
         finally:
             if started is not None:
-                self._count_pass(skipped=False)
+                self._count_run(reason)
                 seconds = time.monotonic() - started
                 tally = self._rebuild_tally.setdefault(cause, [0, 0.0])
                 tally[0] += 1
@@ -6104,16 +6150,58 @@ class ConsoleService(ActionPermit):
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
 
-    def _count_pass(self, *, skipped: bool) -> None:
-        """Count one pass for the hourly line: skipped (drawn with no derive) or run (planned and derived, published or failed)."""
+    def _count_skipped(self) -> None:
+        """Count one pass for the hourly line as skipped: drawn with no derive."""
         with self._pass_counts_lock:
-            if skipped:
-                self._passes_skipped += 1
+            self._passes_skipped += 1
+
+    def _count_run(self, reason: str) -> None:
+        """Count one pass for the hourly line as run (planned and derived, published or failed), under the name of what asked for it."""
+        with self._pass_counts_lock:
+            self._passes_run += 1
+            self._pass_reasons[reason] += 1
+
+    def _pass_reason(self, signature: tuple) -> str:
+        """The name a pass that plans is counted under (#2667): `first`, `unkeyed`, the first member of `signature` that differs
+        from the last pass's, else the term the forced mark carries. Clears that term; `_ingest` held."""
+        forced_by, self._forced_by = self._forced_by, None
+        if not self._planned_once:
+            self._planned_once = True
+            return "first"
+        if self._last_signature is None:
+            return "unkeyed"
+        for name, pinned, current in zip(SIGNATURE_NAMES, self._last_signature, signature):
+            if not _same_member(pinned, current):
+                return name
+        return forced_by or "floor"
+
+    def note_write_answered(self, mark: int | None, sent: float) -> None:
+        """A write to the desk was answered at `sent` on the request clock; `mark` is the write mark it made, or None (#2667).
+
+        A pass that already drew or skipped past `mark` makes the time 0; otherwise the write is kept until one does
+        (`_resolve_writes`) or the last reader leaves (`close_reader`)."""
+        if mark is None:
+            return
+        with self._pass_counts_lock:
+            if self._readers == 0:  # the last reader left before the answer: `close_reader` has cleared, and this one is not timed
+                return
+            if mark <= self._writes_resolved:
+                self._write_seconds.append(0.0)
             else:
-                self._passes_run += 1
+                self._pending_writes.append((mark, sent))
+
+    def _resolve_writes(self, covered: int) -> None:
+        """A pass drew or skipped every write up to `covered`: end the time of each pending one at the request clock now (#2667)."""
+        now = self.request_clock()
+        with self._pass_counts_lock:
+            self._writes_resolved = max(self._writes_resolved, covered)
+            for mark, sent in self._pending_writes:
+                if mark <= covered:
+                    self._write_seconds.append(now - sent)
+            self._pending_writes = [(mark, sent) for mark, sent in self._pending_writes if mark > covered]
 
     def poll_pass_counts(self) -> None:
-        """Write one `console: passes <hour> skipped <n> run <n>` line to stderr when the UTC hour the counts began in has ended, then reset them.
+        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
 
         The first line after a start covers the partial hour from the start (#2647).
         """
@@ -6121,9 +6209,42 @@ class ConsoleService(ActionPermit):
         with self._pass_counts_lock:
             if hour == self._passes_hour:
                 return
-            line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run)
+        with self._ingest:  # taken before `_pass_counts_lock`, as `close_reader` does
+            held = self._held_bytes()
+        with self._pass_counts_lock:
+            if hour == self._passes_hour:
+                return
+            line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
+                                                     self._write_seconds, held)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
+            self._pass_reasons.clear()
+            self._write_seconds = []
         print(line, file=sys.stderr)
+
+    def _held_bytes(self) -> int:
+        """The bytes the last pass's pinned signature holds of its own (#2667): the deep size of each member that is not the live
+        object, leaving out every object reachable from the live `VIEW_INPUTS` values and counting each object once. `_ingest` held."""
+        if self._last_signature is None:
+            return 0
+        seen: set[int] = set()
+        skipped = (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType)
+
+        def walk(roots: list, size: bool) -> int:
+            total, pending = 0, list(roots)
+            while pending:
+                item = pending.pop()
+                if id(item) in seen or isinstance(item, skipped):
+                    continue
+                seen.add(id(item))
+                if size:
+                    total += sys.getsizeof(item)
+                pending.extend(gc.get_referents(item))
+            return total
+
+        live = [getattr(self, name) for name in VIEW_INPUTS]
+        held = [member for member, current in zip(self._last_signature[2:], live) if member is not current]
+        walk(live, False)
+        return walk(held, True)
 
     def _input_signature(self, guests: bool) -> tuple:
         """The inputs a pass derives from, read before anything is planned: `guests`, whether a guest server stands, and
@@ -6165,7 +6286,10 @@ class ConsoleService(ActionPermit):
             else:
                 self._stale[1] = self._stale[1] or guests
                 self._stale[2] = True
-            self._due_ms = _earliest(self._due_ms, self._retry_instant())  # the poll round that finds it marks the retry (ADR-console-131)
+                self._forced_by = "retry"
+            retry = self._retry_instant()  # the poll round that finds it marks the retry (ADR-console-131)
+            if self._due_ms is None or retry < self._due_ms or (retry == self._due_ms and self._due_term != "clock"):
+                self._due_ms, self._due_term = retry, "retry"
         with self._published:
             self._drawn = max(self._drawn, covered)
             self._published.notify_all()
@@ -6255,11 +6379,12 @@ class ConsoleService(ActionPermit):
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
+        self._resolve_writes(covered)
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
         if self._verify_signature:
             self._verify_key = plan.key
-        self._due_ms = plan.due_ms  # replaced by each pass that plans (ADR-console-131)
+        self._due_ms, self._due_term = plan.due_ms, plan.due_term  # replaced by each pass that plans (ADR-console-131)
 
     def _narrow_guest_snapshot(self) -> None:
         """Admit guests under the current access and name now, keeping the views of the logins whose projects are unchanged; `_ingest` held.
