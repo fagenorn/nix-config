@@ -600,6 +600,27 @@ LOOP = inline(
 
 
 class ContinueTest(unittest.TestCase):
+    def test_a_stale_result_reenters_its_step_and_rewinds_its_visit(self) -> None:
+        doc = toy()
+        step(doc, "review")["holds"] = "live"
+        self.assertEqual(reentry(doc, INPUTS, E1), Reentry(step="review", visit=1, stale=("review",)))
+        self.assertEqual(
+            next_action(doc, INPUTS, E1 + [C("review", 1)]),
+            StartSession(
+                step="review",
+                visit=2,
+                role="reviewer",
+                prompt="review.md",
+                reply="review.reply.json",
+                args=(("draft.summary", "s"),),
+            ),
+        )
+
+    def test_a_rewind_forgets_the_stale_results_it_discarded(self) -> None:
+        doc = toy()
+        step(doc, "review")["holds"] = "live"
+        self.assertEqual(reentry(doc, INPUTS, E1 + [C("review", 1)]), Reentry("review", 2, ()))
+
     def test_a_pinned_stop_reenters_at_its_reenter_step_whatever_is_stale(self) -> None:
         doc = toy()
         doc["stops"]["needs-owner"]["pinned"] = True
@@ -671,6 +692,55 @@ class ContinueTest(unittest.TestCase):
         events = pair("scope", "ok")
         self.assertEqual(reentry(toy(), INPUTS, events), Reentry("draft", 1, ()))
         self.assertEqual(next_action(toy(), INPUTS, events + [C("draft", 1)]), DRAFT(1))
+
+    def test_a_live_result_is_stale(self) -> None:
+        doc = toy()
+        step(doc, "scope")["holds"] = "live"
+        events = pair("scope", "ok") + [{"type": "entered", "step": "draft"}]
+        self.assertEqual(reentry(doc, INPUTS, events), Reentry("scope", 1, ("scope",)))
+        self.assertEqual(next_action(doc, INPUTS, events + [C("scope", 1)]), SCOPE(2))
+
+    def test_a_read_result_is_stale(self) -> None:
+        doc = toy()
+        step(doc, "scope")["holds"] = "read"
+        events = pair("scope", "ok") + [{"type": "entered", "step": "draft"}]
+        self.assertEqual(reentry(doc, INPUTS, events), Reentry("scope", 1, ("scope",)))
+
+    def test_the_earliest_stale_result_in_executed_order_wins(self) -> None:
+        doc = toy()
+        by_id = {item["id"]: item for item in doc["steps"]}
+        doc["steps"] = [by_id[name] for name in ("scope", "tally", "review", "draft")]
+        by_id["draft"]["holds"] = "live"
+        by_id["review"]["holds"] = "live"
+        self.assertEqual(reentry(doc, INPUTS, E1), Reentry("draft", 1, ("draft", "review")))
+        self.assertEqual(next_action(doc, INPUTS, E1 + [C("draft", 1)]), DRAFT(2))
+
+    def test_a_stale_result_wins_over_again(self) -> None:
+        doc = toy()
+        doc["stops"]["needs-owner"]["reenter"] = "scope"
+        doc["stops"]["needs-owner"]["again"] = ["draft"]
+        plain = toy()
+        plain["stops"]["needs-owner"]["reenter"] = "scope"
+        for each in (doc, plain):
+            step(each, "review")["holds"] = "live"
+        self.assertEqual(reentry(doc, INPUTS, E1), reentry(plain, INPUTS, E1))
+        self.assertEqual(reentry(doc, INPUTS, E1), Reentry("review", 1, ("review",)))
+        self.assertEqual(engine_core.again(doc, INPUTS, E1), Reentry("draft", 1, ()))
+
+    def test_only_a_steps_latest_result_is_judged(self) -> None:
+        doc = toy()
+        step(doc, "draft")["holds"] = "live"
+        events = (
+            pair("scope", "ok")
+            + [
+                {"type": "entered", "step": "draft"},
+                {"type": "outcome", "step": "draft", "outcome": "stuck"},
+                {"type": "entered", "step": "draft"},
+                {"type": "outcome", "step": "draft", "outcome": "drafted", "result": DRAFTED},
+                {"type": "entered", "step": "review"},
+            ]
+        )
+        self.assertEqual(reentry(doc, INPUTS, events), Reentry("draft", 2, ("draft",)))
 
     def test_a_mutating_command_is_rechecked_once_for_each_visit_a_rewind_discarded(self) -> None:
         history = pair("a", "ok") + pair("m", "ok") + [{"type": "entered", "step": "m"}]
