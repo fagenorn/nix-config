@@ -46,11 +46,11 @@ starving. Nothing starts while `alone` is true. A waiter may start when
 
 A first waiter that can never fit (today the Nodo main build, 20.4 GiB, under the four-slot rule) is not refused: it runs alone, ADR-delivery-051.
 A charge is classed so only on a reading taken after the last holder ended (`FloorReading.settled`, which the caller works out); on an
-older one the waiter is an ordinary head until a newer reading is taken. A claim that runs alone is re-judged on each reading taken
-after it started (`Admission.alone_fits`): once its whole charge is free above the floor it holds the pool no longer and the ordinary
-rule admits others beside it.
-It starts, whatever the floor says, once nothing is held (`runs_alone`; the caller records the claim as alone, so `alone` is then
-true for every other waiter until it ends). While holders remain, jobs behind it pass it, each by the rules above, for at most `ALONE_PASS_SECONDS`
+older one the waiter is an ordinary head until a newer reading is taken.
+It starts, whatever the floor says, once nothing is held (`runs_alone`; the caller records the claim as alone). The caller passes
+`alone` true for every other waiter while such a claim is held, except that the claim is re-judged on each reading taken after it
+started (`Admission.alone_fits`): once its whole charge is free above the floor it holds the pool no longer, `alone` is false and the
+ordinary rule admits others beside it. While holders remain, jobs behind it pass it, each by the rules above, for at most `ALONE_PASS_SECONDS`
 of its `waited`; after that nothing starts and the line drains until the holders have ended and it starts. It never stalls the line
 and is never starved.
 

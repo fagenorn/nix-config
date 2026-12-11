@@ -538,6 +538,18 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
             self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [False])
 
+    def test_a_reading_taken_while_a_holder_runs_is_older_than_the_end_of_that_holder(self) -> None:
+        self.budget_host(available_gib=43.0)
+        with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
+            time.sleep(0.05)  # the holder took its slot before the reading
+            self.read_floor(12.0)  # a busy host as the holder runs: 2 GiB above the floor
+            time.sleep(0.05)
+        # the holder ended after the reading; only the stamp it leaves as it ends dates that, its claim being older than the reading
+        said: list[str] = []
+        self.wait_in_vain(said)  # the 8 GiB session is no never-fit on that reading: it waits as an ordinary head, not alone
+        self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
+        self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])
+
     def test_an_alone_claim_whose_job_fits_on_a_fresh_reading_releases_the_pool_to_others(self) -> None:
         self.budget_host(available_gib=25.0)  # 15 GiB above the floor, under the 20 GiB the alone job is charged
         alone = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 20 << 30, time.time() - 1000, None, True))
