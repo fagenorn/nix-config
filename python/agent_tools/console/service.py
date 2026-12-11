@@ -55,9 +55,14 @@ each by identity and then by equality against the last pass's, pinned beside `_l
 pass (ADR-console-131): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
 `clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
 bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
-alone. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
+alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the plan's clock, so a pass the signature compare would
+skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
+misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. A due pass, like any, runs only while a pass is
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n>` line to stderr
+when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
+match; run is a pass that planned and derived, published or failed. The counts live in memory, so a restart starts a new count and the
+first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
 3 s) and then answers from the published view, a stream's first frame does the same after `view_wait` (`VIEW_WAIT_SECONDS`, 10 s), and
@@ -2479,6 +2484,9 @@ REBUILD_THREAD = "console-rebuild"
 # of 1.2 to 1.72 s a change shows within 1.72 + 1.5 + 1.72 = 4.9 s, inside the 5 s bound, and under continuous change the console
 # is idle about 47 percent of each cycle (1.5 of 3.22 s).
 REBUILD_INTERVAL_SECONDS = 1.5
+# The longest a view goes without a full pass (a forced `due` mark, no compare) after the last pass that planned: a backstop for an input the
+# signature compare misses, drawn within this plus one poll round, at most 60 passes an hour (ADR-console-131).
+FULL_PASS_FLOOR_SECONDS = 60
 # A state read waits at most this long for the pass it asked for, then answers from the published view (ADR-console-126): the
 # callers of `/api/state` time out at 5 s, and the rest of a running pass, the interval and one more pass can pass 4.9 s.
 STATE_WAIT_SECONDS = 3.0
@@ -5470,6 +5478,9 @@ class ConsoleService(ActionPermit):
         self._last_pass_end: float | None = None  # `_monotonic` when the last pass ended, drawn, skipped or failed; in memory (ADR-console-126)
         self._ingest = self._ingest_lock = _IngestLock(self._claim_rebuild)
         self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
+        self._pass_counts_lock = threading.Lock()
+        self._passes_skipped = self._passes_run = 0  # passes since the hour began, for the hourly line; in memory, a restart starts a new count (#2647)
+        self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
         self._storing = threading.Lock()
@@ -6040,6 +6051,7 @@ class ConsoleService(ActionPermit):
                     if self._last_signature is not None and _same_signature(self._last_signature, signature):
                         if self._verify_signature:
                             self._check_signature(guests, last)
+                        self._count_pass(skipped=True)
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -6047,6 +6059,7 @@ class ConsoleService(ActionPermit):
                     key = self._plan(guests, last[1]).key
                     if key is not None and hashlib.sha256(key).digest() == last[0]:
                         self._last_signature = self._pin_signature(signature)
+                        self._count_pass(skipped=True)
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -6072,7 +6085,8 @@ class ConsoleService(ActionPermit):
                 else:
                     owner, members = snapshot
                 derived = self._derive(owner, members, guests)
-            plan = dataclasses.replace(plan, due_ms=_earliest(plan.due_ms, derived[3], self._numbers_retry_ms))  # the plan's and the views' earliest flip, and a numbers write's retry
+            plan = dataclasses.replace(plan, due_ms=_earliest(  # the plan's and the views' earliest flip, a numbers write's retry and the floor
+                plan.due_ms, derived[3], self._numbers_retry_ms, int(plan.at * 1000) + FULL_PASS_FLOOR_SECONDS * 1000))
             self._publish_derived(plan, derived[:3], tailnet, epoch, guests, covered, pinned)
         except BaseException:
             if covered is not None:
@@ -6080,12 +6094,34 @@ class ConsoleService(ActionPermit):
             raise
         finally:
             if started is not None:
+                self._count_pass(skipped=False)
                 seconds = time.monotonic() - started
                 tally = self._rebuild_tally.setdefault(cause, [0, 0.0])
                 tally[0] += 1
                 tally[1] += seconds
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _count_pass(self, *, skipped: bool) -> None:
+        """Count one pass for the hourly line: skipped (drawn with no derive) or run (planned and derived, published or failed)."""
+        with self._pass_counts_lock:
+            if skipped:
+                self._passes_skipped += 1
+            else:
+                self._passes_run += 1
+
+    def poll_pass_counts(self) -> None:
+        """Write one `console: passes <hour> skipped <n> run <n>` line to stderr when the UTC hour the counts began in has ended, then reset them.
+
+        The first line after a start covers the partial hour from the start (#2647).
+        """
+        hour = int(self._real_clock() // 3600)
+        with self._pass_counts_lock:
+            if hour == self._passes_hour:
+                return
+            line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run)
+            self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
+        print(line, file=sys.stderr)
 
     def _input_signature(self, guests: bool) -> tuple:
         """The inputs a pass derives from, read before anything is planned: `guests`, whether a guest server stands, and
@@ -6417,7 +6453,8 @@ class ConsoleService(ActionPermit):
         """Append the capacity rows a limit report describes; ValueError if it is not one.
 
         A reading equal to the profile's last one, apart from its time, is stored and folded but does not mark the
-        view stale; the `due` pass the poll round marks at its next flip still draws its age text.
+        view stale; its new time changes `_capacity`, a view input, so the next poll round's mark plans and draws it
+        (ADR-console-128).
         """
         report = capacity.parse_report(json.loads(body.decode("utf-8")))
         with self._ingest:
@@ -12487,9 +12524,10 @@ class ConsoleService(ActionPermit):
     def poll_due(self) -> None:
         """Mark the view `due`, ending each poll round, once the clock has reached the instant the last pass named (ADR-console-131).
 
-        That instant is the earliest at which a clock comparison of the plan or the derive flips, or a retry one
-        `session_poll_seconds` after a failed pass or an unwritten numbers write. Before it the round marks nothing: the
-        clock alone forces no pass. The mark is forced, so the pass plans and derives, and it clears the instant, which the
+        That instant is the earliest at which a clock comparison of the plan or the derive flips, a retry one
+        `session_poll_seconds` after a failed pass or an unwritten numbers write, or the floor, `FULL_PASS_FLOOR_SECONDS`
+        after the last pass that planned. Before it the round marks nothing: the clock alone forces no pass, and the floor
+        forces one at most a floor plus one poll round on. The mark is forced, so the pass plans and derives, and it clears the instant, which the
         pass it runs replaces.
         """
         with self._ingest:
@@ -12503,7 +12541,7 @@ class ConsoleService(ActionPermit):
         polls = (("poll_sessions", "session_poll"), ("poll_deliveries", "delivery_poll"),
                  ("poll_engine_runs", "engine_poll"), ("renudge", "renudge"), ("finish_stops", "stop_poll"),
                  ("revive", "revive"), ("nudge_idle", "idle_nudge"), ("retry_lost", "retry"),
-                 ("poll_due", "due_poll"))
+                 ("poll_due", "due_poll"), ("poll_pass_counts", "pass_counts_poll"))
         while not self._stop.wait(self._session_poll_seconds):
             for method, label in polls:
                 try:
