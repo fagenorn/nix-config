@@ -390,6 +390,16 @@ class ConformanceRecipeTest(unittest.TestCase):
         self.assertIsNone(bound_doing.doing(self.doing)["build"])
         self.assertIn('"state":"ended"', self.doing.read_text())
 
+    def test_a_build_that_prints_no_out_path_stops_conformance_without_running_one_from_path(self) -> None:
+        process = self.start(STUB_OUT="")
+        self.await_started()
+        (self.tmp / "release").touch()
+        _, err = process.communicate(timeout=60)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertNotEqual(process.returncode, 5)
+        self.assertFalse((self.tmp / "conformance.argv").exists())
+        self.assertIn("no out path", err)
+
 
 if __name__ == "__main__":
     unittest.main()
