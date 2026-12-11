@@ -679,8 +679,9 @@ needs both.
 
 ## Host declaration and `prepare`
 
-`home/common/agent-skills/host-declarations/eleven-m5.json` gives nix-config's short commands
-(`just lint`, `just conformance`) a `prepare` argv that `verify-slot` runs before their bound
-(ADR-delivery-049). An older reader of the declaration (an installed platform `verify-slot`, or an
-engine checkout copy from before that change) refuses a declaration with `prepare`, so this
-declaration is installed when no verification is running.
+A short command's entry in `home/common/agent-skills/host-declarations/eleven-m5.json` may carry a
+`prepare` argv that `verify-slot` runs before the command's bound (ADR-delivery-049). The declaration
+does not carry one yet: it gains `prepare` for nix-config's `just lint` and `just conformance`
+(`just lint-tools`, `just conformance-tools`) in a second change, after the reader that accepts it is
+switched on and every branch has taken it in, because an older reader (an installed platform
+`verify-slot`, or an engine checkout copy from before this change) refuses a declaration with `prepare`.

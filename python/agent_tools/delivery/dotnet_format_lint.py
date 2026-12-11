@@ -64,7 +64,7 @@ Two modes beside the plain run (issue 2642). A bounded command's tools are built
 starts, so the lint knows when it is bounded: `VERIFY_SLOT_BOUND_SECONDS` is set and not empty (`verify-slot`
 sets it for a short command it ends at a bound).
 
-- `--prepare` (the host declaration's `prepare` of `just lint`, run by `verify-slot` before the bound, and by `just
+- `--prepare` (the `prepare` of `just lint` that the host declaration is to carry, run by `verify-slot` before the bound, and by `just
   lint-tools`): discovery as above, and with no source it exits 0. It builds nothing more than the tools and
   runs no formatter. A link hit exits 0 at once, without the lock or a build slot. On a miss it takes one of the
   host's build slots (`agent_tools.hosts.build_slot.hold`, waiting at most `SLOT_WAIT_SECONDS`, 600, and printing
