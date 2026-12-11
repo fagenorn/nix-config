@@ -216,7 +216,8 @@ class VerifyTreeAlertTest(VerifyTreeCase):
             cwd=self.d / "work", capture_output=True, text=True, timeout=60,
             env={**self.env, "HOME": str(self.d / "home"), "VERIFY_SLOT_DIR": str(self.d / "slots"),
                  "VERIFY_SLOT_FOOTPRINT": str(fake),
-                 "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"})
+                 "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2",
+                 "AGENT_TREE_SAMPLED": ""})  # the proof may run inside a sampled slot, where a run samples nothing
         self.assertEqual(run.returncode, 0, run.stderr)
         self.sample_ok("2026-11-24T12:01:00", "--slot-history", str(history))
         self.sample_ok("2026-11-24T12:02:00", "--slot-history", str(history))

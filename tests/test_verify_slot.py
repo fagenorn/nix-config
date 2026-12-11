@@ -154,6 +154,7 @@ class SlotHarness:
         if owner is not None:
             env["CLAUDE_CODE_SESSION_ID"] = owner
         env.pop(build_slot.ENV, None)
+        env.pop("AGENT_TREE_SAMPLED", None)  # the proof may run inside a sampled slot; its entries then say so
         return {**env, "HOME": home or self.home, "PYTHONPATH": str(REPO_ROOT / "python"),
                 SLOT_DIR_ENV: str(self.slots), "VERIFY_SLOT_FOOTPRINT": str(Path(self.home) / "no-footprint"),
                 build_slot.DIR_ENV: str(Path(self.home) / "build-slots")}

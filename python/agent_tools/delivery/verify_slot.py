@@ -132,8 +132,12 @@ whole argv, the working directory relative to the repository root and the non-em
 Its `tree_peak_bytes` and `tree_peak_at`
 are the largest footprint of the command's whole process tree and the time it was read, measured
 while the command ran by `agent_tools.delivery.verify_tree` (both null when nothing was read, as
-when the command never started or the host has no `footprint`); `VERIFY_SLOT_FOOTPRINT` names
-another footprint program beside `VERIFY_SLOT_DIR`, a test seam. A setup or usage error records nothing.
+when the command never started, the run was shorter than the first read at 5 s or the host has no `footprint`);
+`VERIFY_SLOT_FOOTPRINT` names another footprint program beside `VERIFY_SLOT_DIR`, a test seam.
+One sampler reads a tree: the run exports `AGENT_TREE_SAMPLED=<its pid>` to its command, and a run whose environment
+carries that variable naming a live pid starts no sampler, as an outer run's already reads its tree; it writes null
+peak keys and `tree_peak_outer` true (false otherwise, and in `--report` too). A dead pid is ignored and the run samples.
+A setup or usage error records nothing.
 A failed append prints `HISTORY_FAILED_LINE` once and leaves the exit code alone. `--report PATH`
 writes the run's history entry, the same JSON object as its `history.jsonl` line, to PATH, plus
 `"bound_seconds"` (the bound it was ended at) when a short command reached its bound and was ended, so a
@@ -370,6 +374,7 @@ class _Run:
         self.child: subprocess.Popen | None = None
         self.grouped = False
         self.tree: tuple[int | None, str | None] = (None, None)
+        self.tree_outer = False  # an outer run's sampler reads the child's tree, so this run started none
         self.bound_ended: int | None = None  # the bound a short command reached and was ended at
 
     def handle(self, signum: int, _frame: object) -> None:
@@ -814,6 +819,9 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
         # The child inherits the build slot's descriptor, so the slot stays held while the command's work outlives this process.
         slots = build_slot.fds()
         env = build_slot.dotnet_off(os.environ)  # a .NET build leaves no server holding the slot
+        outer = verify_tree.outer_sampled(os.environ)
+        if not outer:
+            env = verify_tree.sampled_env(env, os.getpid())  # a run inside the command starts no sampler of its own
         if bound is None:
             child = subprocess.Popen(argv, pass_fds=slots, env=env)
         elif interactive:
@@ -828,12 +836,14 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
         return CANNOT_START_EXIT
     run.grouped = bound is not None
     run.child = child
+    run.tree_outer = outer
     # A signal that arrived while the child was being created found no child to forward to.
     if run.received is not None:
         run.handle(run.received, None)
     first, interval = verify_tree.schedule()
-    sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval)
-    sampler.start()
+    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval)
+    if sampler is not None:
+        sampler.start()
     try:
         code = _wait_forwarded(child, run) if bound is None else _wait_bounded(child, bound, run)
         if bound is not None and (interactive or run.received is not None):
@@ -841,7 +851,8 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
             # interrupt goes to the child's foreground group alone, so the wrapper never learns of it.
             _reap_group(child)
     finally:
-        run.tree = sampler.stop()
+        if sampler is not None:
+            run.tree = sampler.stop()
         if interactive:
             _foreground(os.getpgrp())
     if run.received is not None:
@@ -961,6 +972,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             entry = verify_history.entry(group, argv, started, waited, held_seconds, code, joined,
                                          owner=os.environ.get(OWNER_ENV) or None, lane=lane,
                                          tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1],
+                                         tree_peak_outer=run.tree_outer,
                                          head=head, tree=tree, directory=subdirectory,
                                          selection={name: os.environ[name] for name in
                                                     (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV,

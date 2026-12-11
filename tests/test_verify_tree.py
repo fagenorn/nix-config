@@ -19,6 +19,7 @@ from unittest import mock
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import verify_history, verify_slot, verify_tree
+from agent_tools.hosts import build_slot
 
 TIER = "fast"
 
@@ -65,7 +66,10 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.log = self.d / "footprint.log"
 
     def run_verify(self, argv, footprint):
-        env = {**os.environ, "PYTHONPATH": str(ROOT / "python"), "HOME": str(self.d / "home"),
+        # the proof may itself run inside a held, sampled slot, which sets these for its children
+        inherited = {name: value for name, value in os.environ.items()
+                     if name not in (build_slot.ENV, build_slot.HANDED_ENV, verify_tree.SAMPLED_ENV)}
+        env = {**inherited, "PYTHONPATH": str(ROOT / "python"), "HOME": str(self.d / "home"),
                "VERIFY_SLOT_DIR": str(self.d / "slots"), "VERIFY_SLOT_FOOTPRINT": str(footprint),
                "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"}
         (self.d / "home").mkdir(exist_ok=True)
@@ -96,6 +100,32 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.assertEqual(arguments[1], pid_file.read_text())
         self.assertEqual(arguments[2:7], ["-t", "-f", "bytes", "--noCategories", "-j"])
         self.assertEqual(len(arguments), 8)
+
+    def test_a_build_slot_run_inside_a_verify_run_makes_no_footprint_call_and_its_line_notes_the_outer_run(self):
+        declaration = json.loads(
+            (ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+        target = self.d / "home/.agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({**declaration, "build_slots": 1}))
+        fake = fake_footprint(self.d, [TREE])
+        pid_file = self.d / "child.pid"
+        code = (
+            "import os, subprocess, sys, time\n"
+            "open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+            "subprocess.run([sys.executable, '-m', 'agent_tools.hosts.build_slot_run', 'run', '--', sys.executable,\n"
+            "                '-c', 'import time; time.sleep(0.6)'], check=True)\n"
+            "time.sleep(0.4)\n")
+        with mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.d / "build-slots")}):
+            result, lines = self.run_verify([sys.executable, "-c", code, str(pid_file)], fake)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.log_lines()]
+        self.assertTrue(calls, "the verify run read nothing")
+        self.assertEqual({call[1] for call in calls}, {pid_file.read_text()})  # no call names the nested run's child
+        by_lane = {line["lane"]: line for line in lines}
+        self.assertEqual(sorted(by_lane), ["build-slot", "long"])
+        nested, outer = by_lane["build-slot"], by_lane["long"]
+        self.assertEqual((nested["tree_peak_bytes"], nested["tree_peak_at"], nested["tree_peak_outer"]), (None, None, True))
+        self.assertEqual((outer["tree_peak_bytes"], outer["tree_peak_outer"]), (3 * GIB, False))
 
     def test_the_peak_is_the_largest_reading_and_a_tie_keeps_the_earlier_time(self):
         fake = fake_footprint(self.d, [total(GIB), TREE, TREE, total(2 * GIB)])
