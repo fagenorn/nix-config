@@ -17,7 +17,7 @@ them, it:
 5. removes the branch's worktree (`git worktree remove`, never `--force`) when the branch is merged and the worktree is clean, else keeps it;
 6. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree, kept}`, `stop` the stop the run was at, `claim`
    the holder whose claim ended (null when the run recorded none), `branch` the newest local or origin branch of the issue
-   under the project's branch pattern and `head` its commit (both null when no such branch exists), `worktree` null or
+   under the project's branch pattern that no earlier retire marked and `head` its commit (both null when no such branch exists), `worktree` null or
    `{path, state: "removed"|"kept"}` for the worktree that has the branch checked out, and `kept` `{branch, worktree, pull_request}`
    naming what the command left in place (the branch name, the worktree path, the open pull request's number; each null when
    there is none or it was removed).
@@ -107,10 +107,10 @@ def _branch(snapshot: dict, issue: int) -> tuple[str | None, str | None]:
     if match is None:
         return None, None
     try:
-        dates = issue_branch.ref_dates(root)
+        dates, retired = issue_branch.ref_dates(root), issue_branch.retired_branches(root)
     except issue_branch.BranchRefusal as refusal:
         raise Refusal(f"git could not list the branches: {refusal.detail}", "error") from None
-    skipped = {vcs["integration_branch"], vcs["default_branch"]}
+    skipped = {vcs["integration_branch"], vcs["default_branch"], *retired}  # a retired branch belongs to an earlier run
     found = sorted((name for name in dates if match.fullmatch(name) and name not in skipped),
                    key=lambda name: (-dates[name], name))
     for name in found:

@@ -181,6 +181,22 @@ class DiscardTest(BranchWorldCase):
         self.assertIn(f"release --repo {PROJECT} --issue 2607 --holder host/2607-holder", self.claims.read_text())
 
 
+class RetiredNeighbourTest(BranchWorldCase):
+    def test_a_branch_an_earlier_run_retired_is_not_the_branch_of_the_next_run(self):
+        run = self.seed(2607)
+        self.commit_on_branch()  # the earlier run's branch keeps its unmerged work, and its head is the newest
+        run_retire.mark_retired(str(self.project.root), BRANCH, "earlier-run", None)
+        fresh, tree = BRANCH + "-2", self.project.tmp / "fresh"
+        self.project.world.git(self.project.root, "worktree", "add", "-q", "-b", fresh, str(tree), "main")
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 0, out)
+        said = json.loads(out)
+        self.assertEqual((said["verdict"], said["branch"]), ("retired", fresh))
+        self.assertEqual(run_retire.issue_branch.retired_branches(str(self.project.root)), {BRANCH, fresh})
+
+
 class DryRunTest(BranchWorldCase):
     def snapshot(self, run: Path) -> dict:
         """Every file of the run directory, the history file, the git config, the claim call log and the worktree."""
