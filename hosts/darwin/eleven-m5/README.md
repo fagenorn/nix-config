@@ -681,7 +681,8 @@ needs both.
 
 A short command's entry in `home/common/agent-skills/host-declarations/eleven-m5.json` may carry a
 `prepare` argv that `verify-slot` runs before the command's bound (ADR-delivery-049). The declaration
-does not carry one yet: it gains `prepare` for nix-config's `just lint` and `just conformance`
-(`just lint-tools`, `just conformance-tools`) in a second change, after the reader that accepts it is
-switched on and every branch has taken it in, because an older reader (an installed platform
-`verify-slot`, or an engine checkout copy from before this change) refuses a declaration with `prepare`.
+carries one for nix-config's `just lint` (`just lint-tools`) and `just conformance`
+(`just conformance-tools`), so each builds its tools in a build slot before its bound starts, and the
+bound covers only the command. It landed in a second change (issue 2690), after the reader that accepts
+it was switched on and every branch had taken it in, because an older reader (an installed platform
+`verify-slot`, or an engine checkout copy from before that change) refuses a declaration with `prepare`.
