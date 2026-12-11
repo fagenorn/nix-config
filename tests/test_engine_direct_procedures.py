@@ -101,15 +101,48 @@ def rereview(findings: list[dict]) -> list[dict]:
 
 
 class DirectProcedureTest(unittest.TestCase):
+    def test_a_direct_build_accepted_at_its_first_proof_passes_full_reprove_after_a_review_fix_and_an_erring_reprove_still_stops(self):
+        acceptance = [{"test": "checks/check_a.py", "head": SHA}]
+        errored = {"verdict": "error", "measured": False, "reason": "checks/check_a.py does not pass with the change",
+                   "tests": [], "passing": [], "named": [], "failing": ["checks/check_a.py"]}
+        accept = {"status": "accepted", "start_head": SHA, "commit": SHA, "notes": "accepted: it needs a display", "tests": []}
+        full = lite_review("findings", NAMED)
+        group = (called("full-publish") + [{"type": "entered", "step": "full-group"}]
+                 + reported("full-review", "findings", {**full, "acceptance": GRADING})
+                 + reported("full-independent", "pass", INDEPENDENT) + reported("full-checks", "passed", {"verdict": "passed"}))
+
+        def reproved(*reprove: list[dict]) -> engine_core.Replay:
+            events = (preflighted(PREFLIGHT) + reported("implement", "done", dict(IMPLEMENTED, sensitive=True))
+                      + reported("prove", "error", errored) + reported("prove-fix", "accepted", accept) + group
+                      + fixed_by(fix(1), "full") + called("full-repush") + [e for one in reprove for e in one])
+            return engine_core.replay(load(PROCEDURES, "direct"), {**SHIPPED_INPUTS, "rounds": [], "answers": [],
+                                      "stopped": "task", "answered": "task", "accepted": acceptance}, events)
+
+        def edges(replay: engine_core.Replay) -> list[tuple[str, str]]:
+            return [(t.step, t.outcome) for t in replay.transitions]
+
+        entered = reproved()
+        taken = edges(entered)
+        self.assertEqual(taken[taken.index(("prove", "error")):][:5], [
+            ("prove", "error"), ("prove-failed", "answer"), ("prove-fix", "accepted"), ("prove-accepted", "accepted"),
+            ("implemented", "full")])
+        self.assertEqual(edges(entered)[-2:], [("full-fixed", "done"), ("full-repush", "done")])
+        self.assertEqual((entered.action.step, dict(entered.action.args)["run.accepted"]), ("full-reprove", acceptance))
+        kept = reproved(reported("full-reprove", "unmeasured", UNMEASURED))
+        self.assertEqual((edges(kept)[-1], kept.action.step), (("full-reprove", "unmeasured"), "full-brief"))
+        stopped = reproved(reported("full-reprove", "error", errored))
+        self.assertEqual(edges(stopped)[-1], ("full-reprove", "error"))
+        self.assertEqual(stopped.action, Stop("prove-unresolved", "owner-decision", "preflight"))
+
     def test_the_direct_steps_that_commit_are_the_only_mutating_ones(self):
         self.assertEqual([s["id"] for s in load(PROCEDURES, "direct")["steps"] if s.get("mutates")],
-                         ["answer-apply", "implement", "prove-answer", "lite-fix", "escalated-fix", "full-fix"])
+                         ["answer-apply", "implement", "prove-fix", "prove-answer", "lite-fix", "escalated-fix", "full-fix"])
         self.assertEqual([s["id"] for s in load(PROCEDURES, "verify")["steps"] if s.get("mutates")], ["fix"])
 
     def test_only_the_direct_implementer_steps_name_a_worktree(self):
         named = {"path": "preflight.worktree_path", "branch": "preflight.branch"}
         direct = {s["id"]: s["worktree"] for s in load(PROCEDURES, "direct")["steps"] if "worktree" in s}
-        self.assertEqual(direct, {"answer-apply": named, "implement": named, "prove-answer": named, "lite-fix": named,
+        self.assertEqual(direct, {"answer-apply": named, "implement": named, "prove-fix": named, "prove-answer": named, "lite-fix": named,
                                   "escalated-fix": named, "full-fix": named})
         outline = {"outline-build.json": {name: named for name in ("answer-apply", "prove-answer", "prove-fix", "prove-resolve", "lite-fix", "escalated-fix", "full-fix")},
                    "outline-slice.json": {"build": {"path": "slice.worktree_path", "branch": "slice.branch"}}}
@@ -198,7 +231,7 @@ class DirectProcedureTest(unittest.TestCase):
         direct = load(PROCEDURES, "direct")
         roles = {s["id"]: s["role"] for s in direct["steps"] if s["kind"] == "agent"}
         self.assertEqual(roles, {
-            "answer-apply": "implementer", "implement": "implementer", "prove-answer": "implementer",
+            "answer-apply": "implementer", "implement": "implementer", "prove-fix": "implementer", "prove-answer": "implementer",
             "lite-fix": "implementer",
             "escalated-fix": "implementer", "full-fix": "implementer", "lite-review": "reviewer-lite", "lite-rereview": "reviewer-lite",
             "escalated-rereview": "reviewer-lite", "full-rereview": "reviewer-lite",
