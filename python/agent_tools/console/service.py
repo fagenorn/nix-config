@@ -1849,7 +1849,7 @@ as unlisted or that no session carried for `revive.GONE_AFTER_MS`; `_manager_sta
 Held lines (#2445): `_unreachable_reason(sprint_id)` names why a sprint cannot be nudged (launching, stopping, stopped, closing, no started
 manager, its account out until the reset, its manager gone) and `_say_held` prints `console: nudge_held|wake_held <sprint_id> <reason>` for a message,
 a re-nudge, a retry of a lost turn, a Continue or a dropped wake the console holds back, once per change of reason (`_held_said`, in memory, cleared by
-a send that goes through); no line carries the owner's text or the secret.
+a send that goes through); no line carries the owner's text or the secret. `renudge` also says `console: confirmed_unread <sprint_id> <message ids>` (`_say_unread`, #2657) once per change of the set of messages the relay delivered that stay unread past `sprints.CONFIRMED_UNREAD_AFTER_MS` (`_unread_said`, in memory, cleared when the set empties or the sprint ends); the view carries the same fact as the row's `unread_text` and `unread_since`, and no card is made.
 
 Bring-back (#893, ADR-console-017, amended by ADR-console-124): a sprint's manager that is gone while the sprint has a cause (`revive.cause`:
 work, an unread message, an open owner card, a usage-limit stop (`_limit_stopped`: the manager session's folded state is `sessions.LIMIT`, whichever window; the listed quota move `_listed_move_due` and `_quota_target` read the same cause, so such a manager moves to an account with room while its sprint waits on the owner, with no Continue) or an ended run (`_ended_run_ms`: the latest `delivery.gone` or `engine_run.ended` row of the sprint's project for an issue of its report, `revive.run_endings`, kept in `_run_ended`; it counts when it is after the manager was last listed, and it passes a stated wait) is woken
@@ -5289,6 +5289,7 @@ class ConsoleService(ActionPermit):
         self._nudging: set[str] = set()
         self._nudge_again: set[str] = set()
         self._held_said: dict[str, str] = {}
+        self._unread_said: dict[str, tuple[int, ...]] = {}
         self._steps: dict[str, movement.OpenStep] = {}
         self._asked: set[str] = set()
         self._notice_due: dict[str, int] = {}
@@ -9827,6 +9828,20 @@ class ConsoleService(ActionPermit):
         self._held_said[sprint_id] = reason
         print(f"console: {kind} {sprint_id} {reason}", file=sys.stderr)
 
+    def _say_unread(self, sprint_id: str, now: int) -> None:
+        """Under the ingest lock: print `console: confirmed_unread <sprint_id> <message ids>` once per change of the sprint's set (#2657).
+
+        The set is the messages the relay delivered that are still unread past `sprints.CONFIRMED_UNREAD_AFTER_MS`;
+        `_unread_said` keeps the last set printed and is cleared when the set empties or the sprint ends, so a restart may print it once more."""
+        sprint = self._sprints.get(sprint_id)
+        ids = () if sprint is None or sprints.ended_at(sprint) is not None else tuple(
+            message.message_id for message in sprints.confirmed_unread(sprint, now))
+        if not ids:
+            self._unread_said.pop(sprint_id, None)
+        elif self._unread_said.get(sprint_id) != ids:
+            self._unread_said[sprint_id] = ids
+            print(f"console: confirmed_unread {sprint_id} {' '.join(map(str, ids))}", file=sys.stderr)
+
     def _nudgeable(self, sprint_id: str) -> tuple[sprints.SprintState, tuple[sprints.Message, ...]] | None:
         """Under the ingest lock: the reachable sprint and its unread messages when there are any."""
         sprint = self._reachable(sprint_id)
@@ -10218,6 +10233,7 @@ class ConsoleService(ActionPermit):
                 if sprint_id not in self._nudging and self._notice_follow(sprint_id):
                     noticed.append(sprint_id)
             for sprint_id, sprint in self._sprints.items():
+                self._say_unread(sprint_id, now)
                 found = self._nudgeable(sprint_id)
                 if found is None and sprints.unread(sprint) and self._reachable(sprint_id) is None:
                     self._say_held(NUDGE_HELD, sprint_id)
