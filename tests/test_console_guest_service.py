@@ -305,7 +305,7 @@ class GuestCase(unittest.TestCase):
 
 
 class GuestQuestionTest(GuestCase):
-    """A listed colleague asks a project question through the guest door (#2625, ADR-console-132)."""
+    """A listed colleague asks a project question through the guest door (#2625, ADR-console-133)."""
 
     def post(self, svc, route, body):
         raw = json.dumps(body).encode()

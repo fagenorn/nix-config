@@ -80,7 +80,7 @@ for that run id under any session, `[]` when none is retained. A run id that is 
 (`project_question.credential_shaped`, #1272) is shown as `RUN_WITHHELD` in `runs` and in an issue's
 `runs` and `shared_runs`, and in a delivery's `run_id` and `session_id`, its figures kept, because the id is the
 name of a directory in the transcript tree. `spend` is None when the view is None
-or the records are a guest's (`guest=True`, #2625, ADR-console-132), and the rest is still written. The caller passes the view as it stands and never waits for a read
+or the records are a guest's (`guest=True`, #2625, ADR-console-133), and the rest is still written. The caller passes the view as it stands and never waits for a read
 (ADR-console-128, #2606), so `spend_state` (the service's word, as in the console view) is written
 beside `spend` and `SPEND_STATE_NOTE` tells the session that `reading` means spend is not read yet and
 `unreadable` that the transcripts could not be read, never that nothing was spent. The `transcripts` part holds only what the
@@ -508,7 +508,7 @@ def project_records(
 ) -> dict:
     """The records of `project_id` (see the module docstring); `root` is its checkout root.
 
-    A `guest`'s records hold no spend, which stays the owner's (ADR-console-086, ADR-console-132); `spend` is None
+    A `guest`'s records hold no spend, which stays the owner's (ADR-console-086, ADR-console-133); `spend` is None
     whatever the view holds, and the `transcripts` part of a deep question holds no `dollars`. They hold no account or
     profile name either: no section carries one, so a guest's file and the owner's differ only in those figures.
     """

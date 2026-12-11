@@ -78,7 +78,7 @@ What the owner asks about one registered project, from the page, in its project'
 _Avoid_: query, ask
 
 **Chat box**:
-The one place on the page a project question is asked: a slim Ask bar always in view at the top right of the page that opens the box over the page, and at phone width an Ask button that opens it full-page, where the words typed choose the project, the conversation and past threads of every project show, and Open wide opens a thread in the main column (ADR-console-132). A guest's box lists only their listed projects and their own threads; a question runs under the lead's limits, path confinement and withheld lines (ADR-console-132).
+The one place on the page a project question is asked: a slim Ask bar always in view at the top right of the page that opens the box over the page, and at phone width an Ask button that opens it full-page, where the words typed choose the project, the conversation and past threads of every project show, and Open wide opens a thread in the main column (ADR-console-133). A guest's box lists only their listed projects and their own threads; a question runs under the lead's limits, path confinement and withheld lines (ADR-console-133).
 _Avoid_: ask box, assistant
 
 **Question thread**:
