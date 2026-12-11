@@ -6,6 +6,8 @@ a fixed schedule measured from `start()`: the first read `TREE_FIRST_SECONDS` (5
 first delay records no peak. `VERIFY_SLOT_TREE_SECONDS=<first>,<interval>` (two positive finite numbers, else
 the defaults) is a test seam that `schedule()` reads, so a test gets a reading from a sub-second command.
 The reads go on until `stop()`, and nothing is read once `stop()` has returned.
+One read never runs beside another: the next due time is the first grid point strictly after the moment the previous
+read returned, so a tick that came due during a slow read is skipped, neither made up nor run beside it.
 `stop()` waits for a read in flight, which `TREE_TIMEOUT_SECONDS` bounds, and a thread that cannot be
 started leaves the run unmeasured. One read is exactly
 
@@ -148,7 +150,9 @@ class TreePeak:
             reading = read_tree(self._footprint, self._pid)
             if reading is not None:
                 self._keep(reading)
-            due += self._interval
+            # The next due time is the first grid point strictly after now: a tick that came due during the read is skipped.
+            elapsed = self._monotonic() - origin
+            due += self._interval * max(1, math.floor((elapsed - due) / self._interval) + 1)
 
     def _keep(self, reading: int) -> None:
         at = self._clock().strftime(TIME_FORMAT)

@@ -138,6 +138,33 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.assertEqual(reads, [5.0, 35.0, 65.0])
         self.assertEqual(peak.stop()[0], GIB)
 
+    def test_a_slow_reading_is_never_overlapped_and_the_tick_it_covered_is_skipped(self):
+        now = [0.0]
+        events = []
+
+        def wait(timeout):  # a stop at 100 s ends the wait that reaches it
+            if now[0] + timeout >= 100:
+                now[0] = 100.0
+                return True
+            now[0] += timeout
+            return False
+
+        def read(footprint, pid):
+            events.append(("start", now[0]))
+            if not any(kind == "end" for kind, _ in events):
+                now[0] += 40.0  # the first read outlasts the 35 s tick
+            events.append(("end", now[0]))
+            return GIB
+
+        fake = fake_footprint(self.d, [TREE])
+        with mock.patch.object(verify_tree, "read_tree", read):
+            peak = verify_tree.TreePeak(os.getpid(), str(fake), monotonic=lambda: now[0], wait=wait)
+            peak.start()
+            peak._thread.join(10)
+        self.assertEqual([at for kind, at in events if kind == "start"], [5.0, 65.0, 95.0])
+        self.assertEqual([kind for kind, _ in events], ["start", "end"] * 3)
+        self.assertEqual(events[1], ("end", 45.0))
+
     def test_the_tree_schedule_seam_takes_two_positive_finite_numbers_else_the_defaults(self):
         defaults = (verify_tree.TREE_FIRST_SECONDS, verify_tree.TREE_SECONDS)
         self.assertEqual(defaults, (5.0, 30.0))
