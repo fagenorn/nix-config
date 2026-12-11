@@ -31,7 +31,7 @@ The peak is the largest reading and `at` is the UTC time of the read that first 
 `VERIFY_SLOT_FOOTPRINT` names another footprint program, a test seam.
 
 One sampler reads a tree. A runner that starts a sampler exports `AGENT_TREE_SAMPLED=<its own pid>` (`SAMPLED_ENV`,
-`sampled_env`) to its command, and a descendant `build-slot run` that finds the variable naming a live pid
+`sampled_env`) to its command, and a descendant `build-slot run` or `verify-slot run` that finds the variable naming a live pid
 (`outer_sampled`) starts no sampler: the outer `footprint -t` already covers its tree. It still writes its history
 line, with null peak keys and `tree_peak_outer` true. A pid that is not alive, for example a daemon that kept the
 variable after its outer run ended, or a value that is no pid, is ignored and the run samples. The cost is that a pid
