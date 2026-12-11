@@ -942,6 +942,20 @@ class AcceptedProofTest(ProveFixture, unittest.TestCase):
                             accepted=[entry])
         self.assertEqual((result["verdict"], result["failing"]), ("error", ["tests/other.sh"]))
 
+    def test_a_kept_test_beside_a_measured_one_leaves_the_proof_proved_with_the_kept_test_named_and_recorded(self):
+        entry = {"test": "tests/indep.sh", "head": self.head}
+        fix = self.commit("review fix", src__lib_dot_txt="fixed\n")
+        result = self.prove(self.declared(), fail="tests/indep.sh", which=["--branch", "issue"], accepted=[entry])
+        self.assertEqual((result["verdict"], result["measured"], result["passing"]), ("proved", True, []))
+        self.assertEqual([row["name"] for row in result["tests"]], ["tests/dep.sh"])
+        self.assertEqual((result["unmeasured"], result["accepted"]), (["tests/indep.sh"], ["tests/indep.sh"]))
+        self.assertEqual(result["reason"], f"tests/indep.sh accepted at {self.head}")
+        kept = Path(git(self.root, "rev-parse", "--path-format=absolute", "--git-common-dir")) \
+            / "agent-fail-proof" / "issue.json"
+        proof = suite_record.read_proof(kept)
+        self.assertEqual((proof["verdict"], proof["head"]), ("proved", fix))
+        self.assertEqual([row["name"] for row in proof["tests"]], ["tests/dep.sh"])
+
     def test_an_acceptance_that_is_malformed_blank_or_not_of_an_ancestor_head_accepts_nothing(self):
         git(self.root, "rm", "-q", "-f", "tests/indep.sh")
         accepted_at = self.commit("only dep")
