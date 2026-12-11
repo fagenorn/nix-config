@@ -26,6 +26,7 @@ from unittest import mock
 
 from agent_tools.claims import forge_markers, land_lock_adapter
 from agent_tools.delivery import engine_commands, engine_ledger, issue_branch, land_tally, landing
+from agent_tools.delivery import look_marker as lm
 from agent_tools.project_contract import resolve_project, size_findings
 from agent_tools.system import forge_api, siblings
 from agent_tools.verification import verified_tree
@@ -467,6 +468,11 @@ class LockTest(unittest.TestCase):
                                  answer)
 
 
+def forge_comment(cid: int, body: str) -> dict:
+    """A trusted REST comment as `forge_markers.list_comments` returns it."""
+    return {"id": cid, "body": body, "updated_at": "2026-11-16T10:00:00Z", "author_association": "OWNER"}
+
+
 class HeldLookTest(LedgerMaker, unittest.TestCase):
     """`held` reads the look in a delivery that has a look run, and only then."""
 
@@ -476,8 +482,10 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
         self.use_home(Path(tmp))
         install(self, ScriptedChild({"acquire": lock_line("already_held", pr=12)}))
         self.read = self.enterContext(mock.patch.object(landing.look_approval, "read_status"))
-        self.carry = self.enterContext(mock.patch.object(landing.look_approval, "carry_own_files",
-                                                         return_value={"verdict": "needed"}))
+        self.comments = self.enterContext(mock.patch.object(landing.look_approval.forge_markers, "list_comments",
+                                                            return_value=[]))
+        self.carry = self.enterContext(mock.patch.object(landing.look_approval, "carry_own_files"))
+        self.written = self.enterContext(mock.patch.object(landing.look_approval, "carry_result"))
 
     def holder(self, *, marked: bool) -> str:
         root = self.run_of("deliver")
@@ -498,26 +506,39 @@ class HeldLookTest(LedgerMaker, unittest.TestCase):
         self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "look", 12, SHA), answer)
         self.assertEqual(answer["lock"]["verdict"], "already_held")
         self.read.assert_called_once_with(SLUG, ISSUE, 12, SHA)
+        self.carry.assert_not_called()
+        self.written.assert_not_called()
 
-    def test_held_in_a_marked_delivery_reads_again_when_the_carry_finds_the_head_approved_meanwhile(self):
-        self.read.side_effect = [{"verdict": "needed", "pr": 12, "head": SHA},
-                                 {"verdict": "approved", "pr": 12, "head": SHA}]
-        self.carry.return_value = {"verdict": "approved"}
-        status, answer = self.held(self.holder(marked=True))
-        self.assertEqual((status, answer["verdict"], answer["pr"], answer["head"]), (0, "held", 12, SHA), answer)
-        self.assertEqual(self.read.call_count, 2)
+    def test_held_in_a_marked_delivery_holds_an_earlier_approval_only_under_a_picture_match_line_for_the_head(self):
+        digest = "d" * 64
+        earlier = "3" * 40
+        head = SHA
+        kept = {"verdict": "approved", "pr": 12, "head": head, "answer": "approved", "kept_from": earlier}
 
-    def test_held_in_a_marked_delivery_asks_again_when_an_earlier_head_approval_is_not_carried(self):
-        kept = {"verdict": "approved", "pr": 12, "head": SHA, "answer": "approved", "kept_from": "1" * 40}
-        for name, carried, verdict in (("refused", {"verdict": "needed"}, "look"),
-                                       ("carried", {"verdict": "carried"}, "held")):
+        def approval(pictures):
+            return forge_comment(5, lm.approval_body(ISSUE, 12, earlier, "approved", "m5", pictures=pictures))
+
+        def line(rule, pictures, to=head):
+            return forge_comment(6, lm.carry_body(ISSUE, 12, earlier, to, pictures, rule=rule))
+
+        cases = (("no line", [approval(digest)], "look"),
+                 ("only an own-files line", [approval(digest), line(lm.OWN_FILES_RULE, None)], "look"),
+                 ("a picture-match line of another digest", [approval(digest), line(lm.PICTURE_MATCH_RULE, "e" * 64)],
+                  "look"),
+                 ("a picture-match line of another head", [approval(digest), line(lm.PICTURE_MATCH_RULE, digest, "2" * 40)],
+                  "look"),
+                 ("a pictureless approval with a look-files line", [approval(None), line(None, None)], "look"),
+                 ("a picture-match line with the digest", [approval(digest), line(lm.PICTURE_MATCH_RULE, digest)],
+                  "held"),
+                 ("a digest line of the carry verb", [approval(digest), line(None, digest)], "held"))
+        for name, comments, verdict in cases:
             with self.subTest(name):
-                self.read.reset_mock(side_effect=True)
                 self.read.return_value = kept
-                self.carry.return_value = carried
+                self.comments.return_value = comments
                 status, answer = self.held(self.holder(marked=True))
                 self.assertEqual((status, answer["verdict"]), (0, verdict), answer)
-                self.carry.assert_called_with(SLUG, ISSUE, 12, SHA)
+                self.carry.assert_not_called()
+                self.written.assert_not_called()
 
     def test_held_in_a_marked_delivery_merges_an_approved_head(self):
         self.read.return_value = {"verdict": "approved", "pr": 12, "head": SHA}
