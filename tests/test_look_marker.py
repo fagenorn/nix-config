@@ -635,6 +635,14 @@ class KeptTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.kept(reads, "fix"), lm.Kept(False, ()))
 
+    def test_a_fix_answer_is_not_kept_across_a_merge_after_the_fix_commit(self):
+        # Issue 2673: the merge changes only a file outside the look globs (a page import), so the file rule sees a
+        # clean merge; a merge that follows the fix commit carries nothing, and the owner is asked again.
+        merged = world([(F, [A]), (H, [F, X])], [PAGE, DOC],
+                       {(A, F): [PAGE], (F, H): [DOC], (X, H): [DOC], (F, X): [DOC], (X, F): [DOC]})
+        self.assertEqual(self.kept(merged, "fix"), lm.Kept(False, ()))
+        self.assertEqual(self.kept(merged, "approved"), lm.Kept(False, ()))
+
     def test_judge_lists_candidates_and_needs(self):
         comments = (approval(10, A),)
         facts = [lm.IssueFacts(1200, BODY, comments)]

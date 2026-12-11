@@ -1086,6 +1086,7 @@ def _kept_by_files(candidate: Candidate, head: str, carry: Carry) -> Kept:
                 or compare_files(answer) is None:
             raise Unreadable(path)
     looks = 0
+    merged = False
     for commit in chain:
         parents = own_h[commit]
         for p in parents:
@@ -1095,10 +1096,14 @@ def _kept_by_files(candidate: Candidate, head: str, carry: Carry) -> Kept:
             looks += bool(look(reads[compare_path(parents[0], commit)]))
         elif not _clean_merge(parents, commit, reads, look):
             return Kept(False)
+        else:
+            merged = True
     if candidate.answer == "approved":
         return Kept(looks == 0)
     if candidate.answer == "fix":
-        return Kept(looks == 1)
+        # The fix commit is what the owner asked for; a merge of the integration branch brings in files nobody
+        # looked at (a page import outside the globs), so a `fix` answer is not kept across one (issue 2673).
+        return Kept(looks == 1 and not merged)
     return Kept(False)
 
 
