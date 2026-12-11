@@ -3638,7 +3638,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
             page.click("button.tell-open")
             page.wait_for_selector(".tell-hint")
             tell = tuple(page.evaluate(TELL_READING))
-        if state in STEP_STATES:  # the box line under the open Tell box, and the unread line on the row
+        if state in STEP_STATES:  # the box line under the open Tell box
             page.click("button.tell-open")
             page.wait_for_selector(".tell-hint")
         if state in ("sprint-fold-open", "sprint-goal-picture"):
