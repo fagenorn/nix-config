@@ -12247,3 +12247,27 @@ class PageLiveFaultTest(unittest.TestCase):
         self.assertEqual(post["url"], "/api/live-fault-withdraw")
         self.assertEqual(json.loads(post["body"]),
                          {"project_id": "owner/p00", "sprint_id": "b" * 16, "fault": 41})
+
+
+class StreamRetryTest(unittest.TestCase):
+    """A stream the browser closed for good is opened again by the page, after a wait that grows to a bound."""
+
+    def test_a_closed_stream_is_opened_again_after_waits_that_grow_to_a_bound(self) -> None:
+        snap = {"snapshot": True}
+        closed = {"stream_break": True, "closed": True}
+        frame = {"frame": view([])}
+        # Each closed break at `at` is tried again after its wait: not a millisecond before, at it exactly.
+        steps, expected, at, streams = [START, frame, closed, snap], [(1, "Not connected")], 0, 1
+        waits = (1000, 2000, 4000, 8000, 16000, 30000, 30000)
+        for n, wait in enumerate(waits):
+            steps += [{"clock": at + wait - 1}, snap, {"clock": at + wait}, snap]
+            expected += [(streams, "Not connected"), (streams + 1, "Reconnecting…")]
+            at, streams = at + wait, streams + 1
+            if n < len(waits) - 1:
+                steps += [closed, snap]
+                expected += [(streams, "Not connected")]
+        # An open empties the corner word; a fresh frame sends the next wait back to 1 s.
+        steps += [{"stream_open": True}, snap, frame, closed, {"clock": at + 999}, snap, {"clock": at + 1000}, snap]
+        expected += [(streams, ""), (streams, "Not connected"), (streams + 1, "Reconnecting…")]
+        got = render(steps)
+        self.assertEqual([(s["streams"], s["conn"]["text"]) for s in got], expected)

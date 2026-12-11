@@ -5,7 +5,10 @@
 // {focused, clock}, then clock, focus, blur, hide, pagehide. The owner's
 // answer adds {key, ctrlKey?, altKey?, metaKey?, target?} (a keydown on the
 // document; target is the tag name of the focused element, default none),
-// {stream_break: true} and {stream_open: true} call the stream's onerror and onopen,
+// {stream_break: true} and {stream_open: true} call the newest stream's onerror and onopen ({stream_open} also
+// sets its readyState to OPEN; {stream_break: true, closed: true} sets it to CLOSED first, as a browser does for a
+// refused reconnect; {frame} also goes to the newest stream). The EventSource stub has readyState, the CONNECTING,
+// OPEN and CLOSED constants and close(); a snapshot adds streams (the number of sources opened) and conn (#conn),
 // follow: true (the target is the focused element, else a BODY as a browser reports),
 // {click: "<class>"} (the click listeners of the first attached element with
 // that class; none throws), {respond: {status, text}} (queues the answer of
@@ -491,12 +494,20 @@ class EventSource {
   constructor(url) {
     this.url = url;
     this.listeners = {};
+    this.readyState = EventSource.CONNECTING;
     sources.push(this);
   }
   addEventListener(name, fn) {
     this.listeners[name] = fn;
   }
+  close() {
+    this.readyState = EventSource.CLOSED;
+  }
 }
+EventSource.CONNECTING = 0;
+EventSource.OPEN = 1;
+EventSource.CLOSED = 2;
+const newest = () => sources[sources.length - 1];
 
 const pageContext = vm.createContext({
   document, window, fetch, EventSource, Date: HarnessDate, JSON, String, Math, Number, Array, Object, console,
@@ -566,7 +577,7 @@ const snapshots = [];
 async function run() {
   for (const step of steps) {
     if ("frame" in step) {
-      const listener = sources[0] && sources[0].listeners.view;
+      const listener = newest() && newest().listeners.view;
       if (!listener) throw new Error("the page registered no view listener");
       listener({ data: JSON.stringify(step.frame) });
     } else if ("open" in step) {
@@ -580,9 +591,11 @@ async function run() {
       fold.open = false;
       for (const fn of fold.listeners.toggle || []) fn({ type: "toggle", target: fold });
     } else if ("stream_break" in step) {
-      sources[0].onerror();
+      if (step.closed === true) newest().readyState = EventSource.CLOSED;
+      newest().onerror();
     } else if ("stream_open" in step) {
-      sources[0].onopen();
+      newest().readyState = EventSource.OPEN;
+      newest().onopen();
     } else if ("clock" in step) {
       state.clock = step.clock;
       runDueTimers();
@@ -691,6 +704,8 @@ async function run() {
         host_alerts_open: byId("host-alerts-open") ? node(byId("host-alerts-open")) : null,
         spend_link: byId("spend-link") ? node(byId("spend-link")) : null,
         top_who: byId("top-who") ? node(byId("top-who")) : null,
+        streams: sources.length,
+        conn: byId("conn") ? node(byId("conn")) : null,
         page: step.snapshot === "page"
           ? { tag: "page", cls: "", text: "", children: root.kids.filter((c) => !c.isText).map(node) } : null,
         promoted: byId("promoted") ? node(byId("promoted")) : null,
