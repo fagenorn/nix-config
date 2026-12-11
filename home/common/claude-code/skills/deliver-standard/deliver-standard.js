@@ -64,9 +64,9 @@ export const meta = {
 // a branch that is behind outside any lock, and stops at awaiting-look with cont.look = {pr, head}. Every such stop
 // follows a look-checks wait that read every check passed. A landing under a recorded approval ticks the look marker
 // and leaves that criterion out of the hold; a resync that moves the head past the approved one is carried
-// by own files under the lease when only clean syncs moved it (look-carry-own, no local verification); otherwise the
-// lease is released first and the head is verified and carried (look-carry) or shown to the owner again; an approval
-// whose pictures this delivery did not take stops at look-pictures for them. The program never posts an approval.
+// by nothing but a picture match: the lease is released first and the head is verified and carried (look-carry, with the
+// pictures taken) or shown to the owner again; an approval whose pictures this delivery did not take stops at
+// look-pictures for them. The program never posts an approval.
 
 // FOLDS: consecutive clerk steps with no program decision between them share one call. Kept separate, each with a
 // program decision between the two: checks then merge, merge then release, hold then close-out, the push then the lock
@@ -952,8 +952,6 @@ const LOOK_REASON = `issue ${ISSUE} needs the owner's look before merge`
 const LOOK_WAYS = `Resume with cont and look {answer: approve, head: <head>, message?} to land on the approval recorded for that head (the owner records it where they answered; this program never posts one, so an approve with none recorded stops), or look {answer: fix, head: <head>, words: <the owner's words>, message?} to approve that head with one fix, or look {answer: changes, words: <the owner's words>} to ask for a change.`
 const PICTURE_WAYS = `Take the pictures of <head> that the approved look card held (its before, its after and each unpaired one) and resume with cont and look {answer: pictures, head: <head>, pictures: [{kind: before, after or picture, path: <absolute path>}, ...]}: the program compares them with the pictures the owner approved and lands when they are identical, or stops at awaiting-look with them.`
 const PICTURE_REASON = `issue ${ISSUE} needs the pictures of the head it names`
-// The refusals a picture comparison can settle (not-merges stays: the CLI repeats it whatever pictures are given).
-const PICTURE_CURES = ['own-files-touched', 'no-look-files', 'picture-input-changed']
 // The head the owner's approval was recorded for (an approved cont carries it); a marked delivery stops at
 // awaiting-look until it holds one. The pull request and head the stop left for the owner ride in cont.look; a resume
 // keeps it only when well formed.
@@ -3122,7 +3120,6 @@ let leftAt = false
 // The sync merges made under the lock; while there is none, a red poll shows the branch's own failure.
 let lockSyncs = 0
 // True while every head change since the approved head was a clean sync merge: no conflict, no fix, no commit on top.
-let cleanSince = true
 let reviewedMerges = lookAt && lookAt.merges ? lookAt.merges : [] // sync merges resolved and reviewed here
 // The head a verified carry already ran for after leaving the queue: a second needed at it stops, never carries again.
 let carriedAt = null
@@ -3178,8 +3175,8 @@ const LOOK_REVERIFY = { ...VERIFY, properties: { ...VERIFY.properties, merge_onl
 const LOOK_CARRY_SCHEMA = { type: 'object', properties: { verdict: { type: 'string' }, from: { type: ['string', 'null'] }, reason: { type: ['string', 'null'] }, rule: { type: ['string', 'null'] }, comment_id: { type: ['integer', 'null'] }, detail: { type: 'string' } }, required: ['verdict'] }
 // The reasons look-approval carry gives for a needed answer; any other reason is an unreadable reply.
 const CARRY_REASONS = ['no-approval', 'source-differs', 'pictures-unreadable', 'pictures-missing', 'pictures-differ', 'not-merges', 'no-look-files', 'look-files-differ', 'own-files-touched', 'picture-input-changed']
-// The rules a carried reply may name; with no picture passed it must be look-files or own-files.
-const CARRY_RULES = ['pictures', 'look-files', 'own-files']
+// The rules a carried reply may name; with no picture passed it must be look-files.
+const CARRY_RULES = ['pictures', 'look-files']
 const USABLE_PICTURE = /^\/[^\0\r\n]+$/
 const CLEAN_MERGE = `a clean two-parent merge, meaning git -C ${W} merge-tree --write-tree <merge>^1 <merge>^2 exits 0 and prints the tree id that git -C ${W} rev-parse <merge>^{tree} gives (a conflict resolved by hand, or an octopus merge, gives a different tree; never judge this from git show --cc, which omits a hunk where the merge keeps one parent unchanged)`
 const onlyMerges = (from, to, kept = []) => `git -C ${W} rev-list --no-merges ${from}..${to} ^origin/${INT} prints nothing, and every merge in git -C ${W} rev-list --merges ${from}..${to} ^origin/${INT} is ${kept.length ? `one of the merges this delivery resolved and its sync review passed (${kept.join(', ')}) or ` : ''}${CLEAN_MERGE}`
@@ -3233,33 +3230,15 @@ It prints one JSON line. Return its verdict, from, reason, rule, comment_id and 
 ${RULES}`, { label: 'look-carry', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
   if (onMoved && isEntry(reply) && reply.verdict === 'moved') return 'moved'
   if (isEntry(reply) && reply.verdict === 'approved') { log(`look-carry: the owner approved ${H} itself; nothing to carry`); ownerHead = H; return null }
-  if (isEntry(reply) && reply.verdict === 'carried' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0 && CARRY_RULES.includes(reply.rule) && (pics.length > 0 || reply.rule === 'look-files' || reply.rule === 'own-files')) {
+  if (isEntry(reply) && reply.verdict === 'carried' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0 && CARRY_RULES.includes(reply.rule) && (pics.length > 0 || reply.rule === 'look-files')) {
     log(`look-carry: the approval of ${S} carried to ${H} by the ${reply.rule} rule (comment ${reply.comment_id})`); return null
   }
-  // A delivery that took no pictures stops for them, not for the owner, on a refusal only pictures can settle.
-  if (isEntry(reply) && reply.verdict === 'needed' && pics.length === 0 && reply.rule === 'own-files' && PICTURE_CURES.includes(String(reply.reason).split(': ')[0])) {
+  // A delivery that took no pictures stops for them, not for the owner, when the approval has pictures to match.
+  if (isEntry(reply) && reply.verdict === 'needed' && pics.length === 0 && reply.rule === 'pictures' && String(reply.reason).split(': ')[0] === 'pictures-missing') {
     lookWhy = `the approval of ${S} may carry to ${H} when the pictures of ${H} are identical to the ones the owner approved, which this delivery did not take (${reply.reason})`; return lookStop(pr, H, S)
   }
   if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) { lookWhy = `the approval of ${S} does not carry to ${H}: ${reply.reason}`; return lookWaitStop(pr, H) }
   return stop('look-carry', { pr: pr, head: H, result: reply })
-}
-// Under the lease, with only clean syncs since the approved head: the owner's approval of ownerHead carries to H when
-// the syncs changed none of the pull request's own files (look-approval carry --own-files, no local verification).
-// Returns { landed: true } when the approval covers H, { row } to stop, or null when the verified carry must run
-// outside the queue (the own files were touched).
-const carryOwn = async (pr, H) => {
-  const S = ownerHead
-  const reply = await call(`${CTX}
-${lockHeld ? `${LEASE_BEAT(lockSha)}Then run` : 'Run'} alone and exactly: look-approval carry --repo ${SLUG} --issue ${ISSUE} --pr ${pr} --from ${S} --head ${H} --own-files
-It prints one JSON line. Return its verdict, from, reason, rule, comment_id and any detail. Run nothing else.
-${RULES}`, { label: 'look-carry-own', phase: 'Ship', agentType: 'clerk', model: CLERK_MODEL, effort: 'low', schema: LOOK_CARRY_SCHEMA })
-  if (isEntry(reply) && reply.verdict === 'approved') { ownerHead = H; return { landed: true } }
-  if (isEntry(reply) && reply.verdict === 'carried' && reply.rule === 'own-files' && typeof reply.from === 'string' && SHA_RE.test(reply.from) && sameSha(reply.from, S) && Number.isInteger(reply.comment_id) && reply.comment_id > 0) {
-    log(`look-carry-own: the approval of ${S} carried to ${H} by the own-files rule (comment ${reply.comment_id})`)
-    return { landed: true }
-  }
-  if (isEntry(reply) && reply.verdict === 'needed' && CARRY_REASONS.includes(String(reply.reason).split(': ')[0])) return null
-  return { row: stop('look-carry', { pr: pr, head: H, result: reply }) }
 }
 // The owner's approve answer (or, with none, the approval the console recorded) is always validated here, never from a
 // cached approval: the answer clears it, the pull request head is read, and the approval is read back (look-approval
@@ -3506,7 +3485,6 @@ ${RULES}`, { label: `sync-resolve-${syncs}`, phase: 'Ship', agentType: 'implemen
     // head that is not the merge commit is reviewed too, whatever the merge was: nothing else would read the commits on
     // top of it.
     if (aborted || merge.conflicted || followup) {
-      cleanSince = false
       const sr = await readReview(`${CTX}
 ${lockHeld ? LEASE_BEAT(lockSha) : ''}Review the conflict resolution in merge commit ${merge.merge_commit}: git -C ${W} show --cc ${merge.merge_commit} and the resolved files ${JSON.stringify(merge.resolved_files || [])}; the tests run: ${JSON.stringify(merge.tests || [])}. Report Important or Critical defects only: a dropped change from either side, a broken merge of intent, a resolved file whose tests were not run.${merge.markers_checked === true ? '' : MARKERS_UNCHECKED}${followup ? DESCENDS(W, mc, merge.head) : ''}`, { label: `sync-review-${syncs}`, phase: 'Ship', agentType: 'reviewer', schema: SYNC_REVIEW_SCHEMA(followup) })
       if (!sr) return stop('sync-review', { pr: PR, review: sr })
@@ -3704,7 +3682,6 @@ When the failure has no cause in the code (an infrastructure, cache or network e
       else {
         if (!w.review || findingsOf(w.review).length) return stop('checks-fix-review', { pr: PR, checks: gk, review: w.review })
         expected = w.fix.commit
-        cleanSince = false
       }
       gk = null
     }
@@ -3814,7 +3791,6 @@ ${RULES}`, { label: `checks-${round}`, phase: 'Ship', agentType: 'clerk', model:
         if (first) lockOut = true
         if (!w.review || findingsOf(w.review).length) return stop('checks-fix-review', { pr: PR, checks: ck, review: w.review })
         expected = w.fix.commit
-        cleanSince = false
         continue
       }
       if (state === 'passed') {
@@ -3829,24 +3805,18 @@ ${RULES}`, { label: 'look-status', phase: 'Ship', agentType: 'clerk', model: CLE
           if (!complete(ls, LOOK_STATUS_SCHEMA) || (ls.verdict !== 'approved' && ls.verdict !== 'needed')) return stop('look-status', { pr: PR, head, result: ls })
           if (ls.verdict === 'needed' && carriedAt && sameSha(carriedAt, head)) return stop('look-carry', { pr: PR, head, details: `look-approval status still answers needed at ${head} after its carry`, result: ls })
           if (ls.verdict === 'needed') {
-            // With only clean syncs since the approved head the own-files rule runs under the lease; the verified carry
-            // and its verification run outside the queue, so the lease is released first and taken again once the head
-            // reads green.
-            const own = cleanSince ? await carryOwn(PR, head) : null
-            if (own && own.row) return own.row
-            if (!own) {
-              await unlock(true)
-              lockOut = true
-              log(`left the land queue for the verified carry of ${head}`)
-              carriedAt = head
-              const row = await carryLook(PR, head)
-              if (row) return row
-              continue
-            }
+            // The verified carry and its verification run outside the queue, so the lease is released first and taken
+            // again once the head reads green. No name rule carries the approval: only a picture match does.
+            await unlock(true)
+            lockOut = true
+            log(`left the land queue for the verified carry of ${head}`)
+            carriedAt = head
+            const row = await carryLook(PR, head)
+            if (row) return row
+            continue
           }
           if (ls.verdict === 'approved') ownerHead = typeof ls.kept_from === 'string' && SHA_RE.test(ls.kept_from) ? ls.kept_from : head
           approvedHead = head
-          cleanSince = true
           lookAt = approvedLook(PR, head)
         }
         mg = await recall(() => call(`${CTX}

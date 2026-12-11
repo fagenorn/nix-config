@@ -313,7 +313,7 @@ class LookCarryLandingTest(unittest.TestCase):
     PICS = [{"kind": "before", "path": "/r/pics/before.png"}, {"kind": "after", "path": "/r/pics/after.png"}]
     NEEDED = dict(base.LookResumeTest.MOVED, **{"look-status": {"verdict": "needed", "kept_from": None},
                                            "look-checks-1": {"state": "passed", "head": D, "behind": False, "required": ["ci"], "passed": ["ci"]}})
-    # The verified carry leaves the land queue first (the harness default of the own-files rule is touched), so the
+    # The verified carry leaves the land queue first, so the
     # landing reads the head green, takes the lease again and reads the status again: needed, then the approval the carry recorded.
     AFTER_CARRY = [{"verdict": "needed", "kept_from": None}, {"verdict": "approved", "kept_from": SHA}]
     TAKES = [{"behind": True}, {}]
@@ -346,7 +346,7 @@ class LookCarryLandingTest(unittest.TestCase):
         result, calls = self.approve(replies={"look-carry": self.CARRIED})
         got = labels(calls)
         self.assertEqual(result["stage"], "done")
-        order = ["look-status", "look-carry-own", "land-unlock", "look-carry-verify", "look-carry", "green-checks-1", "look-status", "merge"]
+        order = ["look-status", "land-unlock", "look-carry-verify", "look-carry", "green-checks-1", "look-status", "merge"]
         self.assertEqual([l for l in got if l in order], order)
         self.assertNotIn("land acquire --repo", prompt(calls, "green-checks-1"))
         self.assertIn("land acquire --repo owner/repo --branch dev --sha " + D + " --wait --lease\n", prompt(calls, "land-take"))
@@ -570,7 +570,7 @@ class LookCarryLandingTest(unittest.TestCase):
 
     @staticmethod
     def resolved():
-        return dict(OwnFilesCarryTest.SYNCED, **{"sync-1": {"status": "conflicted", "conflicted": True, "notes": "a.py"},
+        return dict(CleanSyncCarryTest.SYNCED, **{"sync-1": {"status": "conflicted", "conflicted": True, "notes": "a.py"},
                                                 "sync-resolve-1": {"merge_commit": D, "head": D}})
 
     def resolved_first(self):
@@ -579,7 +579,7 @@ class LookCarryLandingTest(unittest.TestCase):
         return first
 
     def test_a_landing_carry_counts_a_reviewed_sync_merge(self):
-        result, calls = self.approve(patch=self.resolved(), replies={"look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, OwnFilesCarryTest.APPROVED]})
+        result, calls = self.approve(patch=self.resolved(), replies={"look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, CleanSyncCarryTest.APPROVED]})
         got = labels(calls)
         verify = prompt(calls, "look-carry-verify")
         self.assertEqual(result["stage"], "done", got)
@@ -592,7 +592,7 @@ class LookCarryLandingTest(unittest.TestCase):
         first = self.resolved_first()
         claimed = {"head": D, "clean": True, "merge_only": True, "untouched": True, "results": []}
         result, calls = self.approve(cont=first["cont"], patch=self.resolved(), replies={
-            "look-carry-verify": claimed, "look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, OwnFilesCarryTest.APPROVED]})
+            "look-carry-verify": claimed, "look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, CleanSyncCarryTest.APPROVED]})
         got = labels(calls)
         self.assertEqual(result["stage"], "look-carry", got)
         self.assertTrue(result["problems"])
@@ -619,7 +619,7 @@ class LookCarryLandingTest(unittest.TestCase):
         detail = {"kind": "picture", "path": "/r/new/detail.png"}
         fresh = {"head": D, "clean": True, "merge_only": True, "results": self.OK, "pictures": self.OLD + [detail]}
         result, calls = self.approve(patch=self.resolved(), replies={"look-carry-verify": fresh, "look-carry": self.CARRIED,
-                                                                     "look-status": [{"verdict": "needed", "kept_from": None}, OwnFilesCarryTest.APPROVED]})
+                                                                     "look-status": [{"verdict": "needed", "kept_from": None}, CleanSyncCarryTest.APPROVED]})
         self.assertEqual(result["stage"], "done", labels(calls))
         self.assertIn(" --before /r/old/before.png --after /r/old/after.png --picture /r/new/detail.png", prompt(calls, "look-carry"))
         kind = schema_of(calls, "look-carry-verify")["properties"]["pictures"]["items"]["properties"]["kind"]
@@ -655,13 +655,9 @@ def verified_under_the_lock(calls):
     return bad
 
 
-class OwnFilesCarryTest(unittest.TestCase):
-    """A clean sync that touched no own file carries the approval with no local verification (D11).
+class CleanSyncCarryTest(unittest.TestCase):
+    """A moved head that needs a look leaves the land queue for the verified carry: no carry rests on file names (#2673)."""
 
-    Any other head change leaves the land queue before the verified carry (D12).
-    """
-
-    OWN = {"verdict": "carried", "from": SHA, "reason": None, "rule": "own-files", "comment_id": 502}
     TOUCHED = {"verdict": "needed", "from": SHA, "reason": "own-files-touched", "rule": "own-files", "comment_id": None}
     CARRIED = LookCarryLandingTest.CARRIED
     APPROVED = {"verdict": "approved", "kept_from": None}
@@ -672,33 +668,16 @@ class OwnFilesCarryTest(unittest.TestCase):
         return run(args=dict(ARGS, cont=first["cont"], look={"answer": "approve", "head": SHA}),
                    patch=self.SYNCED if patch is None else patch, replies=dict({"land-take": LookCarryLandingTest.TAKES}, **(replies or {})))
 
-    def test_a_clean_sync_that_touches_no_own_file_lands_with_no_local_verification(self):
-        result, calls = self.approve(replies={"look-carry-own": self.OWN, "merge": {"merged": True, "merge_commit": D, "notes": "merged"}})
-        got = labels(calls)
-        self.assertEqual(result["stage"], "done", got)
-        for label in ("look-carry-verify", "look-reverify", "look-carry"):
-            self.assertNotIn(label, got)
-        for call in calls[got.index("pr") + 1:]:
-            self.assertNotIn(VERIFY_TEXT, call["prompt"])
-            self.assertNotIn("look-approval post", call["prompt"])
-        self.assertIn("look-approval carry --repo owner/repo --issue 9 --pr 42 --from " + SHA + " --head " + D + " --own-files",
-                      prompt(calls, "look-carry-own"))
-        self.assertIn(beat("forge-claim land hold --repo owner/repo --branch dev --sha " + D)
-                      + "Then run alone and exactly: look-approval carry", prompt(calls, "look-carry-own"))
-        between = got[got.index("sync-1"):got.index("merge")]
-        self.assertEqual([l for l in between if l.startswith("checks-")], ["checks-2"])
-        self.assertIn("--match-head-commit " + D, prompt(calls, "merge"))
-        self.assertLess(got.index("look-status"), got.index("look-carry-own"))
-        self.assertLess(got.index("look-carry-own"), got.index("merge"))
-        self.assertNotIn("land-unlock", got)
-
-    def test_an_own_file_touched_by_the_sync_leaves_the_queue_before_the_verified_carry(self):
-        replies = {"look-carry-own": self.TOUCHED, "look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, self.APPROVED]}
+    def test_a_moved_head_that_needs_a_look_goes_to_the_verified_carry_with_no_own_files_carry(self):
+        replies = {"look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, self.APPROVED]}
         result, calls = self.approve(replies=replies)
         got = labels(calls)
         self.assertEqual(result["stage"], "done", got)
-        order = ["look-carry-own", "land-unlock", "look-carry-verify", "look-carry", "green-checks-1", "look-status", "merge"]
-        self.assertEqual([l for l in got[got.index("look-carry-own"):] if l in order], order)
+        order = ["look-status", "land-unlock", "look-carry-verify", "look-carry"]
+        self.assertEqual([l for l in got[got.index("look-status"):] if l in order][:4], order)
+        self.assertNotIn("look-carry-own", got)
+        for call in calls:
+            self.assertNotIn("--own-files", call["prompt"])
         self.assertIn("forge-claim land release --repo owner/repo --branch dev --sha " + D, prompt(calls, "land-unlock"))
         self.assertIn("land acquire --repo owner/repo --branch dev --sha " + D + " --wait --lease\n", prompt(calls, "land-take"))
         self.assertEqual(verified_under_the_lock(calls), [])
@@ -707,14 +686,13 @@ class OwnFilesCarryTest(unittest.TestCase):
         for call in calls:
             self.assertNotIn("look-approval post", call["prompt"])
 
-    def test_a_conflicted_sync_never_asks_the_own_files_rule(self):
+    def test_a_conflicted_sync_goes_to_the_verified_carry_too(self):
         patch = dict(self.SYNCED, **{"sync-1": {"status": "conflicted", "conflicted": True, "notes": "a.py"},
                                     "sync-resolve-1": {"merge_commit": D, "head": D}})
         replies = {"look-carry": self.CARRIED, "look-status": [{"verdict": "needed", "kept_from": None}, self.APPROVED]}
         result, calls = self.approve(replies=replies, patch=patch)
         got = labels(calls)
         self.assertEqual(result["stage"], "done", got)
-        self.assertNotIn("look-carry-own", got)
         verify = got.index("look-carry-verify")
         self.assertEqual(got[verify - 1], "land-unlock")
         last = max(i for i, l in enumerate(got[:verify]) if l == "land-unlock")
@@ -722,21 +700,20 @@ class OwnFilesCarryTest(unittest.TestCase):
         self.assertEqual(verified_under_the_lock(calls), [])
 
     def test_a_carried_reply_naming_another_rule_or_head_stops(self):
-        cases = (("another rule", dict(self.OWN, rule="pictures")), ("another head", dict(self.OWN, **{"from": F})),
-                 ("no comment", dict(self.OWN, comment_id=0)), ("no rule", {k: v for k, v in self.OWN.items() if k != "rule"}),
-                 ("moved", {"verdict": "moved"}), ("none", None), ("unknown reason", dict(self.TOUCHED, reason="whatever")))
+        cases = (("the own-files rule", dict(self.CARRIED, rule="own-files")), ("another head", dict(self.CARRIED, **{"from": F})),
+                 ("no comment", dict(self.CARRIED, comment_id=0)), ("no rule", {k: v for k, v in self.CARRIED.items() if k != "rule"}),
+                 ("moved", {"verdict": "moved"}), ("none", None))
         for name, reply in cases:
             with self.subTest(case=name):
-                result, calls = self.approve(replies={"look-carry-own": reply})
+                result, calls = self.approve(replies={"look-carry": reply})
                 got = labels(calls)
                 self.assertEqual(result["stage"], "look-carry")
                 self.assertEqual(got.count("land-unlock"), 1)
                 self.assertNotIn("merge", got)
-                self.assertNotIn("look-carry-verify", got)
 
-    def test_a_fallback_that_needs_a_new_look_stops_holding_nothing(self):
+    def test_a_carry_that_needs_a_new_look_stops_holding_nothing(self):
         needed = {"verdict": "needed", "from": SHA, "reason": "pictures-differ", "rule": "pictures", "comment_id": None}
-        result, calls = self.approve(replies={"look-carry-own": self.TOUCHED, "look-carry": needed,
+        result, calls = self.approve(replies={"look-carry": needed,
                                               "look-checks-1": {"state": "passed", "head": D, "behind": False, "required": ["ci"], "passed": ["ci"]}})
         got = labels(calls)
         self.assertEqual(result["stage"], "awaiting-look")
@@ -750,7 +727,7 @@ class PicturesCarryTest(unittest.TestCase):
     """A delivery that took no pictures stops at look-pictures for a refusal the owner's pictures can settle."""
 
     BARE = LookCarryLandingTest.BARE
-    MANAGER = {"verdict": "needed", "from": SHA, "reason": "own-files-touched: python/agent_tools/console/page.html", "rule": "own-files", "comment_id": None}
+    MANAGER = {"verdict": "needed", "from": SHA, "reason": "pictures-missing", "rule": "pictures", "comment_id": None}
 
     def picture_stop(self, replies=None, **args):
         first, _ = run(args=dict(ARGS, **args), patch={"setup": {"look": MARKED}})
@@ -783,7 +760,7 @@ class PicturesCarryTest(unittest.TestCase):
         self.assertEqual(result["stage"], "awaiting-look")
 
     def test_a_not_merges_refusal_goes_straight_to_the_owners_look(self):
-        result, _ = self.picture_stop(replies={"look-carry": {"verdict": "needed", "from": SHA, "reason": "not-merges", "rule": "own-files", "comment_id": None}})
+        result, _ = self.picture_stop(replies={"look-carry": {"verdict": "needed", "from": SHA, "reason": "not-merges", "rule": "pictures", "comment_id": None}})
         self.assertEqual(result["stage"], "awaiting-look")
         self.assertTrue(result["reason"].startswith("the approval of " + SHA + " does not carry to " + D + ": not-merges"), result["reason"])
 
@@ -872,7 +849,7 @@ class PicturesCarryTest(unittest.TestCase):
         replies = dict(self.LANDS, **{"land-take": [{"behind": True}, {}], "look-status": [{"verdict": "needed", "kept_from": None}]})
         patch = {"sync-1": {"merge_commit": E, "head": E}, **{f"checks-{n}": {"head": E} for n in range(1, 4)}}
         out = self.resume(stop, self.SHOTS, replies, patch=patch)
-        self.assertIn(" --from " + SHA + " --head " + E, prompt(out["calls"], "look-carry-own"))
+        self.assertIn(" --from " + SHA + " --head " + E, prompt(out["calls"], "look-carry"))
 
     def test_a_head_moved_before_the_carry_asks_for_pictures_of_the_newer_head(self):
         E = "e" * 40
@@ -946,7 +923,7 @@ class PicturesCarryTest(unittest.TestCase):
 
 
 class LandQueueDemoTest(unittest.TestCase):
-    """The demo (D20): two green approved pull requests queue; the second lands after one sync and one rerun."""
+    """The demo (D20): two green approved pull requests queue; the second lands after one sync, one rerun and one verified carry."""
 
     S1, S2, M1 = "1" * 40, "2" * 40, "e" * 40
     CI, SYNC, MERGE = 520, 60, 30
@@ -959,7 +936,7 @@ class LandQueueDemoTest(unittest.TestCase):
             self.now += seconds
 
     class FakeForge:
-        """The forge a run is computed from: the tip, each pull request's head and own files, the runs per head."""
+        """The forge a run is computed from: the tip, each pull request's head, the runs per head."""
 
         def __init__(self, clock, pulls):
             self.clock, self.pulls, self.merged, self.runs = clock, pulls, [], {}
@@ -980,9 +957,10 @@ class LandQueueDemoTest(unittest.TestCase):
             if behind:
                 replies["sync-1"] = {"status": "done", "conflicted": False, "merge_commit": sync_commit, "head": sync_commit}
                 replies["checks-2"] = {"state": "passed", "head": sync_commit, "required": ["ci"], "passed": ["ci"]}
-                touched = bool(own & self.tip_files)
-                replies["look-carry-own"] = ({"verdict": "needed", "from": head, "reason": "own-files-touched", "rule": "own-files", "comment_id": None} if touched
-                                              else {"verdict": "carried", "from": head, "reason": None, "rule": "own-files", "comment_id": 502})
+                # The carry leaves the queue; the lease taken again finds the head up to date.
+                replies["land-take"] = [replies["land-take"], dict(replies["land-take"], behind=False)]
+                replies["look-status"] = [{"verdict": "needed", "kept_from": None}, {"verdict": "approved", "kept_from": head}]
+                replies["look-carry"] = {"verdict": "carried", "from": head, "reason": None, "rule": "pictures", "comment_id": 502}
             landing = sync_commit if behind else head
             replies["merge"] = {"merged": True, "merge_commit": landing, "notes": "merged",
                                 "lock": {"verdict": "already_held", "lock_sha": landing}}
@@ -1007,7 +985,7 @@ class LandQueueDemoTest(unittest.TestCase):
         forge.record(pr, calls, landing)
         return result, calls
 
-    def test_two_green_approved_pull_requests_queue_and_the_second_lands_after_one_sync_and_one_rerun(self):
+    def test_two_green_approved_pull_requests_queue_and_the_second_lands_after_one_sync_one_rerun_and_one_verified_carry(self):
         clock = self.FakeClock()
         forge = self.FakeForge(clock, {41: {"head": self.S1, "own": {"a.py"}, "registered": 0}, 42: {"head": self.S2, "own": {"b.py"}, "registered": 5}})
         one, calls_one = self.land(forge, 41, self.M1)
@@ -1021,10 +999,9 @@ class LandQueueDemoTest(unittest.TestCase):
         self.assertEqual(forge.runs_at(self.S2), 0)
         self.assertEqual([l for l in got if l.startswith("sync-")], ["sync-1"])
         self.assertEqual([l for l in got if l.startswith("checks-")], ["checks-2"])
-        for label in ("look-carry-verify", "look-reverify"):
-            self.assertNotIn(label, got)
+        self.assertEqual(got.count("look-carry-verify"), 1)
+        self.assertNotIn("look-carry-own", got)
         for call in calls[got.index("pr") + 1:]:
-            self.assertNotIn(VERIFY_TEXT, call["prompt"])
             self.assertNotIn("look-approval post", call["prompt"])
         self.assertIn("--wait --lease", prompt(calls, "land-take"))
         self.assertIn("--match-head-commit " + D, prompt(calls, "merge"))
