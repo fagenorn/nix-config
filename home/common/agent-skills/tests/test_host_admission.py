@@ -322,6 +322,23 @@ class HostAdmissionTest(unittest.TestCase):
                 host_admission.validate_declaration({**base, "build_slots": bad})
             self.assertEqual(raised.exception.reason_code, "declaration_invalid")
 
+    def test_memory_budget_gib_is_an_optional_positive_number_that_nothing_reads(self):
+        eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text())
+        for budget in (30, 0.5, 30.5):
+            with self.subTest(budget):
+                with_budget = {**eleven, "memory_budget_gib": budget}
+                self.assertEqual(host_admission.validate_declaration(with_budget), with_budget)
+                self.assertEqual(host_admission.verify_slots(with_budget), host_admission.verify_slots(eleven))
+                self.assertEqual(build_slot.count(with_budget), build_slot.count(eleven))
+                self.assertEqual(host_admission.suite_jobs(with_budget), host_admission.suite_jobs(eleven))
+                self.assertEqual(host_admission.verify_memory(with_budget, "elevenyellow/nodocom"),
+                                 host_admission.verify_memory(eleven, "elevenyellow/nodocom"))
+        for bad in (0, -1, -0.5, True, False, "30", None, [30], {"gib": 30}, float("nan"), float("inf")):
+            with self.subTest(bad), self.assertRaises(host_admission.DeclarationError) as raised:
+                host_admission.validate_declaration({**eleven, "memory_budget_gib": bad})
+            self.assertEqual((raised.exception.reason_code, str(raised.exception)),
+                             ("declaration_invalid", "memory_budget_gib"))
+
     def test_verify_repository_slots_is_an_optional_map_of_repository_to_count(self):
         supported = {"support": "supported", "agent_slots": 7}
         named = {**declaration(**{"claude-code": supported}),
