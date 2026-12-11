@@ -3657,16 +3657,16 @@ class QuestionThreadServiceTest(QuestionCase):
                 "answered", answer="Answer: " + "x" * project_question.MAX_THREAD_BYTES)
             long = svc.ask_project_question(WHY, "will be long?")
             held.pop()()
-            cases = (("nope", project_question.THREAD_UNKNOWN),
-                     (working, project_question.THREAD_UNANSWERED),
-                     (failed, project_question.THREAD_UNANSWERED),
-                     (long, project_question.THREAD_TOO_LONG))
-            for thread_id, reason in cases:
+            cases = (("nope", project_question.THREAD_UNKNOWN, None),
+                     (working, project_question.THREAD_UNANSWERED, visitor("ana")),  # a thread continues only by its own asker
+                     (failed, project_question.THREAD_UNANSWERED, None),
+                     (long, project_question.THREAD_TOO_LONG, None))
+            for thread_id, reason, by in cases:
                 with self.subTest(thread_id=thread_id, reason=reason):
                     rows, asked, open_ = (self.question_rows(), len(self.asked),
                                           svc._project_questions_open)
                     with self.assertRaises(project_question.Refused) as caught:
-                        svc.ask_project_question(WHY, "more?", thread_id=thread_id)
+                        svc.ask_project_question(WHY, "more?", thread_id=thread_id, by=by)
                     self.assertEqual(str(caught.exception), reason)
                     self.assertEqual((self.question_rows(), len(self.asked),
                                       svc._project_questions_open), (rows, asked, open_))
