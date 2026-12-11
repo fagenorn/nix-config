@@ -326,6 +326,86 @@ class UnreadableTest(Case):
                                          ["console: peer_refused unreadable"])
 
 
+class Scripted:
+    """A reader answering each call with the next scripted answer; the last one repeats."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls = 0
+
+    def __call__(self, client, server):
+        answer = self.answers[min(self.calls, len(self.answers) - 1)]
+        self.calls += 1
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class SecondTryTest(Case):
+    OWNER = (peer.Holder(4243, os.geteuid(), "python3"),)
+    NOT_FOUND = ()
+    OTHER = (peer.Holder(4242, os.geteuid() + 1, "curl"),)
+
+    def test_only_an_unread_or_unfound_lookup_is_tried_once_more(self):
+        page = service.PAGE
+        table = (
+            ("none then owner", (None, self.OWNER), 200, None, 2, []),
+            ("raise then owner", (RuntimeError("boom"), self.OWNER), 200, None, 2, []),
+            ("empty then owner", (self.NOT_FOUND, self.OWNER), 200, None, 2, []),
+            ("none, none", (None,), 403, UNREADABLE, 2, ["console: peer_refused unreadable"]),
+            ("empty, empty", (self.NOT_FOUND,), 403, NOT_OWNER, 2, ["console: peer_refused not_found"]),
+            ("none then empty", (None, self.NOT_FOUND), 403, NOT_OWNER, 2,
+             ["console: peer_refused not_found"]),
+            ("another uid", (self.OTHER, self.OWNER), 403, NOT_OWNER, 1,
+             ["console: peer_refused other_user"]),
+        )
+        for name, answers, status, body, calls, lines in table:
+            with self.subTest(name):
+                reader = Scripted(*answers)
+                svc = self.start(reader)
+                errors = io.StringIO()
+                with contextlib.redirect_stderr(errors):
+                    got = self.raw(svc, "GET", "/")
+                self.assertEqual(got[0], status)
+                if body is not None:
+                    self.assertEqual(got[2], body)
+                    self.assertEqual(got[1]["Connection"], "close")
+                else:
+                    self.assertEqual(got[2], page.replace(write_guard.TOKEN_SLOT, svc.page_token.encode()))
+                self.assertEqual(reader.calls, calls)
+                self.assertEqual(errors.getvalue().splitlines(), lines)
+        with self.subTest("one lookup per admitted connection"):
+            self.admitted_connection_is_looked_up_once_however_many_requests_it_carries()
+        with self.subTest("no reader while the only slot is held"):
+            self.no_reader_runs_while_the_only_slot_is_held()
+
+    def admitted_connection_is_looked_up_once_however_many_requests_it_carries(self):
+        reader = Scripted(None, self.OWNER)
+        svc = self.start(reader)
+        conn = http.client.HTTPConnection(*svc.address, timeout=5)
+        self.addCleanup(conn.close)
+        for _ in range(3):
+            conn.request("GET", "/api/state")
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 200)
+        self.assertEqual(reader.calls, 2)
+
+    def no_reader_runs_while_the_only_slot_is_held(self):
+        reader = Scripted(self.OWNER)
+        svc = self.start(reader, peer_lookups=1)
+        self.assertTrue(svc.peer_slots.acquire(blocking=False))
+        errors = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(errors):
+                got = self.raw(svc, "GET", "/api/state")
+        finally:
+            svc.peer_slots.release()
+        self.assertEqual((got[0], got[2]), (403, UNREADABLE))
+        self.assertEqual(reader.calls, 0)
+        self.assertEqual(errors.getvalue().splitlines(), ["console: peer_refused unreadable"])
+
+
 class BoundedLookupsTest(Case):
     def test_lookups_beyond_the_bound_fail_closed_without_running(self):
         import threading
