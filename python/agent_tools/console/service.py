@@ -9,9 +9,11 @@ owner port, the lookup (`peer_reader`, default `peer.reader_for(sys.platform)`) 
 of `owner_uid` (default the service's own effective uid) holding the connection's client end and no
 holder of another uid, else the answer is `403` `text/plain` `peer.NOT_OWNER_TEXT` or
 `peer.UNREADABLE_TEXT`, `Connection: close`, with nothing read, appended or published, and one
-stderr line `console: peer_refused <other_user|not_found|unreadable>` (ADR-console-076). There is
-one lookup per connection, and at most `PEER_LOOKUPS` lookups run at once: a connection that finds
-no free slot is answered as `unreadable` (fail closed) rather than queued. The guest door is not judged by this rule; it has its own (below). A request line or header block the
+stderr line `console: peer_refused <other_user|not_found|unreadable>` (ADR-console-076). A lookup
+that reads `unreadable` or `not_found` is made once more, at once, as a whole try (slot, reader call, an exception read as
+none); `other_user` and an admission are final after the first try, and a first try that fails writes no line, so the answer
+and the one stderr line name the last try's kind. There is one lookup (at most two tries) per connection, and at most
+`PEER_LOOKUPS` lookups run at once: a try that finds no free slot reads `unreadable` (fail closed) rather than queued. The guest door is not judged by this rule; it has its own (below). A request line or header block the
 inherited parser refuses as malformed is answered `400` before this check; it is not a route of the port and carries nothing of the console.
 
 Slow calls (#2473, `request_timing`): a manager route (`MANAGER_WRITES`: brief, report, close, inbox, inbox-confirm, message-reply,
@@ -2577,24 +2579,29 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         if self._peer_admitted:
             return True
         console = self.server.console
-        reader = console.peer_reader
-        holders = None
         asked = console.request_clock()
-        if reader is not None and console.peer_slots.acquire(blocking=False):
-            try:
-                holders = reader(self.client_address[:2], self.server.server_address[:2])
-            except Exception:
-                holders = None
-            finally:
-                console.peer_slots.release()
+        found = peer.refusal(self._peer_attempt(console), console.owner_uid)
+        if found is not None and found[0] in ("unreadable", "not_found"):
+            found = peer.refusal(self._peer_attempt(console), console.owner_uid)
         request_timing.add_peer(console.request_clock() - asked)
-        found = peer.refusal(holders, self.server.console.owner_uid)
         if found is None:
             self._peer_admitted = True
             return True
         print(f"console: peer_refused {found[0]}", file=sys.stderr)
         self._refuse(403, found[1])
         return False
+
+    def _peer_attempt(self, console):
+        """One try: take a free slot without blocking, call the reader, read an exception as None."""
+        reader = console.peer_reader
+        if reader is None or not console.peer_slots.acquire(blocking=False):
+            return None
+        try:
+            return reader(self.client_address[:2], self.server.server_address[:2])
+        except Exception:
+            return None
+        finally:
+            console.peer_slots.release()
 
     def handle_expect_100(self) -> bool:
         return self._owner_peer() and super().handle_expect_100()
