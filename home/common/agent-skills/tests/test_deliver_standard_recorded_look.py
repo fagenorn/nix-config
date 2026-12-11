@@ -69,14 +69,14 @@ class RecordedLookStopTest(unittest.TestCase):
         replies = dict(self.needed("look-files-differ", "look-files"), **{"look-carry-verify": self.BARE})
         self.stops(replies, self.LOOK + ": look-files-differ")
 
-    def test_a_touched_own_file_with_no_pictures_taken_stops_for_the_pictures_naming_the_own_files_rule(self):
-        # With no pictures taken the CLI falls back to the own-files rule, and only pictures can settle its refusal.
-        replies = dict(self.needed("own-files-touched", "own-files"), **{"look-carry-verify": self.BARE})
+    def test_an_approval_with_pictures_and_none_taken_stops_for_the_pictures_naming_the_pictures_rule(self):
+        # With no pictures taken the CLI answers pictures-missing, and only pictures can settle it.
+        replies = dict(self.needed("pictures-missing", "pictures"), **{"look-carry-verify": self.BARE})
         result, calls = RecordedLookResumeTest().resume(replies)
         self.assertEqual(result["stage"], "look-pictures", labels(calls))
         self.assertEqual(result["reason"], "the approval of " + B + " may carry to " + D
                          + " when the pictures of " + D + " are identical to the ones the owner approved, which this "
-                         "delivery did not take (own-files-touched); issue 9 needs the pictures of the head it names")
+                         "delivery did not take (pictures-missing); issue 9 needs the pictures of the head it names")
         self.assertNotIn("merge", labels(calls))
 
     def test_a_non_merge_commit_stops_naming_the_merges_rule(self):
