@@ -1183,9 +1183,10 @@ class SprintCommandTest(Case):
     def test_the_contract_says_a_look_or_layout_question_carries_its_pictures(self):
         section = run_sprint("contract").stdout.split("## Questions\n", 1)[1].split("\n## ", 1)[0]
         for needle in ("A question about look or layout carries its pictures", "pictures",
-                       '[{"file": "<path to a PNG>", "line": "<one line, at most 140 characters>"',
-                       "screenshot", ".png", "refused"):
+                       "in the format of Drafting the brief step 3", "screenshot", ".png", "refused"):
             self.assertIn(needle, section)
+        brief = run_sprint("contract").stdout.split("## Drafting the brief\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn('[{"file": "<path to a PNG>", "line": "<one line, at most 140 characters>"', brief)
 
     def test_the_contract_says_what_follows_a_restart_or_a_takeover(self):
         text = CONTRACT.read_text(encoding="utf-8")
@@ -1662,10 +1663,14 @@ class ManagerContractTest(unittest.TestCase):
 
     def test_the_contract_says_how_a_brief_and_a_report_carry_pictures(self):
         text = CONTRACT.read_text(encoding="utf-8")
-        for heading in ("## Drafting the brief", "## Reporting"):
+        brief = text.partition("## Drafting the brief")[2].partition("\n## ")[0]
+        for needle in ("`pictures`", "file", "line", "8", "140", "before", "after",
+                       "named by nothing", "A report's and a question's `pictures` take the same list"):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, brief)
+        for heading in ("## Reporting", "## Questions"):  # the format is stated once, in the brief's step 3
             section = text.partition(heading)[2].partition("\n## ")[0]
-            for needle in ("`pictures`", "file", "line", "8", "140", "before", "after",
-                           "named by nothing"):
+            for needle in ("`pictures`", "in the format of Drafting the brief step 3"):
                 with self.subTest(heading=heading, needle=needle):
                     self.assertIn(needle, section)
 
@@ -1682,8 +1687,7 @@ class ManagerContractTest(unittest.TestCase):
         ):
             with self.subTest(needle):
                 self.assertIn(needle, reporting)
-        self.assertIn("A merge the guard refuses is not a real choice: report it as Reporting"
-                      " says and ask nothing about it.", questions)
+        self.assertIn("A merge the guard refuses is reported as Reporting says, never asked.", questions)
         self.assertEqual(
             sprints.refused_reason("merge refused: required checks are not green"),
             "required checks are not green")
