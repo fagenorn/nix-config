@@ -532,6 +532,17 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(said[0], "waiting for the memory budget of this host: 20.0 GiB of 30.0 held by 1 job, and this job needs "
                                   "8.0 GiB; the first waiter's 25.0 GiB is reserved ahead of this job")
 
+    def test_a_job_behind_a_first_waiter_that_can_never_fit_is_not_told_its_gib_is_reserved(self) -> None:
+        self.budget_host(available_gib=22.0)  # 12 GiB above the floor, nothing held: the 25 GiB head can never fit
+        directory = build_slot.slot_dir()
+        head = build_slot.join(directory, "head", False, 1, 25 << 30, "heavy")
+        second = build_slot.join(directory, "second", False, 2, 1 << 30, "small")  # fits, so it goes first, not this job
+        self.addCleanup(build_slot.leave, head)
+        self.addCleanup(build_slot.leave, second)
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 0.0 GiB of 30.0 held by 0 jobs, and this job needs 8.0 GiB")
+
     def test_an_engine_heavy_step_says_what_the_budget_holds_while_it_waits(self) -> None:
         gib = 1 << 30
         self.budget_host()

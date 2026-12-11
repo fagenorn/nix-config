@@ -35,7 +35,9 @@ once nothing is held rather than starving. A waiter may start when
 - the held charges and its own fit `budget`;
 - the reading's `available_bytes` less its `floor_bytes` and less `admitted` covers its own charge;
 - and, for a waiter after the first, the first waiter's charge, which it reserves because the first waiter cannot start, fits beside
-  its own and beside the `passed` charges. Only the first waiter reserves. The holders the first waiter waits on are not added to
+  its own and beside the `passed` charges. Only the first waiter reserves, and not when `never_fits` says its charge is more
+  than the most that can be free above the floor even with every holder ended (the same reading): no job could ever start
+  beside it, so the waiters behind it pass as if it were not there and it is refused loudly (`build_slot._blocker`). The holders the first waiter waits on are not added to
   that sum, as it does not fit beside them and no later job could ever pass; the `passed` ones are, so the jobs that start past the
   first waiter never hold more than the budget less its charge, and it starts once the holders ahead of it end, however many small
   jobs follow. It also fits in free memory (the reading less the floor and the `admitted` charges) beside that charge, so a
@@ -185,6 +187,17 @@ def effective_budget(declared_gib: float, records: Iterable[Mapping], now: float
     return max(MIN_CHARGE_BYTES, round(declared_gib * GIB) - ci_held_peak(records, now - WINDOW_SECONDS, now))
 
 
+def most_free(held: Sequence[int], floor: FloorReading) -> int:
+    """The most memory that can be free above the floor: the reading less the floor, plus what the holders hold, which is free
+    once they end."""
+    return floor.available_bytes - floor.floor_bytes + sum(held)
+
+
+def never_fits(charge: int, held: Sequence[int], floor: FloorReading) -> bool:
+    """True when `charge` is more than `most_free`, so no ending of the holders can make room for it."""
+    return charge > most_free(held, floor)
+
+
 def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading,
                admitted: Sequence[int], passed: Sequence[int] = ()) -> int | None:
     """The index in `line` of the first waiter that may start now, or None (see the module docstring)."""
@@ -199,7 +212,7 @@ def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: Flo
         if (taken + charge <= budget and charge <= free
                 and (reserved is None or (reserved + behind + charge <= budget and reserved + charge <= free))):
             return index
-        if index == 0:
+        if index == 0 and not never_fits(charge, held, floor):  # a first waiter that can never fit reserves nothing
             reserved = charge
     return None
 

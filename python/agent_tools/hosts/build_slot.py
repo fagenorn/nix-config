@@ -57,7 +57,7 @@ unmeasured kind) names what a holder is charged. Under `queue.lock` the taker wr
 `charge`. `try_admit` then lets the waiter start that `Admission.next_start` picks over the live line, reservation included,
 from the charges held in the locked slot files only (a locked file with no charge, an older generation's, counts 8 GiB) and the
 charges admitted since the floor reading, and the charges of the holders that arrived after the first waiter (it reserves room
-against them: `build_budget.next_start`). A nested start (`inherited`) never waits: one of a kind charged more than its holder's
+against them, unless it can never fit: `build_budget.next_start`). A nested start (`inherited`) never waits: one of a kind charged more than its holder's
 claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
 the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
 one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins.
@@ -317,7 +317,7 @@ def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, 
     gib = build_budget.GIB
     if admission.budget is None or admission.floor is None:
         return f"{build_budget.FALLBACK_COUNT} jobs at a time while the history or the floor record cannot be read"
-    ever = admission.floor.available_bytes - admission.floor.floor_bytes + sum(held)
+    ever = build_budget.most_free(held, admission.floor)
     if mine > ever:
         return BUDGET_NEVER_TEXT.format(ever=ever / gib)
     if len(held) >= build_budget.MAX_HOLDERS:
@@ -326,7 +326,7 @@ def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, 
         return "the budget has no room beside the jobs that hold it"
     if mine > free:
         return f"only {max(free, 0) / gib:.1f} GiB is free above the floor"
-    if ahead is not None:
+    if ahead is not None and ahead <= ever:  # a first waiter that can never fit reserves nothing
         return f"the first waiter's {ahead / gib:.1f} GiB is reserved ahead of this job"
     return ""
 

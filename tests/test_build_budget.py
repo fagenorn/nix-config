@@ -182,7 +182,8 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(self.next_start([], [12.0], self.floor(25.0), admitted=[3.0]), 0)
         self.assertIsNone(self.next_start([], [13.0], self.floor(25.0), admitted=[3.0]))
         # a first waiter the floor refuses lets a later job pass only when it fits in free memory beside the first waiter's charge
-        self.assertIsNone(self.next_start([], [16.0, 1.0], self.floor(25.0)))  # free 15: 16 + 1 does not fit
+        self.assertIsNone(self.next_start([1.0], [16.0, 1.0], self.floor(25.0)))  # free 15: 16 + 1 does not fit; the 16 fits once the 1 ends
+        self.assertEqual(self.next_start([], [16.0, 1.0], self.floor(25.0)), 1)  # nothing held and 15 free: the 16 never fits, so it reserves nothing
         self.assertEqual(self.next_start([15.0], [16.0, 1.0], self.floor(27.0)), 1)  # held 15 refuses the 16; free 17: 16 + 1 fits
         self.assertIsNone(self.next_start([15.0], [16.0, 1.0], self.floor(27.0), admitted=[0.5]))  # 0.5 admitted since: free 16.5
 
@@ -207,6 +208,18 @@ class AdmissionTest(unittest.TestCase):
         self.assertEqual(build_budget.effective_budget(30, bare, NOW.timestamp()), 30 * GIB)
         self.assertEqual(build_budget.effective_budget(8, lines, NOW.timestamp()), build_budget.MIN_CHARGE_BYTES)
 
+
+    def test_a_first_waiter_that_can_never_fit_reserves_nothing(self) -> None:
+        # The review's case of 2638: a 20.4 GiB head with 14.7 GiB free above the floor and nothing held can never fit, so
+        # the 0.1 and 1.5 GiB jobs behind it start instead of waiting on a reservation no memory can ever cover.
+        never = self.floor(24.7)  # 14.7 above the 10 GiB floor
+        self.assertEqual(self.next_start([], [20.4, 0.1, 1.5], never), 1)
+        self.assertEqual(self.next_start([], [20.4, 1.5], never, passed=[0.1]), 1)
+        self.assertTrue(build_budget.never_fits(round(20.4 * GIB), [], never))
+        # the most that can ever be free counts what the holders hold: 5 held lift 14.7 to 19.7, still under 20.4, and 6 reach 20.7
+        self.assertTrue(build_budget.never_fits(round(20.4 * GIB), [5 * GIB], never))
+        self.assertFalse(build_budget.never_fits(round(20.4 * GIB), [6 * GIB], never))
+        self.assertIsNone(self.next_start([6.0], [20.4, 1.0], never))  # this head can fit once the 6 end: it reserves again
 
     def test_a_16_gib_first_waiter_starts_though_a_stream_of_1_gib_jobs_follows_it(self) -> None:
         # The starvation probe of the review of 2638. A 15 GiB holder ends at poll 20; the 16 GiB first waiter cannot start
