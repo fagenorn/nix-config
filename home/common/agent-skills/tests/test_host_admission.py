@@ -62,7 +62,7 @@ class HostAdmissionTest(unittest.TestCase):
         self.assertEqual(host_admission.verify_slots(eleven), 4)
         self.assertEqual(host_admission.verify_budget_seconds(eleven), 600)
         self.assertEqual(host_admission.suite_jobs(eleven), 9)
-        self.assertEqual(build_slot.count(eleven), 4)
+        self.assertEqual(eleven["build_slots"], 4)  # kept for a host without the budget; the pool is 12 (below)
         self.assertIsNone(build_slot.count(shared))
         self.assertEqual(eleven["build_slot_wrapped_repositories"], ["fagenorn/nix-config"])
         self.assertEqual(eleven["verify_repository_slots"],
@@ -74,10 +74,20 @@ class HostAdmissionTest(unittest.TestCase):
                           if k not in ("verify_slots", "verify_budget_seconds",
                                        "verify_repository_slots", "verify_short_lane",
                                        "verify_memory", "suite_jobs", "build_slots",
-                                       "build_slot_wrapped_repositories")}, shared)
+                                       "build_slot_wrapped_repositories", "memory_budget_gib")}, shared)
         self.assertEqual(host_admission.verify_memory(eleven, "elevenyellow/nodocom"),
                          (Path("/var/db/memory-watch/floor.json"), 9))
         self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)
+
+    def test_the_eleven_m5_declaration_states_a_30_gib_memory_budget_and_validates(self):
+        eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text(encoding="utf-8"))
+        self.assertEqual(host_admission.validate_declaration(eleven), eleven)
+        self.assertEqual(host_admission.memory_budget_gib(eleven), 30)
+        self.assertEqual(build_slot.count(eleven), 12)  # the pool, whatever `build_slots` says
+        # CI stays outside the pool on today's count and memory gate
+        self.assertEqual(host_admission.verify_slots(eleven), 4)
+        self.assertEqual(host_admission.verify_memory(eleven, "fagenorn/nix-config")[1], 3)
+        self.assertIsNone(host_admission.memory_budget_gib(json.loads(COMMITTED_DECLARATION.read_text(encoding="utf-8"))))
 
     def test_every_host_declaration_keeps_its_verify_slots_times_suite_jobs_within_its_cores(self):
         declarations = sorted(HOST_DECLARATIONS.glob("*.json"))
@@ -319,14 +329,13 @@ class HostAdmissionTest(unittest.TestCase):
                 host_admission.validate_declaration({**base, "build_slots": bad})
             self.assertEqual(raised.exception.reason_code, "declaration_invalid")
 
-    def test_memory_budget_gib_is_an_optional_positive_number_that_nothing_reads(self):
+    def test_memory_budget_gib_is_an_optional_positive_number_that_changes_no_other_member(self):
         eleven = json.loads((HOST_DECLARATIONS / "eleven-m5.json").read_text())
         for budget in (30, 0.5, 30.5):
             with self.subTest(budget):
                 with_budget = {**eleven, "memory_budget_gib": budget}
                 self.assertEqual(host_admission.validate_declaration(with_budget), with_budget)
                 self.assertEqual(host_admission.verify_slots(with_budget), host_admission.verify_slots(eleven))
-                self.assertEqual(build_slot.count(with_budget), build_slot.count(eleven))
                 self.assertEqual(host_admission.suite_jobs(with_budget), host_admission.suite_jobs(eleven))
                 self.assertEqual(host_admission.verify_memory(with_budget, "elevenyellow/nodocom"),
                                  host_admission.verify_memory(eleven, "elevenyellow/nodocom"))

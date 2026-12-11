@@ -19,11 +19,12 @@ during the wait exits 128 plus its number. A process that inherited a slot (an e
 `build-slot run`) uses it and takes none. A host that declares no `build_slots`, or whose installed declaration the
 tree's validator refuses (the previous generation's, until `just switch` installs the matching one), has no bound: the
 second case prints `UNUSABLE_LINE` on stderr and `ARGV` runs at once, so `just build` and `just switch` can still install
-the declaration that fixes it.
+the declaration that fixes it. On a host that states `memory_budget_gib` the run is admitted by the memory its kind (`verify_history.job_kind` of
+its argv) is charged (`build_slot`, issue 2638, ADR-delivery-051).
 
 History. A run that took a slot of its own appends one line to `history.jsonl` of the verify slot directory
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
-from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words and the
+from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words, its `kind` and `ci` (worked out from the whole argv and the running account) and the
 tree peak `verify_tree.TreePeak` read of the command's process tree (a null `place`, `head` and `tree`). A run that
 samples exports `AGENT_TREE_SAMPLED=<its pid>` to its command; one whose environment carries that variable naming a
 live pid starts no sampler, as an outer run's already reads its tree, and writes null peak keys and `tree_peak_outer`
@@ -120,7 +121,7 @@ def _record(argv: list[str], started: datetime, waited: float, held: float | Non
         verify_history.append(path, verify_history.entry(
             verify_slot.repository_group(Path.cwd()), argv, started, waited, held, code, None,
             owner=os.environ.get(verify_slot.OWNER_ENV) or None, lane=verify_history.BUILD_LANE,
-            tree_peak_bytes=peak[0], tree_peak_at=peak[1], tree_peak_outer=outer))
+            tree_peak_bytes=peak[0], tree_peak_at=peak[1], tree_peak_outer=outer, account=verify_history.running_account()))
     except (OSError, ValueError, verify_slot.SlotError) as error:
         _say(HISTORY_LOST_LINE.format(path=path, error=error))
 
@@ -137,7 +138,8 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
     previous: dict[int, object] = {}
 
     def on_wait() -> None:
-        _say(WAITING_LINE.format(count=count))
+        if build_slot.budget_gib() is None:  # a budget host is told what its memory budget holds, never a count of slots
+            _say(WAITING_LINE.format(count=count))
         for number in _WAIT_SIGNALS:
             previous[number] = signal.signal(number, _leave_on_signal)
 
@@ -156,7 +158,8 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
     try:
         # `hold` unlocks a slot it took as the block ends, whatever a detached child kept open; a slot the caller handed in stays its own
         with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True,
-                             activation=activation) as slot:
+                             kind=verify_history.job_kind(verify_slot.repository_group(Path.cwd()), argv),
+                             activation=activation, say=lambda text: _say(f"build-slot: {text}")) as slot:
             taken = time.monotonic()
             waited = taken - begin
             waiting = False

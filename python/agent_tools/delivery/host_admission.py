@@ -19,8 +19,9 @@ memory floor's record, the GiB one long-lane run needs beyond the floor and, per
 differs; `agent_tools.delivery.verify_slot` reads it through `verify_memory`. `suite_jobs`, a plain int >= 1, is the
 number of members a suite run starts at once when neither `--jobs` nor `SUITE_RUNNER_JOBS` is given;
 `agent_tools.delivery.suite_runner` reads it. The `engine` route has no role sets: it counts one slot per live engine
-session, so a supported engine route is valid with one slot or more. `memory_budget_gib`, a positive number, is accepted
-and checked but read by nothing yet: a branch that takes it in tolerates a declaration that carries it."""
+session, so a supported engine route is valid with one slot or more. `memory_budget_gib`, a positive number, is the
+host memory budget of issue 2638: when stated, `agent_tools.hosts.build_budget` admits heavy starts by the memory they are
+charged instead of by the `build_slots` and `verify_slots` counts; `memory_budget_gib` reads it."""
 from __future__ import annotations
 
 import copy
@@ -302,6 +303,13 @@ def suite_jobs(declaration: dict) -> int | None:
     `declaration` is one `validate_declaration` already accepted.
     """
     return declaration.get("suite_jobs")
+
+
+def memory_budget_gib(declaration: dict) -> float | None:
+    """The declared host memory budget in GiB, or `None` when the host states none (both counts then stay as declared).
+
+    `declaration` is one `validate_declaration` already accepted."""
+    return declaration.get("memory_budget_gib")
 
 
 def verify_slots(declaration: dict) -> int:

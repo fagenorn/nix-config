@@ -8,7 +8,9 @@ Files. `queue.lock` is the queue lock: one process at a time takes it (`lock_que
 queue, list the waiters or admit one. `ticket-<12 digits>.lock` is one waiting run; its content is the
 JSON object `key`, `live`, `repository`, `reserved_until` and `repository_limit` (absent in an older
 ticket, which counts 1), `arrived` (an integer arrival stamp, written only when the joiner gives one: the host
-build slots do, and `service_order` then serves by it before the number) and `activation` (a boolean, written only
+build slots do, and `service_order` then serves by it before the number), `charge` (the bytes of a memory budget the
+waiter is charged, written only when the joiner gives one: a host build slot waiter on a budget host, issue 2638) and
+`activation` (a boolean, written only
 when true: the host build slots' activation of main, which `service_order` serves ahead of every other waiter; a
 verify ticket never carries it). `slot-<i>.lock` is a verify slot; its
 holder writes a JSON object `command`, `pid` and `repository` into it (`record_holder`), and, when the
@@ -87,6 +89,7 @@ class Waiter:
     key: str
     limit: int = LEGACY_REPOSITORY_LIMIT
     arrived: int | None = None
+    charge: int | None = None
     activation: bool = False
 
 
@@ -110,6 +113,7 @@ class Ticket:
     limit: int = LEGACY_REPOSITORY_LIMIT
     lane: str = LONG_LANE
     arrived: int | None = None
+    charge: int | None = None
     activation: bool = False
 
 
@@ -280,11 +284,13 @@ def lock_queue(directory: Path) -> int | None:
 
 
 def _content(key: str, live: bool, repository: str | None, reserved_until: float | None,
-             limit: int, arrived: int | None = None, activation: bool = False) -> bytes:
+             limit: int, arrived: int | None = None, charge: int | None = None, activation: bool = False) -> bytes:
     record = {"key": key, "live": live, "repository": repository, "reserved_until": reserved_until,
               "repository_limit": limit}
     if arrived is not None:
         record["arrived"] = arrived
+    if charge is not None:
+        record["charge"] = charge
     if activation:
         record["activation"] = True
     return json.dumps(record, sort_keys=True).encode("utf-8")
@@ -318,6 +324,9 @@ def _parse(descriptor: int) -> dict | None:
         return None
     arrived = record.get("arrived")
     if arrived is not None and (isinstance(arrived, bool) or not isinstance(arrived, int) or arrived < 0):
+        return None
+    charge = record.get("charge")
+    if charge is not None and (isinstance(charge, bool) or not isinstance(charge, int) or charge < 0):
         return None
     if not isinstance(record.get("activation", False), bool):
         return None
@@ -373,11 +382,12 @@ def _close_probed(probed: Sequence[tuple[int, Path, int, bool]]) -> None:
 
 def join(directory: Path, key: str, live: bool, repository: str | None, now: float,
          limit: int = LEGACY_REPOSITORY_LIMIT, lane: str = LONG_LANE, arrived: int | None = None,
-         activation: bool = False) -> Ticket:
+         charge: int | None = None, activation: bool = False) -> Ticket:
     """Take back this request's reserved ticket or number a new one in `lane`; the caller holds the queue lock.
 
-    `arrived`, an integer stamp, is written into the ticket and orders it ahead of the number (`service_order`);
-    `activation` is written when true and puts the ticket ahead of every other."""
+    `arrived`, an integer stamp, is written into the ticket and orders it ahead of the number (`service_order`); `charge`
+    is the waiter's charge against a memory budget, written into it when given; `activation` is written when true and
+    puts the ticket ahead of every other."""
     probed: list[tuple[int, Path, int, bool]] = []
     highest = 0
     try:
@@ -414,7 +424,7 @@ def join(directory: Path, key: str, live: bool, repository: str | None, now: flo
                 os.close(descriptor)
                 raise
             taken = (seq, path, descriptor)
-        _write(taken[2], _content(key, live, repository, None, limit, arrived, activation))
+        _write(taken[2], _content(key, live, repository, None, limit, arrived, charge, activation))
     except BaseException:
         if taken is not None:
             os.close(taken[2])
@@ -423,7 +433,7 @@ def join(directory: Path, key: str, live: bool, repository: str | None, now: flo
         for _seq, _path, descriptor, _other in probed:
             if taken is None or descriptor != taken[2]:
                 os.close(descriptor)
-    return Ticket(taken[1], taken[2], taken[0], key, live, repository, limit, lane, arrived, activation)
+    return Ticket(taken[1], taken[2], taken[0], key, live, repository, limit, lane, arrived, charge, activation)
 
 
 def waiters(directory: Path, own: Ticket, now: float) -> list[Waiter]:
@@ -441,7 +451,7 @@ def waiters(directory: Path, own: Ticket, now: float) -> list[Waiter]:
     except BaseException:
         _close_probed(probed)
         raise
-    listed = [Waiter(own.seq, own.live, own.repository, own.key, own.limit, own.arrived, own.activation)]
+    listed = [Waiter(own.seq, own.live, own.repository, own.key, own.limit, own.arrived, own.charge, own.activation)]
     locked = [own.seq] + [seq for seq, _path, _descriptor, other in probed if other]
     try:
         for seq, path, descriptor, other in probed:
@@ -450,7 +460,7 @@ def waiters(directory: Path, own: Ticket, now: float) -> list[Waiter]:
                 if record is not None and record["reserved_until"] is None:
                     listed.append(Waiter(seq, record["live"], record["repository"], record["key"],
                                          record.get("repository_limit", LEGACY_REPOSITORY_LIMIT),
-                                         record.get("arrived"), record.get("activation", False)))
+                                         record.get("arrived"), record.get("charge"), record.get("activation", False)))
                 continue
             until = None if record is None else record["reserved_until"]
             if until is None or (until <= now and not any(number > seq for number in locked)):
@@ -465,7 +475,8 @@ def reserve(ticket: Ticket, now: float) -> None:
     """Give the ticket's place back for `RESUME_SECONDS`: record the reservation, then release the lock."""
     try:
         _write(ticket.descriptor, _content(ticket.key, ticket.live, ticket.repository,
-                                           now + RESUME_SECONDS, ticket.limit, ticket.arrived, ticket.activation))
+                                           now + RESUME_SECONDS, ticket.limit, ticket.arrived, ticket.charge,
+                                           ticket.activation))
     finally:
         os.close(ticket.descriptor)
 
