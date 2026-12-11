@@ -1301,7 +1301,8 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
             self.assertEqual(set(entry), {"command", "command_digest", "ended_micros", "exit", "head", "held_seconds",
                                           "lane", "owner", "place", "repository", "started",
                                           "started_micros", "tree", "tree_peak_at",
-                                          "tree_peak_bytes", "waited_seconds"})
+                                          "tree_peak_bytes", "tree_peak_outer", "waited_seconds"})
+            self.assertIs(entry["tree_peak_outer"], False)
             self.assertRegex(entry["command_digest"], r"^[0-9a-f]{64}$")
             self.assertIsInstance(entry["started_micros"], int)
             self.assertEqual(entry["lane"], "long")

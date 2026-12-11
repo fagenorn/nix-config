@@ -214,6 +214,22 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.assertEqual(records, good)
         self.assertEqual(skipped, 8)
 
+    def test_a_line_whose_peak_the_outer_run_holds_reads_and_a_contradictory_one_is_skipped(self):
+        at = "2026-11-24T12:00:10Z"
+        good = [{**BASE, "tree_peak_outer": True, "tree_peak_bytes": None, "tree_peak_at": None},
+                {**BASE, "tree_peak_outer": True},
+                {**BASE, "tree_peak_outer": False, "tree_peak_bytes": 3 * GIB, "tree_peak_at": at},
+                BASE]
+        bad = [{**BASE, "tree_peak_outer": True, "tree_peak_bytes": 3 * GIB, "tree_peak_at": at},
+               {**BASE, "tree_peak_outer": "true"},
+               {**BASE, "tree_peak_outer": 1},
+               {**BASE, "tree_peak_outer": None}]
+        path = self.d / "history.jsonl"
+        path.write_text("".join(json.dumps(record) + "\n" for record in [*good, *bad]))
+        records, skipped = verify_history.read(path)
+        self.assertEqual(records, good)
+        self.assertEqual(skipped, 4)
+
     def test_stop_waits_for_a_read_still_running_and_keeps_its_figure(self):
         report = self.d / "slow-report.json"
         report.write_text(json.dumps(TREE))
