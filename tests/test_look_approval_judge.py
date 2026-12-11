@@ -88,6 +88,37 @@ class CarryJudgeTest(unittest.TestCase):
         self.assertEqual((code, out), (0, {"command": "look-approval", "action": "judge", "verdict": "admit",
                                            "marked": [1200]}))
 
+    def test_the_guard_runs_admit_an_approval_carried_by_its_page_files_line_over_an_own_file_merge(self):
+        digest = base.CarryVerbTest.DIG
+        skips = "python/agent_tools/delivery/allowed_skips.json"
+
+        def data(carry_rule):
+            return {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
+                comment(5, lm.approval_body(1200, 12, A, "approved", "m1", pictures=digest)),
+                comment(6, lm.carry_body(1200, 12, A, HEAD, None, rule=carry_rule))]}]}
+
+        def served(merged):
+            return {f"contents/.github/look-files.json?ref={B}": base.CONSOLE,
+                    f"compare/{B}...{A}": cmp([PAGE, skips], commits=[(A, [FORK])]),
+                    f"compare/{A}...{HEAD}": cmp(merged),
+                    f"compare/{B}...{HEAD}": cmp(commits=[(A, [FORK]), (HEAD, [A, "7" * 40])])}
+
+        admit = (0, {"command": "look-approval", "action": "judge", "verdict": "admit", "marked": [1200]})
+        code, out = self.judge(json.dumps({**data(lm.PAGE_FILES_RULE), "carry": {"base": B, "reads": {}}}))
+        self.assertEqual((code, out["verdict"]), (1, "refuse"))
+        self.assertEqual(out["need"], self.ROUND_ONE)
+        for path in out["need"]:
+            self.assertTrue(lm.read_path_ok(path, B), path)
+        code, out = self.judge(json.dumps({**data(lm.PAGE_FILES_RULE), "carry": {"base": B, "reads": served([skips])}}))
+        self.assertEqual((code, out), admit)
+        for merged in ([skips, PAGE], [skips, "tests/console_screenshots.py"]):
+            with self.subTest(merged=merged):
+                code, out = self.judge(json.dumps({**data(lm.PAGE_FILES_RULE),
+                                                   "carry": {"base": B, "reads": served(merged)}}))
+                self.assertEqual((code, out["verdict"]), (1, "refuse"))
+        code, out = self.judge(json.dumps({**data(lm.OWN_FILES_RULE), "carry": {"base": B, "reads": served([skips])}}))
+        self.assertEqual((code, out["verdict"]), (1, "refuse"))
+
     def test_the_guard_runs_admit_a_pictured_approval_carried_by_its_picture_match_line(self):
         digest = base.CarryVerbTest.DIG
         data = {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [

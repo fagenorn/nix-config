@@ -1,7 +1,8 @@
 """Branch tests of the shipped `look` and `deliver` procedures around the owner's first look: a marked delivery goes
 from its verification through the look gate to the look and stops at `awaiting-look`, a changes answer after a failure
 was fixed verifies the owner's fix afresh, and the bound of the look and land loop: four base moves after approvals each
-stop at `awaiting-look` and the last head still merges. Each is replayed in this process.
+stop at `awaiting-look` (the pictures re-shot differ) and the last head still merges, and a base move after an approval
+whose pictures re-shoot identical lands with no second stop. Each is replayed in this process.
 
 `engine_core.replay` walks a shipped procedure over prepared `entered` and `outcome` events (`Replayed` in
 `tests/engine_look_support.py`): the core grades each decide step with the real `GRADERS` itself, and the action it takes
@@ -29,7 +30,8 @@ from tests.engine_step_coverage import StepCoverage
 TIER = "fast"  # the shipped procedures are replayed in this process; no repository is built and no child runs
 
 JUDGED = ("renew", "looked", "prepare", "expect", "pushed", "find-pull", "opened", "gate", "required", "probe",
-          "answer", "reread", "reasked", "owner-fix", "owner-fixed", "owner-review", "owner-graded")
+          "answer", "keep", "reread", "rekeep", "reasked", "standing", "reshoot", "rematched", "kept", "owner-fix",
+          "owner-fixed", "owner-review", "owner-graded", "rematch")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
 
@@ -67,25 +69,40 @@ class LookMovesTest(Replayed):
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", HEAD))
         result = self.walk("look", *asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}),
-                           ("shoot", "none"))
+                           ("keep", "needed"), ("shoot", "none"))
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.assertEqual({step for step, _ in edges_of(result)},
                          {"look-answered", "renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
-                          "gate", "required", "probe", "answer", "shoot"})
+                          "gate", "required", "probe", "answer", "keep", "shoot"})
         self.assertEqual(self.sessions("look", *asked), [])
         # the look has no `landing lock` step; that it takes no lock at all is asserted over the forge by
         # `lock_refs() == {}` in `test_engine_look_on_dotnet`
         self.assertNotIn(("landing", "lock"), {(step.get("command"), step.get("subcommand")) for step in LOOK["steps"]})
 
+    def test_a_first_look_whose_pictures_are_shot_is_rematched_and_asked_again_at_awaiting_look(self):
+        first = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN,
+                 ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}), ("keep", "needed")]
+        shot = {"look": {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
+
+        shooting = self.walk("look", *first)
+        rematching = self.walk("look", *first, ("shoot", "shot", shot))
+        walked = self.walk("look", *first, ("shoot", "shot", shot), ("rematch", "asked", {"verdict": "asked", **shot}))
+
+        self.assertEqual(shooting.action.step, "shoot")
+        self.assertEqual(rematching.action.step, "rematch")
+        self.assertEqual(walked.action, Stop("awaiting-look", "owner-look", "look-answered"))
+        self.in_order(edges_of(walked), ("keep", "needed"), ("shoot", "shot"), ("rematch", "asked"))
+
     def test_a_changes_answer_after_verify_rounds_fixed_a_failure_verifies_the_look_fix_afresh(self):
         looked = ("looked", "open", {**PLACED, "pr": PR, "head": HEAD})
-        fixing = [("renew", "renewed"), looked, ("reread", "needed", {"answer": "changes", "words": WORDS}), FIXED,
+        fixing = [("renew", "renewed"), looked, ("reread", "needed", {"answer": "changes", "words": WORDS}),
+                  ("rekeep", "needed"), FIXED,
                   ("owner-fixed", "committed"), ("owner-review", "pass", {"verdict": "pass", "findings": []}),
                   ("prepare", "unverified"), ("reverify", "done", ended("done")),
                   ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H2}), ("push", "ok"),
                   ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
                   ("opened", "open", {"pr": PR}), *GREEN,
-                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("shoot", "none")]
+                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed"), ("shoot", "none")]
 
         result = self.walk("look", *fixing)
 
@@ -95,9 +112,42 @@ class LookMovesTest(Replayed):
                       ("reverify", "done"), ("prepare", "ready"), ("push", "ok"), ("answer", "needed"))
         self.assertEqual(self.sessions("look", *fixing), [("owner-fix", 1), ("owner-review", 1)])
 
+    def test_a_base_move_after_an_approval_whose_pictures_reshoot_identical_lands_with_no_second_stop(self):
+        events = events_of([*DELIVERED, ("looking", "awaiting-look", ended("awaiting-look"))])
+        events = self.continued(events)
+        events += events_of([("looking", "done", ended("done")), ("land-gate", "free", {"verdict": "free"}),
+                             ("landing", "awaiting-look", ended("awaiting-look"))])
+        # the sync changed a picture fixture, so `held` could not carry the approval: the look runs again, no stop
+        self.assertEqual(self.replayed(events).action.step, "looking")
+        looked = ("looked", "open", {**PLACED, "pr": PR, "head": H2})
+        shot = {"look": {"head": H2, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
+        rematch = [("renew", "renewed"), looked, ("reread", "needed", {"answer": None, "words": None}),
+                   ("rekeep", "needed"), ("standing", "clear"), ("reshoot", "shot", shot),
+                   ("rematched", "carried", {"verdict": "carried", **shot}), ("kept", "clear")]
+
+        walked = self.walk("look", *rematch)
+
+        self.assertEqual(walked.action, Done())
+        self.in_order(edges_of(walked), ("reread", "needed"), ("rekeep", "needed"), ("reasked", "unanswered"),
+                      ("standing", "clear"), ("reshoot", "shot"), ("rematched", "carried"), ("kept", "clear"))
+        self.assertNotIn("awaiting-look", {step for step, _ in edges_of(walked)})
+        events += events_of([("looking", "done", ended("done"))])
+        self.assertEqual(self.replayed(events).action.step, "land-gate")
+        events += events_of([("land-gate", "free", {"verdict": "free"})])
+        self.assertEqual(self.replayed(events).action.step, "landing")
+        events += events_of([("landing", "done", ended("done"))])
+        self.assertEqual(self.replayed(events).action.step, "closing")
+        events += events_of([("closing", "done", ended("done"))])
+        result = self.replayed(events)
+        self.assertEqual(result.action, Done())
+        with self.subTest("the pictures differ"):
+            asked = self.walk("look", *rematch[:-2], ("rematched", "asked", {"verdict": "asked", **shot}))
+            self.assertEqual(asked.action, Stop("awaiting-look", "owner-look", "look-answered"))
+
     def test_four_base_moves_after_approvals_each_stop_at_awaiting_look_and_the_last_head_still_merges(self):
-        """The bound on the look and land loop is spent at the third move: its stop asks the owner at awaiting-look
-        and a continue starts the look again, so a busy base never leaves the delivery at a stop that cannot merge."""
+        """The look the land hands back asks again each time its pictures differ: the bound on the look and land loop
+        is spent at the third move, and its stop asks the owner at awaiting-look; a continue starts the look again, so
+        a busy base never leaves the delivery at a stop that cannot merge."""
         events = events_of([*DELIVERED, ("looking", "awaiting-look", ended("awaiting-look"))])
         self.assertEqual(engine_core.replay(DELIVER, HOLDER, events).action, AWAITING)
         bounds = []

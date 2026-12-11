@@ -193,18 +193,20 @@ class LookLandTest(LedgerMaker, Replayed):
         answering = self.walk("look", *asked)
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", H2))
-        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("shoot", "none")]
+        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed"),
+                  ("shoot", "none")]
         result = self.walk("look", *needed)
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         position = -1
         for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
-                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("shoot", "none")):
+                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot", "none")):
             self.assertIn(edge, edges[position + 1:], f"{edge} not after position {position} of {edges}")
             position = edges.index(edge, position + 1)
         self.assertEqual(self.sessions("look", *needed), [])
 
-        asking = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": None, "words": None})]
+        asking = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": None, "words": None}),
+                  ("rekeep", "needed")]
 
         self.assertEqual(self.walk("look", *asking).action.step, "standing")  # the conflict read, before the stop
         asking.append(("standing", "clear"))
@@ -232,21 +234,22 @@ class LookLandTest(LedgerMaker, Replayed):
             # rule cannot call the merge clean, the own-files rule does not read patches
             "merge": ({**merged, f"compare/{H1}...{H2}": listing, f"compare/{H1}...{main_commit}": listing,
                        f"compare/{main_commit}...{H2}": cmp([PAGE]), f"compare/{main_commit}...{H1}": cmp([PAGE])},
-                      "held", 1),
+                      "held", 1, "own-files"),
             # a clean merge by the issue 1211 rule too: the own-files carry still runs and records its line
             "clean merge": ({**merged, f"compare/{H1}...{H2}": cmp([other]),
                              f"compare/{H1}...{main_commit}": cmp([other]),
                              f"compare/{main_commit}...{H2}": cmp([PAGE]), f"compare/{main_commit}...{H1}": cmp([PAGE])},
-                            "held", 1),
-            "fix": ({f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0),
-            "fix of a test file": ({f"compare/{H1}...{H2}": cmp(["tests/test_greet.py"])}, "look", 0),
-            "resolution": ({**merged, f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0),
+                            "held", 1, "own-files"),
+            "fix": ({f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0, None),
+            "fix of a test file": ({f"compare/{H1}...{H2}": cmp(["tests/test_greet.py"])}, "look", 0, None),
+            "resolution": ({**merged, f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0, None),
+            # the merge changed an own file but no file that can change the page: the page-files rule carries it
             "resolution outside the look files": ({**owned, **merged, f"compare/{H1}...{H2}": cmp([docs]),
                                                    f"compare/{H1}...{main_commit}": cmp(),
                                                    f"compare/{main_commit}...{H2}": cmp([docs]),
-                                                   f"compare/{main_commit}...{H1}": cmp()}, "look", 0),
+                                                   f"compare/{main_commit}...{H1}": cmp()}, "held", 1, "page-files"),
         }
-        for name, (compares, verdict, lines) in cases.items():
+        for name, (compares, verdict, lines, rule) in cases.items():
             with self.subTest(name):
                 status, answer = self.held(H1, compares)
 
@@ -255,7 +258,7 @@ class LookLandTest(LedgerMaker, Replayed):
                 carried = [c["body"].splitlines()[0] for c in self.forge.stored()
                            if c["body"].startswith("<!-- agent:look-carry")]
                 self.assertEqual(carried, [f"<!-- agent:look-carry v1 issue={ISSUE} pr={PR} from={H1} to={H2}"
-                                           " rule=own-files -->"] * lines)
+                                           f" rule={rule} -->"] * lines)
 
     def test_approving_the_head_that_moved_in_land_merges_it_at_the_first_continue(self):
         approved = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None}),
@@ -269,11 +272,12 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(self.sessions("look", *approved), [])
 
     def test_a_changes_answer_for_the_head_that_moved_in_land_is_fixed_at_the_first_continue(self):
-        fixing = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": "changes", "words": WORDS}), FIXED,
+        fixing = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": "changes", "words": WORDS}), ("rekeep", "needed"), FIXED,
                   ("owner-fixed", "committed"),
                   ("owner-review", "pass", {"verdict": "pass", "findings": []}),
                   ("prepare", "ready", WORKTREE), *read_at(H3)]
-        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("shoot", "none")]
+        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("keep", "needed"),
+                  ("shoot", "none")]
 
         result = self.walk("look", *asked)
 
@@ -281,9 +285,9 @@ class LookLandTest(LedgerMaker, Replayed):
         edges = edges_of(result)
         self.assertEqual(edges[:4], [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "open"),
                                      ("reread", "needed")])
-        self.assertEqual(edges[4:8], [("reasked", "changes"), ("owner-fix", "done"), ("owner-fixed", "committed"),
-                                      ("owner-review", "pass")])
-        self.assertEqual(edges[8], ("owner-graded", "clear"))
+        self.assertEqual(edges[4:9], [("rekeep", "needed"), ("reasked", "changes"), ("owner-fix", "done"),
+                                      ("owner-fixed", "committed"), ("owner-review", "pass")])
+        self.assertEqual(edges[9], ("owner-graded", "clear"))
         self.assertEqual(self.sessions("look", *asked), [("owner-fix", 1), ("owner-review", 1)])
         self.assertEqual(dict(self.walk("look", *fixing).action.args)["expect.head"], H3)
 

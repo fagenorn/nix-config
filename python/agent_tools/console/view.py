@@ -523,7 +523,9 @@ The texts are shown cut, never refused, though a round logged before the limits 
 (ADR-console-027): the ask and the headline to `MAX_ASK_CHARS` (140), `context` to
 `MAX_CONTEXT_CHARS` (400), each option and the recommendation to `MAX_OPTION_CHARS` (80), each
 with `sprints.cut`; each picture's line to `MAX_PICTURE_LINE_CHARS` (140), and `pictures`
-is `[]` when the question has none. `recommended_index` is the recommendation's index among the
+is `[]` when the question has none. A look card that repeats an earlier ask (issue 2546) lists in `pictures` only the
+pictures not marked `unchanged`, and its `context` ends with one line counting the rest
+(`card_entries.shown_pictures`, `unchanged_line`, `context_text`). `recommended_index` is the recommendation's index among the
 logged options, so it names the right option even when two cut options read the same; the owner's
 answer is still an option index into the full logged options. `needs_words_index` lists, ascending,
 the indices among the logged options of the options the manager marked `needs_words` (`[]` when
@@ -3114,7 +3116,6 @@ def _brief_entry(sprint: SprintState) -> dict:
 
 def _question_entry(sprint: SprintState, question: Question) -> dict:
     ask = cut(question.question, MAX_ASK_CHARS)
-    context = question.context
     answered = question.answer is not None
     entry = {"type": "inbox_item", "reason": "question",
             "key": f"question/{sprint.sprint_id}/{question.round_id}/{question.index}",
@@ -3122,7 +3123,7 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
             "title": sprint_title(sprint),
             "round": question.round_id, "index": question.index, "blocker": question.blocker,
             "blocks": question.blocks, "headline": ask,
-            "context": None if context is None else cut(context, MAX_CONTEXT_CHARS),
+            "context": card_entries.context_text(question, MAX_CONTEXT_CHARS),
             "more_questions": 0,
             "questions": [{"question": ask,
                            "options": [cut(o, MAX_OPTION_CHARS) for o in question.options],
@@ -3133,7 +3134,8 @@ def _question_entry(sprint: SprintState, question: Question) -> dict:
                            "recommended_index": question.options.index(question.recommended),
                            "needs_words_index": [i for i, option in enumerate(question.options)
                                                  if option in question.needs_words]}],
-            "pictures": _picture_entries(question.pictures), "look": card_entries.look_entry(question),
+            "pictures": _picture_entries(card_entries.shown_pictures(question)),
+            "look": card_entries.look_entry(question),
             "items": [], "answers": [], "answered": answered,
             "waiting_since": question.first_asked or question.at,
             "started_by": sprint.started_by, **card_parts.question_parts(question, sprint_title(sprint))}

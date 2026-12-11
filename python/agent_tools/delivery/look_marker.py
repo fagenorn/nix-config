@@ -138,6 +138,21 @@ returns its answer when it keeps or needs reads, so `judge` (the guard's carry r
 line naming `rule=own-files` with a `pictures` field carries nothing. `settle_own_files` drives it alone,
 for `look-approval carry --own-files`.
 
+Carried page files (issue 2546). Any `approved` approval, with a `pictures` digest or without, is also
+carried by a trusted live `look-carry` line that names the page-files rule:
+`<!-- agent:look-carry v1 issue=<issue> pr=<pr> from=<approved head> to=<head> rule=page-files -->`
+then a sentence naming the look file globs and the picture fixture files it compared. The rule keeps the
+approval when `merges_only` holds and `A...H` lists no file matching a glob of any look file set at the
+base and none of `PICTURE_TOOL_FILES`, whether or not a merge changed one of the pull request's own files
+(`page_files_unchanged`; `page_file_changed` names the first file that refuses it). It reads the set file at
+the base and the compares `merges_only` reads, all paths `read_path_ok` admits, so the guard can run it.
+`carry_candidate` fills `Candidate.page_line` with the smallest trusted live page-files line naming exactly
+the issue, the pull request, the candidate head and the asked head, for an `approved` latest marker with a
+digest or none (never a `fix` answer), and `kept` asks `page_files_unchanged` after the own-files check when
+it is set, so `judge`, `settle` and `merged_under_look` all admit it. A line naming `rule=page-files` with a
+`pictures` field carries nothing. A later `changes` or `fix` marker withdraws the candidate, and `kept`
+decides again at every read, so a head whose `A...H` lists a page file or a fixture holds nothing.
+
 Carried picture-match. An `approved` approval with a `pictures` digest is also carried by a trusted live
 line `<!-- agent:look-carry v1 issue=<issue> pr=<pr> from=<approved head> to=<head> pictures=<digest>
 rule=picture-match -->` (fields in that order) whose digest is the approval's: the owner approved those
@@ -184,6 +199,7 @@ PICTURES_RULE = "pictures"
 LOOK_FILES_RULE = "look-files"
 OWN_FILES_RULE = "own-files"
 PICTURE_MATCH_RULE = "picture-match"
+PAGE_FILES_RULE = "page-files"
 # Only the owner's own association counts as the owner: ADR-verification-004.
 TRUSTED: tuple[str, ...] = ("OWNER", "MEMBER")
 ANSWERS: tuple[str, ...] = ("approved", "changes", "fix")
@@ -194,7 +210,10 @@ PICTURE_TOOL_FILES = ("tests/console_screenshots.py", "tests/console_screenshot_
                       "tests/console_screenshot_actions.py", "tests/console_screenshot_coming_up.py",
                       "tests/console_screenshot_desk_rows.py",
                       "tests/console_land_queue.py", "tests/console_screenshot_controls.py",
-                      "tests/console_screenshot_held_check.py")
+                      "tests/console_screenshot_held_check.py", "tests/console_screenshot_card_parts.py",
+                      "tests/console_screenshot_console_faults.py", "tests/console_screenshot_host_alerts.py",
+                      "tests/console_screenshot_permissions.py", "tests/console_screenshot_run_lines.py",
+                      "tests/console_screenshot_stand_ins.py", "tests/console_test_support.py")
 COMPARE_FILE_LIMIT = 300
 CHAIN_LIMIT = 10
 CARRY_RUNS = 3
@@ -257,6 +276,7 @@ class Candidate:
     line: int | None = None
     own_line: int | None = None
     matched: bool = False  # `line` is a picture-match line only: it holds only where `merges_only` does
+    page_line: int | None = None
 
 
 @dataclass(frozen=True)
@@ -428,7 +448,7 @@ def carry_fields(issue: int, pr: int, approved_head: str, head: str, pictures: s
     """The fields of a look-carry line, in marker order; ValueError outside the grammar.
 
     A digest names the pictures rule, None the look-files rule; `rule` of `OWN_FILES_RULE` takes no
-    digest and `PICTURE_MATCH_RULE` requires one, the line naming both.
+    digest and `PICTURE_MATCH_RULE` requires one, the line naming both; `PAGE_FILES_RULE` takes none.
     """
     _positive("issue", issue)
     _positive("pr", pr)
@@ -442,6 +462,10 @@ def carry_fields(issue: int, pr: int, approved_head: str, head: str, pictures: s
         if pictures is not None:
             raise ValueError("the own-files rule carries no pictures")
         return {**fields, "rule": OWN_FILES_RULE}
+    if rule == PAGE_FILES_RULE:
+        if pictures is not None:
+            raise ValueError("the page-files rule carries no pictures")
+        return {**fields, "rule": PAGE_FILES_RULE}
     if rule == PICTURE_MATCH_RULE:
         return {**fields, "pictures": _digest(pictures), "rule": PICTURE_MATCH_RULE}
     if pictures is None:
@@ -449,14 +473,19 @@ def carry_fields(issue: int, pr: int, approved_head: str, head: str, pictures: s
     return {**fields, "pictures": _digest(pictures)}
 
 
-def carry_sentence(pr: int, approved_head: str, head: str, rule: str = PICTURES_RULE, inputs: bool = False) -> str:
-    rules = (PICTURES_RULE, LOOK_FILES_RULE, OWN_FILES_RULE, PICTURE_MATCH_RULE)
+def carry_sentence(pr: int, approved_head: str, head: str, rule: str = PICTURES_RULE, inputs: bool = False,
+                   globs: Iterable[str] = ()) -> str:
+    """The sentence of a look-carry line; `globs` are the look file globs a page-files line compared."""
+    rules = (PICTURES_RULE, LOOK_FILES_RULE, OWN_FILES_RULE, PICTURE_MATCH_RULE, PAGE_FILES_RULE)
     if rule not in rules:
         raise ValueError(f"rule {rule!r} is not one of {rules}")
     what = {PICTURES_RULE: "the re-rendered pictures are unchanged",
             LOOK_FILES_RULE: "the pull request's change to the look files is unchanged",
             OWN_FILES_RULE: "they changed none of the pull request's own files",
-            PICTURE_MATCH_RULE: "every picture the owner approved re-rendered byte-identical (the picture-match rule)"}[rule]
+            PICTURE_MATCH_RULE: "every picture the owner approved re-rendered byte-identical (the picture-match rule)",
+            PAGE_FILES_RULE: "they changed no file that can change the page (the page-files rule): none of the look "
+                             f"file globs {', '.join(globs) or 'of any set'} and none of the picture fixture files "
+                             f"{', '.join(PICTURE_TOOL_FILES)}"}[rule]
     if inputs and rule == OWN_FILES_RULE:
         what += ", none of the look files and not the picture tool, so the pictures it was shown still stand"
     return (f"Carried the owner's look approval of head {approved_head[:7]} of pull request {pr} "
@@ -464,12 +493,12 @@ def carry_sentence(pr: int, approved_head: str, head: str, rule: str = PICTURES_
 
 
 def carry_body(issue: int, pr: int, approved_head: str, head: str, pictures: str | None,
-               rule: str | None = None) -> str:
-    """The comment body of a look-carry line."""
+               rule: str | None = None, globs: Iterable[str] = ()) -> str:
+    """The comment body of a look-carry line; `globs` are the look file globs a page-files line names as compared."""
     fields = carry_fields(issue, pr, approved_head, head, pictures, rule)
-    if rule not in (OWN_FILES_RULE, PICTURE_MATCH_RULE):
+    if rule not in (OWN_FILES_RULE, PICTURE_MATCH_RULE, PAGE_FILES_RULE):
         rule = PICTURES_RULE if pictures is not None else LOOK_FILES_RULE
-    return forge_markers.render(CARRY_KIND, fields, carry_sentence(pr, approved_head, head, rule))
+    return forge_markers.render(CARRY_KIND, fields, carry_sentence(pr, approved_head, head, rule, globs=globs))
 
 
 def carry_matches(fields: Mapping[str, str], issue: int, pr: int, approved_head: str, head: str,
@@ -479,7 +508,7 @@ def carry_matches(fields: Mapping[str, str], issue: int, pr: int, approved_head:
     A digest names the pictures rule and the line holds no `rule` field, or `rule=picture-match`
     when `rule` is None (the reader); None names the look-files rule and the line holds no `pictures`
     field; `rule` of `OWN_FILES_RULE` names the own-files rule, a line with `rule=own-files` and no
-    `pictures` field; `rule` of `PICTURE_MATCH_RULE` names the strict picture-match form, a line
+    `pictures` field, and `PAGE_FILES_RULE` the same for `rule=page-files`; `rule` of `PICTURE_MATCH_RULE` names the strict picture-match form, a line
     holding this digest and `rule=picture-match` (the writer's contention); `PICTURES_RULE` names
     the strict digest-only form. The reader and the writer's contention share it.
     """
@@ -488,6 +517,8 @@ def carry_matches(fields: Mapping[str, str], issue: int, pr: int, approved_head:
         return False
     if rule == OWN_FILES_RULE:
         return fields.get("rule") == OWN_FILES_RULE and "pictures" not in fields
+    if rule == PAGE_FILES_RULE:
+        return fields.get("rule") == PAGE_FILES_RULE and "pictures" not in fields
     if rule == PICTURES_RULE:
         return fields.get("pictures") == pictures and "rule" not in fields
     if rule == PICTURE_MATCH_RULE:
@@ -730,16 +761,19 @@ def carry_candidate(comments: Iterable[Mapping[str, Any]], issue: int, pr: int, 
     if latest.fields["answer"] == "approved" and "pictures" not in latest.fields:
         line = carry_line(comments, issue, pr, latest.fields["head"], head, None)
         own = carry_line(comments, issue, pr, latest.fields["head"], head, None, OWN_FILES_RULE)
-        return Candidate(issue, latest.fields["head"], "approved", latest.comment_id, None, line, own)
+        page = carry_line(comments, issue, pr, latest.fields["head"], head, None, PAGE_FILES_RULE)
+        return Candidate(issue, latest.fields["head"], "approved", latest.comment_id, None, line, own,
+                         page_line=page)
     if latest.fields["answer"] != "approved" or not isinstance(pictures, str) \
             or not PICTURES_PATTERN.fullmatch(pictures):
         return Candidate(issue, latest.fields["head"], latest.fields["answer"], latest.comment_id)
     line = carry_line(comments, issue, pr, latest.fields["head"], head, pictures)
     own = carry_line(comments, issue, pr, latest.fields["head"], head, None, OWN_FILES_RULE)
+    page = carry_line(comments, issue, pr, latest.fields["head"], head, None, PAGE_FILES_RULE)
     matched = line is not None and carry_line(comments, issue, pr, latest.fields["head"], head, pictures,
                                               PICTURES_RULE) is None
     return Candidate(issue, latest.fields["head"], latest.fields["answer"], latest.comment_id, pictures, line, own,
-                     matched)
+                     matched, page)
 
 
 def carry_rule(comments: Iterable[Mapping[str, Any]], candidate: Candidate) -> str | None:
@@ -967,6 +1001,33 @@ def picture_input_changed(approved_head: str, head: str, carry: Carry) -> str | 
     return None
 
 
+def page_file_changed(approved_head: str, head: str, carry: Carry) -> str | None:
+    """The first file `A...H` lists that can change the page, else None: what makes `page_files_unchanged` refuse.
+
+    A file of any look file set at the base or one of `PICTURE_TOOL_FILES`; an unreadable set file or listing raises `Unreadable`.
+    """
+    return picture_input_changed(approved_head, head, carry)
+
+
+def page_files_unchanged(approved_head: str, head: str, carry: Carry) -> Kept:
+    """Whether only merges came in and `A...H` lists no file that can change the page (the page-files rule).
+
+    The pull request's own files do not matter. It reads the set file at the base and the compares
+    `merges_only` reads, and a read it lacks is named in `Kept.need` together with the others.
+    """
+    found = merges_only(approved_head, head, carry)
+    contents = contents_path(carry.base)
+    if found.need:
+        return Kept(False, found.need + (() if contents in carry.reads else (contents,)))
+    if not found.kept:
+        return found
+    if contents not in carry.reads:
+        return Kept(False, (contents,))
+    if carry.reads[contents] is None:
+        return Kept(False)
+    return Kept(page_file_changed(approved_head, head, carry) is None)
+
+
 def _look_diff(compare: Any, globs: tuple[str, ...]) -> dict[str, tuple[Any, ...]] | None:
     """Each look file a compare lists mapped to what the pull request did to it; None when not comparable.
 
@@ -1048,6 +1109,10 @@ def kept(candidate: Candidate, head: str, carry: Carry) -> Kept:
     """Whether the candidate's approval still holds at `head`, or the reads still needed to say."""
     if candidate.answer == "approved" and candidate.own_line is not None:
         found = own_files_untouched(candidate.head, head, carry)
+        if found.kept or found.need:
+            return found
+    if candidate.answer == "approved" and candidate.page_line is not None:
+        found = page_files_unchanged(candidate.head, head, carry)
         if found.kept or found.need:
             return found
     if candidate.answer == "approved" and candidate.pictures is not None:
