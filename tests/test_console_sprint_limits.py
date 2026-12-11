@@ -151,6 +151,24 @@ class LinesTest(unittest.TestCase):
             "  issue 9 waits for a build slot, for 50 min",
             "  issue 8 waits for a build slot, for 30 min"])
 
+    def test_a_running_activation_is_listed_as_taking_the_next_build_slot_ahead_of_every_delivery(self):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        sprint_entry = {"sprint_id": "s-1", "stated_at": "2027-01-15T08:00:00Z", "running": []}
+        now = 1800008400  # 2027-01-15T10:20:00Z
+
+        def lines(activation):
+            view = {"entries": [{"projects": [{"sprints": [sprint_entry]}]}], "activation": activation}
+            return limits.limits_lines(view, "s-1", now)
+
+        running = {"text": "Activating", "state": "running", "commit": commit, "root": "/r", "activate": False}
+        shown = lines(running)
+        slots = shown.index("build slots: none of this sprint's deliveries waits for one")
+        self.assertEqual(shown[slots + 1:], [
+            "  activation of 0123456789ab is running: it takes the next free build slot ahead of every delivery"])
+        for other in ({**running, "state": state_} for state_ in ("pending", "failed", "activated")):
+            self.assertEqual(lines(other)[-1], shown[slots])
+        self.assertEqual(lines(None)[-1], shown[slots])
+
 
 class ContractTest(unittest.TestCase):
     def test_the_printed_rule_book_names_sprint_limits_and_what_it_shows(self):
