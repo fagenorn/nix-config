@@ -456,6 +456,37 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
                       result.stderr.splitlines())
 
 
+LOCK_WAITER = """
+import fcntl, os, sys
+from agent_tools.delivery import bound_doing
+bound_doing.note("member", "fixture-member", "running")
+bound_doing.note("lock", sys.argv[1], "waiting")
+fcntl.flock(os.open(sys.argv[1], os.O_RDWR | os.O_CREAT), fcntl.LOCK_EX)
+"""
+
+
+class DoingTest(SlotHarness, unittest.TestCase):
+    def test_a_command_ended_at_its_bound_names_its_member_and_the_lock_it_waited_on(self):
+        lock = Path(self.home) / "fixture.lock"
+        argv = [sys.executable, "-c", LOCK_WAITER, str(lock)]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [argv]}})
+        held = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        report = self.marks / "doing-report.json"
+        repository = self.repository("alpha", "git@github.com:example/alpha.git")
+        code, err = self.finish(
+            self.start("waiter", "--report", str(report), argv=argv, cwd=repository), timeout=20)
+        self.assertEqual(code, verify_slot.BOUND_EXIT, err)
+        lines = err.splitlines()
+        after = lines[lines.index(verify_slot.SHORT_BOUND_LINE.format(bound=1)) + 1]
+        self.assertIn("fixture-member", after)
+        self.assertIn(str(lock), after)
+        entry = json.loads(report.read_text())
+        self.assertEqual((entry["doing"]["member"], entry["doing"]["lock"]), ("fixture-member", str(lock)))
+        self.assertEqual([path.name for path in self.slots.iterdir() if path.name.startswith("doing")], [])
+
+
 class _OffsetClock:
     """Stands in for `time` inside verify_slot: the real clock plus an offset the test advances."""
 

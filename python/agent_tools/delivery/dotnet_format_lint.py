@@ -39,7 +39,11 @@ key-named link in that directory is removed and a superseded SDK is no longer on
 lock keeping two runs from removing each other's link; a link of another name is kept, a
 link already gone is skipped, and a link that cannot be removed is `tools_unavailable`
 and takes the new link away again, so the next run builds and prunes again. The build must
-print exactly one absolute path whose `bin` holds an executable `dotnet`. A `HOME` that is not absolute, an unreadable key input,
+print exactly one absolute path whose `bin` holds an executable `dotnet`. When `VERIFY_SLOT_DOING`
+names a doing log (`agent_tools.delivery.bound_doing`, issue 2642), the lint notes the cache lock
+(`waiting` before it takes it, `taken` once held, `released` after) and the build (`running` before
+nix starts, `ended` after), so a bounded `verify-slot` run that ends at its bound says what the lint
+waited on or built; nothing is noted when it is unset. A `HOME` that is not absolute, an unreadable key input,
 a cache directory that cannot be created, or any other build outcome prints
 `dotnet-format-lint: tools_unavailable` on stderr and exits 2. An input the attribute
 gains outside those three files must join the key.
@@ -72,6 +76,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from xml.etree import ElementTree
 
+from agent_tools.delivery import bound_doing
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.promotion_schema import symlinked_component
 
@@ -216,18 +221,22 @@ def cached_tools(link: Path) -> str | None:
 @contextlib.contextmanager
 def _locked(cache: Path):
     """Hold an exclusive lock on the cache directory, so publishing and pruning never interleave."""
+    path = str(cache / LOCK_NAME)
     try:
-        descriptor = os.open(cache / LOCK_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
     except OSError:
         raise Refusal("tools_unavailable") from None
+    bound_doing.note(bound_doing.LOCK, path, bound_doing.WAITING)
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
         except OSError:
             raise Refusal("tools_unavailable") from None
+        bound_doing.note(bound_doing.LOCK, path, bound_doing.TAKEN)
         yield
     finally:
         os.close(descriptor)
+        bound_doing.note(bound_doing.LOCK, path, bound_doing.RELEASED)
 
 
 def prune(cache: Path, keep: str) -> None:
@@ -272,7 +281,12 @@ def tools_directory(root: Path) -> str:
         cached = cached_tools(link)
         if cached is not None:
             return cached
-        return _build(root, cache, link, key)
+        target = f"{root}#{TOOLS_ATTRIBUTE}"
+        bound_doing.note(bound_doing.BUILD, target, bound_doing.RUNNING)
+        try:
+            return _build(root, cache, link, key)
+        finally:
+            bound_doing.note(bound_doing.BUILD, target, bound_doing.ENDED)
 
 
 def _build(root: Path, cache: Path, link: Path, key: str) -> str:
