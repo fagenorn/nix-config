@@ -52,8 +52,14 @@ digests; it derives, encodes, bumps and counts nothing. Before anything is plann
 `guests`, whether a guest server stands and each attribute of `VIEW_INPUTS` (what `_plan` and `_view_inputs` read; the clock is not one),
 each by identity and then by equality against the last pass's, pinned beside `_last_rebuild` as `_last_signature` (a deep copy for an
 `IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
-`_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `verify_signature`
-(on in `console_test_support`) also computes the key on an equal signature and raises `SignatureMissed` when it differs. The clock forces no
+`_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `_capacity` is compared
+through `capacity.figures` (`QUIET_PROJECTIONS`, ADR-console-132): a reading equal in its figures to the account's last, apart from its time
+(`at`) and session, is an equal member, so it asks for no pass (its `seq` counts through its rank against the other readings and the
+`account_seq` of `_signins`, so a reading that falls on the other side of a sign-in boundary differs); the skip it makes re-pins only
+`_capacity` and `_last_listed` of the signature, and the floor's
+pass (below) draws the new time, so the age on the page is at most a floor plus one poll round old. A change in any figure differs at once.
+`verify_signature` (on in `console_test_support`) also computes the key on an equal signature, with `_capacity` as the last drawn pass held
+it (`_drawn_capacity`, which the quiet compare does not move) and `_last_listed` likewise (`_drawn_last_listed`, its pinned copy; a listing's time alone asks for no pass), and raises `SignatureMissed` when it differs. The clock forces no
 pass (ADR-console-131): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
 `clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
 bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
@@ -61,13 +67,16 @@ alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the 
 skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
 misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to
 stderr when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
 match; run is a pass that planned and derived, published or failed. Each run pass is counted under the name of what asked for it (#2667),
 the first of: `first` (no pass has planned in this process), `unkeyed` (the last pass left no signature), the first member of the signature
 that differs from the last pass's (`guests`, `guest_server` or an attribute of `VIEW_INPUTS` without its leading underscore), then the term of
 the forced mark: `floor`, `clock` or `retry` (`_due_term`, set with `_due_ms` from the earliest instant, a clock or a retry winning a tie with
 the floor; a failed pass's re-force is `retry`). The names follow `by`, most frequent first and ties by name, or `by -` when no pass ran.
+`quiet` follows it (#2701): of the skipped passes, those a quiet member (`capacity` or `last_listed`) differed raw on and no other member did.
+Each member's count is the passes it would have asked for alone; `both` holds the shared ones, which neither asked for alone; the three
+add up to the passes the quiet compare saved. A pass that runs because another input asked for it is counted in none of the three.
 Each write to the desk made while a reader is connected is timed from its answer to the pass that draws or skips it, read on `request_clock`
 (`note_write_answered`, `_resolve_writes`): the count, median and worst of the hour's follow `writes` with two decimals (`writes 0 median - worst -`
 when none); a write whose pass failed waits for the retry's, and one still unresolved when the last reader leaves is not timed (#2667).
@@ -5008,9 +5017,35 @@ def _same_member(pinned: object, current: object) -> bool:
         return False
 
 
+# The members compared through a projection that drops what the page does not derive from (#2701): signature name -> projection,
+# called with the member and the pinned signature's `signins` (the page compares a reading's seq with each `account_seq`).
+# `last_listed` keeps nothing: a listing's time never asks for a pass by itself (the floor's pass draws what it shows).
+QUIET_PROJECTIONS: dict[str, Callable[[object, object], object]] = {"capacity": capacity.figures, "last_listed": lambda listed, signins: None}
+QUIET_AT = tuple(SIGNATURE_NAMES.index(name) for name in QUIET_PROJECTIONS)  # their places in a signature
+CAPACITY_AT = SIGNATURE_NAMES.index("capacity")
+LAST_LISTED_AT = SIGNATURE_NAMES.index("last_listed")
+SIGNINS_AT = SIGNATURE_NAMES.index("signins")
+
+
+def _same_quiet(name: str, pinned: object, current: object, signins: object) -> bool:
+    """`_same_member`, and for a member with a projection (`QUIET_PROJECTIONS`) also equal in what the projection keeps, with
+    both sides ranked against the `account_seq` of `signins` (the pinned signature's: a signature whose `signins` differ is not
+    the same whatever this says)."""
+    if _same_member(pinned, current):
+        return True
+    project = QUIET_PROJECTIONS.get(name)
+    if project is None:
+        return False
+    try:
+        return bool(project(pinned, signins) == project(current, signins))
+    except Exception:
+        return False
+
+
 def _same_signature(pinned: tuple, current: tuple) -> bool:
-    """Whether every member of `current` is the object pinned, or equals it (`_same_member`)."""
-    return len(pinned) == len(current) and all(_same_member(a, b) for a, b in zip(pinned, current))
+    """Whether every member of `current` is the object pinned, or equals it (`_same_quiet`: a member that differs only in what
+    the page does not show counts as equal)."""
+    return len(pinned) == len(current) and all(_same_quiet(n, a, b, pinned[SIGNINS_AT]) for n, a, b in zip(SIGNATURE_NAMES, pinned, current))
 
 
 def _input_key(arguments: object) -> bytes:
@@ -5456,6 +5491,8 @@ class ConsoleService(ActionPermit):
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
         self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
+        self._drawn_capacity: capacity.CapacityState | None = None  # the `_capacity` the last drawn pass planned, for `verify_signature` (#2701); in memory only
+        self._drawn_last_listed: dict[str, int] | None = None  # likewise its `_last_listed` (the pinned copy); in memory only
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
         self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-131)
         self._due_term: str | None = None  # what `_due_ms` is, `clock`, `retry` or `floor`, for the hourly line's naming of a due pass; in memory only (#2667)
@@ -5523,6 +5560,7 @@ class ConsoleService(ActionPermit):
         self._pass_counts_lock = threading.Lock()
         self._passes_skipped = self._passes_run = 0  # passes since the hour began, for the hourly line; in memory, a restart starts a new count (#2647)
         self._pass_reasons: collections.Counter[str] = collections.Counter()  # the hour's run passes by the name of what asked for them (#2667)
+        self._quiet_reasons: collections.Counter[str] = collections.Counter()  # the hour's quiet skips by `capacity`, `last_listed` or `both` (#2701)
         self._pending_writes: list[tuple[int, float]] = []  # (mark, request clock at its answer) of the writes whose view is not drawn yet (#2667)
         self._writes_resolved = 0  # the highest mark a published or skipped pass has covered, for `note_write_answered`
         self._write_seconds: list[float] = []  # the hour's write-to-view seconds, for the hourly line
@@ -6106,6 +6144,10 @@ class ConsoleService(ActionPermit):
                     if self._last_signature is not None and _same_signature(self._last_signature, signature):
                         if self._verify_signature:
                             self._check_signature(guests, last)
+                        by_capacity, by_last_listed = (not _same_member(self._last_signature[at], signature[at]) for at in (CAPACITY_AT, LAST_LISTED_AT))
+                        if by_capacity or by_last_listed:
+                            self._count_quiet(by_capacity, by_last_listed)
+                            self._last_signature = self._repin_quiet(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
                         with self._published:
                             self._drawn = covered
@@ -6167,6 +6209,12 @@ class ConsoleService(ActionPermit):
         with self._pass_counts_lock:
             self._passes_skipped += 1
 
+    def _count_quiet(self, by_capacity: bool, by_last_listed: bool) -> None:
+        """Count a quiet skip (#2701) under what would have asked for it alone: `capacity`, `last_listed`, or `both` when each
+        differed raw and so neither asked alone. Every other member is equal here, so the skip is counted under one of the three."""
+        with self._pass_counts_lock:
+            self._quiet_reasons["both" if by_capacity and by_last_listed else "capacity" if by_capacity else "last_listed"] += 1
+
     def _count_run(self, reason: str) -> None:
         """Count one pass for the hourly line as run (planned and derived, published or failed), under the name of what asked for it."""
         with self._pass_counts_lock:
@@ -6183,7 +6231,7 @@ class ConsoleService(ActionPermit):
         if self._last_signature is None:
             return "unkeyed"
         for name, pinned, current in zip(SIGNATURE_NAMES, self._last_signature, signature):
-            if not _same_member(pinned, current):
+            if not _same_quiet(name, pinned, current, self._last_signature[SIGNINS_AT]):
                 return name
         return forced_by or "floor"
 
@@ -6213,9 +6261,10 @@ class ConsoleService(ActionPermit):
             self._pending_writes = [(mark, sent) for mark, sent in self._pending_writes if mark > covered]
 
     def poll_pass_counts(self) -> None:
-        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
+        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
 
-        The first line after a start covers the partial hour from the start (#2647).
+        The first line after a start covers the partial hour from the start (#2647). The quiet counts reset with the others: each
+        member's is the passes it would have asked for alone, `both` the shared ones, and the three add up to the passes saved (#2701).
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6227,9 +6276,10 @@ class ConsoleService(ActionPermit):
             if hour == self._passes_hour:
                 return
             line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
-                                                     self._write_seconds, self._peer_counts, held)
+                                                     self._quiet_reasons, self._write_seconds, self._peer_counts, held)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._pass_reasons.clear()
+            self._quiet_reasons.clear()
             self._write_seconds = []
             self._peer_counts.clear()
         print(line, file=sys.stderr)
@@ -6269,9 +6319,22 @@ class ConsoleService(ActionPermit):
         """`signature` as a later pass compares against it: the objects themselves, and a copy of each input changed in place."""
         return (*signature[:2], *(_pinned(name, value) for name, value in zip(VIEW_INPUTS, signature[2:])))
 
+    def _repin_quiet(self, signature: tuple) -> tuple:
+        """The last signature with its `QUIET_PROJECTIONS` members (`_capacity`, `_last_listed`) pinned from `signature`: every
+        other member is equal to the one pinned, so a quiet skip moves only these two."""
+        moved = list(self._last_signature)
+        for at in QUIET_AT:
+            moved[at] = _pinned("_" + SIGNATURE_NAMES[at], signature[at])
+        return tuple(moved)
+
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
-        key = self._plan(guests, last[1]).key
+        live = self._capacity, self._last_listed
+        self._capacity, self._last_listed = self._drawn_capacity, self._drawn_last_listed  # the quiet members are the drawn pass's: the key holds them (#2701)
+        try:
+            key = self._plan(guests, last[1]).key
+        finally:
+            self._capacity, self._last_listed = live
         if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
             line = "console: signature_missed an input changed that VIEW_INPUTS does not see (changed in place?)"
             self.signature_misses.append(line)
@@ -6395,6 +6458,9 @@ class ConsoleService(ActionPermit):
         self._resolve_writes(covered)
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
+        drawn = plan.key is not None and signature is not None
+        self._drawn_capacity = signature[CAPACITY_AT] if drawn else None
+        self._drawn_last_listed = signature[LAST_LISTED_AT] if drawn else None
         if self._verify_signature:
             self._verify_key = plan.key
         self._due_ms, self._due_term = plan.due_ms, plan.due_term  # replaced by each pass that plans (ADR-console-131)
@@ -6592,9 +6658,10 @@ class ConsoleService(ActionPermit):
     def ingest_reading(self, body: bytes) -> list[Event]:
         """Append the capacity rows a limit report describes; ValueError if it is not one.
 
-        A reading equal to the profile's last one, apart from its time, is stored and folded but does not mark the
-        view stale; its new time changes `_capacity`, a view input, so the next poll round's mark plans and draws it
-        (ADR-console-128).
+        A reading equal to the profile's last one, apart from its time and session, is stored and folded but does not mark
+        the view stale. Its new time changes `_capacity`, but the pass compares `_capacity` by its figures (`capacity.figures`),
+        so no later mark asks for a pass for it either: the floor's pass draws the new time, within a minute plus one poll
+        round (ADR-console-132, which reverses the rule of #2647 that the next poll round's mark draws it).
         """
         report = capacity.parse_report(json.loads(body.decode("utf-8")))
         with self._ingest:

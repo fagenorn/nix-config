@@ -68,56 +68,29 @@ class CarryJudgeTest(unittest.TestCase):
         self.assertEqual((code, out["verdict"]), (1, "refuse"))
         self.assertNotIn("need", out)
 
-    def test_the_guard_runs_admit_a_pictured_approval_carried_by_its_own_files_line(self):
+    def test_the_guard_runs_refuse_an_approval_carried_only_by_an_own_files_or_page_files_line(self):
         digest = base.CarryVerbTest.DIG
-        data = {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
-            comment(5, lm.approval_body(1200, 12, A, "approved", "m1", pictures=digest)),
-            comment(6, lm.carry_body(1200, 12, A, HEAD, None, rule=lm.OWN_FILES_RULE))]}]}
-        served = {f"compare/{B}...{A}": cmp([PAGE], commits=[(A, [FORK])]),
-                  f"compare/{A}...{HEAD}": cmp(["docs/b.md"]),
+        moved = "python/agent_tools/console/other.py"
+        # Every read either name rule asked for, served so that each rule would once have kept the approval.
+        served = {f"contents/.github/look-files.json?ref={B}": base.CONSOLE,
+                  f"compare/{B}...{A}": cmp([PAGE], commits=[(A, [FORK])]),
+                  f"compare/{A}...{HEAD}": cmp([moved]),
                   f"compare/{B}...{HEAD}": cmp(commits=[(A, [FORK]), (HEAD, [A, "7" * 40])])}
-        code, out = self.judge(json.dumps(data))
-        self.assertEqual((code, out["verdict"], out["candidates"]),
-                         (1, "refuse", [{"issue": 1200, "head": A, "answer": "approved"}]))
-        code, out = self.judge(json.dumps({**data, "carry": {"base": B, "reads": {}}}))
-        self.assertEqual((code, out["verdict"]), (1, "refuse"))
-        self.assertEqual(out["need"], sorted(f"compare/{x}...{y}" for x, y in ((B, A), (A, HEAD), (B, HEAD))))
-        for path in out["need"]:
-            self.assertTrue(lm.read_path_ok(path, B), path)
-        code, out = self.judge(json.dumps({**data, "carry": {"base": B, "reads": served}}))
-        self.assertEqual((code, out), (0, {"command": "look-approval", "action": "judge", "verdict": "admit",
-                                           "marked": [1200]}))
-
-    def test_the_guard_runs_admit_an_approval_carried_by_its_page_files_line_over_an_own_file_merge(self):
-        digest = base.CarryVerbTest.DIG
-        skips = "python/agent_tools/delivery/allowed_skips.json"
-
-        def data(carry_rule):
-            return {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
-                comment(5, lm.approval_body(1200, 12, A, "approved", "m1", pictures=digest)),
-                comment(6, lm.carry_body(1200, 12, A, HEAD, None, rule=carry_rule))]}]}
-
-        def served(merged):
-            return {f"contents/.github/look-files.json?ref={B}": base.CONSOLE,
-                    f"compare/{B}...{A}": cmp([PAGE, skips], commits=[(A, [FORK])]),
-                    f"compare/{A}...{HEAD}": cmp(merged),
-                    f"compare/{B}...{HEAD}": cmp(commits=[(A, [FORK]), (HEAD, [A, "7" * 40])])}
-
-        admit = (0, {"command": "look-approval", "action": "judge", "verdict": "admit", "marked": [1200]})
-        code, out = self.judge(json.dumps({**data(lm.PAGE_FILES_RULE), "carry": {"base": B, "reads": {}}}))
-        self.assertEqual((code, out["verdict"]), (1, "refuse"))
-        self.assertEqual(out["need"], self.ROUND_ONE)
-        for path in out["need"]:
-            self.assertTrue(lm.read_path_ok(path, B), path)
-        code, out = self.judge(json.dumps({**data(lm.PAGE_FILES_RULE), "carry": {"base": B, "reads": served([skips])}}))
-        self.assertEqual((code, out), admit)
-        for merged in ([skips, PAGE], [skips, "tests/console_screenshots.py"]):
-            with self.subTest(merged=merged):
-                code, out = self.judge(json.dumps({**data(lm.PAGE_FILES_RULE),
-                                                   "carry": {"base": B, "reads": served(merged)}}))
-                self.assertEqual((code, out["verdict"]), (1, "refuse"))
-        code, out = self.judge(json.dumps({**data(lm.OWN_FILES_RULE), "carry": {"base": B, "reads": served([skips])}}))
-        self.assertEqual((code, out["verdict"]), (1, "refuse"))
+        pictured = comment(5, lm.approval_body(1200, 12, A, "approved", "m1", pictures=digest))
+        pictureless = comment(5, lm.approval_body(1200, 12, A, "approved", "m1"))
+        for name, approval, rule in (("own-files, pictured", pictured, "own-files"),
+                                     ("page-files, pictured", pictured, "page-files"),
+                                     ("own-files, pictureless", pictureless, "own-files"),
+                                     ("page-files, pictureless", pictureless, "page-files")):
+            with self.subTest(name):
+                data = {"pr": 12, "head": HEAD, "issues": [{"number": 1200, "body": BODY, "comments": [
+                    approval, comment(6, forge_markers.render(lm.CARRY_KIND, {
+                        "issue": "1200", "pr": "12", "from": A, "to": HEAD, "rule": rule}, "x"))]}],
+                        "carry": {"base": B, "reads": served}}
+                code, out = self.judge(json.dumps(data))
+                self.assertEqual((code, out["verdict"], out["issue"]), (1, "refuse", 1200))
+                if approval is pictured:
+                    self.assertNotIn("need", out)
 
     def test_the_guard_runs_admit_a_pictured_approval_carried_by_its_picture_match_line(self):
         digest = base.CarryVerbTest.DIG

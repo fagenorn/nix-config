@@ -277,20 +277,47 @@ def parse_report(document: object) -> dict:
     }
 
 
+FIGURES = ("account", "http_status", "status", "reset", "binding", "claim", "windows")
+
+
+def _figure(held: Reading) -> tuple:
+    return tuple(getattr(held, name) for name in FIGURES)
+
+
+def figures(state: CapacityState, signins: Mapping[str, signin_state.SignIn] | None = None) -> CapacityState:
+    """`state` as the page derives from it: each Reading, in `readings` and in `kept`, without its `at` and `session_id`, and
+    with its `seq` replaced by its rank among the seqs of every reading in `state` and the `account_seq` of each of `signins`.
+
+    The page compares seqs only with each other and with an `account_seq` (`_current`, `left_candidate`, `_of_left`, the
+    newest pick and the pool's dedupe), and a rank keeps every such comparison. Two states with equal figures, drawn under
+    the same `signins`, draw the same page apart from `read_at` (the time of the reading), so the pass's quiet compare treats
+    them as equal (#2701); a reading that falls on the other side of an `account_seq` is not equal. `accounts` and
+    `out_through` are kept whole.
+    """
+    held = [*state.readings.values(), *(r for each in state.kept.values() for r in each.values())]
+    bounds = (one.account_seq for one in (signins or {}).values() if one.account_seq is not None)
+    ranks = {seq: rank for rank, seq in enumerate(sorted({*(r.seq for r in held), *bounds}))}
+
+    def bare(reading: Reading) -> Reading:
+        return replace(reading, seq=ranks[reading.seq], at="", session_id=None)
+
+    return CapacityState({name: bare(reading) for name, reading in state.readings.items()}, state.accounts,
+                         {name: {key: bare(reading) for key, reading in each.items()} for name, each in state.kept.items()},
+                         state.out_through)
+
+
 def repeats(held: Reading | None, report: dict) -> bool:
     """True when `report` says what the folded `held` reading says on what the page derives from.
 
-    The page derives from the account, `http_status`, `status`, `reset`, `binding`, `claim` and `windows`; `seq` and `at`
-    (its time) and `session_id` are ignored. No view code reads `session_id`, and one account's sessions alternate
-    their readings with equal values (524 of the 528 changes in one live hour, #2553), so the row is still stored and
-    folded but must not mark the view.
+    The page derives from `FIGURES` (the account, `http_status`, `status`, `reset`, `binding`, `claim` and `windows`, the tuple
+    `figures` keeps); `seq` and `at` (its time) and `session_id` are ignored. No view code reads `session_id`, and one account's
+    sessions alternate their readings with equal values (524 of the 528 changes in one live hour, #2553), so the row is still
+    stored and folded but must not mark the view.
 
     A refusal is never a repeat: it also appends a `capacity.stop` row.
     """
     return (held is not None and not _refusal(report)
-            and (held.account, held.http_status, held.status, held.reset, held.binding, held.claim, held.windows)
-            == (report["account"], report["http_status"], report["status"],
-                report["reset"], report["binding"], report["claim"], report["windows"]))
+            and _figure(held) == tuple(report[name] for name in FIGURES))
 
 
 def _refusal(report: dict) -> bool:

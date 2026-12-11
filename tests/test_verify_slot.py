@@ -573,14 +573,11 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         self.assertFalse(self.mark("a", "start").exists())
         self.assertTrue(err.strip())
 
-    def test_a_memory_budget_member_is_accepted_and_changes_no_slot(self):
+    def test_a_memory_budget_member_is_accepted_and_the_run_starts(self):
+        # a budget host draws a session's run on the pool (BudgetLaneTest has the lanes); with no history it counts four
         self.declare(memory_budget_gib=30)
         first = self.start("a")
         self.assertTrue(wait_for(self.mark("a", "start")))
-        code, err = self.finish(self.start("b", "--wait-limit", "1"))
-        self.assertEqual(code, NO_SLOT_EXIT)
-        self.assertIn(NO_SLOT_LINE.format(limit=1), err.splitlines())
-        self.assertFalse(self.mark("b", "start").exists())
         self.release("a")
         self.assertEqual(self.finish(first)[0], 0)
 
@@ -1317,8 +1314,8 @@ class VerifySlotTest(SlotHarness, unittest.TestCase):
         entries = {entry["repository"]: entry for entry in self.history()}
         self.assertEqual(len(self.history()), 2)
         for entry in entries.values():
-            self.assertEqual(set(entry), {"command", "command_digest", "ended_micros", "exit", "head", "held_seconds",
-                                          "lane", "owner", "place", "repository", "started",
+            self.assertEqual(set(entry), {"ci", "command", "command_digest", "ended_micros", "exit", "head", "held_seconds",
+                                          "kind", "lane", "owner", "place", "repository", "started",
                                           "started_micros", "tree", "tree_peak_at",
                                           "tree_peak_bytes", "tree_peak_outer", "waited_seconds"})
             self.assertIs(entry["tree_peak_outer"], False)

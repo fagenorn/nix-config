@@ -84,6 +84,7 @@ let
     "agent-model-matrix" = "agent_model_matrix";
     "artifact-budget" = "delivery.artifact_budget";
     "attempt-budget" = "delivery.attempt_budget";
+    "budget-replay" = "hosts.budget_replay";
     "bypass-proof" = "console.bypass_proof";
     "cache-proxy" = "hosts.cache_proxy";
     "cleanup-issue" = "delivery.cleanup_issue";

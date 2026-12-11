@@ -6,16 +6,21 @@ Run: just agent-workflow-tests
 """
 
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
-from agent_tools.delivery import verify_queue, verify_slot
+from agent_tools.delivery import verify_history, verify_queue, verify_slot
+from agent_tools.hosts import build_slot
 from agent_tools.delivery.verify_slot import (
     MEMORY_LINE, MEMORY_UNREAD_LINE, NO_SLOT_EXIT, NO_SLOT_LINE, WAITING_LINE, MemoryRule)
-from .test_verify_slot import SlotHarness, is_place, read_until, wait_for
+from .test_verify_slot import CHILD, SLOT_DIR_ENV, SlotHarness, is_place, read_until, wait_for
 
 TIER = "integration"
 
@@ -193,6 +198,98 @@ class MemoryAdmissionTest(SlotHarness, unittest.TestCase):
             finally:
                 if held is not None:
                     verify_slot._close_all(held[1], held[0])
+
+
+ACCOUNT_RUN = ("import os, sys; from agent_tools.delivery import verify_history, verify_slot; "
+               "verify_history.running_account = lambda: os.environ['TEST_ACCOUNT']; sys.exit(verify_slot.main(sys.argv[1:]))")
+
+
+class BudgetLaneTest(SlotHarness, unittest.TestCase):
+    """On a host that states `memory_budget_gib` the long lane's non-CI runs draw on the build-slot pool, CI runs do not."""
+
+    URL = "https://github.com/example/r.git"
+    HEAVY = ["heavy"]
+
+    def setUp(self):
+        super().setUp()
+        self.record = Path(self.home) / "floor.json"
+        self.declare(verify_slots=1, memory_budget_gib=30, verify_repository_slots={"example/r": 1},
+                     verify_memory={"floor_record": str(self.record), "default_run_gib": 4, "repository_run_gib": {}})
+        self.repo = self.repository("r", self.URL)
+        self.slots.mkdir()
+        self.floor()
+        run_kind = verify_history.job_kind("example/r", [sys.executable])
+        blocker = verify_history.job_kind("example/r", self.HEAVY)
+        started = datetime.now(timezone.utc) - timedelta(hours=2)
+        for step in range(6):  # a run is charged 10 GiB and the blocker 25 GiB: both fit the 30 GiB budget alone, not together
+            for kind, peak in ((run_kind, 10), (blocker, 25)):
+                line = {**verify_history.entry("example/r", [sys.executable], started + timedelta(minutes=step), 0.0, 60.0, 0,
+                                                None, tree_peak_bytes=peak * GIB), "kind": kind}
+                verify_history.append(self.slots / verify_history.HISTORY_FILE, {**line, "tree_peak_at": line["started"]})
+        environment = mock.patch.dict(os.environ, {"HOME": self.home, SLOT_DIR_ENV: str(self.slots),
+                                                   build_slot.DIR_ENV: str(Path(self.home) / "build-slots")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop(build_slot.HANDED_ENV, None)  # an engine's run carries it; the proof's runs do not, and the test must hold either way
+
+    def floor(self):
+        now = datetime.now(timezone.utc).isoformat()
+        self.record.write_text(json.dumps({"at": now, "floor_bytes": FLOOR_GIB * GIB, "available_bytes": 43 * GIB,
+                                           "available_at": now}))
+
+    def launch(self, name, account, *limit):
+        """A `verify-slot run` of this repository whose account reader answers `account`, with `limit` as its options."""
+        proc = subprocess.Popen(
+            [sys.executable, "-c", ACCOUNT_RUN, "run", *limit, "--", sys.executable, "-c", CHILD, str(self.marks), name],
+            # the test process holds the blocker, so without the mark the run would read it as an ancestor's slot and take none
+            env={**self.env(), "TEST_ACCOUNT": account, build_slot.HANDED_ENV: "1"}, cwd=self.repo, stderr=subprocess.PIPE, text=True)
+        self.procs.append(proc)
+        return proc
+
+    def blocker(self):
+        return build_slot.take(build_slot.declared(), kind=verify_history.job_kind("example/r", self.HEAVY),
+                               on_wait=lambda: None, on_waited=lambda: None)
+
+    def test_a_ci_run_keeps_the_count_and_memory_gate_while_a_session_run_draws_on_the_pool(self):
+        self.assertEqual(build_slot.declared(), 12)
+        with self.blocker() as held:
+            self.assertEqual(json.loads(held.path.read_text())["charge"], 25 * GIB)
+            session = self.launch("session", "anis")
+            # the blocker's 25 GiB of the 30 are held by one job and the session's kind is charged 10: no count of slots is told
+            told = read_until(session, is_line("verify-slot: waiting for the memory budget of this host: "
+                                               "25.0 GiB of 30.0 held by 1 job, and this job needs 10.0 GiB; the budget has no room beside the jobs that hold it"))
+            self.assertEqual([line for line in told if "slots" in line], [])  # every line before it too
+            ci = self.launch("ci", "_github-runner-1")  # the pool is full, and CI starts beside it
+            self.assertTrue(wait_for(self.mark("ci", "start")))
+            self.assertEqual(sorted(path.name for path in self.slots.glob("slot-*")), ["slot-0.lock"])
+            self.assertFalse(self.mark("session", "start").exists())
+        self.floor()  # the blocker is gone; the session has its pool charge but its repository (limit 1) is CI's
+        read_until(session, is_line(verify_slot.SAME_REPOSITORY_LINE))
+        self.assertFalse(self.mark("session", "start").exists())
+        self.release("ci")
+        self.assertEqual(self.finish(ci)[0], 0)
+        self.assertTrue(wait_for(self.mark("session", "start")))
+        # a CI run now waits on the repository limit behind the session; the session holds no verify slot
+        ci_again = self.launch("again", "_github-runner-1")
+        read_until(ci_again, is_line(verify_slot.SAME_REPOSITORY_LINE))
+        self.assertFalse(self.mark("again", "start").exists())
+        self.assertEqual(verify_queue.read_holders(self.slots, verify_queue.LONG_LANE), [])
+        self.release("session")
+        self.assertEqual(self.finish(session)[0], 0)
+        self.assertTrue(wait_for(self.mark("again", "start")))
+        self.release("again")
+        self.assertEqual(self.finish(ci_again)[0], 0)
+        written = self.history()[12:]  # after the seeded lines, in the order the runs ended: ci, session, again
+        self.assertEqual([line["ci"] for line in written], [True, False, True])
+        self.assertEqual([line["place"] is None for line in written], [False, True, False])  # the pool's run joined no verify queue
+
+    def test_a_session_run_that_finds_no_room_in_the_memory_budget_says_so_rather_than_no_verify_slot(self):
+        with self.blocker():
+            code, err = self.finish(self.launch("session", "anis", "--wait-limit", "1"))
+        self.assertEqual(code, verify_slot.NO_SLOT_EXIT)
+        self.assertIn(verify_slot.NO_ROOM_LINE.format(limit=1), err.splitlines())
+        self.assertNotIn("no verify slot", err)
+        self.assertFalse(self.mark("session", "start").exists())
 
 
 if __name__ == "__main__":

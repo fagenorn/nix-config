@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import signal
@@ -116,6 +118,7 @@ class BuildSlotRunTest(unittest.TestCase):
         target.parent.mkdir(parents=True)
         if build_slots is not None:
             declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+            declaration.pop("memory_budget_gib")  # these tests drive the count; the pool has its own tests
             target.write_text(json.dumps({**declaration, "build_slots": build_slots, **extra}))
         return home
 
@@ -230,13 +233,14 @@ class BuildSlotRunTest(unittest.TestCase):
                     capture_output=True, text=True, timeout=60)
                 self.assertEqual((completed.returncode, completed.stdout), (0, expected), completed.stderr)
 
-    def test_a_memory_budget_member_leaves_the_bound_exactly_as_without_it(self) -> None:
+    def test_a_memory_budget_host_with_no_history_still_bounds_the_command_and_says_it_counts_four(self) -> None:
         show = "import os; print(os.environ.get('UseSharedCompilation'), os.environ.get('MSBUILDDISABLENODEREUSE'))"
         completed = subprocess.run(
             [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c", show],
             env={**self.env(self.home("budgeted", build_slots=1, memory_budget_gib=30)), "UseSharedCompilation": "true"},
             capture_output=True, text=True, timeout=60)
-        self.assertEqual((completed.returncode, completed.stdout, completed.stderr), (0, "false 1\n", ""))
+        self.assertEqual((completed.returncode, completed.stdout), (0, "false 1\n"))
+        self.assertEqual(completed.stderr, "build-budget: the slot history is absent; admitting four at a time until it can be read\n")
 
     def test_a_run_that_takes_a_slot_appends_one_record_and_a_run_inside_it_appends_none(self) -> None:
         completed = subprocess.run(
@@ -410,6 +414,24 @@ class BuildSlotRunTest(unittest.TestCase):
             self.assertEqual(build_slot_run.run_command(command, 5), 0)
             unmarked = hold.call_args.kwargs["activation"]
         self.assertEqual((marked, marked_sees, unmarked), (True, "absent", False))
+
+    def test_a_waiter_on_a_budget_host_is_told_no_count_of_slots_where_a_host_with_none_is_told_its_count(self) -> None:
+        @contextlib.contextmanager
+        def waiting(*_args, on_wait, on_waited, **_kwargs):
+            on_wait()
+            on_waited()
+            yield None
+
+        said: dict[str, str] = {}
+        for host, budget in (("budget", 30.0), ("counted", None)):
+            with mock.patch.object(build_slot, "declared", return_value=12), \
+                    mock.patch.object(build_slot, "budget_gib", return_value=budget), \
+                    mock.patch.object(build_slot, "hold", waiting), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(build_slot_run.run_command([sys.executable, "-c", "pass"], 5), 0)
+            said[host] = stderr.getvalue()
+
+        self.assertEqual(said["budget"], "")
+        self.assertEqual(said["counted"], build_slot_run.WAITING_LINE.format(count=12) + "\n")
 
 
 if __name__ == "__main__":

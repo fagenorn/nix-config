@@ -186,6 +186,7 @@ class TestFilesBuildSlotTest(unittest.TestCase):
         self.addCleanup(self.kill_all)
         declaration = json.loads(
             (REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text(encoding="utf-8"))
+        declaration.pop("memory_budget_gib")  # these tests drive the count; the pool has its own tests
         self.declaration = json.dumps({**declaration, "build_slots": 1})
 
     def kill_all(self) -> None:
