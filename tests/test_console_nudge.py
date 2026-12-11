@@ -17,6 +17,7 @@ from agent_tools.console.nudge import (NUDGE_TEXT, RELAY, RESTART_TEXT, REVIVE, 
                                        WAKE, Nudge, NudgeFailed, nudge_command, nudger_for,
                                        run_nudge)
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .process_liveness import process_alive
 
 SID = "a" * 16
 NAME = "owner/p01 sprint " + SID
@@ -409,18 +410,11 @@ class NudgeCommandTest(unittest.TestCase):
         self.assertEqual("the nudge did not return within 2 s", str(raised.exception))
         child = int(pidfile.read_text())
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and self.alive(child):
+        alive = process_alive(child)
+        while alive and time.monotonic() < deadline:
             time.sleep(0.01)
-        self.assertFalse(self.alive(child))
-
-    @staticmethod
-    def alive(pid):
-        try:
-            with open(f"/proc/{pid}/stat") as stat:
-                return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
-        except (FileNotFoundError, ProcessLookupError):
-            # The process can end between the open and the read: the read then fails with ESRCH.
-            return False
+            alive = process_alive(child)
+        self.assertFalse(alive)  # the observation that ended the wait: a second read could meet a reused pid
 
     def test_nudger_for_is_linux_and_macos_only(self):
         self.assertIs(run_nudge, nudger_for("linux"))
