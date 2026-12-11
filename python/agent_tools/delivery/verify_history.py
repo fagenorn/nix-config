@@ -5,8 +5,8 @@ past setup: a run that held a slot, one that hit `--wait-limit` and one signalle
 A line is `json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)` plus a
 newline, UTF-8, with exactly these keys:
 
-    {"command":"just test","command_digest":"<64 hex>","ended_micros":1763925872423456,"exit":0,"head":"<40 hex>","held_seconds":412.3,
-     "lane":"long","owner":"...","place":2,"repository":"owner/repo","started":"2026-11-23T19:24:20Z",
+    {"ci":false,"command":"just test","command_digest":"<64 hex>","ended_micros":1763925872423456,"exit":0,"head":"<40 hex>","held_seconds":412.3,
+     "kind":"owner/repo just test","lane":"long","owner":"...","place":2,"repository":"owner/repo","started":"2026-11-23T19:24:20Z",
      "started_micros":1763925860123456,"tree":"<40 hex>","tree_peak_at":"2026-11-23T19:24:30Z",
      "tree_peak_bytes":3221225472,"waited_seconds":12.0}
 
@@ -24,6 +24,15 @@ run's end on that scale, `started_micros` plus the unrounded wait and hold (the 
 can end a short hold before a run that began during it). Each is
 absent as in older lines, null, or (`command_digest`) 64 lowercase hex digits and (`started_micros`,
 `ended_micros`) an integer of at least 0 and at most `MAX_MICROS`.
+
+`kind` is the job kind (issue 2638): the repository (`NO_REPOSITORY` for null) and the argv's normalized command, `job_kind`.
+For `just` it is the recipe, found after the options (`--justfile PATH` and its like take a value); for a script, run directly
+or through a shell, its basename with its digit runs dropped (a job id), so `job1.sh` and `job2.sh` are one kind; for anything else
+the first word's basename. `ci` is true only when the account the run ran under is a `_github-runner-*` account
+(`is_ci_account`); `GITHUB_ACTIONS` never decides it, as anyone can set an environment. Both are absent as in older lines, `kind` a string
+and `ci` a boolean, and `read` and `read_from` answer every record with both: an absent `kind` is derived by `job_kind`
+from the line's `repository` and its `command` words (so `just --justfile PATH`, cut at three words, names no recipe), and an
+absent `ci` is false, a line that names no account not being CI.
 
 `repository` is the run's lowercased `owner/repo`, or null outside a repository. `command` is the
 first `COMMAND_WORDS` whitespace-separated words of the argv, an argument that starts `NAME=` having its
@@ -94,6 +103,7 @@ import json
 import math
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import statistics
@@ -108,6 +118,11 @@ BUILD_LANE = "build-slot"
 VERIFY_RUNNER = "verify-slot"
 LANES = ("long", "short", BUILD_LANE)
 MAX_TREE_BYTES = 1 << 63
+CI_ACCOUNT_PREFIX = "_github-runner-"
+SCRIPT_SUFFIXES = (".sh", ".bash", ".zsh")
+SHELLS = ("bash", "sh", "zsh", "dash")
+JUST_VALUED = ("--justfile", "-f", "--working-directory", "-d")
+JOB_ID = re.compile(r"\d+")
 ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
 REVISION = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -121,6 +136,63 @@ def _redacted(word: str) -> str:
     return word if found is None else f"{found.group(1)}=<redacted>"
 
 
+def is_ci_account(account: str | None) -> bool:
+    """True only for a `_github-runner-*` account; a run that names no account is not CI."""
+    return account is not None and account.startswith(CI_ACCOUNT_PREFIX)
+
+
+def running_account() -> str | None:
+    """The name of the account this process runs under, or None when the account database does not name it."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return None
+
+
+def _recipe(words: Sequence[str]) -> str | None:
+    """The `just` recipe in `words` (the argv after `just`): the first word that is not an option or an option's value."""
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word in JUST_VALUED:
+            skip = True
+        elif not word.startswith("-"):
+            return word
+    return None
+
+
+def _script(words: Sequence[str]) -> str | None:
+    """The script's basename with its job ids dropped, for an argv that runs a script directly or through a shell."""
+    candidate = words[0]
+    if os.path.basename(candidate) in SHELLS:
+        candidate = None
+        for word in words[1:]:
+            if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
+                return None  # an inline command, not a script
+            if not word.startswith("-"):
+                candidate = word
+                break
+    if candidate is None or not candidate.endswith(SCRIPT_SUFFIXES):
+        return None
+    name = os.path.basename(candidate)
+    stripped = JOB_ID.sub("", name)
+    return name if stripped.startswith(".") else stripped
+
+
+def job_kind(repository: str | None, argv: Sequence[str]) -> str:
+    """The job kind of a run: its repository and its normalized command (see the module docstring)."""
+    words = [word for word in argv if word]
+    label = repository or NO_REPOSITORY
+    if not words:
+        return label
+    first = os.path.basename(words[0])
+    if first == "just":
+        recipe = _recipe(words[1:])
+        return f"{label} just" if recipe is None else f"{label} just {recipe}"
+    return f"{label} {_script(words) or first}"
+
+
 def history_path(directory: Path) -> Path:
     return directory / HISTORY_FILE
 
@@ -130,8 +202,10 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
           lane: str = "long", tree_peak_bytes: int | None = None,
           tree_peak_at: str | None = None, head: str | None = None,
           tree: str | None = None, directory: str | None = None,
-          selection: Mapping[str, str] | None = None) -> dict:
+          selection: Mapping[str, str] | None = None, account: str | None = None) -> dict:
     """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole.
+
+    `kind` is worked out from the whole argv and `ci` from `account`, the account the run ran under.
 
     `selection` is the environment that changes which tests the same argv runs; a non-empty one is part of
     the digest, so a narrowed run and a full run of one argv are not the same work."""
@@ -139,6 +213,8 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
     identity = {"argv": redacted, "directory": directory or "", **({"selection": dict(selection)} if selection else {})}
     started_micros = (started - EPOCH) // timedelta(microseconds=1)
     return {
+        "ci": is_ci_account(account),
+        "kind": job_kind(repository, redacted),
         "command": " ".join(" ".join(redacted).split()[:COMMAND_WORDS]),
         "command_digest": hashlib.sha256(
             json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("ascii")).hexdigest(),
@@ -270,6 +346,11 @@ def _is_precision(record: Mapping) -> bool:
                     for micros in (record.get("started_micros"), record.get("ended_micros"))))
 
 
+def _is_job_kind(record: Mapping) -> bool:
+    """`kind` absent or a string, and `ci` absent or a boolean."""
+    return type(record.get("kind", "")) is str and type(record.get("ci", False)) is bool
+
+
 def _readable(line: bytes) -> dict | None:
     """The record `line` holds, or None when it is not a readable record."""
     try:
@@ -287,10 +368,15 @@ def _readable(line: bytes) -> dict | None:
               and _is_owner(record.get("owner"))
               and _is_tree(record)
               and _is_revision(record)
-              and _is_precision(record))
+              and _is_precision(record)
+              and _is_job_kind(record))
     except (ValueError, KeyError, RecursionError, OverflowError):
         return None
-    return record if ok else None
+    if not ok:
+        return None
+    record.setdefault("kind", job_kind(record["repository"], record["command"].split()))
+    record.setdefault("ci", False)
+    return record
 
 
 def read(path: Path) -> tuple[list[dict], int]:

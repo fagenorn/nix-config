@@ -23,7 +23,7 @@ the declaration that fixes it.
 
 History. A run that took a slot of its own appends one line to `history.jsonl` of the verify slot directory
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
-from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words and the
+from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words, its `kind` and `ci` (worked out from the whole argv and the running account) and the
 tree peak `verify_tree.TreePeak` read of the command's process tree (a null `place`, `head` and `tree`). A wait that
 ended with no slot (exit 75, or a signal's 128 plus its number) writes its wait, a null hold and a null peak. A Ctrl-C during the hold kills the command and records exit 130 with the hold. A run that
 inherited a slot, or ran with no bound or inside an ancestor's slot, writes nothing. A history that cannot be
@@ -100,7 +100,7 @@ def _record(argv: list[str], started: datetime, waited: float, held: float | Non
         verify_history.append(path, verify_history.entry(
             verify_slot.repository_group(Path.cwd()), argv, started, waited, held, code, None,
             owner=os.environ.get(verify_slot.OWNER_ENV) or None, lane=verify_history.BUILD_LANE,
-            tree_peak_bytes=peak[0], tree_peak_at=peak[1]))
+            tree_peak_bytes=peak[0], tree_peak_at=peak[1], account=verify_history.running_account()))
     except (OSError, ValueError, verify_slot.SlotError) as error:
         _say(HISTORY_LOST_LINE.format(path=path, error=error))
 

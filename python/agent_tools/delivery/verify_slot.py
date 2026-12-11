@@ -123,7 +123,8 @@ a run that took a slot, one that reached `--wait-limit` and one signalled while 
 that held no slot records `held_seconds: null`. The line's `place` is the place the run joined the
 queue at, the place it took back for a resumed request, or null when it never joined. Its `lane` is
 `long` or `short`, the lane the run queued in (`build-slot` is the lane of `build-slot run`'s lines). Its `owner` is
-`CLAUDE_CODE_SESSION_ID` when set and non-empty, else null. Its `head` and `tree` are the commit and
+`CLAUDE_CODE_SESSION_ID` when set and non-empty, else null. Its `kind` is the repository and the argv's normalized command
+and its `ci` is true only for a run under a `_github-runner-*` account (`verify_history.job_kind`, `is_ci_account`, issue 2638). Its `head` and `tree` are the commit and
 tree of the working directory's repository when the command started (null outside one),
 each read with every git call bounded by `GIT_TIMEOUT_SECONDS` while the slot is held, so a stalled
 git filter leaves both null instead of holding the slot. Its `command_digest` is the SHA-256 of the
@@ -961,6 +962,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                                          owner=os.environ.get(OWNER_ENV) or None, lane=lane,
                                          tree_peak_bytes=run.tree[0], tree_peak_at=run.tree[1],
                                          head=head, tree=tree, directory=subdirectory,
+                                         account=verify_history.running_account(),
                                          selection={name: os.environ[name] for name in
                                                     (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV,
                                                      *verified_tree.SELECTION_ENVIRONMENT)
