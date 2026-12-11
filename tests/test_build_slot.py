@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import signal
 import stat
@@ -13,10 +14,11 @@ import threading
 import time
 import types
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import size_caps
+from agent_tools.delivery import host_admission, size_caps, verify_history
 from agent_tools.hosts import build_slot, slot_ancestry
 
 TIER = "fast"  # standard library only; the holders are small child processes
@@ -333,6 +335,95 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in directory.glob("ticket-*.lock")), [])
         with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0):
             pass
+
+    def test_a_small_waiter_passes_a_held_heavy_charge_while_a_second_heavy_waiter_keeps_its_reservation(self) -> None:
+        gib = 1 << 30
+        heavy, small = (verify_history.job_kind("o/r", ["just", name]) for name in ("heavy", "test"))
+        history = self.tmp / "verify"
+        history.mkdir()
+        now = datetime.now(timezone.utc)
+        for step in range(6):
+            for name, peak in (("heavy", 20.4), ("test", 0.1)):
+                line = verify_history.entry("o/r", ["just", name], now - timedelta(hours=step + 1), 0.0, 60.0, 0, None,
+                                            tree_peak_bytes=round(peak * gib))
+                verify_history.append(history / verify_history.HISTORY_FILE, {**line, "tree_peak_at": line["started"]})
+        floor = self.tmp / "floor.json"
+
+        def read_floor() -> None:  # a fresh reading: 43 GiB free over a 10 GiB floor
+            floor.write_text(json.dumps({"available_bytes": 43 * gib, "floor_bytes": 10 * gib,
+                                         "available_at": datetime.now(timezone.utc).isoformat()}))
+
+        read_floor()
+        declaration = host_admission.validate_declaration({
+            "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}}, "memory_budget_gib": 30,
+            "verify_memory": {"floor_record": str(floor), "default_run_gib": 2, "repository_run_gib": {}}})
+        patched = mock.patch.multiple(host_admission, load_optional_declaration=lambda: declaration)
+        patched.start()
+        self.addCleanup(patched.stop)
+        patched_dir = mock.patch.dict(os.environ, {"VERIFY_SLOT_DIR": str(history)})
+        patched_dir.start()
+        self.addCleanup(patched_dir.stop)
+        count = build_slot.declared()
+        self.assertEqual(count, 12)  # a budget host's pool, whatever `build_slots` says
+
+        events = {name: threading.Event() for name in ("second waits", "small got", "second got", "nested raised")}
+        release = {name: threading.Event() for name in ("first", "small", "second")}
+        seen: dict[str, object] = {}
+        waits: list[str] = []
+
+        def claim(slot: build_slot.Slot) -> dict:
+            return json.loads(slot.path.read_text(encoding="utf-8"))
+
+        def second() -> None:
+            with build_slot.take(count, kind=heavy, on_wait=events["second waits"].set, on_waited=lambda: None) as slot:
+                seen["second"] = claim(slot)
+                events["second got"].set()
+                release["second"].wait(30)
+
+        def small_one() -> None:
+            with build_slot.hold(count, kind=small, on_wait=lambda: waits.append("wait"), on_waited=lambda: None) as slot:
+                seen["small"] = claim(slot)
+                events["small got"].set()
+                with build_slot.hold(count, kind=heavy, on_wait=lambda: waits.append("wait"), on_waited=lambda: None):
+                    seen["raised"] = claim(slot)  # the nested heavy start took no slot and did not wait
+                seen["restored"] = claim(slot)
+                events["nested raised"].set()
+                release["small"].wait(30)
+
+        threads: list[threading.Thread] = []
+
+        def finish() -> None:
+            for event in release.values():
+                event.set()
+            for thread in threads:
+                thread.join(30)
+
+        self.addCleanup(finish)
+        with build_slot.take(count, kind=heavy, on_wait=lambda: None, on_waited=lambda: None) as first:
+            seen["first"] = claim(first)
+            threads += [threading.Thread(target=second), threading.Thread(target=small_one)]
+            threads[0].start()
+            self.assertTrue(events["second waits"].wait(30))  # a second heavy charge does not fit beside the first
+            threads[1].start()
+            self.assertTrue(events["small got"].wait(30))  # the small waiter passes the heavy one, which keeps its place
+            self.assertTrue(events["nested raised"].wait(30))
+            time.sleep(0.6)
+            self.assertFalse(events["second got"].is_set())
+        read_floor()
+        self.assertTrue(events["second got"].wait(30))  # the first holder closed: the heavy waiter is admitted
+        for event in release.values():
+            event.set()
+        for thread in threads:
+            thread.join(30)
+
+        self.assertEqual(waits, [])
+        self.assertEqual({name: seen[name]["kind"] for name in ("first", "second", "small", "raised", "restored")},
+                         {"first": heavy, "second": heavy, "small": small, "raised": small, "restored": small})
+        self.assertAlmostEqual(seen["first"]["charge"] / gib, 20.4, places=6)
+        self.assertAlmostEqual(seen["small"]["charge"] / gib, 0.5, places=6)
+        self.assertAlmostEqual(seen["raised"]["charge"] / gib, 20.4, places=6)  # raised in place for the nested start
+        self.assertEqual(seen["restored"], seen["small"])  # and put back
+        self.assertEqual(sorted(path.name for path in self.slots.glob("ticket-*.lock")), [])
 
     def test_several_slots_freed_at_once_go_to_the_first_waiters_even_when_the_latest_polls_first(self) -> None:
         directory = build_slot.slot_dir()
