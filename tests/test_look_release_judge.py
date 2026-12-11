@@ -18,6 +18,7 @@ TIER = "fast"
 ISSUE, OLD, RELEASE = 1200, 1300, 1484
 A, H, M, P, R, X, TIP = "5" * 40, "6" * 40, "2" * 40, "3" * 40, "7" * 40, "8" * 40, "b" * 40
 DOC = "docs/x.md"
+DIGEST = "d" * 64
 
 
 def pull(merged=True, head=H, base="dev", merge_commit=M):
@@ -66,6 +67,34 @@ class ReleaseJudgeTest(unittest.TestCase):
         self.assertEqual(sorted(reads), sorted([
             f"pulls/{OLD}", f"commits/{M}", f"compare/{M}...{R}", f"compare/{P}...{A}",
             f"compare/{A}...{H}", f"compare/{P}...{H}"]))
+
+    def test_a_release_admits_an_issue_merged_under_a_pictured_approval_carried_by_a_picture_line(self):
+        pictured = comment(5, lm.approval_body(ISSUE, OLD, A, "approved", "m1", pictures=DIGEST))
+        match = comment(6, lm.carry_body(ISSUE, OLD, A, H, DIGEST, rule=lm.PICTURE_MATCH_RULE))
+        digest = comment(6, lm.carry_body(ISSUE, OLD, A, H, DIGEST))
+        for name, line in (("picture-match", match), ("digest", digest)):
+            with self.subTest(line=name):
+                verdict, runs, reads = self.drive([pictured, line], world())
+                self.assertEqual((verdict.admit, verdict.marked), (True, (ISSUE,)))
+                self.assertLessEqual(runs, lm.CARRY_RUNS + 1)
+                self.assertEqual(sorted(reads), sorted([
+                    f"pulls/{OLD}", f"commits/{M}", f"compare/{M}...{R}", f"compare/{P}...{A}",
+                    f"compare/{A}...{H}", f"compare/{P}...{H}"]))
+
+    def test_a_release_refuses_a_pictured_carry_that_is_not_merges_only_or_names_other_pictures(self):
+        pictured = comment(5, lm.approval_body(ISSUE, OLD, A, "approved", "m1", pictures=DIGEST))
+        match = comment(6, lm.carry_body(ISSUE, OLD, A, H, DIGEST, rule=lm.PICTURE_MATCH_RULE))
+        other = comment(6, lm.carry_body(ISSUE, OLD, A, H, "e" * 64, rule=lm.PICTURE_MATCH_RULE))
+        commit = {**world(), f"compare/{P}...{H}": cmp(commits=[(A, [FORK]), (H, [A])])}
+        cases = {
+            "a commit that is not a merge": ([pictured, match], commit),
+            "another digest": ([pictured, other], world()),
+            "no carry line": ([pictured], world()),
+        }
+        for name, (comments, served) in cases.items():
+            with self.subTest(case=name):
+                verdict, _, _ = self.drive(comments, served)
+                self.assertEqual((verdict.admit, verdict.issue), (False, ISSUE))
 
     def test_a_release_admits_an_issue_whose_pull_request_merged_under_an_exact_approval(self):
         exact = comment(5, lm.approval_body(ISSUE, OLD, H, "approved", "m1"))
