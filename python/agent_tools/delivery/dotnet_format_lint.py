@@ -1,6 +1,6 @@
 """The `dotnet-format` lint member: the .NET sources are formatted (ADR-delivery-012).
 
-Usage: `python -m agent_tools.delivery.dotnet_format_lint --root <absolute directory>`
+Usage: `python -m agent_tools.delivery.dotnet_format_lint --root <absolute directory> [--prepare]`
 
 `just lint` runs this module as its last member (`agent_tools.delivery.verification_command`).
 It reads the .NET sources under `<root>/dotnet` (`agent_tools.delivery.dotnet_solution`)
@@ -55,6 +55,23 @@ would change files` on stderr and exits 1. Any other exit N, a process that cann
 start or one that runs past 900 seconds prints `dotnet-format-lint: dotnet_failed
 (exit N)` (`(cannot start)`, `(timeout)`) and exits 2.
 
+Two modes beside the plain run (issue 2642). A bounded command's tools are built before its bound
+starts, so the lint knows when it is bounded: `VERIFY_SLOT_BOUND_SECONDS` is set and not empty (`verify-slot`
+sets it for a short command it ends at a bound).
+
+- `--prepare` (the host declaration's `prepare` of `just lint`, run by `verify-slot` before the bound, and by `just
+  lint-tools`): discovery as above, and with no source it exits 0. It builds nothing more than the tools and
+  runs no formatter. A link hit exits 0 at once, without the lock or a build slot. On a miss it takes one of the
+  host's build slots (`agent_tools.hosts.build_slot.hold`, waiting at most `SLOT_WAIT_SECONDS`, 600, and printing
+  `build-slot`'s waiting line once on stderr) and only then the cache lock, looks again, builds and prunes as
+  above, so the build and its wait run in a slot and under no bound. When no slot comes free it prints
+  `dotnet-format-lint: no build slot came free within 600s; nothing built` on stderr, exits 75 and starts no nix.
+- Bounded, without `--prepare`: a link hit is used as above, and a miss prints `dotnet-format-lint:
+  tools_unprepared` on stderr and exits 2 without opening the cache lock or starting nix, so a bounded run never
+  waits on the SDK lock and never builds.
+
+An unbounded run without `--prepare` takes the lock and builds on a miss as above.
+
 A `--root` that is relative or not a directory prints `dotnet-format-lint: --root must
 be an absolute directory: <value>` and exits 2.
 """
@@ -72,8 +89,10 @@ from collections.abc import Sequence
 from pathlib import Path
 from xml.etree import ElementTree
 
+from agent_tools.delivery import host_admission
 from agent_tools.delivery.dotnet_solution import SOLUTION_ROOT
 from agent_tools.delivery.promotion_schema import symlinked_component
+from agent_tools.hosts import build_slot
 
 COMMAND = "dotnet-format-lint"
 TOOLS_ATTRIBUTE = "agent-platform.dotnet-tools"
@@ -86,6 +105,9 @@ SOLUTION_SUFFIXES = (".slnx", ".sln")
 IGNORED_DIRECTORIES = frozenset({"bin", "obj"})
 SLN_PROJECT = re.compile(r'^Project\("[^"]*"\)\s*=\s*"[^"]*"\s*,\s*"([^"]+)"', re.MULTILINE)
 TIMEOUT_SECONDS = 900
+BOUND_ENV = "VERIFY_SLOT_BOUND_SECONDS"
+SLOT_WAIT_SECONDS = 600
+NO_SLOT_EXIT = 75
 CHECK_FAILED_EXIT = 2
 FIXED_ENV = {
     "DOTNET_CLI_TELEMETRY_OPTOUT": "1",
@@ -250,8 +272,19 @@ def prune(cache: Path, keep: str) -> None:
         raise Refusal("tools_unavailable") from None
 
 
-def tools_directory(root: Path) -> str:
-    """The `bin` directory of the .NET tools, cached by key, when it holds an executable `dotnet`."""
+def _build_slots() -> int | None:
+    """The host's declared build slot count, None when it declares none or its declaration is unusable."""
+    try:
+        return build_slot.declared()
+    except host_admission.DeclarationError:
+        return None
+
+
+def tools_directory(root: Path, prepare: bool = False) -> str:
+    """The `bin` directory of the .NET tools, cached by key, when it holds an executable `dotnet`.
+
+    A miss under a bound without `prepare` is `tools_unprepared`; with `prepare` the build waits for a build slot first
+    (`build_slot.NoBuildSlot` when none comes free) and then takes the cache lock."""
     home = os.environ.get("HOME")
     if not home or not os.path.isabs(home):
         raise Refusal("tools_unavailable")
@@ -264,15 +297,23 @@ def tools_directory(root: Path) -> str:
     cached = cached_tools(link)
     if cached is not None:
         return cached
+    if not prepare and os.environ.get(BOUND_ENV):
+        raise Refusal("tools_unprepared")
     try:
         cache.mkdir(parents=True, exist_ok=True)
     except OSError:
         raise Refusal("tools_unavailable") from None
-    with _locked(cache):
-        cached = cached_tools(link)
-        if cached is not None:
-            return cached
-        return _build(root, cache, link, key)
+    with contextlib.ExitStack() as held:
+        if prepare:
+            count = _build_slots()
+            held.enter_context(build_slot.hold(
+                count, on_wait=lambda: _say(sys.stderr, f"all {count} build slots of this host are taken; waiting"),
+                on_waited=lambda: None, wait_limit=SLOT_WAIT_SECONDS, exit_on_sigterm=True))
+        with _locked(cache):
+            cached = cached_tools(link)
+            if cached is not None:
+                return cached
+            return _build(root, cache, link, key)
 
 
 def _build(root: Path, cache: Path, link: Path, key: str) -> str:
@@ -319,7 +360,7 @@ def _say(stream, line: str) -> None:
     print(f"{COMMAND}: {line}", file=stream, flush=True)
 
 
-def run(root: Path) -> int:
+def run(root: Path, prepare: bool = False) -> int:
     try:
         found = sources(root)
         if not found:
@@ -330,7 +371,10 @@ def run(root: Path) -> int:
         if stray:
             raise Refusal("projects_outside_solution", ", ".join(
                 path.relative_to(root).as_posix() for path in stray))
-        tools = tools_directory(root)
+        tools = tools_directory(root, prepare)
+    except build_slot.NoBuildSlot:
+        _say(sys.stderr, f"no build slot came free within {SLOT_WAIT_SECONDS}s; nothing built")
+        return NO_SLOT_EXIT
     except Refusal as refusal:
         _say(sys.stderr, f"{refusal.reason} ({refusal.detail})" if refusal.detail
              else refusal.reason)
@@ -339,6 +383,8 @@ def run(root: Path) -> int:
     except OSError as error:
         _say(sys.stderr, f"discovery_failed ({error.strerror or type(error).__name__})")
         return 2
+    if prepare:
+        return 0
     try:
         code = subprocess.run(
             format_argv(chosen), executable=f"{tools}/dotnet", cwd=root / SOLUTION_ROOT,
@@ -363,12 +409,13 @@ def run(root: Path) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog=COMMAND)
     parser.add_argument("--root", required=True)
+    parser.add_argument("--prepare", action="store_true")
     args = parser.parse_args(argv)
     root = Path(args.root)
     if not root.is_absolute() or not root.is_dir():
         _say(sys.stderr, f"--root must be an absolute directory: {args.root}")
         return 2
-    return run(root)
+    return run(root, args.prepare)
 
 
 if __name__ == "__main__":
