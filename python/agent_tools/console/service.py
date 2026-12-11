@@ -65,13 +65,16 @@ alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the 
 skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
 misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to
 stderr when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
 match; run is a pass that planned and derived, published or failed. Each run pass is counted under the name of what asked for it (#2667),
 the first of: `first` (no pass has planned in this process), `unkeyed` (the last pass left no signature), the first member of the signature
 that differs from the last pass's (`guests`, `guest_server` or an attribute of `VIEW_INPUTS` without its leading underscore), then the term of
 the forced mark: `floor`, `clock` or `retry` (`_due_term`, set with `_due_ms` from the earliest instant, a clock or a retry winning a tie with
 the floor; a failed pass's re-force is `retry`). The names follow `by`, most frequent first and ties by name, or `by -` when no pass ran.
+`quiet` follows it (#2701): of the skipped passes, those a quiet member (`capacity` or `last_listed`) differed raw on and no other member did.
+Each member's count is the passes it would have asked for alone; `both` holds the shared ones, which neither asked for alone; the three
+add up to the passes the quiet compare saved. A pass that runs because another input asked for it is counted in none of the three.
 Each write to the desk made while a reader is connected is timed from its answer to the pass that draws or skips it, read on `request_clock`
 (`note_write_answered`, `_resolve_writes`): the count, median and worst of the hour's follow `writes` with two decimals (`writes 0 median - worst -`
 when none); a write whose pass failed waits for the retry's, and one still unresolved when the last reader leaves is not timed (#2667).
@@ -5551,6 +5554,7 @@ class ConsoleService(ActionPermit):
         self._pass_counts_lock = threading.Lock()
         self._passes_skipped = self._passes_run = 0  # passes since the hour began, for the hourly line; in memory, a restart starts a new count (#2647)
         self._pass_reasons: collections.Counter[str] = collections.Counter()  # the hour's run passes by the name of what asked for them (#2667)
+        self._quiet_reasons: collections.Counter[str] = collections.Counter()  # the hour's quiet skips by `capacity`, `last_listed` or `both` (#2701)
         self._pending_writes: list[tuple[int, float]] = []  # (mark, request clock at its answer) of the writes whose view is not drawn yet (#2667)
         self._writes_resolved = 0  # the highest mark a published or skipped pass has covered, for `note_write_answered`
         self._write_seconds: list[float] = []  # the hour's write-to-view seconds, for the hourly line
@@ -6134,7 +6138,9 @@ class ConsoleService(ActionPermit):
                     if self._last_signature is not None and _same_signature(self._last_signature, signature):
                         if self._verify_signature:
                             self._check_signature(guests, last)
-                        if not all(_same_member(self._last_signature[at], signature[at]) for at in QUIET_AT):
+                        by_capacity, by_last_listed = (not _same_member(self._last_signature[at], signature[at]) for at in (CAPACITY_AT, LAST_LISTED_AT))
+                        if by_capacity or by_last_listed:
+                            self._count_quiet(by_capacity, by_last_listed)
                             self._last_signature = self._pin_signature(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
                         with self._published:
@@ -6197,6 +6203,12 @@ class ConsoleService(ActionPermit):
         with self._pass_counts_lock:
             self._passes_skipped += 1
 
+    def _count_quiet(self, by_capacity: bool, by_last_listed: bool) -> None:
+        """Count a quiet skip (#2701) under what would have asked for it alone: `capacity`, `last_listed`, or `both` when each
+        differed raw and so neither asked alone. Every other member is equal here, so the skip is counted under one of the three."""
+        with self._pass_counts_lock:
+            self._quiet_reasons["both" if by_capacity and by_last_listed else "capacity" if by_capacity else "last_listed"] += 1
+
     def _count_run(self, reason: str) -> None:
         """Count one pass for the hourly line as run (planned and derived, published or failed), under the name of what asked for it."""
         with self._pass_counts_lock:
@@ -6243,9 +6255,10 @@ class ConsoleService(ActionPermit):
             self._pending_writes = [(mark, sent) for mark, sent in self._pending_writes if mark > covered]
 
     def poll_pass_counts(self) -> None:
-        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
+        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
 
-        The first line after a start covers the partial hour from the start (#2647).
+        The first line after a start covers the partial hour from the start (#2647). The quiet counts reset with the others: each
+        member's is the passes it would have asked for alone, `both` the shared ones, and the three add up to the passes saved (#2701).
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6257,9 +6270,10 @@ class ConsoleService(ActionPermit):
             if hour == self._passes_hour:
                 return
             line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
-                                                     self._write_seconds, self._peer_counts, held)
+                                                     self._quiet_reasons, self._write_seconds, self._peer_counts, held)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._pass_reasons.clear()
+            self._quiet_reasons.clear()
             self._write_seconds = []
             self._peer_counts.clear()
         print(line, file=sys.stderr)

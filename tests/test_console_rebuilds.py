@@ -628,14 +628,65 @@ class PassCountTest(Case):
             now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
             self.assertEqual(lines(), [], "no line without the step")
             svc.poll_pass_counts()
-            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
             skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
             now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
             svc.poll_pass_counts()
             svc.poll_pass_counts()
         self.assertEqual(without_held(lines()), [
-            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0",
-            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0",
+            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+
+
+    def test_the_hourly_line_counts_the_passes_capacity_and_last_listed_would_have_asked_for_alone(self):
+        support.write_registry(self.registry, support.entries(2))
+        work = self.store.parents[2] / "accounts/profiles/work"
+        support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1", cwd=str(self.store.parents[2]), status="busy")
+        (work / ".credentials.json").write_text("cred-secret")
+        now, logged = [self.START], [0]
+        svc = self.start(clock=lambda: now[0], log_clock=lambda: f"2026-12-10T10:21:{logged[0]:02d}.000000+00:00",
+                         session_dirs=[work / "sessions"], profile_dirs=[work], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        svc.ingest_reading(reading(0.42))
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0  # the passes that set the service up are not the ones under test
+        svc._pass_reasons.clear()
+        svc._quiet_reasons.clear()
+
+        def capacity_later():  # the same figures from another session, later: only `_capacity` differs, and only raw
+            logged[0] += 1
+            svc.ingest_reading(reading(0.42, f"ses-{logged[0]}"))
+
+        def listed_later():  # as `_manager_listed` does
+            with svc._ingest:
+                svc._last_listed["sprint-1"] = svc._last_listed.get("sprint-1", 0) + 60_000
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for _ in range(3):
+                capacity_later()
+                svc._publish(cause="poll_sessions")
+            for _ in range(2):
+                listed_later()
+                svc._publish(cause="poll_sessions")
+            capacity_later()
+            listed_later()
+            svc._publish(cause="poll_sessions")  # both differ raw, nothing else: asked for by neither alone
+            capacity_later()
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "work": 7}
+                svc._suite_time["owner/p00"] = suite_time.SuiteTime((1.0,), "Suite time 1 min")  # a change the key sees
+            svc._publish(cause="poll_sessions")  # another input asks for it: a run named for it, counted under none of the three
+            svc._publish(cause="due")  # the floor's pass
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(without_held(lines), ["console: passes 2026-12-10T10 skipped 6 run 2 by account_numbers=1,floor=1 "
+                                               "quiet capacity=3 last_listed=2 both=1 writes 0 median - worst - "
+                                               "peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+        self.assertEqual(dict(svc._quiet_reasons), {}, "the counts are reset with the hour's others")
 
 
     def test_the_hourly_line_carries_the_hours_door_refusals_by_kind_and_the_second_try_admissions(self):
