@@ -65,13 +65,15 @@ class VerifyRunTreeTest(unittest.TestCase):
         (self.d / "work").mkdir()
         self.log = self.d / "footprint.log"
 
-    def run_verify(self, argv, footprint):
+    def run_verify(self, argv, footprint, outer=None):
         # the proof may itself run inside a held, sampled slot, which sets these for its children
         inherited = {name: value for name, value in os.environ.items()
                      if name not in (build_slot.ENV, build_slot.HANDED_ENV, verify_tree.SAMPLED_ENV)}
         env = {**inherited, "PYTHONPATH": str(ROOT / "python"), "HOME": str(self.d / "home"),
                "VERIFY_SLOT_DIR": str(self.d / "slots"), "VERIFY_SLOT_FOOTPRINT": str(footprint),
                "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"}
+        if outer is not None:
+            env[verify_tree.SAMPLED_ENV] = outer
         (self.d / "home").mkdir(exist_ok=True)
         result = subprocess.run(
             [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", *argv],
@@ -126,6 +128,18 @@ class VerifyRunTreeTest(unittest.TestCase):
         nested, outer = by_lane["build-slot"], by_lane["long"]
         self.assertEqual((nested["tree_peak_bytes"], nested["tree_peak_at"], nested["tree_peak_outer"]), (None, None, True))
         self.assertEqual((outer["tree_peak_bytes"], outer["tree_peak_outer"]), (3 * GIB, False))
+
+    def test_a_verify_run_inside_a_live_outer_sampler_reads_nothing_keeps_its_marker_and_notes_the_outer_run(self):
+        fake = fake_footprint(self.d, [TREE])
+        marker_file = self.d / "marker"
+        code = ("import os, sys, time; open(sys.argv[1], 'w').write(os.environ['AGENT_TREE_SAMPLED']); time.sleep(0.5)")
+        result, lines = self.run_verify([sys.executable, "-c", code, str(marker_file)], fake, outer=str(os.getpid()))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log_lines(), [])  # no footprint call
+        self.assertEqual(marker_file.read_text(), str(os.getpid()))  # the outer marker is passed on, not replaced
+        self.assertEqual(len(lines), 1)
+        self.assertEqual((lines[0]["tree_peak_bytes"], lines[0]["tree_peak_at"], lines[0]["tree_peak_outer"]),
+                         (None, None, True))
 
     def test_the_peak_is_the_largest_reading_and_a_tie_keeps_the_earlier_time(self):
         fake = fake_footprint(self.d, [total(GIB), TREE, TREE, total(2 * GIB)])
