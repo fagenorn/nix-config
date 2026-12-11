@@ -108,7 +108,9 @@ class VerifyRunTreeTest(unittest.TestCase):
             (ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
         target = self.d / "home/.agents/share/host-declaration.json"
         target.parent.mkdir(parents=True)
-        target.write_text(json.dumps({**declaration, "build_slots": 1}))
+        # no `verify_memory`: the outer run would wait on the host's floor record, which a CI runner has none of
+        declared = {name: value for name, value in declaration.items() if name != "verify_memory"}
+        target.write_text(json.dumps({**declared, "build_slots": 1}))
         fake = fake_footprint(self.d, [TREE])
         pid_file = self.d / "child.pid"
         code = (
