@@ -52,8 +52,12 @@ digests; it derives, encodes, bumps and counts nothing. Before anything is plann
 `guests`, whether a guest server stands and each attribute of `VIEW_INPUTS` (what `_plan` and `_view_inputs` read; the clock is not one),
 each by identity and then by equality against the last pass's, pinned beside `_last_rebuild` as `_last_signature` (a deep copy for an
 `IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
-`_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `verify_signature`
-(on in `console_test_support`) also computes the key on an equal signature and raises `SignatureMissed` when it differs. The clock forces no
+`_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `_capacity` is compared
+through `capacity.figures` (`QUIET_PROJECTIONS`, ADR-console-132): a reading equal in its figures to the account's last, apart from its time
+(`seq`, `at`) and session, is an equal member, so it asks for no pass; the skip it makes re-pins the signature it read, and the floor's
+pass (below) draws the new time, so the age on the page is at most a floor plus one poll round old. A change in any figure differs at once.
+`verify_signature` (on in `console_test_support`) also computes the key on an equal signature, with `_capacity` as the last drawn pass held
+it (`_drawn_capacity`, which the quiet compare does not move), and raises `SignatureMissed` when it differs. The clock forces no
 pass (ADR-console-131): each pass that plans keeps `_due_ms`, the earliest instant a clock comparison of its plan or its derives flips (the
 `clock_due` collector), and `poll_due` ends each `_poll_loop` round with a forced mark (cause `due`, never skipped, the signature compare
 bypassed) only once the clock has reached it; a round before it marks nothing, so an idle host with a reader draws no pass by the clock
@@ -5008,9 +5012,29 @@ def _same_member(pinned: object, current: object) -> bool:
         return False
 
 
+# The members compared through a projection that drops what the page does not derive from (#2701): signature name -> projection.
+QUIET_PROJECTIONS: dict[str, Callable[[object], object]] = {"capacity": capacity.figures}
+QUIET_AT = tuple(SIGNATURE_NAMES.index(name) for name in QUIET_PROJECTIONS)  # their places in a signature
+CAPACITY_AT = SIGNATURE_NAMES.index("capacity")
+
+
+def _same_quiet(name: str, pinned: object, current: object) -> bool:
+    """`_same_member`, and for a member with a projection (`QUIET_PROJECTIONS`) also equal in what the projection keeps."""
+    if _same_member(pinned, current):
+        return True
+    project = QUIET_PROJECTIONS.get(name)
+    if project is None:
+        return False
+    try:
+        return bool(project(pinned) == project(current))
+    except Exception:
+        return False
+
+
 def _same_signature(pinned: tuple, current: tuple) -> bool:
-    """Whether every member of `current` is the object pinned, or equals it (`_same_member`)."""
-    return len(pinned) == len(current) and all(_same_member(a, b) for a, b in zip(pinned, current))
+    """Whether every member of `current` is the object pinned, or equals it (`_same_quiet`: a member that differs only in what
+    the page does not show counts as equal)."""
+    return len(pinned) == len(current) and all(_same_quiet(n, a, b) for n, a, b in zip(SIGNATURE_NAMES, pinned, current))
 
 
 def _input_key(arguments: object) -> bytes:
@@ -5456,6 +5480,7 @@ class ConsoleService(ActionPermit):
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
         self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
+        self._drawn_capacity: capacity.CapacityState | None = None  # the `_capacity` the last drawn pass planned, for `verify_signature` (#2701); in memory only
         self._last_rebuild: tuple[bytes, float] | None = None  # the SHA-256 digest of the last rebuild's input key, and its clock; in memory only (ADR-console-126)
         self._due_ms: int | None = None  # the instant the poll round next marks the view `due`: the last plan's earliest clock flip, or a retry; in memory only (ADR-console-131)
         self._due_term: str | None = None  # what `_due_ms` is, `clock`, `retry` or `floor`, for the hourly line's naming of a due pass; in memory only (#2667)
@@ -6106,6 +6131,8 @@ class ConsoleService(ActionPermit):
                     if self._last_signature is not None and _same_signature(self._last_signature, signature):
                         if self._verify_signature:
                             self._check_signature(guests, last)
+                        if any(self._last_signature[at] is not signature[at] for at in QUIET_AT):
+                            self._last_signature = self._pin_signature(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
                         with self._published:
                             self._drawn = covered
@@ -6183,7 +6210,7 @@ class ConsoleService(ActionPermit):
         if self._last_signature is None:
             return "unkeyed"
         for name, pinned, current in zip(SIGNATURE_NAMES, self._last_signature, signature):
-            if not _same_member(pinned, current):
+            if not _same_quiet(name, pinned, current):
                 return name
         return forced_by or "floor"
 
@@ -6271,7 +6298,12 @@ class ConsoleService(ActionPermit):
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""
-        key = self._plan(guests, last[1]).key
+        live = self._capacity
+        self._capacity = self._drawn_capacity  # the figures' time and session are the drawn pass's: the key holds them (#2701)
+        try:
+            key = self._plan(guests, last[1]).key
+        finally:
+            self._capacity = live
         if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
             line = "console: signature_missed an input changed that VIEW_INPUTS does not see (changed in place?)"
             self.signature_misses.append(line)
@@ -6395,6 +6427,7 @@ class ConsoleService(ActionPermit):
         self._resolve_writes(covered)
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
+        self._drawn_capacity = signature[CAPACITY_AT] if plan.key is not None and signature is not None else None
         if self._verify_signature:
             self._verify_key = plan.key
         self._due_ms, self._due_term = plan.due_ms, plan.due_term  # replaced by each pass that plans (ADR-console-131)
@@ -6592,9 +6625,10 @@ class ConsoleService(ActionPermit):
     def ingest_reading(self, body: bytes) -> list[Event]:
         """Append the capacity rows a limit report describes; ValueError if it is not one.
 
-        A reading equal to the profile's last one, apart from its time, is stored and folded but does not mark the
-        view stale; its new time changes `_capacity`, a view input, so the next poll round's mark plans and draws it
-        (ADR-console-128).
+        A reading equal to the profile's last one, apart from its time and session, is stored and folded but does not mark
+        the view stale. Its new time changes `_capacity`, but the pass compares `_capacity` by its figures (`capacity.figures`),
+        so no later mark asks for a pass for it either: the floor's pass draws the new time, within a minute plus one poll
+        round (ADR-console-132, which reverses the rule of #2647 that the next poll round's mark draws it).
         """
         report = capacity.parse_report(json.loads(body.decode("utf-8")))
         with self._ingest:

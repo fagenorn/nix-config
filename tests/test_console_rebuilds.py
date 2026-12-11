@@ -4,6 +4,7 @@ Run: just agent-workflow-tests
 """
 import contextlib
 import dataclasses
+import datetime
 import http.client
 import io
 import json
@@ -298,32 +299,89 @@ class IdleRebuildTest(Case):
         self.assertGreater(svc.version, version)
         self.assertEqual(support.published_view(svc)["capacity"]["profiles"][0]["week_left"], 57)
 
-    def test_a_reading_that_differs_only_in_its_time_is_drawn_by_the_next_poll_round(self):
+    def work_profile(self):
         support.write_registry(self.registry, support.entries(2))
         work = self.store.parents[2] / "accounts/profiles/work"
         support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
                               cwd=str(self.store.parents[2]), status="busy")
         (work / ".credentials.json").write_text("cred-secret")
-        now, logged = [time.time()], ["2026-12-10T10:00:00.000000+00:00"]  # the clock stays inside the floor; only the log's time moves
+        return work
+
+    def test_a_reading_with_the_same_figures_a_later_time_and_another_session_asks_for_no_pass_and_the_floor_draws_its_age(self):
+        work = self.work_profile()
+        now, logged = [time.time()], ["2026-12-10T10:00:00.000000+00:00"]  # only the log's time moves, until the floor
         svc = self.start(clock=lambda: now[0], log_clock=lambda: logged[0], session_dirs=[work / "sessions"],
-                         profile_dirs=[work], session_poll_seconds=3600, verify_signature=False)
+                         profile_dirs=[work], session_poll_seconds=3600)  # verify_signature stays on
         svc.ingest_reading(reading(0.42))
         for step in IDLE_STEPS:
             getattr(svc, step)()
         read_at = lambda: [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]["read_at"]  # noqa: E731
-        self.assertEqual(read_at(), logged[0])
+        self.assertEqual(read_at(), "2026-12-10T10:00:00.000000+00:00")
         version, marked = svc.version, svc._marked
         logged[0] = "2026-12-10T10:00:07.000000+00:00"
-        svc.ingest_reading(reading(0.42))  # equal to the held reading, later in time
+        svc.ingest_reading(reading(0.42, "ses-2"))  # the same figures, later in time, from another session
         self.assertEqual((svc.version, svc._marked), (version, marked))
         with mock.patch.object(svc, "_plan", wraps=svc._plan) as plans, \
+                mock.patch.object(svc, "_check_signature", wraps=svc._check_signature) as checks, \
                 mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
-            svc.poll_sessions()
-            # The signature differs, so the pass plans for the key compare, and again to derive as the key differs too.
-            self.assertEqual(plans.call_count, 2)
-            self.assertGreater(derives.call_count, 0)
-        self.assertEqual(read_at(), logged[0])
+            svc.poll_sessions()  # an unforced mark
+            # verify_signature plans once itself, in the check; the pass plans for no key compare and no derive
+            self.assertEqual((checks.call_count, plans.call_count - checks.call_count, derives.call_count), (1, 0, 0))
+        self.assertEqual((svc.version, svc.signature_misses), (version, []))
+        self.assertEqual(read_at(), "2026-12-10T10:00:00.000000+00:00")
+        self.assertEqual(svc._drawn, svc._marked)
+        now[0] += service.FULL_PASS_FLOOR_SECONDS + 1
+        svc.poll_due()  # the poll round at the floor
+        self.assertEqual(read_at(), "2026-12-10T10:00:07.000000+00:00")
         self.assertGreater(svc.version, version)
+
+    def test_a_reading_whose_figure_changes_by_one_step_asks_for_a_pass_at_once(self):
+        work = self.work_profile()
+        logged = ["2026-12-10T10:00:00.000000+00:00"]
+        now = time.time()
+        svc = self.start(clock=lambda: now, log_clock=lambda: logged[0], session_dirs=[work / "sessions"],
+                         profile_dirs=[work], session_poll_seconds=3600)
+        base = {"http_status": 200, "status": "allowed", "reset": RESET, "binding": "7d", "claim": "seven_day",
+                "account": "acc-1", "session_id": "ses-1",
+                "windows": {"5h": {"status": "allowed", "utilization": 0.30, "reset": RESET - 1000},
+                            "7d": {"status": "allowed", "utilization": 0.42, "reset": RESET}}}
+
+        def with_window(name, **change):
+            return {"windows": {**base["windows"], name: {**base["windows"][name], **change}}}
+
+        def entry():
+            return [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]
+
+        iso = lambda seconds: datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).isoformat()  # noqa: E731
+        steps = {  # figure: (the report with it one step on, what the page shows of it; {} where it shows nothing)
+            "account": ({"account": "acc-2"}, {}),
+            "http_status": ({"http_status": 201}, {}),
+            "status": ({"status": "rejected"}, {"state": "out"}),
+            "reset": ({"reset": RESET - 1}, {"next_reset": iso(RESET - 1000)}),
+            "binding": ({"binding": "5h"}, {}),
+            "claim": ({"claim": "five_hour"}, {}),
+            "5h status": (with_window("5h", status="rejected"), {"state": "out"}),
+            "5h utilization": (with_window("5h", utilization=0.31), {"five_hour_left": 69}),
+            "5h reset": (with_window("5h", reset=RESET - 999), {"five_hour_reset": iso(RESET - 999)}),
+            "7d status": (with_window("7d", status="rejected"), {"state": "out"}),
+            "7d utilization": (with_window("7d", utilization=0.43), {"week_left": 57}),
+            "7d reset": (with_window("7d", reset=RESET + 1), {"week_reset": iso(RESET + 1)}),
+        }
+        logged[0] = "2026-12-10T10:00:01.000000+00:00"
+        svc.ingest_reading(json.dumps(base).encode())
+        self.assertEqual((entry()["week_left"], entry()["five_hour_left"]), (58, 70))
+        for figure, (change, shown) in steps.items():
+            with self.subTest(figure):
+                logged[0] = f"2026-12-10T10:00:{10 + list(steps).index(figure):02d}.000000+00:00"
+                with mock.patch.object(svc, "_plan", wraps=svc._plan) as plans:
+                    svc.ingest_reading(json.dumps({**base, **change}).encode())  # the mark the reading makes, unforced
+                    self.assertGreaterEqual(plans.call_count, 1)
+                self.assertEqual(svc._drawn, svc._marked)
+                self.assertEqual(entry()["read_at"], logged[0])  # the page is drawn from this reading
+                self.assertEqual({name: entry()[name] for name in shown}, shown)
+                logged[0] = "2026-12-10T10:00:09.000000+00:00"
+                svc.ingest_reading(json.dumps(base).encode())  # back to the base figures for the next one
+                self.assertEqual((entry()["week_left"], entry()["five_hour_left"], entry()["state"]), (58, 70, "ok"))
 
     def test_with_no_reader_stored_changes_cause_no_pass_and_the_first_reader_gets_one_rebuilt_for_it(self):
         support.write_registry(self.registry, support.entries(2))
