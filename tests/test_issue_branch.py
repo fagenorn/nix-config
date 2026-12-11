@@ -322,6 +322,15 @@ class RetiredBranchTest(IssueBranchCase):
             "worktree_path": str(self.root / ".worktrees" / f"worktree-{old}-2")})
         self.assertEqual(self.git(self.root, "rev-parse", old).strip(), head)
 
+    def test_the_mark_outlives_the_deletion_of_the_local_branch_and_origins_copy_is_not_readopted(self):
+        old = "issue-9-" + SHORT
+        self.commit(old, "2026-02-01T00:00:00Z", local=True)
+        run_retire.mark_retired(str(self.root), old, "run-1", self.git(self.root, "rev-parse", old).strip())
+
+        self.git(self.root, "branch", "-D", old)  # git drops the branch's own config section with it
+
+        self.assertEqual(self.derived()["branch"], old + "-2")
+
 
 class FetchRetryTest(IssueBranchCase):
     """Issue 999: a network failure of the fetch is retried once, then reported transient."""

@@ -12,7 +12,7 @@ them, it:
 1. ends the run's forge claim (`engine_runs.release_claim`; a claim that cannot be ended refuses, before any write);
 2. appends `stop_reached {stop: superseded, need: nothing, retired: <reason>, head: <branch head>}` to the run's ledger;
 3. appends the run's history line (`engine_housekeeping.record_history`);
-4. marks the branch retired, `branch.<b>.retired = "<run> <head>"` in the project repository's git config (`mark_retired`), so that
+4. marks the branch retired, `retiredbranch.<b>.run = "<run> <head>"` in the project repository's git config (a section of its own, so that deleting or renaming the local branch keeps the mark) (`mark_retired`), so that
    `issue_branch.derive` never re-adopts it and takes a suffixed name instead; the branch itself is left as it is;
 5. removes the branch's worktree (`git worktree remove`, never `--force`) when the branch is merged and the worktree is clean, else keeps it;
 6. prints one JSON line `{verdict: "retired", run, stop, retired, claim, branch, head, worktree, kept}`, `stop` the stop the run was at, `claim`
@@ -179,7 +179,7 @@ def plan(snapshot: dict, issue: int, run_dir: Path,
 
 def mark_retired(root: str, branch: str, run: str, head: str | None) -> None:
     """Record in the project's git config that `run` retired `branch` (at `head`); `issue_branch.retired_branches` reads it."""
-    done = _git(root, "config", f"branch.{branch}.retired", f"{run} {head or ''}".strip())
+    done = _git(root, "config", f"retiredbranch.{branch}.run", f"{run} {head or ''}".strip())
     if done.returncode != 0:
         raise Refusal(f"git could not mark {branch} retired: {done.stderr.strip()}", "error")
 

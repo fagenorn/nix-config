@@ -8,7 +8,7 @@ word boundary, `untitled` when empty. After `git fetch origin` the command re-ad
 local or origin branch that fully matches the pattern with the issue number filled in and only `<slug>` as a wildcard. A
 pattern without both placeholders, or with them adjacent, re-adopts only the derived name, and the integration and
 default branches never count. The order is the derived branch, else the head of the lowest-numbered open same-repository
-PR, else the newest commit. A branch whose run `run-retire` retired (`branch.<b>.retired` in the project's git config) is never re-adopted: a derived name that is retired takes `-2`, `-3` and so on until one is not. `worktree_path` is `<worktree.root>/<worktree.prefix><branch>` under the project root.
+PR, else the newest commit. A branch whose run `run-retire` retired (`retiredbranch.<b>.run` in the project's git config) is never re-adopted: a derived name that is retired takes `-2`, `-3` and so on until one is not. `worktree_path` is `<worktree.root>/<worktree.prefix><branch>` under the project root.
 
 Exit 2 refuses (`resolver_refused`, `tracker_unsupported`, `derived_is_protected`); exit 1 is a `forge_failed` or
 `git_failed` failure. Both write `{"error": {code, detail}}` to stderr.
@@ -164,12 +164,13 @@ def ref_dates(root: str) -> dict[str, int]:
 
 
 def retired_branches(root: str) -> set[str]:
-    """The branches `run-retire` marked retired (`branch.<b>.retired`); git exits 1 when there is no mark."""
-    done = subprocess.run(["git", "-C", root, "config", "--get-regexp", r"^branch\..*\.retired$"],
+    """The branches `run-retire` marked retired (`retiredbranch.<b>.run`, a section that outlives the branch's own `[branch]`
+    section); git exits 1 when there is no mark."""
+    done = subprocess.run(["git", "-C", root, "config", "--get-regexp", r"^retiredbranch\..*\.run$"],
                           capture_output=True, text=True, timeout=GIT_TIMEOUT, check=False)
     if done.returncode not in (0, 1):
         raise BranchRefusal("git_failed", done.stderr.strip(), 1)
-    return {line.split(" ")[0][len("branch."):-len(".retired")] for line in done.stdout.splitlines()}
+    return {line.split(" ")[0][len("retiredbranch."):-len(".run")] for line in done.stdout.splitlines()}
 
 
 def derive(repo_root: str, issue: int) -> dict:
