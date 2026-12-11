@@ -179,7 +179,7 @@ class LookAnswerReplayTest(unittest.TestCase):
                 events = events_of([*DELIVERED, ("looking", child_end, ended(child_end))])
 
                 stopped = engine_core.replay(document, HOLDER, events)
-                point = engine_core.reentry(document, HOLDER, events, None)
+                point = engine_core.reentry(document, HOLDER, events)
 
                 self.assertEqual(stopped.action, Stop(stop, "owner-decision", "looking"))
                 self.assertEqual(point.step, "looking")

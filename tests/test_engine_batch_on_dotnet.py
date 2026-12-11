@@ -27,7 +27,6 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine_batch, engine_batch_intake, engine_needs, engine_shell, stacked_branch
-from agent_tools.system.siblings import sibling_argv
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_guards import payloads
 from tests.engine_stubbed_batch import BatchIssue, StubbedBatch
@@ -258,17 +257,6 @@ class FakeSpawner:
         return engine_batch.Child(child, child.out, child.err)  # type: ignore[arg-type]
 
 
-class FakePost:
-    """Stands in for the owner-action post: records its calls and answers that it posted."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple] = []
-
-    def __call__(self, slug: str, issue: int, reason: str, holder: str, items: list[str]) -> str | None:
-        self.calls.append((slug, issue, reason, holder, items))
-        return None
-
-
 class FakeAsk:
     """Stands in for the `sprint ask` seam: records each round with the number of children started by then, and
     answers `round_id` or, with `error`, that no round was sent."""
@@ -312,15 +300,13 @@ class EngineBatchStepTest(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def batch(self, name: str, waits: dict[int, int] | None = None, label: str | None = None
+    def batch(self, name: str, waits: dict[int, int] | None = None
               ) -> tuple[Path, engine_batch.Ledger, engine_batch_intake.Intake]:
         """A new batch of the three issues (`waits` maps an issue to the open blocker it waits on), its identity and
         intake written as `run` writes them."""
         directory = engine_batch.batches_root() / name
         directory.mkdir(parents=True)
         identity = {"attended": True, "issues": self.ISSUES, "project": "example/fixture"}
-        if label is not None:
-            identity["label"] = label
         (directory / "batch.json").write_text(json.dumps(identity), encoding="utf-8")
         intake = engine_batch_intake.intake(
             self.ISSUES, {n: engine_batch_intake.IssueFacts(
@@ -332,10 +318,9 @@ class EngineBatchStepTest(unittest.TestCase):
         return directory, ledger, intake
 
     def drive(self, directory: Path, ledger: engine_batch.Ledger, spawner: FakeSpawner, pending: list[int],
-              rows: dict[int, dict], resume: list[int], post: FakePost | None = None,
-              unattended: bool = False, blockers: dict[int, list[int]] | None = None) -> None:
+              rows: dict[int, dict], resume: list[int], blockers: dict[int, list[int]] | None = None) -> None:
         engine_batch._drive(directory, ledger, pending, blockers or {n: [] for n in self.ISSUES}, rows, 1, resume,
-                            None, "example/fixture", unattended, post or FakePost(), spawner)
+                            None, spawner)
 
     def test_after_a_child_dies_no_further_issue_starts(self) -> None:
         directory, ledger, intake = self.batch("20260101T000000Z-dead")
@@ -397,84 +382,35 @@ class EngineBatchStepTest(unittest.TestCase):
         self.assertEqual(cut_table[0], engine_batch.EXIT_DONE)
         self.assertEqual(cut_table[1]["rows"], engine_batch._table(whole.name, self.ISSUES, whole_rows)[1]["rows"])
 
-    def test_an_unattended_batch_posts_one_conflict_prompt_and_an_attended_one_returns_it_on_the_row(self) -> None:
-        directory, ledger, intake = self.batch("20260101T000000Z-conf")
-        post = FakePost()
-        rows: dict[int, dict] = {}
-        with self.assertRaises(Cut):
-            self.drive(directory, ledger, FakeSpawner(cut_at=42, conflicts=(41,)), list(intake.eligible), rows, [],
-                       post, unattended=True)
-        holder = "testhost/20260101T000000Z-conf"
-        items = ["#41: Issue #41 met a conflict in a.txt."]
-        self.assertEqual(post.calls, [("example/fixture", 41, "conflict", holder, items)])
-        self.assertNotIn("owner_ask", rows[41])
-
-        rows, pending, _, resume, _ = engine_batch._replay(directory)
-        continued = FakeSpawner(conflicts=(41,))
-        self.drive(directory, ledger, continued, pending, rows, resume, post, unattended=True)
-
-        self.assertEqual(continued.started, [42, 43])
-        self.assertEqual(post.calls, [("example/fixture", 41, "conflict", holder, items)])
-        self.assertEqual((rows[41]["end"], rows[41]["need"]), ("sync", "owner-decision"))
-
+    def test_a_child_at_a_sync_stop_returns_its_conflict_on_the_row(self) -> None:
         directory, ledger, intake = self.batch("20260101T000001Z-ask")
-        silent = FakePost()
-        rows = {}
-        self.drive(directory, ledger, FakeSpawner(conflicts=(41,)), list(intake.eligible), rows, [], silent)
+        rows: dict[int, dict] = {}
+        self.drive(directory, ledger, FakeSpawner(conflicts=(41,)), list(intake.eligible), rows, [])
 
-        self.assertEqual(silent.calls, [])
         self.assertEqual(rows[41]["owner_ask"]["reason"], "conflict")
         self.assertTrue(rows[41]["owner_ask"]["items"]
                         and all("#41" in item for item in rows[41]["owner_ask"]["items"]), rows[41])
 
-    def test_a_child_at_a_repeated_stop_returns_one_owner_ask_and_an_unattended_batch_posts_one_decision_card(
-            self) -> None:
-        for unattended in (False, True):
-            with self.subTest(unattended=unattended):
-                directory, ledger, intake = self.batch(f"20260101T00000{int(unattended)}Z-repeated")
-                post = FakePost()
-                rows: dict[int, dict] = {}
-                self.drive(directory, ledger, FakeSpawner(repeated=(41,), plain_stops=(42,)),
-                           list(intake.eligible), rows, [], post, unattended=unattended)
+    def test_a_child_at_a_repeated_stop_returns_one_owner_ask(self) -> None:
+        directory, ledger, intake = self.batch("20260101T000000Z-repeated")
+        rows: dict[int, dict] = {}
+        self.drive(directory, ledger, FakeSpawner(repeated=(41,), plain_stops=(42,)),
+                   list(intake.eligible), rows, [])
 
-                self.assertEqual(post.calls, [("example/fixture", 41, "decision", f"testhost/{directory.name}",
-                                               ["#41: D"])] if unattended else [])
-                self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
-                self.assertEqual((rows[41]["end"], rows[41]["need"]), ("prove-unresolved", "owner-decision"))
-                self.assertNotIn("owner_ask", rows[42])
-                continued, *_ = engine_batch._replay(directory)
-                self.assertEqual(continued[41]["owner_ask"], rows[41]["owner_ask"])
+        self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
+        self.assertEqual((rows[41]["end"], rows[41]["need"]), ("prove-unresolved", "owner-decision"))
+        self.assertNotIn("owner_ask", rows[42])
+        continued, *_ = engine_batch._replay(directory)
+        self.assertEqual(continued[41]["owner_ask"], rows[41]["owner_ask"])
 
-    def test_the_decision_card_of_a_repeated_stop_is_posted_as_one_question_with_its_options(self) -> None:
-        captured: dict = {}
+    def test_a_child_at_a_repeated_sync_stop_returns_the_repeated_ask_not_a_conflict_one(self) -> None:
+        directory, ledger, intake = self.batch("20260101T000000Z-repeated-sync")
+        rows: dict[int, dict] = {}
+        self.drive(directory, ledger, FakeSpawner(repeated_syncs=(41,)),
+                   list(intake.eligible), rows, [])
 
-        def run(argv, **_kwargs):
-            captured["argv"] = argv
-            captured["file"] = json.loads(Path(argv[argv.index("--questions-file") + 1]).read_text(encoding="utf-8"))
-            return mock.Mock(returncode=0, stdout="", stderr="")
-
-        with mock.patch.object(engine_batch.subprocess, "run", side_effect=run), \
-                mock.patch.object(engine_batch, "platform_argv", return_value=["forge-claim"]):
-            why = engine_batch._post_owner_action("example/fixture", 41, "decision", "h/b", ["#41: D"])
-
-        self.assertIsNone(why)
-        self.assertEqual(captured["file"], [{"question": "#41: D", "options": engine_batch.REPEATED_OPTIONS}])
-        self.assertEqual(captured["argv"][captured["argv"].index("--reason") + 1], "decision")
-        self.assertNotIn("--items-file", captured["argv"])
-
-    def test_a_child_at_a_repeated_sync_stop_returns_the_repeated_ask_and_one_decision_card_not_a_conflict_one(
-            self) -> None:
-        for unattended in (False, True):
-            with self.subTest(unattended=unattended):
-                directory, ledger, intake = self.batch(f"20260101T00000{int(unattended)}Z-repeated-sync")
-                post = FakePost()
-                rows: dict[int, dict] = {}
-                self.drive(directory, ledger, FakeSpawner(repeated_syncs=(41,)),
-                           list(intake.eligible), rows, [], post, unattended=unattended)
-
-                self.assertEqual([call[2] for call in post.calls], ["decision"] if unattended else [])
-                self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
-                self.assertEqual((rows[41]["end"], rows[41]["need"]), ("sync", "owner-decision"))
+        self.assertEqual(rows[41]["owner_ask"], {"reason": "repeated", "items": ["#41: D"]})
+        self.assertEqual((rows[41]["end"], rows[41]["need"]), ("sync", "owner-decision"))
 
     def test_an_issue_waiting_on_a_blocker_that_ends_open_stays_open_and_is_admitted_once_the_batch_continues(
             self) -> None:
@@ -506,8 +442,7 @@ class EngineBatchStepTest(unittest.TestCase):
         directory, ledger, intake = self.batch("20260101T000000Z-unlanded", waits={43: 41})
         spawner = FakeSpawner(unlanded=(43,), slow={41: 3})
         rows: dict[int, dict] = {}
-        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, "example/fixture", False,
-                            FakePost(), spawner)
+        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, spawner)
 
         self.assertEqual(spawner.started, [41, 43, 43])
         events = [(e["event"], e["issue"], e.get("end")) for e in engine_batch._events(directory) if e["event"] != "intake"]
@@ -530,8 +465,7 @@ class EngineBatchStepTest(unittest.TestCase):
         directory, ledger, intake = self.batch("20260101T000002Z-failed", waits={43: 41})
         spawner = FakeSpawner(unlanded=(43,), failed=(41,), slow={41: 3})
         rows = {}
-        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, "example/fixture", False,
-                            FakePost(), spawner)
+        engine_batch._drive(directory, ledger, [], intake.blockers, rows, 3, [41, 43], None, spawner)
 
         self.assertEqual(spawner.started, [41, 43])
         self.assertEqual((rows[41]["end"], rows[43]["end"]), ("failed", "blocked"))
@@ -548,8 +482,7 @@ class EngineBatchStepTest(unittest.TestCase):
             return stack
 
         rows: dict[int, dict] = {}
-        engine_batch._drive(directory, ledger, [43], {43: [41]}, rows, 3, [41], None, "example/fixture", False,
-                            FakePost(), spawner, built)
+        engine_batch._drive(directory, ledger, [43], {43: [41]}, rows, 3, [41], None, spawner, built)
 
         self.assertEqual((asked[0], spawner.started), ((41, 43), [41, 43]))
         admitted = [e for e in engine_batch._events(directory) if e["event"] == "admitted" and e["issue"] == 43]
@@ -559,27 +492,10 @@ class EngineBatchStepTest(unittest.TestCase):
         # a seam that answers none (the issue has an open run that carries no record) leaves it waiting for its blocker
         directory, ledger, intake = self.batch("20260101T000004Z-unstacked", waits={43: 41})
         spawner = FakeSpawner(slow={41: 3})
-        engine_batch._drive(directory, ledger, [43], {43: [41]}, {}, 3, [41], None, "example/fixture", False,
-                            FakePost(), spawner, lambda blocker, issue: None)
+        engine_batch._drive(directory, ledger, [43], {43: [41]}, {}, 3, [41], None, spawner, lambda blocker, issue: None)
         events = [(e["event"], e["issue"], e.get("stacked") is not None) for e in engine_batch._events(directory)
                   if e["event"] != "intake"]
         self.assertEqual(events, [("admitted", 41, False), ("ended", 41, False), ("admitted", 43, False), ("ended", 43, False)])
-
-    def test_a_label_run_after_a_cut_continues_the_batch_though_its_finished_issues_left_the_open_label_list(
-            self) -> None:
-        directory, ledger, intake = self.batch("20260101T000000Z-label", label="ready")
-        with self.assertRaises(Cut):
-            self.drive(directory, ledger, FakeSpawner(cut_at=42), list(intake.eligible), {}, [])
-        # 41 ended done and its pull request closed it, so the open label list now holds only 42 and 43.
-        with mock.patch.object(engine_batch, "_list_label", return_value=[42, 43]) as listed:
-            issues = engine_batch._label_issues("example/fixture", "example/fixture", "ready")
-        listed.assert_not_called()
-        self.assertEqual(issues, self.ISSUES)
-        self.assertEqual(engine_batch._open_batch("example/fixture", issues), directory)
-
-        with mock.patch.object(engine_batch, "_list_label", return_value=[7]) as listed:
-            self.assertEqual(engine_batch._label_issues("example/fixture", "example/fixture", "other"), [7])
-        listed.assert_called_once()
 
     def read(self, bodies: dict[int, str], states: dict[int, str] | None = None) -> dict:
         """`read_facts` over a fake forge: each issue has the body in `bodies`, the state in `states` (open by
@@ -595,8 +511,7 @@ class EngineBatchStepTest(unittest.TestCase):
 
     def new_batch(self, spawner: FakeSpawner, ask: FakeAsk, facts: dict, needs: list | None = None
                   ) -> tuple[int, dict]:
-        return engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, spawner,
-                                   FakePost(), ask=ask, needs=needs or [])
+        return engine_batch._batch("example/fixture", self.ISSUES, 3, facts, spawner, ask=ask, needs=needs or [])
 
     def test_the_start_needs_of_three_issues_are_asked_as_one_round_before_any_child_and_an_issue_without_one_starts_at_once(
             self) -> None:
@@ -633,8 +548,7 @@ class EngineBatchStepTest(unittest.TestCase):
             self.new_batch(again, cut_ask, facts, [manager])
         self.assertEqual(len(cut_ask.calls), 0)  # a new batch repeats no need an earlier batch asked
         continued = FakeSpawner()
-        engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None, continued,
-                            FakePost(), ask=cut_ask)
+        engine_batch._batch("example/fixture", self.ISSUES, 3, None, continued, ask=cut_ask)
         self.assertEqual((len(cut_ask.calls), continued.started), (0, [41, 42, 43]))
 
     def test_a_refused_round_leaves_every_issue_starting_and_names_each_entry_at_intake_and_in_the_table(
@@ -706,16 +620,14 @@ class EngineBatchStepTest(unittest.TestCase):
 
         with (mock.patch.object(engine_batch, "_ask_needs", side_effect=Cut("between the intake and the ask")),
               self.assertRaises(Cut)):
-            engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, cut,
-                                FakePost(), ask=FakeAsk(cut))
+            engine_batch._batch("example/fixture", self.ISSUES, 3, facts, cut, ask=FakeAsk(cut))
         (directory,) = engine_batch.batches_root().iterdir()
         self.assertEqual([e["event"] for e in engine_batch._events(directory)], ["intake"])
         self.assertEqual(cut.started, [])
 
         continued = FakeSpawner()
         ask = FakeAsk(continued)
-        engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None, continued,
-                            FakePost(), ask=ask)
+        engine_batch._batch("example/fixture", self.ISSUES, 3, None, continued, ask=ask)
         ((round_, started),) = ask.calls
         self.assertEqual((started, [q["need"]["issue"] for q in round_["questions"]]), (0, [41]))
         self.assertEqual(continued.started, [41, 42, 43])
@@ -732,8 +644,7 @@ class EngineBatchStepTest(unittest.TestCase):
             raise Cut("the console took the round, the batch died before it wrote the answer")
 
         with self.assertRaises(Cut):
-            engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, facts, cut,
-                                FakePost(), ask=dies)
+            engine_batch._batch("example/fixture", self.ISSUES, 3, facts, cut, ask=dies)
         (directory,) = engine_batch.batches_root().iterdir()
         self.assertEqual([e["event"] for e in engine_batch._events(directory)], ["intake", "asking"])
 
@@ -741,8 +652,8 @@ class EngineBatchStepTest(unittest.TestCase):
         ask = FakeAsk(continued)
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
-            _, table = engine_batch._batch("example/fixture", "example/fixture", self.ISSUES, 3, False, None,
-                                           continued, FakePost(), ask=ask)
+            _, table = engine_batch._batch("example/fixture", self.ISSUES, 3, None,
+                                           continued, ask=ask)
         self.assertEqual(ask.calls, [])
         self.assertEqual(continued.started, [41, 42, 43])
         (named,) = json.loads(stderr.getvalue()[len(engine_batch.START_NEEDS):])
@@ -800,49 +711,6 @@ class EngineBatchStepTest(unittest.TestCase):
         (directory,) = [d for d in sorted(engine_batch.batches_root().iterdir())][-1:]
         needs = next(e for e in engine_batch._events(directory) if e["event"] == "needs")
         self.assertEqual([e.get("late") for e in needs["entries"]], [True, None])
-
-
-class OwnerActionPostTest(unittest.TestCase):
-    def post(self, rows, environ) -> list[str]:
-        calls: list[list[str]] = []
-        items_seen: list[object] = []
-
-        def run(argv, **_kwargs):
-            calls.append(list(argv))
-            items_seen.append(json.loads(Path(argv[argv.index("--items-file") + 1]).read_text(encoding="utf-8")))
-            return mock.Mock(returncode=0, stdout="", stderr="")
-
-        with mock.patch.dict(os.environ, environ, clear=True), \
-                mock.patch.object(engine_batch.engine_commands, "PLATFORM_MODULES", rows), \
-                mock.patch.object(engine_batch.subprocess, "run", run):
-            self.assertIsNone(engine_batch._post_owner_action("o/r", 7, "conflict", "host/run", ["#7: x"]))
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(items_seen, [["#7: x"]])
-        return calls[0]
-
-    def test_the_owner_action_post_runs_forge_claim_through_its_command_row(self) -> None:
-        rows = engine_batch.engine_commands.PLATFORM_MODULES
-        tail = ["owner-action", "post", "--repo", "o/r", "--issue", "7", "--reason", "conflict",
-                "--holder", "host/run", "--items-file"]
-        argv = self.post(rows, {"AGENT_TOOLS_DOTNET": "/x/agent-tools"})  # the shipped row is "dotnet"
-        self.assertEqual(argv[:2], ["/x/agent-tools", "forge-claim"])
-        self.assertEqual(argv[2:-1], tail)
-        argv = self.post({**rows, "forge-claim": "delivery.diff_scope"}, {})  # a Python row runs its module
-        head = sibling_argv("delivery.diff_scope")
-        self.assertEqual(argv[:len(head)], head)
-        self.assertEqual(argv[len(head):-1], tail)
-
-    def test_a_missing_dotnet_tool_or_a_failed_launch_is_the_posts_failure_reason(self) -> None:
-        rows = {**engine_batch.engine_commands.PLATFORM_MODULES, "forge-claim": "dotnet"}
-        with mock.patch.dict(os.environ, {}, clear=True), \
-                mock.patch.object(engine_batch.engine_commands, "PLATFORM_MODULES", rows):
-            why = engine_batch._post_owner_action("o/r", 7, "conflict", "host/run", ["#7: x"])
-        self.assertIn("AGENT_TOOLS_DOTNET", why)
-        with mock.patch.dict(os.environ, {"AGENT_TOOLS_DOTNET": "/x/agent-tools"}, clear=True), \
-                mock.patch.object(engine_batch.engine_commands, "PLATFORM_MODULES", rows), \
-                mock.patch.object(engine_batch.subprocess, "run", side_effect=FileNotFoundError("no such tool")):
-            why = engine_batch._post_owner_action("o/r", 7, "conflict", "host/run", ["#7: x"])
-        self.assertIn("no such tool", why)
 
 
 class EngineOwnerTokenTest(unittest.TestCase):
