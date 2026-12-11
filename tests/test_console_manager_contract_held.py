@@ -25,8 +25,7 @@ class HeldContractTest(unittest.TestCase):
             "A merge the guard refuses is not such a hold",
             "Send the held question as its own round now, open questions untouched,"
             " a round still carrying at most ten",
-            "leave a card that is already open as it is, and send only the entries no card is open for,"
-            " in rounds of up to ten",
+            "leave a card that is already open as it is and send only the entries no card is open for,",
         ):
             with self.subTest(needle=needle):
                 self.assertIn(needle, flat)
@@ -53,16 +52,26 @@ class HeldContractTest(unittest.TestCase):
             with self.subTest(document=name):
                 for needle in ("engine batch", "engine status", "engine stop", "run_in_background: true"):
                     self.assertIn(needle, text)
-                fallbacks = [paragraph for paragraph in re.split(r"\n\s*\n", text)
-                             if "deliver-batch.js" in paragraph]
+                # The skill's fallback is a paragraph of its own; the contract states it once, in After approval
+                # item 4 (a sentence, not a paragraph), so its needles are the same rule in that wording.
+                program = "deliver-batch.js" if name == "skill" else "`deliver-batch`"  # the contract names the skill
+                if name == "skill":
+                    fallbacks = [paragraph for paragraph in re.split(r"\n\s*\n", text) if program in paragraph]
+                else:
+                    fallbacks = [sentence for sentence in " ".join(text.split()).split(". ") if program in sentence]
                 self.assertEqual(len(fallbacks), 1, fallbacks)
                 (fallback,) = fallbacks
                 flat = " ".join(fallback.split())
-                self.assertIn("Fallback", fallback)
-                self.assertIn("only when `engine batch` refuses", flat)
-                self.assertRegex(flat, r"(?i)report that you fell back")
+                if name == "skill":
+                    self.assertIn("Fallback", fallback)
+                    self.assertIn("only when `engine batch` refuses", flat)
+                    self.assertRegex(flat, r"(?i)report that you fell back")
+                else:
+                    self.assertIn("`engine batch` refuses", flat)
+                    self.assertIn("only a fallback: use it only then", flat)
+                    self.assertIn("report it to the lead in your next report's `status` line", flat)
                 self.assertLess(text.index("engine batch"), text.index(fallback))
-                self.assertEqual(text.count("deliver-batch.js"), fallback.count("deliver-batch.js"))
+                self.assertEqual(text.count(program), fallback.count(program))
 
 
 if __name__ == "__main__":

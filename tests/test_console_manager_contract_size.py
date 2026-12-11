@@ -43,6 +43,16 @@ class ManagerContractSizeTest(unittest.TestCase):
             with self.subTest(rule=name):
                 self.assertTrue(re.search(pattern, text), f"the rule book no longer states: {name}")
 
+    def test_each_shared_rule_is_stated_once(self) -> None:
+        text = " ".join(run_sprint("contract").stdout.split())
+        for name, needle in (
+            ("the picture limits", "over 2 MiB"),
+            ("the way back to the contract", "run `sprint contract` again"),
+            ("the refused-merge report", "merge refused: "),
+        ):
+            with self.subTest(rule=name):
+                self.assertEqual(text.count(needle), 1, f"{name} must be stated once")
+
 
 if __name__ == "__main__":
     unittest.main()
