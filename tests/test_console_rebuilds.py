@@ -4,6 +4,7 @@ Run: just agent-workflow-tests
 """
 import contextlib
 import dataclasses
+import datetime
 import http.client
 import io
 import json
@@ -15,7 +16,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import peer, service, spend, suite_time
+from agent_tools.console import peer, service, signin, spend, suite_time
 from agent_tools.console.event_log import (
     PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
@@ -345,32 +346,111 @@ class IdleRebuildTest(Case):
         self.assertGreater(svc.version, version)
         self.assertEqual(support.published_view(svc)["capacity"]["profiles"][0]["week_left"], 57)
 
-    def test_a_reading_that_differs_only_in_its_time_is_drawn_by_the_next_poll_round(self):
+    def work_profile(self):
         support.write_registry(self.registry, support.entries(2))
         work = self.store.parents[2] / "accounts/profiles/work"
         support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1",
                               cwd=str(self.store.parents[2]), status="busy")
         (work / ".credentials.json").write_text("cred-secret")
-        now, logged = [time.time()], ["2026-12-10T10:00:00.000000+00:00"]  # the clock stays inside the floor; only the log's time moves
+        return work
+
+    def test_a_reading_with_the_same_figures_a_later_time_and_another_session_asks_for_no_pass_and_the_floor_draws_its_age(self):
+        work = self.work_profile()
+        now, logged = [time.time()], ["2026-12-10T10:00:00.000000+00:00"]  # only the log's time moves, until the floor
         svc = self.start(clock=lambda: now[0], log_clock=lambda: logged[0], session_dirs=[work / "sessions"],
-                         profile_dirs=[work], session_poll_seconds=3600, verify_signature=False)
+                         profile_dirs=[work], session_poll_seconds=3600)  # verify_signature stays on
         svc.ingest_reading(reading(0.42))
         for step in IDLE_STEPS:
             getattr(svc, step)()
         read_at = lambda: [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]["read_at"]  # noqa: E731
-        self.assertEqual(read_at(), logged[0])
+        self.assertEqual(read_at(), "2026-12-10T10:00:00.000000+00:00")
         version, marked = svc.version, svc._marked
         logged[0] = "2026-12-10T10:00:07.000000+00:00"
-        svc.ingest_reading(reading(0.42))  # equal to the held reading, later in time
+        svc.ingest_reading(reading(0.42, "ses-2"))  # the same figures, later in time, from another session
         self.assertEqual((svc.version, svc._marked), (version, marked))
         with mock.patch.object(svc, "_plan", wraps=svc._plan) as plans, \
+                mock.patch.object(svc, "_check_signature", wraps=svc._check_signature) as checks, \
                 mock.patch.object(service, "derive_view", wraps=service.derive_view) as derives:
-            svc.poll_sessions()
-            # The signature differs, so the pass plans for the key compare, and again to derive as the key differs too.
-            self.assertEqual(plans.call_count, 2)
-            self.assertGreater(derives.call_count, 0)
-        self.assertEqual(read_at(), logged[0])
+            svc.poll_sessions()  # an unforced mark
+            # verify_signature plans once itself, in the check; the pass plans for no key compare and no derive
+            self.assertEqual((checks.call_count, plans.call_count - checks.call_count, derives.call_count), (1, 0, 0))
+        self.assertEqual((svc.version, svc.signature_misses), (version, []))
+        self.assertEqual(read_at(), "2026-12-10T10:00:00.000000+00:00")
+        self.assertEqual(svc._drawn, svc._marked)
+        now[0] += service.FULL_PASS_FLOOR_SECONDS + 1
+        svc.poll_due()  # the poll round at the floor
+        self.assertEqual(read_at(), "2026-12-10T10:00:07.000000+00:00")
         self.assertGreater(svc.version, version)
+
+    def test_a_repeat_reading_taken_after_a_sign_in_boundary_is_drawn_at_once_not_at_the_floor(self):
+        """The quiet compare keeps every seq comparison the page makes: a reading below the profile's `account_seq` is not
+        counted, a repeat of its figures above it is, and the row must not wait for the floor to say so (#2701)."""
+        work = self.work_profile()
+        svc = self.start(clock=lambda: time.time(), session_dirs=[work / "sessions"], profile_dirs=[work],
+                         session_poll_seconds=3600)  # verify_signature stays on
+        entry = lambda: [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]  # noqa: E731
+        svc.ingest_reading(reading(0.42))
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        self.assertEqual((entry()["state"], entry()["week_left"]), ("ok", 58))
+        held = svc._capacity.readings["work"].seq
+        with svc._ingest:  # the profile signs out and in to the same account: the reading held is below the new boundary
+            svc._signins = {"work": signin.SignIn("signed_in", None, "2026-12-10T10:00:00+00:00", True, "acc-1", account_seq=held)}
+        svc._publish(cause="poll_sessions")
+        self.assertEqual(entry()["state"], "unknown")
+        svc.ingest_reading(reading(0.42, "ses-2"))  # the same figures, above the boundary
+        self.assertGreater(svc._capacity.readings["work"].seq, held)
+        svc.poll_sessions()  # an unforced mark, no floor
+        self.assertEqual((entry()["state"], entry()["week_left"]), ("ok", 58))
+        self.assertEqual(svc.signature_misses, [])
+
+    def test_a_reading_whose_figure_changes_by_one_step_asks_for_a_pass_at_once(self):
+        work = self.work_profile()
+        logged = ["2026-12-10T10:00:00.000000+00:00"]
+        now = time.time()
+        svc = self.start(clock=lambda: now, log_clock=lambda: logged[0], session_dirs=[work / "sessions"],
+                         profile_dirs=[work], session_poll_seconds=3600)
+        base = {"http_status": 200, "status": "allowed", "reset": RESET, "binding": "7d", "claim": "seven_day",
+                "account": "acc-1", "session_id": "ses-1",
+                "windows": {"5h": {"status": "allowed", "utilization": 0.30, "reset": RESET - 1000},
+                            "7d": {"status": "allowed", "utilization": 0.42, "reset": RESET}}}
+
+        def with_window(name, **change):
+            return {"windows": {**base["windows"], name: {**base["windows"][name], **change}}}
+
+        def entry():
+            return [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]
+
+        iso = lambda seconds: datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).isoformat()  # noqa: E731
+        steps = {  # figure: (the report with it one step on, what the page shows of it; {} where it shows nothing)
+            "account": ({"account": "acc-2"}, {}),
+            "http_status": ({"http_status": 201}, {}),
+            "status": ({"status": "rejected"}, {"state": "out"}),
+            "reset": ({"reset": RESET - 1}, {"next_reset": iso(RESET - 1000)}),
+            "binding": ({"binding": "5h"}, {}),
+            "claim": ({"claim": "five_hour"}, {}),
+            "5h status": (with_window("5h", status="rejected"), {"state": "out"}),
+            "5h utilization": (with_window("5h", utilization=0.31), {"five_hour_left": 69}),
+            "5h reset": (with_window("5h", reset=RESET - 999), {"five_hour_reset": iso(RESET - 999)}),
+            "7d status": (with_window("7d", status="rejected"), {"state": "out"}),
+            "7d utilization": (with_window("7d", utilization=0.43), {"week_left": 57}),
+            "7d reset": (with_window("7d", reset=RESET + 1), {"week_reset": iso(RESET + 1)}),
+        }
+        logged[0] = "2026-12-10T10:00:01.000000+00:00"
+        svc.ingest_reading(json.dumps(base).encode())
+        self.assertEqual((entry()["week_left"], entry()["five_hour_left"]), (58, 70))
+        for figure, (change, shown) in steps.items():
+            with self.subTest(figure):
+                logged[0] = f"2026-12-10T10:00:{10 + list(steps).index(figure):02d}.000000+00:00"
+                before = svc.version
+                svc.ingest_reading(json.dumps({**base, **change}).encode())  # the mark the reading makes, unforced
+                self.assertGreater(svc.version, before)  # a pass ran and published
+                self.assertEqual(svc._drawn, svc._marked)
+                self.assertEqual(entry()["read_at"], logged[0])  # the page is drawn from this reading
+                self.assertEqual({name: entry()[name] for name in shown}, shown)
+                logged[0] = "2026-12-10T10:00:09.000000+00:00"
+                svc.ingest_reading(json.dumps(base).encode())  # back to the base figures for the next one
+                self.assertEqual((entry()["week_left"], entry()["five_hour_left"], entry()["state"]), (58, 70, "ok"))
 
     def test_with_no_reader_stored_changes_cause_no_pass_and_the_first_reader_gets_one_rebuilt_for_it(self):
         support.write_registry(self.registry, support.entries(2))
@@ -525,10 +605,13 @@ class InputCompareTest(Case):
 
     `verify_signature` is off: verifying plans on an equal signature too, which would hide a member taken out of `VIEW_INPUTS`."""
 
-    def plans_after(self, change):
-        """The `_plan` calls of the next unforced pass over equal inputs, then of the next one after `change` (made under `_ingest`)."""
+    def plans_after(self, change, verify_signature=False):
+        """The `_plan` calls of the next unforced pass over equal inputs, then of the next one after `change` (made under `_ingest`).
+
+        The service is kept as `self.svc`."""
         support.write_registry(self.registry, support.entries(2))
-        svc = self.start(clock=lambda: 1_800_000_000.0, session_poll_seconds=3600, verify_signature=False)  # the clock stays still
+        svc = self.svc = self.start(clock=lambda: 1_800_000_000.0, session_poll_seconds=3600,
+                                    verify_signature=verify_signature)  # the clock stays still
         svc.open_reader()
         for _ in range(2):  # the first readings are changes, and a choice noted after one is seen by the next
             for step in IDLE_STEPS:
@@ -558,6 +641,23 @@ class InputCompareTest(Case):
             svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
         # The reading is in the derive's arguments, so the key differs: the pass plans once for the key compare and once to derive.
         self.assertEqual(self.plans_after(set_in_place), (0, 2))
+
+    def test_changing_last_listed_alone_plans_no_pass_and_with_another_input_it_does(self):
+        def listed_later(svc):  # as `_manager_listed` does: a key of the same dict, to a later time
+            svc._last_listed["sprint-1"] = svc._last_listed.get("sprint-1", 0) + 60_000
+
+        def listed_later_and_timed(svc):  # a suite time is in the derive's key, so this pass runs and is counted
+            listed_later(svc)
+            svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
+
+        self.assertEqual(self.plans_after(listed_later), (0, 0))
+        self.assertEqual(self.plans_after(listed_later_and_timed), (0, 2))
+        counted = self.svc._pass_reasons  # before the next call replaces the service
+        self.assertEqual({name: count for name, count in counted.items() if name in ("suite_time", "last_listed")},
+                         {"suite_time": 1}, "the pass is counted for the input that asked for it, not for last_listed")
+        # verify_signature plans in its check, so the plans are not counted here: the quiet skip must raise no SignatureMissed
+        self.plans_after(listed_later, verify_signature=True)
+        self.assertEqual(self.svc.signature_misses, [])
 
 
 class PassCountTest(Case):
@@ -596,14 +696,65 @@ class PassCountTest(Case):
             now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
             self.assertEqual(lines(), [], "no line without the step")
             svc.poll_pass_counts()
-            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
             skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
             now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
             svc.poll_pass_counts()
             svc.poll_pass_counts()
         self.assertEqual(without_held(lines()), [
-            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0",
-            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0",
+            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+
+
+    def test_the_hourly_line_counts_the_passes_capacity_and_last_listed_would_have_asked_for_alone(self):
+        support.write_registry(self.registry, support.entries(2))
+        work = self.store.parents[2] / "accounts/profiles/work"
+        support.write_session(work / "sessions", pid=os.getpid(), session_id="ses-1", cwd=str(self.store.parents[2]), status="busy")
+        (work / ".credentials.json").write_text("cred-secret")
+        now, logged = [self.START], [0]
+        svc = self.start(clock=lambda: now[0], log_clock=lambda: f"2026-12-10T10:21:{logged[0]:02d}.000000+00:00",
+                         session_dirs=[work / "sessions"], profile_dirs=[work], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        svc.ingest_reading(reading(0.42))
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0  # the passes that set the service up are not the ones under test
+        svc._pass_reasons.clear()
+        svc._quiet_reasons.clear()
+
+        def capacity_later():  # the same figures from another session, later: only `_capacity` differs, and only raw
+            logged[0] += 1
+            svc.ingest_reading(reading(0.42, f"ses-{logged[0]}"))
+
+        def listed_later():  # as `_manager_listed` does
+            with svc._ingest:
+                svc._last_listed["sprint-1"] = svc._last_listed.get("sprint-1", 0) + 60_000
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for _ in range(3):
+                capacity_later()
+                svc._publish(cause="poll_sessions")
+            for _ in range(2):
+                listed_later()
+                svc._publish(cause="poll_sessions")
+            capacity_later()
+            listed_later()
+            svc._publish(cause="poll_sessions")  # both differ raw, nothing else: asked for by neither alone
+            capacity_later()
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "work": 7}
+                svc._suite_time["owner/p00"] = suite_time.SuiteTime((1.0,), "Suite time 1 min")  # a change the key sees
+            svc._publish(cause="poll_sessions")  # another input asks for it: a run named for it, counted under none of the three
+            svc._publish(cause="due")  # the floor's pass
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(without_held(lines), ["console: passes 2026-12-10T10 skipped 6 run 2 by account_numbers=1,floor=1 "
+                                               "quiet capacity=3 last_listed=2 both=1 writes 0 median - worst - "
+                                               "peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+        self.assertEqual(dict(svc._quiet_reasons), {}, "the counts are reset with the hour's others")
 
 
     def test_the_hourly_line_carries_the_hours_door_refusals_by_kind_and_the_second_try_admissions(self):
