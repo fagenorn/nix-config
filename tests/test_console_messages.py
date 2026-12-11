@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 from datetime import datetime, timezone
 
-from agent_tools.console import capacity, manager, nudge, permission, sessions, sprints, write_guard
+from agent_tools.console import capacity, manager, movement, nudge, permission, sessions, sprints, write_guard
 from agent_tools.console.event_log import EventLog
 
 from . import console_test_support as support
@@ -1552,9 +1552,9 @@ def approval(*more):
         message_row(4, event_log.BRIEF_APPROVED, {"version": 1, "goal": "g"}), *more)
 
 
-def life(rows, now_ms, nudges=True):
+def life(rows, now_ms, nudges=True, steps=None):
     return derive_view([state("p00", 1)], sprints=sprint_states(rows), now_ms=now_ms,
-                       nudges=nudges)["entries"][0]["sprints"][0]
+                       nudges=nudges, steps=steps)["entries"][0]["sprints"][0]
 
 
 class MessageLifeViewTest(unittest.TestCase):
@@ -1572,6 +1572,28 @@ class MessageLifeViewTest(unittest.TestCase):
         (replied,) = life(rows, AT + 60_000)["messages"]
         self.assertEqual((replied["state"], replied["state_text"], replied["reply"]),
                          ("replied", "replied", ANSWER))
+
+    def test_an_unread_nudged_message_with_the_manager_in_a_step_names_the_step_not_a_minute(self):
+        rows = message_rows(messaged_row(3, TEXT), nudged_row(4, 3, True))
+        sid = sprint_states(rows)
+        (sprint_id,) = sid
+        began = AT - 90_000
+        step = movement.OpenStep("Bash", "Wait for the build to finish", began)
+        plain = life(rows, AT + 60_000)
+        self.assertEqual(plain["tell_text"], "The manager picks it up within a minute.")
+        self.assertIsNone(plain["tell_since"])
+        inside = life(rows, AT + 60_000, steps={sprint_id: step})
+        self.assertIn("Wait for the build to finish", inside["tell_text"])
+        self.assertIn("reads this when", inside["tell_text"])
+        self.assertNotIn("within a minute", inside["tell_text"])
+        self.assertEqual(inside["tell_since"], datetime.fromtimestamp(began / 1000, timezone.utc).isoformat())
+        (sent,) = inside["messages"]
+        self.assertEqual(sent["state_text"], "sent, " + sprints.PICKUP_STEP_TEXT)
+        self.assertNotIn("Wait for the build", sent["state_text"])
+        rows.append(message_row(5, event_log.SPRINT_READ, {"through": 3}))
+        read = life(rows, AT + 60_000, steps={sprint_id: step})
+        self.assertEqual(read["tell_text"], "The manager picks it up within a minute.")
+        self.assertIsNone(read["tell_since"])
 
     def test_a_fetched_unconfirmed_message_reads_not_yet_picked_up(self):
         rows = message_rows(messaged_row(3, TEXT))

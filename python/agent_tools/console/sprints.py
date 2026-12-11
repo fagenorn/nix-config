@@ -354,7 +354,7 @@ launcher was still returning, so it names the new manager and is kept.
 manager's read never confirmed; no action text, the console nudges again by itself) when `fetched_at` is set, `MESSAGE_WAITING` (`MESSAGE_WAITING_TEXT`, issue 2400) when `reset_wait` (the
 sprint's manager waits on its account's reset) and the message is not held, `NOT_PICKED_UP` when `now_ms` is not None and at least
 `NOT_PICKED_UP_AFTER_MS` have passed since the message's `at`, else `SENT`; `delivered_at` never
-changes the shown state, it only feeds the service's re-nudge, and `relays`, `relayed_at` and
+changes the shown state, it only feeds the service's re-nudge (and, with the manager in a step, the view's step form of the pick-up and tell line, `PICKUP_STEP_TEXT` and `TELL_STEP_TEXT`, #2657), and `relays`, `relayed_at` and
 `woken_at` feed its escalation likewise. `unread(state)` is the messages without `read_at` and not
 held, and without a `reply` (a replied message is never returned, confirmed, nudged or counted again, #2496), in id order; `unreachable(state)` is true once `failed_nudges` reaches `UNREACHABLE_AFTER`, or when an unread, not lost message has `unconfirmed_nudges` at or above `UNCONFIRMED_NUDGE_LIMIT` (2, #2496).
 `unread_step(state, now_ms)` is pure and decides what a message that was relayed and is still unread
@@ -1161,6 +1161,8 @@ PICKUP_MINUTE_TEXT = "the manager picks it up within a minute"
 PICKUP_TURN_TEXT = "the manager picks it up at its next turn"
 TELL_MINUTE_TEXT = "The manager picks it up within a minute."
 TELL_TURN_TEXT = "The manager picks it up at its next turn."
+PICKUP_STEP_TEXT = "the manager reads it when its current step ends"
+TELL_STEP_TEXT = "The manager is in the middle of a step ({step}). It reads this when that step ends."
 PICKED_UP_TEXT = "picked up"
 SENT_ENDED_TEXT = "sent"
 REPLIED_TEXT = "replied"
