@@ -78,8 +78,7 @@ class ContinueTest(unittest.TestCase):
                          [1, 1, 1, 1, 1])
         self.assertEqual(heads(events, "a"), [None])
         self.assertEqual(heads(events, "c"), [None])
-        self.assertTrue(all("head" not in e for e in events
-                            if e["event"] == "result_stored" and e["step"] != "b"))
+        self.assertTrue(all("head" not in e for e in events if e["event"] == "result_stored"))
 
     def test_a_live_result_is_redone_by_a_continued_run_though_the_head_stayed(self):
         project = EngineProject(self)
