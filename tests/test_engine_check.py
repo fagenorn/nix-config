@@ -1259,6 +1259,7 @@ class ReplySubsetTest(unittest.TestCase):
                 problem = engine_reply.schema_problem(_object(p=node))
                 self.assertIsNotNone(problem)
                 self.assertIn(word, problem)
+        self.assertIsNone(engine_reply.schema_problem(_object(p={"type": "string", "minLength": 1})))
         open_root = {"type": "object", "properties": {}, "additionalProperties": True}
         self.assertIn("additionalProperties", engine_reply.schema_problem(open_root))
         absent = {"type": "object", "properties": {}, "required": ["absent"],

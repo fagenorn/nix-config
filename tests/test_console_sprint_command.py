@@ -1713,7 +1713,10 @@ class ManagerContractTest(unittest.TestCase):
         for needle in ("sprint notice --notice-file -", "sprint notices",
                        "sprint withdraw-notice --notice <id>", "`claim`", "`heads-up`",
                        "`hand-off`", "280 characters", "200 characters", "140 characters",
-                       "at most 5 open notices", "never the owner's permission or approval",
+                       "at most 5 open notices",
+                       "information for the other sprints of this project and for the owner, "
+                       "never the owner's permission or approval for anything, "
+                       "and the console never refuses work because of a claim",
                        "heads-up from the owner",
                        "withdraw refused with `this notice has ended` is final",
                        "do not run `sprint withdraw-notice` for it again"):
