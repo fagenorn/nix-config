@@ -3848,6 +3848,18 @@ class QuestionLimitServiceTest(QuestionCase):
         ask("a new day?", di)
         self.assertEqual(len(self.asked), 7)
 
+    def test_the_next_allowed_time_is_read_in_the_question_zone_like_the_day_the_money_limit_counts(self):
+        zone = timezone(timedelta(hours=5, minutes=30))
+        now, held = [T0], []
+        svc = self.start(**_clocks(now), project_question_dispatch=held.append, question_zone=zone)
+        svc.ask_project_question(WHY, "one?")
+        now[0] = T0 + 60
+        with self.assertRaises(project_question.Refused) as caught:
+            svc.ask_project_question(WHY, "two?")
+        ends = datetime.fromtimestamp(T0 + project_question.TIMEOUT_SECONDS, zone).strftime("%H:%M")
+        self.assertEqual(str(caught.exception), question_limits.RUNNING_TEXT.format(when=ends))
+        held.pop()()  # the first session ends, as the service's close waits for it
+
     def test_deleting_threads_resets_neither_the_hourly_limit_nor_the_day_s_money_even_after_a_restart(self):
         now = [T0 + 3600]
         svc = self.start(**_clocks(now))

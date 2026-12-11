@@ -4,13 +4,13 @@ Why. A question starts a Claude session that costs money, so one person may have
 `HOUR_QUESTIONS` questions and `HOUR_DEEP` deeper ones (Dig deeper) in the trailing hour. The limits are
 recomputed from the folded asked rows on each ask, so a restart cannot reset them.
 
-`rate_refusal(questions, running, by, now, deep)` is pure. `questions` is every project's folded
+`rate_refusal(questions, running, by, now, deep, zone=None)` is pure. `questions` is every project's folded
 `AskedQuestion`s, `running` the ids whose session still runs, `by` the asker's login (None for the owner),
-`now` an aware datetime and `deep` whether the new question is a deeper one. It returns the refusal text, or
+`now` an aware datetime, `deep` whether the new question is a deeper one and `zone` the zone the times are told in (the budget's `question_zone`; None: this computer's). It returns the refusal text, or
 None when the question may start. A person is the owner (`by` None) or one guest login. The checks run in
 this order: a person's running question, their `HOUR_QUESTIONS`-th question in the trailing hour already
-asked, their `HOUR_DEEP` deeper ones already asked (only for a deeper question). Each text names, in this
-computer's time, when the next question is allowed: for a running question the latest time its session ends
+asked, their `HOUR_DEEP` deeper ones already asked (only for a deeper question). Each text names, in `zone` (this
+computer's time by default), when the next question is allowed: for a running question the latest time its session ends
 (its asked time plus the session's own time limit), for an hourly limit an hour after the oldest question
 counted. A row whose `asked_at` is not a timestamp with an offset is not counted.
 
@@ -58,12 +58,12 @@ def _asked(question: project_question.AskedQuestion) -> datetime | None:
     return moment if moment.tzinfo is not None else None
 
 
-def _clock(moment: datetime) -> str:
-    return moment.astimezone().strftime("%H:%M")
+def _clock(moment: datetime, zone: tzinfo | None) -> str:
+    return moment.astimezone(zone).strftime("%H:%M")
 
 
 def rate_refusal(questions: Iterable[project_question.AskedQuestion], running: Iterable[str],
-                 by: str | None, now: datetime, deep: bool) -> str | None:
+                 by: str | None, now: datetime, deep: bool, zone: tzinfo | None = None) -> str | None:
     """The refusal text of a new question by `by` at `now`, or None; see the module docstring."""
     held = set(running)
     mine = [(moment, question) for question in questions
@@ -72,14 +72,14 @@ def rate_refusal(questions: Iterable[project_question.AskedQuestion], running: I
                                          else project_question.TIMEOUT_SECONDS))
             for moment, question in mine if question.question_id in held]
     if live:
-        return RUNNING_TEXT.format(when=_clock(max(live)))
+        return RUNNING_TEXT.format(when=_clock(max(live), zone))
     recent = sorted(((moment, question) for moment, question in mine if now - HOUR < moment <= now),
                     key=lambda found: found[0])
     if len(recent) >= HOUR_QUESTIONS:
-        return HOUR_TEXT.format(limit=HOUR_QUESTIONS, when=_clock(recent[-HOUR_QUESTIONS][0] + HOUR))
+        return HOUR_TEXT.format(limit=HOUR_QUESTIONS, when=_clock(recent[-HOUR_QUESTIONS][0] + HOUR, zone))
     deeper = [moment for moment, question in recent if question.deep]
     if deep and len(deeper) >= HOUR_DEEP:
-        return DEEP_TEXT.format(limit=HOUR_DEEP, when=_clock(deeper[-HOUR_DEEP] + HOUR))
+        return DEEP_TEXT.format(limit=HOUR_DEEP, when=_clock(deeper[-HOUR_DEEP] + HOUR, zone))
     return None
 
 

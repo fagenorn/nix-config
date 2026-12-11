@@ -240,7 +240,7 @@ Guest writes (#1263). Thirteen page writes are open to a listed colleague on the
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
 `/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager`,
 `/api/continue` and `/api/project-question` (#2625, ADR-console-132: `ask_project_question` with `by`, `409`
-`guest.NOT_YOUR_PROJECT_TEXT` for a project not on the guest's list before any other check; the deletion of a thread,
+`guest.NOT_YOUR_PROJECT_TEXT` for a project not on the guest's list, right after the credential check and before any other; the deletion of a thread,
 `/api/project-question-delete`, stays the owner's). The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
 `retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
 ingest lock before anything is reserved or appended, and `sprint.continued` and every row the retry's launch appends
@@ -6969,7 +6969,8 @@ class ConsoleService(ActionPermit):
                     None if by is None else by.login)
             limited = question_limits.rate_refusal(
                 self._every_question(),
-                self._project_questions_running, None if by is None else by.login, self._now(), deep)
+                self._project_questions_running, None if by is None else by.login, self._now(), deep,
+                self._question_zone)
             limited = limited or question_limits.budget_refusal(
                 self._every_question(),
                 self._spend_view, None if by is None else by.login, self._now(), self._question_zone)
