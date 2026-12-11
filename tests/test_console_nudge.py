@@ -409,6 +409,22 @@ class NudgeCommandTest(unittest.TestCase):
                 run_nudge(self.nudge(RELAY), platform="linux", environ=environ)
         self.assertEqual("the nudge did not return within 2 s", str(raised.exception))
         child = int(pidfile.read_text())
+        real_reader = process_alive
+        gone = []
+
+        def reader_that_turns_alive(pid):
+            # After its first gone answer every read says alive, as a reaping state misread or a reused pid does to a
+            # second read: only an assertion on the read that ended the wait passes through it.
+            if gone:
+                return True
+            answer = real_reader(pid)
+            if not answer:
+                gone.append(pid)
+            return answer
+
+        reader = mock.patch("tests.test_console_nudge.process_alive", reader_that_turns_alive)
+        reader.start()
+        self.addCleanup(reader.stop)
         deadline = time.monotonic() + 10
         alive = process_alive(child)
         while alive and time.monotonic() < deadline:
