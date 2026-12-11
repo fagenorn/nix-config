@@ -20,7 +20,7 @@ during the wait exits 128 plus its number. A process that inherited a slot (an e
 tree's validator refuses (the previous generation's, until `just switch` installs the matching one), has no bound: the
 second case prints `UNUSABLE_LINE` on stderr and `ARGV` runs at once, so `just build` and `just switch` can still install
 the declaration that fixes it. On a host that states `memory_budget_gib` the run is admitted by the memory its kind (`verify_history.job_kind` of
-its argv) is charged (`build_slot`, issue 2638).
+its argv) is charged (`build_slot`, issue 2638, ADR-delivery-048).
 
 History. A run that took a slot of its own appends one line to `history.jsonl` of the verify slot directory
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait

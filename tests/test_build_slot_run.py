@@ -115,6 +115,7 @@ class BuildSlotRunTest(unittest.TestCase):
         target.parent.mkdir(parents=True)
         if build_slots is not None:
             declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+            declaration.pop("memory_budget_gib")  # these tests drive the count; the pool has its own tests
             target.write_text(json.dumps({**declaration, "build_slots": build_slots}))
         return home
 

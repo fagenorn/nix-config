@@ -34,7 +34,7 @@ a CI runner job, takes no build slot, so a run that holds one while it waits for
 its CI cannot deadlock against that job. The engine's verify step holds a slot as a heavy step, around its own process only, and a nested
 `--build` run inherits that step's slot, not a whole-walk one. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
 
-The memory budget (issue 2638). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
+The memory budget (issue 2638, ADR-delivery-048). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
 `_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it takes its kind's
 charge through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
 `verify_memory` wait, so it is counted in no verify slot count. A `_github-runner-*` run keeps the `verify_slots` count and

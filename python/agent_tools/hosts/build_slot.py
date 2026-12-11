@@ -45,7 +45,7 @@ ordinary waiter of this module likewise takes none while the marker is held, bec
 of an older module that has no ticket. An older live waiter can still take a slot ahead of an ordinary waiter that
 polls first, and an older ordinary waiter can take one ahead of the line.
 
-The memory budget (issue 2638, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
+The memory budget (issue 2638, ADR-delivery-048, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
 `count` is `build_budget.MAX_HOLDERS`, the pool `slot-0..11.lock`, and `kind` (`verify_history.job_kind`; none charges as an
 unmeasured kind) names what a holder is charged. Under `queue.lock` the taker writes the JSON `kind`, `charge` and
 `admitted_at` of its claim into the slot file it took (a count-only taker leaves it empty), and a ticket carries the waiter's
