@@ -55,7 +55,7 @@ class EngineDeliveryContractTest(unittest.TestCase):
         step = _flat(self.after.partition("4. Report the new issues")[2].partition("\n5. ")[0])
         _, _, after = step.partition("follow the `deliver-direct` skill's Session paragraph")
         self.assertTrue(after, "the single-run delegation to the Session paragraph is gone")
-        sentence = after.partition(" Render the table")[0]
+        sentence = after.partition(" A stopped row continues")[0]
         for needle in ("`answerable: false`", "never put to the owner", "single run or a batch", "plain `engine deliver <n>`"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, sentence)
