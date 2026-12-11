@@ -7,6 +7,12 @@ comparison reads the base side first, so the first `find` call of a rule is its
 base time and every later call adds to its branch time. A `find` that raises is
 timed too, and its exception propagates unchanged.
 
+Before it runs an enforcer's `find`, the wrapper notes the enforcer's rule as the member in the doing
+log that `verify-slot` gives a bounded run (`agent_tools.delivery.bound_doing`, `VERIFY_SLOT_DOING`), so a
+`just conformance` ended at its bound (it always passes `--lint-times`) names the rule it was checking.
+Nothing is noted, and nothing else changes, when that variable is unset. This module stays outside the
+engine package.
+
 Each side is `int(round(seconds * 1000))` milliseconds, and a lint's `ms` is the
 sum of its two sides. `record()` answers `None` when no wrapped `find` ran.
 
@@ -74,7 +80,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import NamedTuple, Protocol
 from urllib.parse import quote
 
-from agent_tools.delivery import cleanup_issue
+from agent_tools.delivery import bound_doing, cleanup_issue
 from agent_tools.delivery.cleanup_issue import Issue, Refusal
 from agent_tools.delivery.never_rise import Enforcer, Snapshot, Violation
 from agent_tools.system import forge_api
@@ -128,6 +134,7 @@ class Stopwatch:
 
     def _wrap(self, enforcer: Enforcer) -> Callable[[Snapshot], list[Violation]]:
         def find(snapshot: Snapshot) -> list[Violation]:
+            bound_doing.note(bound_doing.MEMBER, enforcer.rule, bound_doing.RUNNING)
             start = self._clock()
             try:
                 return enforcer.find(snapshot)
