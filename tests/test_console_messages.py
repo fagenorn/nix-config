@@ -1055,6 +1055,36 @@ class NudgeServiceTest(MessageRouteTest):
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
 
+    def test_a_confirmed_nudge_unread_past_the_bound_is_said_on_the_row_and_logged_once(self):
+        svc = self.begin()
+        sid = self.running(svc)
+        message = svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        delivered = self.log_clock()
+        row = lambda: view_of(svc)["entries"][0]["sprints"][0]
+        saying = lambda stderr: [line for line in stderr.getvalue().splitlines() if "confirmed_unread" in line]
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.now[0] = T0 + 299
+            svc.renudge()
+            svc.poll_due()
+            self.assertEqual((row()["unread_text"], row()["unread_since"], saying(stderr)), (None, None, []))
+            self.now[0] = T0 + 300
+            svc.renudge()
+            svc.poll_due()
+            said = row()
+            self.assertEqual(said["unread_text"], "the manager has not read a message the relay delivered")
+            self.assertEqual(said["unread_since"], delivered)
+            self.assertEqual(saying(stderr), [f"console: confirmed_unread {sid} {message}"])
+            svc.renudge()
+            self.assertEqual(len(saying(stderr)), 1)
+        secret = self.secret(sid)
+        self.inbox(svc, sid, secret)
+        self.confirm(svc, sid, secret, message)
+        svc.renudge()
+        read = row()
+        self.assertEqual((read["unread_text"], read["unread_since"]), (None, None))
+
     def test_a_manager_in_a_step_is_said_under_the_box_and_the_minute_returns_when_the_step_ends(self):
         sessions_dir = support.profile_dir(self.store, "work") / "sessions"
         svc = self.begin(session_dirs=[sessions_dir])
