@@ -74,7 +74,7 @@ Contract:
   sprint, open, with its three options and the before and after pictures every look card carries (#1260); `look-moved` is that card after an approval found
   the pull request at another head, so its line says nothing was recorded and that the manager will send the new pictures, the options still there;
   `look-failed` is that card answered with the approval and its tracker post failed, so the card holds the headline, the reason and a Retry button and no options;
-  `look-words-refused` is `look-card` with Approve this version picked, `LOOK_WORDS` typed in the words box and the one send clicked
+  `repeat-look-hidden`, `repeat-look-unmatched` and `repeat-look-both` (#2674, tests/console_screenshot_repeat_look.py) are a look card that asks again about a head the owner approved, each shot at 1440 and 390 px: two pictures rightly marked unchanged and hidden with the line counting them, a picture marked unchanged that the console cannot match and so shows, and a card with both; `look-words-refused` is `look-card` with Approve this version picked, `LOOK_WORDS` typed in the words box and the one send clicked
   (`LOOK_REFUSED_CARD`: the picked option, the words kept, the send enabled and the card's own refusal); on a console without the refusal
   the card sends, which is the before picture, and nothing is read; `accounts-panel` is the accounts panel opened over
   two signed-in profiles, `work-main` and `work-spare`, each with one capacity reading;
@@ -313,6 +313,7 @@ from agent_tools.system.forge_api import ForgeError
 from . import console_screenshot_clock as shot_clock, console_screenshot_console_faults as fault_shot, console_screenshot_held_check as held_shot, console_screenshot_host_alerts as alert_shot, console_screenshot_run_lines as run_lines_shot, console_screenshot_stand_ins as stand_ins
 from .console_screenshot_actions import ACTION_STATE, seed_action_questions
 from .console_screenshot_card_parts import CARD_PARTS_STATE, seed_card_parts
+from .console_screenshot_repeat_look import STATES as REPEAT_LOOK_STATES, WIDTHS as REPEAT_LOOK_WIDTHS, seed_repeat_look
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_CLOSED_ROW, COMING_UP_ROW, COMING_UP_STATE, coming_up_focus, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_desk_rows import (
@@ -353,7 +354,7 @@ STATES = ("live-several", "waiting-on-you", "stuck", "held-sprint", "tell-box-op
           "nothing-running", "waiting-its-turn", "manager-cannot-hear", "permission-stale", "permission-card",
           "permission-long", "waiting-until", "paused",
           "owner-check", "owner-check-steps", CARD_PARTS_STATE, "coming-up", DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, "spend-page", SPEND_READING_STATE, SPEND_READING_PAGE_STATE, "notices-fold",
-          "notice-post-open", "live-fault", STOPPED_RUNS_STATE, FAULTS_STATE, RUN_LINES_STATE, "desk-spend", "failed-start", "goal-open", "goal-near", "goal-over", "goal-picture",
+          "notice-post-open", "live-fault", STOPPED_RUNS_STATE, FAULTS_STATE, RUN_LINES_STATE, "desk-spend", "failed-start", *REPEAT_LOOK_STATES, "goal-open", "goal-near", "goal-over", "goal-picture",
           "inbox-card", "question-words", "question-refused", "action-question", "look-card", "look-moved",
           "look-failed", "look-words-refused", "accounts-panel", ACCOUNTS_READS_STATE, "ask-box", "questions-closed", "questions-open",
           "ask-goal", "question-read", "deeper-offer", "deeper-answer", "activation-tooling", "activation-host", ACTIVATION_OPEN_STATE, ACTIVATION_CARDS_STATE, "register-apply",
@@ -2658,6 +2659,8 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state in ("look-card", "look-moved", "look-failed", "look-words-refused"):
         sid, goal = seed.sprint(web, "Fix the settings page", started=30 * MINUTE, report=6 * MINUTE)
         seed.look(web, sid, goal, moved=state == "look-moved", failed=state == "look-failed")
+    elif state in REPEAT_LOOK_STATES:
+        seed_repeat_look(seed, web, state)
     elif state in ("question-words", "question-refused"):
         seed.sprint(web, "Add resumable uploads", started=30 * MINUTE, report=6 * MINUTE, look=True)
     elif state == ACTION_STATE:
@@ -3297,8 +3300,8 @@ class _Serve:
 
 
 def state_widths(state: str, widths: Sequence[int] = WIDTHS) -> tuple[int, ...]:
-    """The widths `state` is shot at: the console-faults and project-run-lines states keep their own `WIDTHS` when `widths` is the default (#2528, #2453)."""
-    own = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS}
+    """The widths `state` is shot at: the console-faults, project-run-lines and repeat-look states keep their own `WIDTHS` when `widths` is the default (#2528, #2453, #2674)."""
+    own = {FAULTS_STATE: fault_shot.WIDTHS, RUN_LINES_STATE: run_lines_shot.WIDTHS, **dict.fromkeys(REPEAT_LOOK_STATES, REPEAT_LOOK_WIDTHS)}
     return tuple(own.get(state, widths)) if tuple(widths) == WIDTHS else tuple(widths)
 
 
