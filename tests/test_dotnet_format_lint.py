@@ -725,6 +725,7 @@ class BoundedTest(LintCase):
         out = self.tools()
         self.nix(0, [str(out)], link=True)
         declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+        declaration.pop("memory_budget_gib")  # these tests drive the count; the pool has its own tests
         target = self.home / ".agents/share/host-declaration.json"
         target.parent.mkdir(parents=True)
         target.write_text(json.dumps({**declaration, "build_slots": 1}), "utf-8")
@@ -761,6 +762,7 @@ class BoundedTest(LintCase):
         self.planted()
         self.nix(0, [str(self.tools())], link=True)
         declaration = json.loads((REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json").read_text())
+        declaration.pop("memory_budget_gib")  # these tests drive the count; the pool has its own tests
         target = self.home / ".agents/share/host-declaration.json"
         target.parent.mkdir(parents=True)
         target.write_text(json.dumps({**declaration, "build_slots": 1}), "utf-8")

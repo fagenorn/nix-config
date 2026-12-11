@@ -48,7 +48,26 @@ its priority through the ticket's `live` flag, and holds `LIVE_MARKER` shared wh
 an older module of this file, which polls the slot files directly, gives a slot it took back rather than pass it; an
 ordinary waiter of this module likewise takes none while the marker is held, because the holder is then a live waiter
 of an older module that has no ticket. An older live waiter can still take a slot ahead of an ordinary waiter that
-polls first, and an older ordinary waiter can take one ahead of the line."""
+polls first, and an older ordinary waiter can take one ahead of the line.
+
+The memory budget (issue 2638, ADR-delivery-051, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
+`count` is `build_budget.MAX_HOLDERS`, the pool `slot-0..11.lock`, and `kind` (`verify_history.job_kind`; none charges as an
+unmeasured kind) names what a holder is charged. Under `queue.lock` the taker writes the JSON `kind`, `charge`,
+`admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it empty), and a ticket carries the waiter's
+`charge`. `try_admit` then lets the waiter start that `Admission.next_start` picks over the live line, reservation included,
+from the charges held in the locked slot files only (a locked file with no charge, an older generation's, counts 8 GiB) and the
+charges admitted since the floor reading, and the charges of the holders that arrived after the first waiter (it reserves room
+against them: `build_budget.next_start`). A first waiter whose charge can never fit above the floor runs alone (ADR-delivery-051): the
+waiter that reserves is then the first that can fit, jobs pass it for `build_budget.ALONE_PASS_SECONDS` of its wait, then the
+line drains, and it starts once nothing is held, writing `alone` in its claim and saying so (`BUDGET_ALONE_LINE`); while a claim says
+`alone` nothing else starts, until a reading taken after it started shows its charge free (`Admission.alone_fits`). A charge is classed
+as never fitting only on a reading taken after the last holder ended (`last_ended`: each holder stamps its slot file as it ends), so an
+ordinary session is not started alone on a reading older than the memory its predecessors freed. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
+claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
+the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
+one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins.
+A waiter that is refused says what blocks it (`_blocker`) in its waiting words, which show the effective budget and what cut it
+below the declared one; an engine heavy step or session says them on stderr."""
 
 from __future__ import annotations
 
@@ -57,6 +76,7 @@ import dataclasses
 import fcntl
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import json
 import os
 import re
 import signal
@@ -68,12 +88,13 @@ from typing import TYPE_CHECKING, Callable, Iterator, Mapping, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc
 from agent_tools.delivery import host_admission, procedure_terms, verify_history, verify_queue
-from agent_tools.hosts import slot_ancestry
+from agent_tools.hosts import build_budget, slot_ancestry
 
 if TYPE_CHECKING:
     from agent_tools.delivery.engine_ledger import RunState
 
 DEFAULT_SLOT_DIR = "/tmp/agent-build-slots"
+POOL_SLOTS = build_budget.MAX_HOLDERS
 DIR_ENV = "BUILD_SLOT_DIR"
 ENV = slot_ancestry.ENV
 HANDED_ENV = slot_ancestry.HANDED_ENV
@@ -81,6 +102,19 @@ LIVE_MARKER = "live-waiting.lock"
 ACTIVATION_MARKER = "activation-holding.lock"
 ACTIVATION_ENV = "AGENT_BUILD_ACTIVATION"
 POLL_SECONDS = 0.2
+BUDGET_REPORT_SECONDS = 60.0
+BUDGET_WAITING_LINE = ("waiting for the memory budget of this host: {held:.1f} GiB of {budget:.1f} held by {jobs} "
+                       "{noun}, and this job needs {needs:.1f} GiB{cut}{blocked}")
+BUDGET_CUT_TEXT = " (declared {declared:g} GiB, less the {cut:.1f} GiB that CI jobs held at once in the last 7 days)"
+BUDGET_ALONE_TEXT = ("THIS JOB RUNS ALONE: its charge is more than the {ever:.1f} GiB that can be free above the floor with the "
+                     "holders it waits on, so it starts above the floor margin once nothing else is held; other jobs pass it for "
+                     "{minutes:g} minutes of its wait at most, then the line drains for it")
+BUDGET_ALONE_AHEAD_TEXT = ("the first waiter's {ahead:.1f} GiB runs alone above the floor margin, so the line drains for it and "
+                           "nothing starts before it")
+BUDGET_ALONE_HELD_TEXT = "a job that runs alone above the floor margin holds the budget, and nothing starts beside it"
+BUDGET_ALONE_LINE = ("THE JOB {job} RUNS ALONE ABOVE THE FLOOR MARGIN: its charge {charge:.1f} GiB is more than the {free:.1f} GiB "
+                     "free above the floor now; nothing else is admitted while it runs, and the floor watcher may still stop it")
+BUDGET_STILL_WAITING_LINE = "still waiting for the memory budget of this host: waited {seconds:.1f}s"
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
 # Every command started inside a held slot gets these.
@@ -130,7 +164,9 @@ def declared() -> int | None:
 
 def count(declaration: dict) -> int | None:
     """The host's declared build slot count, None when it declares none; `declaration` is one `validate_declaration`
-    accepted."""
+    accepted. A host that states `memory_budget_gib` has the pool of `POOL_SLOTS` files, whatever `build_slots` says."""
+    if host_admission.memory_budget_gib(declaration) is not None:
+        return POOL_SLOTS
     return declaration.get("build_slots")
 
 
@@ -142,6 +178,11 @@ def session_holds(repo_slug: str | None) -> bool:
     if declaration is None or count(declaration) is None:
         return False
     return repo_slug is None or repo_slug.lower() not in declaration.get("build_slot_wrapped_repositories", ())
+
+
+def session_kind(repo_slug: str | None) -> str:
+    """The job kind of an agent session of the project whose tracker is `repo_slug`: its repository and `session`."""
+    return verify_history.job_kind(repo_slug.lower() if repo_slug else None, ["session"])
 
 
 def inherited(environ: Mapping[str, str]) -> bool:
@@ -176,8 +217,88 @@ def fds() -> tuple[int, ...]:
     return (int(os.environ[ENV].rsplit(":", 1)[1]),) if inherited(os.environ) else ()
 
 
-def _take(directory: Path, count: int) -> tuple[Path, int] | None:
-    """`(file, descriptor)` of the first slot of `count` that is free, else None."""
+@dataclass(frozen=True)
+class Claim:
+    """What a holder of a slot file is charged: its `kind`, its `charge` in bytes, the epoch second it was admitted and the
+    arrival stamp of its ticket (`arrival_stamp`, None when it had none), which says whether it passed a waiter, and whether it
+    runs `alone`: nothing else is admitted while a claim says so."""
+
+    kind: str | None
+    charge: int
+    admitted_at: float | None
+    arrived: int | None = None
+    alone: bool = False
+
+
+def _claim_bytes(claim: Claim) -> bytes:
+    return json.dumps({"admitted_at": claim.admitted_at, "alone": claim.alone, "arrived": claim.arrived,
+                       "charge": claim.charge, "kind": claim.kind}, sort_keys=True).encode("utf-8")
+
+
+def _write(descriptor: int, data: bytes) -> None:
+    os.pwrite(descriptor, data, 0)
+    os.ftruncate(descriptor, len(data))
+
+
+def _read_claim(descriptor: int) -> Claim:
+    """The claim a slot file holds, `UNMEASURED_BYTES` and no admission time when it holds none a reader can use."""
+    try:
+        record = json.loads(os.pread(descriptor, 4096, 0))
+        charge, stamp, kind = record["charge"], record.get("admitted_at"), record.get("kind")
+        if isinstance(charge, bool) or not isinstance(charge, int) or charge < 0:
+            raise ValueError(charge)
+        if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+            stamp = None
+        arrived = record.get("arrived")
+        if isinstance(arrived, bool) or not isinstance(arrived, int):
+            arrived = None
+        return Claim(kind if isinstance(kind, str) else None, charge, stamp, arrived, record.get("alone") is True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return Claim(None, build_budget.UNMEASURED_BYTES, None)
+
+
+def held_claims(directory: Path, count: int) -> list[Claim]:
+    """The claim of each of the first `count` slot files that is locked now; a file nobody locks holds no claim, whatever it says.
+
+    A file that cannot be opened counts as held and unmeasured, a file that does not exist as free."""
+    claims = []
+    for index in range(count):
+        path = directory / slot_ancestry.SLOT_FILE.format(index=index)
+        try:
+            descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            claims.append(Claim(None, build_budget.UNMEASURED_BYTES, None))
+            continue
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                claims.append(_read_claim(descriptor))
+        finally:
+            os.close(descriptor)
+    return claims
+
+
+def last_ended(directory: Path, count: int) -> float:
+    """The epoch second the last holder of the pool ended: the latest change of a slot file nobody holds. A holder stamps its
+    file as it ends (`take`), so a holder that was killed is dated by its last write, its claim."""
+    ended = 0.0
+    for index in range(count):
+        with contextlib.suppress(OSError):
+            path = directory / slot_ancestry.SLOT_FILE.format(index=index)
+            descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                ended = max(ended, os.fstat(descriptor).st_mtime)
+            finally:
+                os.close(descriptor)
+    return ended
+
+
+def _take(directory: Path, count: int, claim: Claim | None = None) -> tuple[Path, int] | None:
+    """`(file, descriptor)` of the first slot of `count` that is free, else None; the slot file then holds `claim`, or nothing."""
     for index in range(count):
         path = directory / slot_ancestry.SLOT_FILE.format(index=index)
         descriptor = verify_queue.open_shared(path)
@@ -189,8 +310,90 @@ def _take(directory: Path, count: int) -> tuple[Path, int] | None:
             os.close(descriptor)
             raise
         else:
+            try:
+                _write(descriptor, b"" if claim is None else _claim_bytes(claim))
+            except BaseException:
+                os.close(descriptor)
+                raise
             return path, descriptor
     return None
+
+
+def budget_admission() -> build_budget.Admission | None:
+    """The host's admission by memory now, or None on a host that states no `memory_budget_gib` or has no declaration; a
+    declaration that cannot be read now is the count admission of `build_budget.FALLBACK_COUNT`."""
+    from agent_tools.delivery import verify_slot  # imported here: `verify_slot` imports this module
+
+    try:
+        declaration = host_admission.load_optional_declaration()
+    except host_admission.DeclarationError as error:  # the caller holds a count it read: four at a time, never the pool's twelve
+        return build_budget.fallback("host declaration", f"unreadable ({error})")
+    return None if declaration is None else build_budget.inputs(declaration, verify_slot.slot_dir(), time.time())
+
+
+def budget_gib() -> float | None:
+    """The host's declared `memory_budget_gib`, or None on a host that states none (or has no usable declaration)."""
+    try:
+        declaration = host_admission.load_optional_declaration()
+    except host_admission.DeclarationError:
+        return None
+    return None if declaration is None else host_admission.memory_budget_gib(declaration)
+
+
+def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, ahead: int | None, free: int,
+             alone_held: bool = False, alone_ahead: int | None = None) -> str:
+    """In words, what keeps a job charged `mine` from starting: the count, the budget, the floor, or the reservation of the
+    waiter that reserves, whose charge is `ahead` (None when this job reserves or none does); `free` is the memory above the
+    floor now. `alone_held` is true while a holder runs alone, and `alone_ahead` is the charge of a first waiter that runs
+    alone and that nothing may pass now (None otherwise)."""
+    gib = build_budget.GIB
+    if alone_held:
+        return BUDGET_ALONE_HELD_TEXT
+    if admission.budget is None or admission.floor is None:
+        return f"{build_budget.FALLBACK_COUNT} jobs at a time while the history or the floor record cannot be read"
+    if alone_ahead is not None:
+        return BUDGET_ALONE_AHEAD_TEXT.format(ahead=alone_ahead / gib)
+    ever = build_budget.most_free(held, admission.floor)
+    if build_budget.never_fits(mine, held, admission.floor):
+        return BUDGET_ALONE_TEXT.format(ever=ever / gib, minutes=build_budget.ALONE_PASS_SECONDS / 60)
+    if len(held) >= build_budget.MAX_HOLDERS:
+        return f"{build_budget.MAX_HOLDERS} jobs already run"
+    if sum(min(charge, admission.budget) for charge in held) + mine > admission.budget:
+        return "the budget has no room beside the jobs that hold it"
+    if mine > free:
+        return f"only {max(free, 0) / gib:.1f} GiB is free above the floor"
+    if ahead is not None:
+        return f"the first waiter's {ahead / gib:.1f} GiB is reserved ahead of this job"
+    return ""
+
+
+def _budget_waiting(directory: Path, count: int, charge: int, admission: build_budget.Admission, blocked: str) -> str:
+    """The line that tells a waiter what the memory budget holds now: the GiB held of the effective budget (and what cut it
+    below the declared one), by how many jobs, its own charge and what blocks it."""
+    held = held_claims(directory, count)
+    jobs = len(held)
+    declared = budget_gib() or 0
+    budget = admission.budget if admission.budget is not None else round(declared * build_budget.GIB)
+    cut = "" if budget >= round(declared * build_budget.GIB) else BUDGET_CUT_TEXT.format(
+        declared=declared, cut=(round(declared * build_budget.GIB) - budget) / build_budget.GIB)
+    return BUDGET_WAITING_LINE.format(
+        held=sum(claim.charge for claim in held) / build_budget.GIB, budget=budget / build_budget.GIB, jobs=jobs,
+        noun="job" if jobs == 1 else "jobs", needs=charge / build_budget.GIB, cut=cut,
+        blocked=f"; {blocked}" if blocked else "")
+
+
+def _raise_claim(descriptor: int, charge: int, kind: str) -> Callable[[], None]:
+    """Raise the claim in the slot file `descriptor` locks to `charge` when it is lower, in place and without waiting; the
+    returned call puts the file's earlier content back, unless another raise has changed it since: nested children of one
+    holder may end out of order, and the later one must not drop the claim under a block that still runs (the earlier
+    one's raised claim then stays until the holder ends)."""
+    original = os.pread(descriptor, 4096, 0)
+    held = _read_claim(descriptor)
+    if charge <= held.charge:
+        return lambda: None
+    raised = _claim_bytes(Claim(held.kind or kind, charge, held.admitted_at, held.arrived, held.alone))
+    _write(descriptor, raised)
+    return lambda: _write(descriptor, original) if os.pread(descriptor, 4096, 0) == raised else None
 
 
 def _register(directory: Path) -> int | None:
@@ -243,7 +446,10 @@ class Waiting:
 
     ticket: verify_queue.Ticket | None
     marker: int | None = None
+    kind: str | None = None
     holding: int | None = None
+    blocked: str = ""  # what kept a budget waiter from starting at its last try, in words
+    alone: str = ""  # the loud line of a waiter that took a slot to run alone, for the caller to say
 
 
 @contextlib.contextmanager
@@ -341,9 +547,11 @@ def _live_waiting(directory: Path) -> bool:
     return False
 
 
-def join(directory: Path, key: str, live: bool, arrived: int | None = None, activation: bool = False) -> Waiting | None:
-    """Join the line: number a ticket stamped with the arrival (`arrived`, by default now) under `queue.lock`, and
-    register a live waiter in line. An `activation` ticket is served ahead of every other waiter.
+def join(directory: Path, key: str, live: bool, arrived: int | None = None, charge: int | None = None,
+         kind: str | None = None, activation: bool = False) -> Waiting | None:
+    """Join the line: number a ticket stamped with the arrival (`arrived`, by default now) and the waiter's `charge` under
+    `queue.lock`, and register a live waiter in line. The waiter's `kind` is what its slot file records when it takes one.
+    An `activation` ticket is served ahead of every other waiter.
 
     None while another process holds `queue.lock`: the caller polls again."""
     stamp = arrival_stamp() if arrived is None else arrived
@@ -352,11 +560,12 @@ def join(directory: Path, key: str, live: bool, arrived: int | None = None, acti
             return None
         while True:
             try:
-                ticket = verify_queue.join(directory, key, live, None, time.time(), arrived=stamp, activation=activation)
+                ticket = verify_queue.join(directory, key, live, None, time.time(), arrived=stamp, charge=charge,
+                                           activation=activation)
                 break
             except BlockingIOError:  # `place` probed the new ticket before it was locked: its probe is over in a moment
                 time.sleep(QUEUE_RETRY_SECONDS)
-    waiting = Waiting(ticket)
+    waiting = Waiting(ticket, kind=kind)
     if live:
         try:
             waiting.marker = _register(directory)
@@ -366,7 +575,8 @@ def join(directory: Path, key: str, live: bool, arrived: int | None = None, acti
     return waiting
 
 
-def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int] | None:
+def try_admit(directory: Path, count: int, waiting: Waiting,
+              admission: build_budget.Admission | None = None) -> tuple[Path, int] | None:
     """`(file, descriptor)` of the slot this waiter takes now, else None; a waiter that takes one has left the line.
 
     Under `queue.lock`: only the first waiter in service order takes a slot, and only when one is free, so a waiter
@@ -379,7 +589,10 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
     process holds the marker an activation takes nothing, and activation waiters and announcements are left out of the
     order, so the deliveries behind a waiting activation are not blocked. The marker's descriptor is the caller's to close
     when its slot is freed (`take` does; `leave` must not, as the waiter leaves as the slot is taken). None as well while
-    another process holds `queue.lock`."""
+    another process holds `queue.lock`.
+
+    With an `admission` (a budget host), the waiter `Admission.next_start` picks over the whole line takes the first free
+    file of the pool and writes its claim; the others, the first waiter's reservation included, wait (see the module docstring)."""
     ticket = waiting.ticket
     if ticket is None:
         raise ValueError("this waiter has left the line")
@@ -397,14 +610,21 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
         else:
             activations = not _activation_held(directory)
         try:
-            queue = verify_queue.waiters(directory, ticket, time.time())
+            now = time.time()
+            queue = verify_queue.waiters(directory, ticket, now)
             if not activations:
                 queue = [waiter for waiter in queue if not waiter.activation]
-            if verify_queue.place(queue, ticket.seq) > 1 or _announced_ahead(directory, ticket, activations):
-                return None
-            if not ticket.live and not ticket.activation and _live_waiting(directory):
-                return None
-            taken = _take(directory, count)
+            if admission is not None:
+                if _announced_ahead(directory, ticket, activations) or (
+                        not ticket.live and not ticket.activation and _live_waiting(directory)):
+                    return None
+                taken = _admit_by_budget(directory, count, waiting, queue, admission, now)
+            else:
+                if verify_queue.place(queue, ticket.seq) > 1 or _announced_ahead(directory, ticket, activations):
+                    return None
+                if not ticket.live and not ticket.activation and _live_waiting(directory):
+                    return None
+                taken = _take(directory, count)
             if taken is not None:
                 leave(waiting)
                 waiting.holding, holding = holding, None
@@ -412,6 +632,49 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
         finally:
             if holding is not None:
                 os.close(holding)
+
+
+def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Sequence[verify_queue.Waiter],
+                     admission: build_budget.Admission, now: float) -> tuple[Path, int] | None:
+    """The slot file this waiter takes when `admission` lets it start now, else None; the caller holds `queue.lock`."""
+    ticket = waiting.ticket
+    service = verify_queue.service_order(queue)
+    line = [build_budget.UNMEASURED_BYTES if waiter.charge is None else waiter.charge for waiter in service]
+    held = held_claims(directory, count)  # every file of the pool: budget mode may have left holders in any of them
+    charges = [claim.charge for claim in held]
+    if admission.floor is not None:  # a reading taken before the last holder ended shows memory that holder has freed since
+        admission = dataclasses.replace(admission, floor=admission.floor._replace(
+            settled=admission.floor.available_at > last_ended(directory, count)))
+    since = None if admission.floor is None else admission.floor.available_at
+    admitted = [claim.charge for claim in held if since is not None and claim.admitted_at is not None and claim.admitted_at >= since]
+    reserving = admission.reserver(charges, line)
+    first = None if reserving is None else service[reserving].arrived
+    passed = [claim.charge for claim in held if first is not None and claim.arrived is not None and claim.arrived > first]
+    alone_held = any(claim.alone and not admission.alone_fits(claim.charge, claim.admitted_at) for claim in held)
+    waited = 0.0 if service[0].arrived is None else max(0.0, (arrival_stamp() - service[0].arrived) / 1e9)
+    chosen = admission.next_start(charges, line, admitted, passed, alone_held, waited)
+    if chosen is None or service[chosen].seq != ticket.seq:
+        seqs = [waiter.seq for waiter in service]
+        if ticket.seq in seqs:
+            cap = admission.budget if admission.budget is not None else max(line, default=0)
+            free = 0 if admission.floor is None else admission.floor.available_bytes - admission.floor.floor_bytes - sum(admitted)
+            head = min(line[0], cap)
+            # a first waiter that runs alone, and that nothing passes now: it starts when nothing is held, else the line drains
+            draining = (seqs[0] != ticket.seq and admission.floor is not None and build_budget.never_fits(head, charges, admission.floor)
+                        and (admission.runs_alone(charges, line[0]) or waited >= build_budget.ALONE_PASS_SECONDS))
+            waiting.blocked = _blocker(admission, charges, min(line[seqs.index(ticket.seq)], cap),
+                                       None if reserving is None or seqs[reserving] == ticket.seq else min(line[reserving], cap), free,
+                                       alone_held, head if draining else None)
+        return None
+    waiting.blocked = ""
+    pool = count if admission.budget is not None else min(count, build_budget.FALLBACK_COUNT)  # a fallback start takes one of the first four
+    alone = chosen == 0 and admission.runs_alone(charges, line[0])
+    taken = _take(directory, pool, Claim(waiting.kind, line[chosen], now, ticket.arrived, alone))
+    if taken is not None and alone:
+        free = admission.floor.available_bytes - admission.floor.floor_bytes
+        waiting.alone = BUDGET_ALONE_LINE.format(job=waiting.kind or ticket.key, charge=min(line[0], admission.budget) / build_budget.GIB,
+                                                 free=max(free, 0) / build_budget.GIB)
+    return taken
 
 
 def leave(waiting: Waiting) -> None:
@@ -528,7 +791,8 @@ class Slot:
 @contextlib.contextmanager
 def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
-         key: str | None = None, exit_on_sigterm: bool = False, activation: bool = False) -> Iterator[Slot | None]:
+         key: str | None = None, exit_on_sigterm: bool = False, kind: str | None = None,
+         activation: bool = False, say: Callable[[str], None] | None = None) -> Iterator[Slot | None]:
     """Take one of the host's `count` build slots for the block, waiting in line for a free one, and yield it.
 
     Yields None at once when `count` is None (no bound) or when an ancestor holds a slot it handed no descriptor down
@@ -546,20 +810,36 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     tries once and leaves), and `WaitStopped` when `stop()` is true on a poll while no slot came. `on_waited` is called
     once on every way out of a wait that `on_wait` began (the slot taken, or any exception, a `SystemExit` from a signal
     handler included), before the ticket is removed. With `exit_on_sigterm`, a SIGTERM that comes while the wait lasts is a
-    `SystemExit(143)` (the handler is put back as the wait ends), so the wait's end is reported and the ticket removed."""
+    `SystemExit(143)` (the handler is put back as the wait ends), so the wait's end is reported and the ticket removed.
+
+    `kind` names what the holder is charged on a host that states `memory_budget_gib` (the module docstring): its slot waits
+    for room in the memory budget rather than for a free file, and an inherited slot is raised to the charge of a `kind` charged
+    more for the block, without waiting.
+
+    On a budget host with a `say`, a waiter says once, as `on_wait` is called, what the budget holds and what its own start
+    needs (`BUDGET_WAITING_LINE`), then `BUDGET_STILL_WAITING_LINE` with the time it has waited every `BUDGET_REPORT_SECONDS`
+    while it waits. It is the caller's `on_wait` that says nothing about a count of slots on such a host."""
     if count is None:
         yield None
         return
+    admission = budget_admission()
     if inherited(os.environ):
         name, number = os.environ[ENV].rsplit(":", 1)
-        yield Slot(Path(name), int(number), True)
+        slot = Slot(Path(name), int(number), True)
+        restore = (lambda: None) if admission is None or kind is None else _raise_claim(slot.descriptor, admission.charge(kind), kind)
+        try:
+            yield slot
+        finally:
+            restore()
         return
     directory = slot_dir()
     if HANDED_ENV not in os.environ and slot_ancestry.held_by_ancestor(directory):
         yield None  # an ancestor holds a slot it handed nothing down: the block runs in it, taking none
         return
-    deadline = None if wait_limit is None else time.monotonic() + wait_limit
+    began = time.monotonic()
+    deadline = None if wait_limit is None else began + wait_limit
     waited = False
+    reported = began
     previous_term = None
     waiting = None
     announced = None
@@ -568,11 +848,14 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         announced = announce(directory, arrived, live, activation)
         while True:
             if waiting is None:
-                waiting = join(directory, str(os.getpid()) if key is None else key, live, arrived, activation)
+                charge = None if admission is None else admission.charge(kind or "")
+                waiting = join(directory, str(os.getpid()) if key is None else key, live, arrived, charge, kind, activation)
                 if waiting is not None:
                     withdraw(announced)
                     announced = None
-            taken = None if waiting is None else try_admit(directory, count, waiting)
+            if admission is not None:
+                admission = budget_admission() or admission  # the floor and the history are read again at each poll
+            taken = None if waiting is None else try_admit(directory, count, waiting, admission)
             if taken is not None:
                 break
             if waiting is not None and not waited:  # reported waiting only once it has its place in the line
@@ -580,6 +863,12 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
                 if exit_on_sigterm:
                     previous_term = _exit_on_sigterm()
                 on_wait()
+                reported = time.monotonic()
+                if admission is not None and say is not None:
+                    say(_budget_waiting(directory, count, admission.charge(kind or ""), admission, waiting.blocked))
+            elif waited and admission is not None and say is not None and time.monotonic() - reported >= BUDGET_REPORT_SECONDS:
+                reported = time.monotonic()
+                say(BUDGET_STILL_WAITING_LINE.format(seconds=reported - began))
             if stop is not None and stop():
                 raise WaitStopped("a stop was requested while every build slot was taken")
             pause = POLL_SECONDS if waiting is not None else QUEUE_RETRY_SECONDS
@@ -601,6 +890,8 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
             leave(waiting)
     path, descriptor = taken
     try:
+        if waiting is not None and waiting.alone and say is not None:
+            say(waiting.alone)
         if waited:
             _restore_sigterm(previous_term)
             on_waited()
@@ -608,6 +899,8 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     finally:
         try:
             try:
+                with contextlib.suppress(OSError):
+                    os.utime(descriptor)  # the end of this holder, which `last_ended` reads
                 fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
             finally:
                 os.close(descriptor)
@@ -619,13 +912,14 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
 @contextlib.contextmanager
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
-         key: str | None = None, exit_on_sigterm: bool = False, activation: bool = False) -> Iterator[Slot | None]:
+         key: str | None = None, exit_on_sigterm: bool = False, kind: str | None = None,
+         activation: bool = False, say: Callable[[str], None] | None = None) -> Iterator[Slot | None]:
     """`take` a slot for the block and export `AGENT_BUILD_SLOT=<file>:<descriptor>` to the process's descendants while
     it is held (the value it found is put back as the block ends). Yields at once when `count` is None or the
     environment already names a slot. It yields `take`'s `Slot`: the one it took, the inherited one, or None when
     there is no bound or an ancestor holds a slot. The arguments, the waiting and the exceptions are `take`'s."""
     with take(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, stop=stop, live=live, key=key,
-              exit_on_sigterm=exit_on_sigterm, activation=activation) as slot:
+              exit_on_sigterm=exit_on_sigterm, kind=kind, activation=activation, say=say) as slot:
         if slot is None or slot.inherited:
             yield slot
             return
@@ -642,16 +936,18 @@ def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
 
 @contextlib.contextmanager
 def heavy(is_heavy: bool, *, key: str, stop: Callable[[], bool], ending: Callable[[], bool], stopped: Callable[[], BaseException],
-          record: Callable[..., None]) -> Iterator[Slot | None]:
+          record: Callable[..., None], kind: str | None = None,
+          say: Callable[[str], None] | None = lambda text: print(f"build-slot: {text}", file=sys.stderr)) -> Iterator[Slot | None]:
     """`take` the host's slot for the block of a heavy step or a session (ADR-delivery-042): None when `is_heavy` is false or
     the host declares no bound. A `stop` or the caller's `ending` ends the wait: an ending is the `SystemExit(143)` of a
     SIGTERM, a stop is `stopped()` raised. The wait is reported as `record("wait_started", ...)` and `record("wait_ended", ...)`
-    of the `host-build` wait, and queued under `key`."""
+    of the `host-build` wait, and queued under `key`; `kind` is what it is charged on a budget host, where the wait also says
+    on stderr (`say`, `take`'s) what the budget holds and what blocks the step."""
     try:
-        with take(declared() if is_heavy else None, key=key, exit_on_sigterm=True,
+        with take(declared() if is_heavy else None, key=key, exit_on_sigterm=True, kind=kind,
                   on_wait=lambda: record("wait_started", wait=procedure_terms.BUILD_WAIT, until=None),
                   on_waited=lambda: record("wait_ended", wait=procedure_terms.BUILD_WAIT),
-                  stop=lambda: stop() or ending()) as slot:
+                  stop=lambda: stop() or ending(), say=say) as slot:
             yield slot
     except WaitStopped:
         if ending():

@@ -799,6 +799,27 @@ class DocumentsFamilyTest(unittest.TestCase):
         self.assertEqual(carried, [{"test": "A", "behaviour": "one", "text": "x"}])
 
 
+class AcceptedFamilyTest(unittest.TestCase):
+    """The `accepted` input carries each test the lead accepted as failing, with the commit it was accepted at."""
+
+    def accepted(self, outcome: str, status: str = "accepted") -> list[dict]:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runs_root = Path(directory.name) / "runs"
+        errored = {"verdict": "error", "failing": ["A"], "tests": [], "passing": []}
+        fix = {"status": status, "commit": "c" * 40, "notes": "n"}
+        first, later = write_family(runs_root, [[(engine_rounds.PROVE_STEP, errored), ("prove-fix", fix)], []])
+        engine_ledger.append_event(first, {"event": "transition_taken", "at": AT, "step": "prove-accepted", "visit": 1,
+                                           "outcome": outcome, "to": "implemented"})
+        with mock.patch.object(engine_ledger, "runs_root", return_value=runs_root):
+            return engine_rounds.run_inputs(later, {"inputs": ["accepted"]}, {})["accepted"]
+
+    def test_an_acceptance_the_grader_took_is_carried_with_its_head_and_a_refused_one_is_not(self):
+        self.assertEqual(self.accepted("accepted"), [{"test": "A", "head": "c" * 40}])
+        self.assertEqual(self.accepted("refused"), [])
+        self.assertEqual(self.accepted("accepted", status="done"), [])
+
+
 TRACKER ={"number": 101,"repository_url": "https://api.github.com/repos/example/engine", "state": "open",
            "title": "t", "body": None}
 ZEROS = "0" * 16

@@ -32,6 +32,10 @@ to `run.json` or given to a child run:
   in ledger order), a later document of a test replacing an earlier one, an entry with a blank `test` or `behaviour`
   dropped, or `[]`. Each carries `text`, the test's row `text` in the latest `prove` result stored before its answer,
   so `fail-proof` applies it only while that text is unchanged; one with no `text` lives only in its own run.
+- `accepted` (ADR-delivery-050): one `{"test", "head"}` per `failing` name of the latest `prove` result stored before a
+  `prove-accepted` `transition_taken` with outcome `accepted`, when the latest `prove-fix` result before it has status
+  `accepted`; `head` is that result's `commit`. The same family scan as `documents`, a later acceptance of a test replacing
+  an earlier one, or `[]`. `fail-proof` stops applying an entry whose test file the fix changed.
 - `stopped`: the `stop` of the root run's last `stop_reached` not walked on (`engine-updated`, `engine-fault`), or `None` when it has none.
   A run is continued only from a stop, so inside a continued run it names the stop the owner continued from. A child run
   reads the last such stop before the first `call` event of the root that names it (or its ancestor), so a carried child
@@ -84,7 +88,7 @@ from agent_tools.delivery import engine_core, engine_ledger, engine_runs, engine
 from agent_tools.delivery.engine_ledger import now as _now
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, WALKED_ON
 
-LEDGER_INPUTS = ("answered", "answers", "documents", "root_dir", "rounds", "stopped")
+LEDGER_INPUTS = ("accepted", "answered", "answers", "documents", "root_dir", "rounds", "stopped")
 ANSWER_STEP = "prove-answer"
 PROVE_STEP = "prove"
 BUILD_PROCEDURES = ("direct", "outline-build")
@@ -116,13 +120,33 @@ def _visible_rounds(ledger: Sequence[Mapping]) -> list[dict]:
     return [{key: value for key, value in one.items() if key != "arrival"} for one in found]
 
 
+def _family(run_dir: Path) -> list[Path]:
+    """The root run of `run_dir`, then the child runs its `call` events name."""
+    root = _lineage(run_dir)[-1]
+    return [root] + [engine_ledger.runs_root() / e["child"] for e in engine_ledger.replay(root / "events.jsonl")
+                     if e["event"] == "call"]
+
+
+def _accepted(run_dir: Path) -> list[dict]:
+    """The `{test, head}` of the family of `run_dir`'s root (module docstring), a later acceptance of a test replacing an earlier."""
+    accepted: dict[str, dict] = {}
+    for directory in _family(run_dir):
+        stored: dict[str, dict] = {}
+        for event in engine_ledger.replay(directory / "events.jsonl"):
+            if event["event"] == "result_stored" and event["step"] in (PROVE_STEP, "prove-fix"):
+                stored[event["step"]] = engine_runs.load(directory / event["result"])
+            elif event["event"] == "transition_taken" and event["step"] == "prove-accepted" and event["outcome"] == "accepted":
+                fix, failing = stored.get("prove-fix", {}), stored.get(PROVE_STEP, {}).get("failing")
+                for name in failing if fix.get("status") == "accepted" and isinstance(failing, list) else []:
+                    if isinstance(name, str) and isinstance(fix.get("commit"), str):
+                        accepted[name] = {"test": name, "head": fix["commit"]}
+    return list(accepted.values())
+
+
 def _documents(run_dir: Path) -> list[dict]:
     """The documents of the family of `run_dir`'s root (module docstring); one without a `text` outlives only `run_dir`."""
-    root = _lineage(run_dir)[-1]
-    ledger = engine_ledger.replay(root / "events.jsonl")
-    family = [root] + [engine_ledger.runs_root() / event["child"] for event in ledger if event["event"] == "call"]
     documents: dict[str, dict] = {}
-    for directory in family:
+    for directory in _family(run_dir):
         proof: Path | None = None
         for event in engine_ledger.replay(directory / "events.jsonl"):
             step = event["step"] if event["event"] == "result_stored" else None
@@ -422,6 +446,7 @@ def run_inputs(run_dir: Path, procedure: Mapping, recorded: Mapping) -> dict:
         values = {"rounds": lambda: _visible_rounds(ledger),
                   "answers": lambda: _answers(_root_ledger(Path(run_dir))),
                   "documents": lambda: _documents(Path(run_dir)),
+                  "accepted": lambda: _accepted(Path(run_dir)),
                   "stopped": lambda: _stopped(_called_from(Path(run_dir))),
                   "answered": lambda: (standing_answer(Path(run_dir), _called_from(Path(run_dir))) or {}).get("stop"),
                   "root_dir": lambda: str(_lineage(Path(run_dir))[-1].resolve())}

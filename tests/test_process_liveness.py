@@ -72,6 +72,13 @@ class ProcessAliveTest(unittest.TestCase):
         with mock.patch("tests.process_liveness.subprocess.run", return_value=gone):
             self.assertFalse(process_alive(child.pid))
 
+    def test_a_process_being_reaped_is_not_alive(self):
+        child = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        reaped = subprocess.CompletedProcess([PS], 0, stdout="X\n", stderr="")
+        with mock.patch("tests.process_liveness.subprocess.run", return_value=reaped):
+            self.assertFalse(process_alive(child.pid))
+
     def test_a_ps_first_on_path_that_drops_the_state_letter_leaves_a_sleeping_and_a_stopped_child_alive_and_a_zombie_dead(self):
         sleeping = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=subprocess.DEVNULL)
         stopped = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"], stdin=subprocess.DEVNULL)

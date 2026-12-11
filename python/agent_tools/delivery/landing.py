@@ -93,14 +93,14 @@ never waits: `held` (`already_held` or `moved`), `retaken` (`acquired`: the lock
 again, which is never `held`), `contended`, `no-pull` or `error`. A lock is freed only by `free` and `release`.
 `held` takes the optional `--holder <h>`, `--issue <n>` and `--pr <n>`: when the lock reading is `held`, `--holder`
 is given and the delivery has a look run (`land_tally.looked`, a marked delivery), it also reads the look at
-`--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` keeps `held` and adds `pr`
-and `head`; `needed` first runs the own-files carry once (`look_approval.carry_own_files`: a head moved only by merges
-of the integration branch that changed none of the pull request's own files records the `look-carry` line; when a
-merge changed one, the page-files rule is tried next and records its line if `A...H` lists no look file or picture
-fixture, issue 2546) and, on
-`carried`, reads the look again, so `held` follows only an `approved` reading, the one the merge guard and `tick`
-judge by; every other carry verdict (`needed`, `moved`, `unmarked`, ...) and a `needed` reading answer `look` (`pr`,
-`head`, `lock`); any other look verdict or a forge failure, the carry's included, answers `look-refused` (`look`,
+`--head` (`look_approval.read_status`; `--issue` and `--pr` are then required): `approved` by an exact marker keeps
+`held` and adds `pr` and `head`; `approved` with the answer `approved` from an earlier head (`kept_from`) keeps
+`held` only when a trusted digest carry line (`look_approval.digest_carried`: the picture-match line `rematch` wrote,
+or the issue 1566 digest line) names that head, this head and the approval's digest, and otherwise answers `look`; no
+carry is written and no name rule is tried, so a head moved by a merge of the integration branch is asked again unless
+a picture match holds it (issue 2673). A `fix` answer kept from an earlier head by the one fix commit rule has no
+pictures to match and keeps `held`. A `needed` reading answers `look` (`pr`, `head`, `lock`), which leads to awaiting-look: the owner is
+asked, as a host that cannot shoot is; any other look verdict or a forge failure answers `look-refused` (`look`,
 `detail`). An unmarked delivery reads no look.
 
 `checks --repo-root <path> --repo <owner/name> --pr <n> --head <sha>` reads the pull request's check
@@ -734,15 +734,12 @@ def held(args: argparse.Namespace) -> dict:
         look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
     except forge_api.ForgeError as error:
         return {"verdict": "look-refused", "look": error.code, "detail": error.detail}
-    earlier = look["verdict"] == "approved" and look.get("answer") == "approved" and look.get("kept_from") is not None
-    if look["verdict"] == "needed" or earlier:
-        # An approval of an earlier head holds only over a merge of main that left the own files alone: the
-        # issue 1211 look-file rule alone would keep it over a fix that touched no look file.
+    if look["verdict"] == "approved" and look.get("answer") == "approved" and look.get("kept_from") is not None:
+        # An approval of an earlier head holds only under the picture digest a rematch (or a verified carry) wrote
+        # for this head: a name rule carries nothing, and the owner is asked again. A `fix` answer kept by the one
+        # fix commit rule has no pictures to match: the fix is what the owner asked for, so it holds as `approved`.
         try:
-            carried = look_approval.carry_own_files(args.repo, args.issue, args.pr, args.head)
-            if carried["verdict"] in ("carried", "approved"):
-                look = look_approval.read_status(args.repo, args.issue, args.pr, args.head)
-            elif earlier:
+            if not look_approval.digest_carried(args.repo, args.issue, args.pr, args.head, look["kept_from"]):
                 look = {**look, "verdict": "needed"}
         except forge_api.ForgeError as error:
             return {"verdict": "look-refused", "look": error.code, "detail": error.detail}

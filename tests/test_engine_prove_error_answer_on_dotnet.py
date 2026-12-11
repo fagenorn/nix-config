@@ -18,17 +18,20 @@ from tests.engine_look_support import edges_of
 from tests.engine_outline_fixtures import holding
 from tests.engine_outline_scenario import OutlineScenario
 from tests.engine_procedure_copies import PROCEDURES
-from tests.engine_route_walk import Replayed, reported
+from tests.engine_route_walk import IMPLEMENTED as WALKED, PREFLIGHT, Replayed, preflighted, reported
 from tests.engine_step_coverage import StepCoverage
 from tests.engine_stubbed_scenario import Scenario
 from tests.engine_stubbed_world import IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.test_engine_check import SHIPPED_INPUTS
 from tests.test_engine_outline_route_steps import BUILD_INPUTS, BUILT, SHA, to_the_implement
 
 TIER = "integration"  # the stubbed delivery builds a repository and runs the engine as a child process
 
 FIXTURES = AdoptedFixtures()
-STEPS = StepCoverage(PROCEDURES, ("outline-build",), only=("prove-failed", "prove-fix", "prove-accepted"))
+STEPS = StepCoverage(PROCEDURES, ("direct", "outline-build"),
+                     only=[f"{name}.{step}" for name in ("direct", "outline-build")
+                           for step in ("prove-failed", "prove-fix", "prove-accepted")])
 
 NEW_TEST = "checks/check_farewell.py"
 ANSWER = "Fix the failing test file and go on. Do not rebuild the slices.\n"
@@ -195,6 +198,36 @@ class ProveFailedRouteTests(Replayed):
                            reported("prove", "passing", PASSING))
 
         self.assertEqual(replay.action, Stop("test-passes", "owner-decision", "prove-answer"))
+
+
+class DirectProveFailedRouteTests(Replayed):
+    """The routes out of `prove-failed` and `prove-fix` of the direct procedure, replayed."""
+
+    def walk(self, stopped: str | None, *events: list[dict], answered: str | None = None):
+        inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": [], "stopped": stopped, "answered": answered}
+        return self.replay("direct", inputs, preflighted(PREFLIGHT), reported("implement", "done", WALKED), *events)
+
+    def test_an_erring_proof_stops_at_task_unless_the_run_was_continued_from_a_stop_and_then_prove_fix_runs(self):
+        errs = reported("prove", "error", ERRORED)
+
+        plain = self.walk(None, errs)
+        continued = self.walk("task", errs)
+
+        self.assertEqual(plain.action, Stop("task", "owner-decision", "implement"))
+        self.assertEqual(edges_of(plain)[-2:], [("prove", "error"), ("prove-failed", "stop")])
+        self.assertIsInstance(continued.action, StartSession)
+        self.assertEqual(continued.action.step, "prove-fix")
+        self.assertEqual(dict(continued.action.args)["prove.reason"], ERRORED["reason"])
+
+    def test_a_prove_fix_that_accepts_on_a_standing_answer_goes_on_to_implemented_and_any_other_acceptance_ends_unresolved(self):
+        errs = reported("prove", "error", ERRORED)
+        accepted = self.walk("task", errs, reported("prove-fix", "accepted", ACCEPTED), answered="task")
+        unanswered = self.walk("task", errs, reported("prove-fix", "accepted", ACCEPTED))
+
+        self.assertEqual(edges_of(accepted)[-3:],
+                         [("prove-fix", "accepted"), ("prove-accepted", "accepted"), ("implemented", "lite")])
+        self.assertEqual(unanswered.action, Stop("prove-unresolved", "owner-decision", "preflight"))
+        self.assertEqual(edges_of(unanswered)[-2:], [("prove-fix", "accepted"), ("prove-accepted", "refused")])
 
 
 if __name__ == "__main__":

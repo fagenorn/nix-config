@@ -17,6 +17,7 @@ from agent_tools.console.nudge import (NUDGE_TEXT, RELAY, RESTART_TEXT, REVIVE, 
                                        WAKE, Nudge, NudgeFailed, nudge_command, nudger_for,
                                        run_nudge)
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+from .process_liveness import process_alive
 
 SID = "a" * 16
 NAME = "owner/p01 sprint " + SID
@@ -408,19 +409,28 @@ class NudgeCommandTest(unittest.TestCase):
                 run_nudge(self.nudge(RELAY), platform="linux", environ=environ)
         self.assertEqual("the nudge did not return within 2 s", str(raised.exception))
         child = int(pidfile.read_text())
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and self.alive(child):
-            time.sleep(0.01)
-        self.assertFalse(self.alive(child))
+        real_reader = process_alive
+        gone = []
 
-    @staticmethod
-    def alive(pid):
-        try:
-            with open(f"/proc/{pid}/stat") as stat:
-                return stat.read().rsplit(")", 1)[1].split()[0] != "Z"
-        except (FileNotFoundError, ProcessLookupError):
-            # The process can end between the open and the read: the read then fails with ESRCH.
-            return False
+        def reader_that_turns_alive(pid):
+            # After its first gone answer every read says alive, as a reaping state misread or a reused pid does to a
+            # second read: only an assertion on the read that ended the wait passes through it.
+            if gone:
+                return True
+            answer = real_reader(pid)
+            if not answer:
+                gone.append(pid)
+            return answer
+
+        reader = mock.patch("tests.test_console_nudge.process_alive", reader_that_turns_alive)
+        reader.start()
+        self.addCleanup(reader.stop)
+        deadline = time.monotonic() + 10
+        alive = process_alive(child)
+        while alive and time.monotonic() < deadline:
+            time.sleep(0.01)
+            alive = process_alive(child)
+        self.assertFalse(alive)  # the observation that ended the wait: a second read could meet a reused pid
 
     def test_nudger_for_is_linux_and_macos_only(self):
         self.assertIs(run_nudge, nudger_for("linux"))
