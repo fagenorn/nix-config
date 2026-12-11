@@ -212,8 +212,9 @@ class LookAnswerTest(QuestionRoutes):
         self.store_comments()
         self.pull()
         entry = self.entry(svc, sid)
-        self.assertEqual([p["line"] for p in entry["pictures"]], ["The settings page now"])
-        self.assertEqual(entry["context"], "2 more pictures are the same as the ones you approved")
+        # No card was approved at `first`, so the console matches nothing: every marked picture is shown and none is counted.
+        self.assertEqual([p["line"] for p in entry["pictures"]], [p["line"] for p in pictures])
+        self.assertIsNone(entry["context"])
         (what,) = [p["text"] for p in entry["card_parts"] if p["part"] == "what"]
         self.assertEqual(what, f"What this is: Asked again: you approved head {first[:7]}; {repeat['why']}")
         self.assertIn(shots, what)

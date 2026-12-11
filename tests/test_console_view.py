@@ -2023,6 +2023,26 @@ class QuestionViewTest(unittest.TestCase):
                 else:
                     self.assertNotIn("consequential", entries[0])
 
+    def test_a_repeat_card_hides_and_counts_only_the_pictures_matched_to_an_approved_card(self):
+        x, y = "a" * 40, "b" * 40
+        approved_picture = QuestionPicture("a" * 64, "the page before", "before")
+        new_picture = QuestionPicture("c" * 64, "the settings page", None)
+        other = QuestionPicture("d" * 64, "the page after", "after")
+        posted = Question(
+            40, 0, T0, False, "Approve the look?", "the look", ("Approve", "Change"), "Approve",
+            answer="Approve", chosen="Approve", answered_at=T0, pictures=(approved_picture,),
+            look=QuestionLook(12, 34, x, "Approve"), look_state="posted")
+        repeat = Question(
+            41, 0, T0, False, "Approve the look again?", "the look", ("Approve", "Change"), "Approve",
+            context="Why asked.",
+            pictures=(dataclasses.replace(approved_picture, unchanged=True),
+                      dataclasses.replace(new_picture, unchanged=True), other),
+            look=QuestionLook(12, 34, y, "Approve", repeat=(x, "the pictures re-shot differ")))
+        state_ = dataclasses.replace(started(A), questions=(posted, repeat))
+        (found,) = derive_view([state("p00", 1)], sprints={A: state_})["inbox"]["open"]
+        self.assertEqual([p["line"] for p in found["pictures"]], ["the settings page", "the page after"])
+        self.assertTrue(found["context"].endswith(" 1 more picture is the same as the one you approved"))
+
     def test_a_consequential_card_hides_its_recommendation_from_a_page_that_preselects_it(self):
         # A page from before the mark preselects `recommended_index`, or `recommended` by text,
         # so a consequential card names the badge only in `badge_index` (#1265).
