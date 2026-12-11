@@ -158,15 +158,15 @@ class ProveRouteTests(DirectWalk):
 
         self.assertEqual(direct.action, Stop("task", "owner-decision", "implement"))
         self.assertEqual(build.action, Stop("task", "owner-decision", "preflight"))
-        self.assertEqual(edges_of(direct)[-1], ("prove", "error"))
-        self.assertEqual(edges_of(build)[-2:], [("prove", "error"), ("prove-failed", "stop")])
+        for replay in (direct, build):
+            self.assertEqual(edges_of(replay)[-2:], [("prove", "error"), ("prove-failed", "stop")])
 
     def test_the_step_proves_the_built_head_against_the_integration_branch_in_the_runs_directory(self):
         for name in ("direct", "outline-build"):
             step = next(s for s in load(PROCEDURES, name)["steps"] if s["id"] == "prove")
             self.assertEqual((step["kind"], step["command"], step["subcommand"]), ("command", "fail-proof", "prove"))
             self.assertEqual(step["in"], ["run.repo_root", "preflight.integration_branch", "preflight.branch",
-                                          "run.root_dir", "run.documents"])
+                                          "run.root_dir", "run.documents", "run.accepted"])
             self.assertIn("root_dir", load(PROCEDURES, name)["inputs"])
 
 

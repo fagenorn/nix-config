@@ -1506,7 +1506,7 @@ class UsageTest(unittest.TestCase):
 
 PLAN_TASK = {"n": 1, "title": "t", "file": "task-1.md", "decided_in": "d", "extends": "none", "expensive_reason": ""}
 SHIPPED_INPUTS = {"holder": "h/41-20261122T000000Z-abcd", "issue": 41, "repo": "o/r", "repo_root": "/r", "root_dir": "/runs/r",
-                 "documents": [], "stopped": None, "answered": None, **ROUND_INPUTS}
+                 "documents": [], "accepted": [], "stopped": None, "answered": None, **ROUND_INPUTS}
 
 CLEAN ={"findings": [], "acceptance": [{"id": "x", "met": True, "evidence": "e"}]}
 UNNAMED = {"findings": [{"severity": "critical", "file": "", "failing_input": "", "summary": "s", "kind": "other"}]}
@@ -1580,11 +1580,16 @@ GRANT_ENTERED = tuple(("answer-round", outcome) for outcome in (
 # in both `direct` and `outline-build`. `prove` and `prove-gate` never outlast their bound of 2 before `prove-answer` does.
 PROVE_ANSWER_ROUTE = (("prove", "exhausted"), ("prove-gate", "answer"), ("prove-gate", "exhausted"),
                       *(("prove-answer", outcome) for outcome in ("done", "blocked", "no-reply", "out-of-bounds", "exhausted")))
+# `SHIPPED_INPUTS` holds no answer, so `prove-failed` never answers and `prove-fix` is never entered (ADR-delivery-050); the
+# replays of tests/test_engine_direct_procedures.py walk the acceptance route.
+PROVE_FIX_ROUTE = (("prove-failed", "answer"), ("prove-failed", "resolve"), ("prove-failed", "exhausted"),
+                   *(("prove-fix", outcome) for outcome in ("done", "accepted", "blocked", "no-reply", "out-of-bounds", "exhausted")),
+                   ("prove-accepted", "accepted"), ("prove-accepted", "refused"))
 UNREACHABLE_EXHAUSTED = {
     "deliver": (("verification", "exhausted"), *CONTINUE_ENTERED, *GRANT_ENTERED, ("stack-sync-verify", "exhausted"),
                 ("stack-sync-build", "exhausted"), ("resync-verify", "exhausted")),  # on the cycle `continue-sync` closes
     # `direct`'s `prove-gate` reads no `prove.verdict`, so the grader never answers `resolve` there (issue 2339).
-    "direct": PROVE_ANSWER_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
+    "direct": PROVE_ANSWER_ROUTE + PROVE_FIX_ROUTE + (("prove-gate", "resolve"), ("answer-apply", "exhausted")) + tuple((f"{route}-{kind}", "exhausted") for kind, routes in (
         ("publish", ("lite", "full")), ("tally", ("lite", "escalated", "full")),
         ("repush", ("lite", "escalated", "full")), ("reprove", ("lite", "escalated", "full")),
         ("settled", ("lite", "escalated", "full"))) for route in routes),

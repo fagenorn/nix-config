@@ -9,12 +9,14 @@ the run listing and the two subcommands over a stub tracker and a stub forge.
 import contextlib
 import io
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import cleanup_issue, lint_time, never_rise
+from agent_tools.delivery import bound_doing, cleanup_issue, lint_time, never_rise
 from agent_tools.delivery.cleanup_issue import Issue
 from agent_tools.delivery.lint_time import (
     MARKER, LintTime, Record, Stopwatch, draft, is_lint_time, output, parse_log, reading,
@@ -70,6 +72,27 @@ class StopwatchTest(unittest.TestCase):
 
         self.assertEqual([(e.rule, e.per_file) for e in wrapped], [("A", True), ("B", False)])
         self.assertEqual(wrapped[0].find(Snapshot("b" * 40, {})), ["found"])
+
+    def test_each_timed_rule_is_noted_as_the_member_before_it_runs(self):
+        seen = []
+
+        def find(snapshot):
+            seen.append(bound_doing.doing(log)["member"])
+            return []
+
+        with tempfile.TemporaryDirectory() as scratch:
+            log = Path(scratch) / "doing.jsonl"
+            log.touch()
+            watch = Stopwatch(ScriptedClock([0.0, 1.0, 1.0, 2.0, 2.0, 3.0]))
+            wrapped = watch.timed((Enforcer("A", find), Enforcer("B", find)))
+            with mock.patch.dict(os.environ, {bound_doing.ENV: str(log)}):
+                for enforcer in wrapped:
+                    enforcer.find(Snapshot("b" * 40, {}))
+            self.assertEqual(seen, ["A", "B"])
+            with mock.patch.dict(os.environ):
+                os.environ.pop(bound_doing.ENV, None)
+                wrapped[0].find(Snapshot("b" * 40, {}))
+            self.assertEqual(bound_doing.doing(log)["member"], "B")
 
     def test_a_find_that_raises_is_timed_and_reraised(self):
         failure = never_rise.EnforcerFailed("A", "x")

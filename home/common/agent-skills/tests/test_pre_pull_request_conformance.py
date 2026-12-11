@@ -35,10 +35,12 @@ def recipe_lines(name: str) -> list[str]:
 
 
 def conformance_tail(command: str) -> list[str]:
+    """The arguments `conformance` gets: after `--command conformance` in a `nix shell` line, after `exec conformance` in the recipe."""
     tokens = shlex.split(command)
-    if "--command" not in tokens or tokens[tokens.index("--command") + 1:][:1] != ["conformance"]:
-        raise AssertionError(f"--command is not followed by conformance in: {command}")
-    return tokens[tokens.index("--command") + 2:]
+    for marker in ("--command", "exec"):
+        if marker in tokens and tokens[tokens.index(marker) + 1:][:1] == ["conformance"]:
+            return tokens[tokens.index(marker) + 2:]
+    raise AssertionError(f"neither --command nor exec is followed by conformance in: {command}")
 
 
 def ci_run_line() -> str:
@@ -49,7 +51,6 @@ def ci_run_line() -> str:
             return following.removeprefix("run: ")
     raise AssertionError("the CI workflow has no Run conformance step")
 
-FLAKE_ARGUMENT = "{{justfile_directory()}}#agent-platform"
 QUOTED_FLAKE = '{{quote(justfile_directory() + "#agent-platform")}}'
 
 
@@ -76,11 +77,11 @@ class PrePullRequestConformanceTest(ReportAssertions, unittest.TestCase):
 
     def test_the_recipe_runs_conformance_as_the_ci_workflow_does(self):
         lines = recipe_lines("conformance")
-        ci = shlex.split(ci_run_line())
-        expected = [FLAKE_ARGUMENT if t == ".#agent-platform" else t for t in ci]
+        ci = ci_run_line()
         self.assertEqual(len(lines), 1)
         self.assertEqual(ci.count(".#agent-platform"), 1)
-        self.assertEqual(shlex.split(lines[0].replace(QUOTED_FLAKE, FLAKE_ARGUMENT)), expected)
+        self.assertEqual(lines[0].count(QUOTED_FLAKE), 2)  # the noted build and the build it runs, both of the CI's flake attribute
+        self.assertEqual(conformance_tail(lines[0]), conformance_tail(ci))
         self.assertEqual(conformance_tail(lines[0]), ["run", "--purpose", "ci", "--lint-times"])
 
     def test_a_checkout_path_with_an_apostrophe_still_reaches_nix_as_one_argument(self):
@@ -91,8 +92,12 @@ class PrePullRequestConformanceTest(ReportAssertions, unittest.TestCase):
             proc = subprocess.run(["just", "--dry-run", "conformance"], cwd=checkout, text=True,
                                   capture_output=True, check=False)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            rendered = shlex.split(proc.stderr.strip())
-        self.assertEqual(rendered[:3], ["nix", "shell", f"{checkout.resolve()}#agent-platform"])
+            rendered = proc.stderr
+        flake = f"{checkout.resolve()}#agent-platform"
+        built = rendered.split("--print-out-paths ", 1)[1].split(')" ||', 1)[0]
+        noted = rendered.split("bound_doing build ", 1)[1].split(" -- nix build", 1)[0]
+        self.assertEqual(shlex.split(built), [flake])
+        self.assertEqual(shlex.split(noted), [flake])
 
 
 if __name__ == "__main__":

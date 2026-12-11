@@ -103,6 +103,25 @@ nor defers to one. Within the lane free slots go to the first waiters in service
 waiters first, then ticket number. Any other run, including the same argv in another repository,
 takes the long lane as before.
 
+Prepare (issue 2642). A short command's entry in the declaration may carry a `prepare` argv, which builds what the
+command needs before the command's bound starts. Before the run joins the short queue, `run` runs the prepare in the
+working directory with this process's stdin, stdout and stderr, no bound, no verify slot and no history entry. A
+signal during it is forwarded to it and ends the run with `128 + signal`; a prepare that cannot start ends the run
+with 127 and the cannot-start line; a prepare that exits non-zero makes the run print `PREPARE_FAILED_LINE` (its argv
+and its code) and exit with that code, and the command never starts. A bounded child's environment has
+`VERIFY_SLOT_BOUND_SECONDS` (`BOUND_ENV`) set to its bound, and an unbounded child's has it removed.
+
+Doing log (issue 2642). A short command that has a bound gets a per-run doing log: an append-only file of
+JSON lines (`agent_tools.delivery.bound_doing`) in the slot directory, created when the child starts (`O_EXCL`,
+`O_NOFOLLOW`, mode 0600, named `doing-<pid>-<start microseconds>.jsonl`) and named in `VERIFY_SLOT_DOING` in the
+child's environment. A program the command runs notes its member, a lock it waits on or a build it runs in it. A
+file that cannot be made leaves the variable unset. An unbounded child's environment has `VERIFY_SLOT_DOING`
+removed. At the bound the run reads the file before it signals the group and prints `SHORT_DOING_LINE` after
+`SHORT_BOUND_LINE`: the last member and the lock still waited on or the build still running, or that nothing was
+recorded. `--report` then carries the same fold as `"doing"` (`member`, `lock` and `build`, each a string or null).
+The file is removed when the run ends; a run killed by SIGKILL leaves it, and since its name carries the pid and the
+start time no later run reads it.
+
 Memory. When the host declares `verify_memory` (`agent_tools.delivery.host_admission`), a long-lane
 run that is first in line also waits for memory before it tries a slot. It reads the memory floor's
 record (`agent_tools.hosts.memory_floor`) and starts only on a usable, fresh reading whose
@@ -141,7 +160,7 @@ A setup or usage error records nothing.
 A failed append prints `HISTORY_FAILED_LINE` once and leaves the exit code alone. `--report PATH`
 writes the run's history entry, the same JSON object as its `history.jsonl` line, to PATH, plus
 `"bound_seconds"` (the bound it was ended at) when a short command reached its bound and was ended, so a
-caller tells that end from a command that exited 124 itself. A caller
+caller tells that end from a command that exited 124 itself, and `"doing"` (the doing log's fold, see Doing log) then. A caller
 reads it to learn the run's wait and hold, and a path that cannot be written is reported and changes nothing.
 
 Report. `verify-slot report [--hours N]` reads `history.jsonl` and prints one stdout line per
@@ -176,7 +195,7 @@ prints `QUEUED_LINE` once; one that waits for memory prints `MEMORY_LINE` once, 
 and the slots' holders, and prints it again whenever either changes. A run that waited and then
 took a slot prints `WAITED_LINE` once, before the command starts. A run that took a slot at once
 prints nothing of its own. A run that reaches `--wait-limit` prints `NO_SLOT_LINE` and runs
-nothing. A short command still running at its bound prints `SHORT_BOUND_LINE` once. A command
+nothing. A short command still running at its bound prints `SHORT_BOUND_LINE` once, then `SHORT_DOING_LINE`. A command
 that cannot start prints `verify-slot: cannot start <argv0>: <error>`. A run
 whose history line cannot be appended prints `HISTORY_FAILED_LINE` once.
 
@@ -217,13 +236,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import re
+import shlex
 import signal
 import stat
 import subprocess
 import sys
 import time
 
-from agent_tools.delivery import host_admission, verify_history, verify_queue, verify_tree
+from agent_tools.delivery import bound_doing, host_admission, verify_history, verify_queue, verify_tree
 from agent_tools.hosts import build_slot
 from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
@@ -260,6 +280,9 @@ OWNER_ENV = "CLAUDE_CODE_SESSION_ID"
 USAGE_EXIT = 2
 CANNOT_START_EXIT = 127
 SHORT_BOUND_LINE = "verify-slot: this short command ran past its {bound}s bound and was ended"
+SHORT_DOING_LINE = "verify-slot: at the bound it was doing: {doing}"
+PREPARE_FAILED_LINE = "verify-slot: the prepare {argv} failed with exit {code}"
+BOUND_ENV = "VERIFY_SLOT_BOUND_SECONDS"
 BOUND_EXIT = 124
 SHORT_GRACE_SECONDS = 5.0
 
@@ -376,6 +399,8 @@ class _Run:
         self.tree: tuple[int | None, str | None] = (None, None)
         self.tree_outer = False  # an outer run's sampler reads the child's tree, so this run started none
         self.bound_ended: int | None = None  # the bound a short command reached and was ended at
+        self.doing_path: str | None = None  # the bounded child's doing log, removed when the run ends
+        self.doing: dict[str, str | None] | None = None  # its fold, read at the bound before the group is signalled
 
     def handle(self, signum: int, _frame: object) -> None:
         self.received = signum
@@ -766,12 +791,22 @@ def _reap_group(child: subprocess.Popen) -> None:
         time.sleep(0.05)
 
 
+def _doing_text(doing: dict[str, str | None]) -> str:
+    """The doing line's text for the fold `doing`."""
+    parts = [f"member {doing['member']}" if doing["member"] else "",
+             f"waiting on lock {doing['lock']}" if doing["lock"] else "",
+             f"running build {doing['build']}" if doing["build"] else ""]
+    return "; ".join(part for part in parts if part) or "nothing was recorded"
+
+
 def _end_group(child: subprocess.Popen, bound: int, run: _Run) -> int:
-    """End a short child's whole group past its bound; the group is told first, the report is best effort."""
+    """End a short child's whole group past its bound; the doing log is read and the group told before the report."""
     run.bound_ended = bound
+    run.doing = bound_doing.doing(run.doing_path) if run.doing_path else {"member": None, "lock": None, "build": None}
     _kill_group(child.pid, signal.SIGTERM)
     try:
         _say(SHORT_BOUND_LINE.format(bound=bound))
+        _say(SHORT_DOING_LINE.format(doing=_doing_text(run.doing)))
     except OSError:  # a caller that closed its stderr still gets the group ended and its slot held
         os.dup2(os.open(os.devnull, os.O_WRONLY), 2)  # the unwritten text must not fail the exit flush
     _reap_group(child)
@@ -811,7 +846,43 @@ def _wait_forwarded(child: subprocess.Popen, run: _Run) -> int:
             deadline = time.monotonic() + SHORT_GRACE_SECONDS
 
 
-def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
+def _doing_file(directory: Path, run: _Run) -> None:
+    """Make the bounded child's doing log in `directory`, never through a link; `run.doing_path` stays None when it cannot be."""
+    path = directory / f"doing-{os.getpid()}-{time.time_ns() // 1000}.jsonl"
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    except OSError:
+        return
+    run.doing_path = str(path)
+
+
+def _prepare(argv: list[str], run: _Run) -> int | None:
+    """Run a short command's declared prepare to its end; `None` when it exited 0, else the code the run exits with."""
+    if run.received is not None:
+        return 128 + run.received
+    # The prepare builds what the bounded command needs, so it sees neither the bound nor a doing log.
+    env = {name: value for name, value in os.environ.items() if name not in (BOUND_ENV, bound_doing.ENV)}
+    try:
+        child = subprocess.Popen(argv, env=env)
+    except OSError as error:
+        _say(f"verify-slot: cannot start {argv[0]}: {error}")
+        return CANNOT_START_EXIT
+    run.child = child
+    if run.received is not None:  # a signal that arrived while the child was being created found no child
+        run.handle(run.received, None)
+    try:
+        code = _wait_forwarded(child, run)
+    finally:
+        run.child = None
+    if run.received is not None:
+        return 128 + run.received
+    code = 128 - code if code < 0 else code
+    if code:
+        _say(PREPARE_FAILED_LINE.format(argv=shlex.join(argv), code=code))
+    return code or None
+
+
+def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: Path | None = None) -> int:
     if run.received is not None:
         return 128 + run.received
     interactive = bound is not None and _owns_terminal()
@@ -819,6 +890,14 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
         # The child inherits the build slot's descriptor, so the slot stays held while the command's work outlives this process.
         slots = build_slot.fds()
         env = build_slot.dotnet_off(os.environ)  # a .NET build leaves no server holding the slot
+        env.pop(bound_doing.ENV, None)  # only a bounded child has a doing log, and it is this run's own
+        env.pop(BOUND_ENV, None)
+        if bound is not None:
+            env[BOUND_ENV] = str(bound)
+        if bound is not None and directory is not None:
+            _doing_file(directory, run)
+            if run.doing_path:
+                env[bound_doing.ENV] = run.doing_path
         outer = verify_tree.outer_sampled(os.environ)
         if not outer:
             env = verify_tree.sampled_env(env, os.getpid())  # a run inside the command starts no sampler of its own
@@ -926,6 +1005,12 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     build_held = contextlib.ExitStack()
     remaining = wait_limit
     try:
+        if short is not None and short[2] is not None and (prepared := _prepare(short[2], run)) is not None:
+            return prepared
+        if short is not None and short[2] is not None:
+            # The prepare is no history entry's wait or hold: the run starts when it has ended.
+            started = datetime.now(timezone.utc)
+            begin = taken = time.monotonic()
         try:
             if build and short is None:
                 build_held.enter_context(build_slot.hold(
@@ -954,7 +1039,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
         if held is None:
             return code
         revision = repository_revision(Path.cwd())
-        code = _run_child(argv, run, bound)
+        code = _run_child(argv, run, bound, directory)
         return code
     finally:
         if held is not None:
@@ -965,6 +1050,9 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             _close_all(held[1], held[0])
             held_seconds = time.monotonic() - taken
         build_held.close()
+        if run.doing_path:
+            with contextlib.suppress(OSError):
+                os.unlink(run.doing_path)
         for number, handler in previous.items():
             signal.signal(number, handler)
         if acquired:
@@ -981,7 +1069,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             _record(directory, entry)
             if report is not None:
                 _report(Path(report), entry if run.bound_ended is None
-                        else {**entry, "bound_seconds": run.bound_ended})
+                        else {**entry, "bound_seconds": run.bound_ended, "doing": run.doing})
 
 
 def report_command(hours: int) -> int:
