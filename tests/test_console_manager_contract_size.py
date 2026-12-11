@@ -59,6 +59,10 @@ class ManagerContractSizeTest(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, text)
 
+    def test_the_trim_kept_the_at_once_rule_for_a_look_stop(self) -> None:
+        text = " ".join(run_sprint("contract").stdout.split())
+        self.assertIn("Handle each such stop at once:", text)
+
     def test_the_trim_kept_the_key_text_rule_for_any_question(self) -> None:
         questions = run_sprint("contract").stdout.partition("\n## Questions\n")[2].partition("\n## ")[0]
         self.assertIn("never ask for a key's text in an answer", questions)
