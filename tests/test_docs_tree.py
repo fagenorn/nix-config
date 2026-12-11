@@ -791,7 +791,7 @@ class DocsTreeTest(unittest.TestCase):
 
     def test_the_chat_box_record_keeps_the_record_form_supersedes_067_and_states_the_leads_rules(self):
         directory = REPO_ROOT / "docs/areas/console/adr"
-        found = sorted(directory.glob("130-*.md"))
+        found = sorted(directory.glob("132-*.md"))
         self.assertEqual(len(found), 1)
         record = found[0]
         text = record.read_text(encoding="utf-8")
