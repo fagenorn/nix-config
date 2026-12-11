@@ -394,7 +394,7 @@ summary { min-height: 24px; }
 .side h2 { display: flex; align-items: baseline; gap: 10px; }
 .side h2 span { font-weight: 400; font-size: .8125rem; color: var(--ov2); }
 /* The chat is a slim Ask bar stuck at the page's top right, in a dock that is no height itself, so the bar adds none above the project rows (the desk's four whole rows fit the first screen); the bar opens the box over the page, which may cover rows (#2625). */
-.chat-dock { position: sticky; top: 64px; z-index: 9; max-width: 1360px; height: 0; margin: 0 auto; padding: 0 48px; display: flex; justify-content: flex-end; align-items: flex-start; pointer-events: none; }
+.chat-dock { position: sticky; top: calc(var(--top-h, 56px) + 8px); z-index: 9; max-width: 1360px; height: 0; margin: 0 auto; padding: 0 48px; display: flex; justify-content: flex-end; align-items: flex-start; pointer-events: none; }
 .chat-dock > * { pointer-events: auto; }
 .chat-ask { min-height: 32px; padding: 0 16px; }
 .chat { display: none; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
@@ -3122,6 +3122,11 @@ function closeChatOverlay() {
     ask.focus({ preventScroll: true });
   }
   if (top !== null) window.scrollTo(0, top);
+}
+// The sticky header wraps taller than 56 px on a narrow screen, so the Ask bar sticks just below its measured height (--top-h) and the header never covers it.
+const topBar = document.querySelector("header.top");
+if (topBar !== null && typeof ResizeObserver === "function") {
+  new ResizeObserver(() => document.documentElement.style.setProperty("--top-h", topBar.offsetHeight + "px")).observe(topBar);
 }
 const chatAsk = document.getElementById("chat-ask");
 if (chatAsk !== null) {

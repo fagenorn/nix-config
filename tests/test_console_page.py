@@ -1840,6 +1840,16 @@ class PageChatChromiumTest(unittest.TestCase):
                         page.locator("button.ask-open").nth(3).click()
                         self.assertEqual(page.inner_text("#chat .chat-for"), "Asking about owner/p03")
                         page.close()
+                for width in (520, 640):
+                    with self.subTest(width=width, header="wrapped"):
+                        page = self.open_page(browser, width, 900)
+                        page.evaluate("() => { document.querySelector('#spend-note').textContent = 'Today $12.34 of $50 spent'; for (const id of ['spend-note', 'sharing-open', 'host-alerts-open']) document.getElementById(id).hidden = false; return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }")
+                        page.evaluate("() => window.scrollTo(0, 900)")
+                        self.assertGreater(page.evaluate("() => window.scrollY"), 0)
+                        self.assertGreater(page.evaluate(box, "header.top")["height"], 64)
+                        centre = page.evaluate("() => { const r = document.querySelector('button.chat-ask').getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest('button.chat-ask') !== null; }")
+                        self.assertTrue(centre)
+                        page.close()
             finally:
                 browser.close()
 
