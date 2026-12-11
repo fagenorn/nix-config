@@ -109,6 +109,7 @@ owner's capacity number: whether it holds is a question for the lead.
 | `colimaOverheadGiB` | 1 | What the VM's host-side processes take beyond its memory. | Estimate, checked against the day line. |
 | `verifySlots` | 4 | Verification runs that may hold a slot at once. | Read from `verify_slots` in `home/common/agent-skills/host-declarations/eleven-m5.json`. |
 | `build_slots` | 4 | A concurrency limit outside the memory-budget calculation: builds that may hold the host at once, one slot per heavy start, per engine heavy step and per agent session of a repository not listed in `build_slot_wrapped_repositories` (next row). One slot per heavy process, matching the four verify slots; the lead lowers it if the memory floor or the runaway rule fires (issue 2492). | `build_slots` in `home/common/agent-skills/host-declarations/eleven-m5.json`; `memory-budget.nix` declares no such entry. |
+| `memory_budget_gib` | 30 | The host memory pool that admits every non-CI heavy start in place of `build_slots` and of the long lane's `verify_slots` count and `verify_memory` wait: the 43 GiB lowest free memory plus slot-held memory of 10 Dec (19.1 free beside 24.2 held at 04:24 UTC), less the 10 GiB floor and a 3 GiB margin, at most 12 jobs at once. CI jobs of the `_github-runner-*` accounts stay outside it on `verify_slots` and `verify_memory`, and the budget is lowered by the most memory CI held at once over 7 days. `build_slots` stays declared for a host without the member (issue 2638, ADR-delivery-051). | `memory_budget_gib` in `home/common/agent-skills/host-declarations/eleven-m5.json`; `memory-budget.nix` declares no such entry. |
 | `build_slot_wrapped_repositories` | `fagenorn/nix-config` | The projects whose build and test recipes take their own build slot (`build-slot run`), so their agent sessions hold none; an agent session of any other repository (nodocom, jarbird) holds one build slot for its whole session. CI jobs of the `_github-runner-*` accounts take no build slot and stay unbounded (issue 2561, ADR-delivery-042). | `build_slot_wrapped_repositories` in `home/common/agent-skills/host-declarations/eleven-m5.json`, installed into the host declaration at `just switch`. |
 | `verifyRunGiB` | 3 | One verification run's memory (provisional). | Owner's decision of 26 Nov; no verify tree passed 1.7 GiB in the manager's sampler or the floor log; those tree samples are the evidence for the per-run estimate. `peak_others_gib` in the day line combines all non-model memory, so it tests only the aggregate others budget, not this estimate. |
 | `agentSessionsGiB` | 5 | What the agent's Claude sessions take together. | 4.5 GiB of Claude sessions at the 24 Nov panic. |
@@ -681,7 +682,8 @@ needs both.
 
 A short command's entry in `home/common/agent-skills/host-declarations/eleven-m5.json` may carry a
 `prepare` argv that `verify-slot` runs before the command's bound (ADR-delivery-049). The declaration
-does not carry one yet: it gains `prepare` for nix-config's `just lint` and `just conformance`
-(`just lint-tools`, `just conformance-tools`) in a second change, after the reader that accepts it is
-switched on and every branch has taken it in, because an older reader (an installed platform
-`verify-slot`, or an engine checkout copy from before this change) refuses a declaration with `prepare`.
+carries one for nix-config's `just lint` (`just lint-tools`) and `just conformance`
+(`just conformance-tools`), so each builds its tools in a build slot before its bound starts, and the
+bound covers only the command. It landed in a second change (issue 2690), after the reader that accepts
+it was switched on and every branch had taken it in, because an older reader (an installed platform
+`verify-slot`, or an engine checkout copy from before that change) refuses a declaration with `prepare`.

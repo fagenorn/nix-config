@@ -37,6 +37,11 @@ def held_line(started, waited, held, command="just test"):
     return json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
 
 
+def read_back(line):
+    """The record the reader answers for `line`: the line's keys and the `kind` and `ci` it derives for a line without them."""
+    return {**json.loads(line), "ci": False, "kind": "o/r just test"}
+
+
 def image(blocks, dev, mount):
     entity = {"dev-entry": dev} if mount is None else {"dev-entry": dev, "mount-point": mount}
     return {"image-path": f"ram://{blocks}", "blockcount": blocks, "blocksize": 512, "system-entities": [entity]}
@@ -263,7 +268,7 @@ class HistoryReadFromTest(unittest.TestCase):
         two = held_line("2026-11-24T11:00:00Z", 1.0, 30.0)
         self.path.write_text(one + two)
         records, identity, offset = verify_history.read_from(self.path, self.identity(), len(one))
-        self.assertEqual(records, [json.loads(two)])
+        self.assertEqual(records, [read_back(two)])
         self.assertEqual((identity, offset), (self.identity(), len(one) + len(two)))
 
     def test_a_torn_last_line_waits_for_its_newline(self):
@@ -271,11 +276,11 @@ class HistoryReadFromTest(unittest.TestCase):
         two = held_line("2026-11-24T11:00:00Z", 1.0, 30.0)
         self.path.write_text(one + two[:-1])
         records, identity, offset = verify_history.read_from(self.path, None, 0)
-        self.assertEqual((records, offset), ([json.loads(one)], len(one)))
+        self.assertEqual((records, offset), ([read_back(one)], len(one)))
         with self.path.open("a") as handle:
             handle.write("\n")
         records, _, offset = verify_history.read_from(self.path, identity, offset)
-        self.assertEqual((records, offset), ([json.loads(two)], len(one) + len(two)))
+        self.assertEqual((records, offset), ([read_back(two)], len(one) + len(two)))
 
     def test_a_record_longer_than_the_read_limit_is_skipped_and_the_offset_advances(self):
         good = held_line("2026-11-24T10:00:00Z", 0.0, 60.0)
@@ -287,7 +292,7 @@ class HistoryReadFromTest(unittest.TestCase):
         while not records:
             records, identity, offset = verify_history.read_from(self.path, identity, offset, limit=256)
             offsets.append(offset)
-        self.assertEqual(records, [json.loads(good)])
+        self.assertEqual(records, [read_back(good)])
         self.assertEqual(offset, 601 + len(good))
         self.assertEqual(offsets, [256, 512, 601 + len(good)])
 
