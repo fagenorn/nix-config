@@ -58,8 +58,8 @@ EXEMPT = {
 # waited for one (`just conformance` ran past its 90 s bound waiting on 9 Dec). The host declaration is the source of the list.
 SHORT = {"conformance": "the host declares it short (verify_short_lane of eleven-m5): a short command takes no build slot"}
 HOST_DECLARATION = REPO_ROOT / "home/common/agent-skills/host-declarations/eleven-m5.json"
-WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "console-browser-tests", "test", "test-files",
-           "test-proof", "test-touched"]
+WRAPPED = ["agent-tools-dotnet-build", "agent-workflow-tests", "build", "build", "conformance-tools", "console-browser-tests",
+           "test", "test-files", "test-proof", "test-touched"]
 HEADER = re.compile(r"^(@?[A-Za-z_][\w-]*)((?:\s[^:]*)?):(?!=)(.*)$")
 
 
@@ -248,6 +248,67 @@ class BuildSlotCommandTest(unittest.TestCase):
             self.assertEqual(self.record.read_text(encoding="utf-8"),
                              f"python3 PYTHONPATH={REPO_ROOT / 'python'} -m agent_tools.hosts.build_slot_run run "
                              "--wait-limit 600 -- probe a b c\n")
+
+
+class ToolsRecipeTest(unittest.TestCase):
+    """The committed `conformance-tools` recipe, run through `just` and the real build-slot runner against a stub `nix`."""
+
+    STUB = (
+        '#!/bin/sh\n'
+        'case "$1" in\n'
+        '  eval) echo "$STUB_OUT";;\n'
+        '  build) echo "$*|$AGENT_BUILD_SLOT" >> "$STUB_LOG"; echo "stub nix: build said so" >&2; exit "${STUB_BUILD_CODE:-0}";;\n'
+        '  *) exit 2;;\n'
+        'esac\n')
+
+    def setUp(self) -> None:
+        self.assertIsNotNone(JUST, "just is not on PATH")
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name).resolve()
+        (self.tmp / "fakebin").mkdir()
+        nix = self.tmp / "fakebin" / "nix"
+        nix.write_text(self.STUB, encoding="utf-8")
+        nix.chmod(0o755)
+        declaration = json.loads(HOST_DECLARATION.read_text(encoding="utf-8"))
+        target = self.tmp / ".agents/share/host-declaration.json"
+        target.parent.mkdir(parents=True)
+        target.write_text(json.dumps({**declaration, "build_slots": 1}), encoding="utf-8")
+        self.log = self.tmp / "builds.log"
+        self.slots = self.tmp / "build-slots"
+
+    def run_recipe(self, out: Path, build_code: int = 0) -> subprocess.CompletedProcess:
+        path = ":".join([str(self.tmp / "fakebin"), str(Path(shutil.which("python3")).parent),
+                         str(Path(JUST).parent), "/usr/bin", "/bin"])
+        env = {"PATH": path, "HOME": str(self.tmp), "BUILD_SLOT_DIR": str(self.slots), "STUB_OUT": str(out),
+               "STUB_LOG": str(self.log), "STUB_BUILD_CODE": str(build_code)}
+        return subprocess.run([JUST, "--justfile", str(REPO_ROOT / "justfile"), "--working-directory", str(self.tmp),
+                               "conformance-tools"], cwd=self.tmp, env=env, capture_output=True, text=True, timeout=120,
+                              check=False)
+
+    def builds(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
+
+    def test_conformance_tools_builds_the_platform_in_a_build_slot_only_when_its_out_path_is_missing(self) -> None:
+        with self.subTest(case="out path missing"):
+            done = self.run_recipe(self.tmp / "store" / "agent-platform")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            (line,) = self.builds()
+            argv, slot = line.split("|")
+            self.assertEqual(argv, f"build --no-link {REPO_ROOT}#agent-platform")
+            self.assertTrue(slot.startswith(f"{self.slots}/"), slot)
+        self.log.unlink()
+        with self.subTest(case="out path present"):
+            present = self.tmp / "store" / "present"
+            present.mkdir(parents=True)
+            done = self.run_recipe(present)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(self.builds(), [])
+        with self.subTest(case="out path missing and the build fails"):
+            done = self.run_recipe(self.tmp / "store" / "agent-platform", build_code=7)
+            self.assertEqual(done.returncode, 7, done.stderr)
+            self.assertEqual(len(self.builds()), 1)
+            self.assertIn("stub nix: build said so", done.stderr)
 
 
 if __name__ == "__main__":
