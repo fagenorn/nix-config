@@ -57,6 +57,11 @@ def fake_footprint(directory, reports):
     return path
 
 
+def read_back(record):
+    """The record the reader answers for `record`: its keys and the `kind` and `ci` it derives for a line without them."""
+    return {**record, "kind": "o/r just test", "ci": False}
+
+
 class VerifyRunTreeTest(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -257,7 +262,7 @@ class VerifyRunTreeTest(unittest.TestCase):
         path = self.d / "history.jsonl"
         path.write_text("".join(json.dumps(record) + "\n" for record in [*good, *bad]))
         records, skipped = verify_history.read(path)
-        self.assertEqual(records, good)
+        self.assertEqual(records, [read_back(record) for record in good])
         self.assertEqual(skipped, 8)
 
     def test_a_line_whose_peak_the_outer_run_holds_reads_and_a_contradictory_one_is_skipped(self):
@@ -273,7 +278,7 @@ class VerifyRunTreeTest(unittest.TestCase):
         path = self.d / "history.jsonl"
         path.write_text("".join(json.dumps(record) + "\n" for record in [*good, *bad]))
         records, skipped = verify_history.read(path)
-        self.assertEqual(records, good)
+        self.assertEqual(records, [read_back(record) for record in good])
         self.assertEqual(skipped, 4)
 
     def test_stop_waits_for_a_read_still_running_and_keeps_its_figure(self):
