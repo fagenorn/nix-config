@@ -8,6 +8,9 @@ import http.client
 import io
 import json
 import os
+import re
+import sys
+import threading
 import time
 import unittest
 from unittest import mock
@@ -33,6 +36,13 @@ COLLEAGUE = "colleague@example.invalid"
 # or the pass's own bookkeeping that releasing `_ingest` reads.
 FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_name", "_launcher", "_nudger", "_revive_since_ms",
                    "_ingest", "_stale", "_marked", "_drawn"})
+
+
+def without_held(lines):
+    """The lines with the trailing ` held <digits>` removed; each must end in it (the byte count depends on the interpreter)."""
+    stripped = [re.fullmatch(r"(.*) held \d+", line) for line in lines]
+    assert all(stripped), lines
+    return [match.group(1) for match in stripped]
 
 
 def reading(utilization, session_id="ses-1"):
@@ -518,6 +528,7 @@ class PassCountTest(Case):
             for step in IDLE_STEPS:
                 getattr(svc, step)()
         svc._passes_skipped = svc._passes_run = 0  # the passes that set the service up are not the ones under test
+        svc._pass_reasons.clear()
         skipped = lambda: svc._publish(cause="poll_sessions")  # noqa: E731 -- equal inputs, no force: drawn with no derive
         run = lambda: svc._publish(cause="due")  # noqa: E731 -- forced: plans and derives
 
@@ -538,13 +549,201 @@ class PassCountTest(Case):
             now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
             self.assertEqual(lines(), [], "no line without the step")
             svc.poll_pass_counts()
-            self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1"])
+            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -"])
             skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
             now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
             svc.poll_pass_counts()
             svc.poll_pass_counts()
-        self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1",
-                                   "console: passes 2026-12-10T11 skipped 2 run 2"])
+        self.assertEqual(without_held(lines()), [
+            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -",
+            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst -"])
+
+
+    def test_each_run_pass_is_counted_under_the_input_or_term_that_asked_for_it(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0  # the passes that set the service up are not the ones under test
+        svc._pass_reasons.clear()
+
+        def mark(number, **changed):
+            """An unforced mark that changes the inputs named, and a suite time that the key sees (a later member of the signature)."""
+            with svc._ingest:
+                for name, value in changed.items():
+                    setattr(svc, name, value)
+                svc._suite_time["owner/p00"] = suite_time.SuiteTime((float(number),), f"Suite time {number} min")
+            svc._publish(cause="poll_sessions")
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            for number in (7, 8, 9):
+                mark(number, _account_numbers={**svc._account_numbers, "work": number})
+            mark(10, _profiles_read=not svc._profiles_read)
+            now[0] += MINUTE + 1  # past the floor with nothing changed: the poll round forces one pass
+            svc.poll_due()
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn(" by account_numbers=3,floor=1,profiles_read=1", lines[0])
+
+
+    def test_the_first_pass_is_named_first_and_a_pass_that_follows_no_signature_is_named_unkeyed(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        self.assertEqual(dict(svc._pass_reasons), {"first": 1}, "the pass that starts the service is the first one")
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        svc._pass_reasons.clear()
+        svc.open_reader()
+        svc._last_signature = None  # what a pass whose key could not be pickled leaves
+        with svc._ingest:
+            svc._suite_time["owner/p00"] = suite_time.SuiteTime((1.0,), "Suite time 1 min")  # a change the key sees
+        svc._publish(cause="poll_sessions")
+        self.assertEqual(dict(svc._pass_reasons), {"unkeyed": 1})
+
+    def test_a_due_pass_is_named_by_the_term_that_set_its_instant(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [time.time() + 5]  # after the goal's stated time, which the log takes from its own clock
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        svc.state_goal("owner/p01", GOAL_TEXT)
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._pass_reasons.clear()
+        self.assertEqual(svc._due_term, "clock", "the goal's age text flips within the floor")
+        now[0] = svc._due_ms / 1000 + 0.5
+        svc.poll_due()
+        self.assertEqual(dict(svc._pass_reasons), {"clock": 1})
+
+    def test_the_earliest_instant_names_its_term_and_the_floor_loses_a_tie(self):
+        earliest = service._earliest_term
+        self.assertEqual(earliest(("clock", 5), ("retry", 5), ("floor", 5)), (5, "clock"))
+        self.assertEqual(earliest(("clock", None), ("retry", 5), ("floor", 5)), (5, "retry"))
+        self.assertEqual(earliest(("clock", 7), ("retry", None), ("floor", 5)), (5, "floor"))
+        self.assertEqual(earliest(("clock", 4), ("retry", 5), ("floor", 5)), (4, "clock"))
+
+    def test_a_failed_pass_names_its_retry_over_a_floor_it_ties_and_not_over_a_clock(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        for term, expected in (("floor", "retry"), ("clock", "clock"), ("retry", "retry")):
+            with svc._ingest:
+                svc._due_ms, svc._due_term = svc._retry_instant(), term
+            svc._abandon_pass(False, svc._drawn)
+            self.assertEqual((svc._due_term, svc._forced_by), (expected, None), term)
+        with svc._ingest:
+            svc._due_ms, svc._due_term = svc._retry_instant() + 1, "clock"
+        svc._abandon_pass(False, svc._drawn)
+        self.assertEqual(svc._due_term, "retry", "an earlier retry wins over a later clock")
+
+    def test_a_member_that_cannot_be_compared_is_named_as_the_one_that_differs(self):
+        class Incomparable:
+            def __eq__(self, other):
+                raise RuntimeError("no comparison")
+
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        with svc._ingest:
+            current = svc._input_signature(True)
+            pinned = (*current[:3], Incomparable(), *current[4:])
+            svc._last_signature = pinned
+            self.assertFalse(service._same_signature(pinned, current))
+            self.assertEqual(svc._pass_reason(current), service.SIGNATURE_NAMES[3])
+
+    def test_a_write_answered_after_the_last_reader_left_is_not_timed(self):
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: self.START, session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        svc.close_reader()
+        svc.note_write_answered(svc._marked + 1, 100.0)  # its mark is not yet drawn
+        svc.note_write_answered(svc._writes_resolved, 100.0)  # its mark was drawn already
+        svc._publish(cause="poll_sessions")
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        self.assertEqual((svc._pending_writes, svc._write_seconds), ([], []))
+
+
+    def test_the_hourly_line_carries_the_count_median_and_worst_write_to_view_seconds(self):
+        support.write_registry(self.registry, support.entries(5))
+        now, requested, held = [self.START], [100.0], []
+        svc = self.start(clock=lambda: now[0], request_clock=lambda: requested[0], rebuild_dispatch=held.append,
+                         session_poll_seconds=3600, verify_signature=False)
+        while held:
+            held.pop(0)()  # the pass that starts the service
+        answered, real = threading.Event(), svc.note_write_answered
+
+        def note(mark, sent):
+            real(mark, sent)
+            answered.set()
+
+        def write(project):
+            """An owner-port write; returns once the handler has handed the service its mark, after the answer."""
+            answered.clear()
+            status, _, _ = support.post_page(svc.address, "/api/goal", self.own(svc, **{"Content-Type": "application/json"}), json.dumps(
+                {"project_id": f"owner/p{project:02d}", "goal": "make the importer resumable"}).encode())
+            self.assertEqual(status, 204)
+            self.assertTrue(answered.wait(5), "the handler never handed over the write's mark")
+
+        with mock.patch.object(svc, "note_write_answered", note):
+            svc.close_reader()
+            write(4)  # no reader is connected: this write is not timed
+            svc.open_reader()
+            for project, seconds in ((1, 1.0), (2, 5.0), (3, 7.5)):
+                write(project)
+                requested[0] += seconds  # the pass that draws it runs this long after the answer
+                while held:
+                    held.pop(0)()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 1)
+        self.assertIn(" writes 3 median 5.00 worst 7.50", lines[0])
+
+
+    def test_the_hourly_line_carries_the_size_of_the_held_copy_of_the_inputs(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        err = io.StringIO()
+
+        def hour_ends(hours):
+            """The line the hour's end writes: the held figure it carries, after the one line of the hour."""
+            now[0] = self.START + hours * self.HOUR
+            before = err.getvalue()
+            svc.poll_pass_counts()
+            lines = [line for line in err.getvalue()[len(before):].splitlines() if line.startswith("console: passes")]
+            self.assertEqual(len(lines), 1)
+            return int(re.search(r" held (\d+)$", lines[0]).group(1))
+
+        def grow(entries, **replaced):
+            """More entries of the in-place `_suite_time`, and inputs replaced; then a pass that pins the copy of them."""
+            with svc._ingest:
+                for name, value in replaced.items():
+                    setattr(svc, name, value)
+                for number in range(entries):
+                    svc._suite_time[f"owner/grown{len(svc._suite_time)}"] = suite_time.SuiteTime((float(number),), f"Suite time {number} min")
+            svc._publish(cause="poll_sessions")
+
+        with contextlib.redirect_stderr(err):
+            grow(50)
+            first = hour_ends(1)
+            shared = {f"k{number}": number for number in range(20_000)}  # held by the live service once the pass pins it
+            grow(200, _account_numbers={**svc._account_numbers, **shared})
+            second = hour_ends(2)
+        self.assertGreater(first, 0)
+        self.assertGreater(second, first, "the copy of the in-place input grew")
+        self.assertLess(second - first, sys.getsizeof(shared), "an object the live service still holds is not the held copy")
 
 
 def rebuilt_writes(svc):

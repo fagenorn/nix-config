@@ -122,7 +122,7 @@ class CommittedPrePullRequestTest(ResolverTestCase):
                 break
             body.append(line)
         self.assertIn("conformance", bindings["workflow"]["verification_before_pull_request"])
-        self.assertTrue(any("--command conformance run --purpose ci" in line for line in body),
+        self.assertTrue(any("exec conformance run --purpose ci" in line for line in body),
                         body)
 
     def test_every_pre_pull_request_id_names_a_justfile_recipe(self):

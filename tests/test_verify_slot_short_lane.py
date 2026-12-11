@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 import pty
+import shlex
 import signal
 import subprocess
 import sys
@@ -454,6 +455,92 @@ class ShortLaneTest(SlotHarness, unittest.TestCase):
         self.assertTrue(result.stdout.startswith("example/alpha runner=verify-slot runs=2 "), result.stdout)
         self.assertIn(REPORT_SKIPPED_LINE.format(count=3, path=self.slots / "history.jsonl"),
                       result.stderr.splitlines())
+
+
+NOTING_CHILD = """
+import fcntl, sys, time
+from agent_tools.delivery import bound_doing
+mode, path = sys.argv[1], sys.argv[2]
+bound_doing.note("member", "fixture-member", "running")
+if mode == "lock":
+    bound_doing.note("lock", path, "waiting")
+    with open(path) as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+else:
+    bound_doing.note("build", "fixture#build", "running")
+    time.sleep(60)
+"""
+
+
+class DoingTest(SlotHarness, unittest.TestCase):
+    def ended_at_its_bound(self, argv, cwd):
+        report = self.marks / "doing-report.json"
+        proc = self.start("noting", "--report", str(report), argv=argv, cwd=cwd)
+        code, err = self.finish(proc, timeout=20)
+        self.assertEqual(code, verify_slot.BOUND_EXIT, err)
+        lines = err.splitlines()
+        (bound,) = [at for at, line in enumerate(lines) if "ran past its 1s bound" in line]
+        return lines[bound + 1:], json.loads(report.read_text())
+
+    def test_a_command_ended_at_its_bound_names_its_member_and_the_lock_it_waited_on_or_the_build_it_ran(self):
+        lock = Path(self.home) / "fixture.lock"
+        lock.write_text("")
+        waits, builds = ([sys.executable, "-c", NOTING_CHILD, mode, str(lock)] for mode in ("lock", "build"))
+        self.declare(verify_short_lane={
+            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [waits, builds]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        with open(lock) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            after, report = self.ended_at_its_bound(waits, alpha)
+        self.assertTrue(after[0].startswith("verify-slot:"), after)
+        self.assertIn("fixture-member", after[0])
+        self.assertIn(str(lock), after[0])
+        self.assertEqual(report["doing"], {"member": "fixture-member", "lock": str(lock), "build": None})
+        after, report = self.ended_at_its_bound(builds, alpha)
+        self.assertIn("fixture-member", after[0])
+        self.assertIn("fixture#build", after[0])
+        self.assertEqual(report["doing"], {"member": "fixture-member", "lock": None, "build": "fixture#build"})
+        self.assertEqual(list(self.slots.glob("*doing*")), [])
+
+
+PREPARED_COMMAND = """
+import os, sys
+marks = sys.argv[1]
+open(os.path.join(marks, "command.ran"), "w").close()
+ok = os.path.exists(os.path.join(marks, "prepared")) and os.environ.get("VERIFY_SLOT_BOUND_SECONDS") == "1"
+sys.exit(0 if ok else 9)
+"""
+SLOW_PREPARE = "import sys, time; time.sleep(2); open(sys.argv[1] + '/prepared', 'w').close()"
+
+
+class PrepareTest(SlotHarness, unittest.TestCase):
+    def test_a_declared_prepare_runs_before_the_bound_and_a_failed_one_stops_the_command(self):
+        command = [sys.executable, "-c", PREPARED_COMMAND, str(self.marks)]
+        slow = [sys.executable, "-c", SLOW_PREPARE, str(self.marks)]
+        failing = [sys.executable, "-c", "import sys; sys.exit(3)"]
+        stopped = [*command, "stopped"]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [
+            {"argv": command, "prepare": slow}, {"argv": stopped, "prepare": failing}]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        code, err = self.finish(self.start("prepared", argv=command, cwd=alpha), timeout=20)
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.marks / "prepared").exists())
+        (self.marks / "command.ran").unlink()
+        code, err = self.finish(self.start("stopped", argv=stopped, cwd=alpha), timeout=20)
+        self.assertEqual(code, 3, err)
+        self.assertIn(verify_slot.PREPARE_FAILED_LINE.format(argv=shlex.join(failing), code=3), err.splitlines())
+        self.assertFalse((self.marks / "command.ran").exists())
+
+    def test_a_prepare_run_time_is_not_the_commands_wait(self):
+        command = [sys.executable, "-c", PREPARED_COMMAND, str(self.marks)]
+        slow = [sys.executable, "-c", SLOW_PREPARE, str(self.marks)]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [
+            {"argv": command, "prepare": slow}]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        report = self.marks / "prepare-report.json"
+        code, err = self.finish(self.start("prepared", "--report", str(report), argv=command, cwd=alpha), timeout=20)
+        self.assertEqual(code, 0, err)
+        self.assertLess(json.loads(report.read_text())["waited_seconds"], 1.0)  # the prepare took 2 s
 
 
 class _OffsetClock:
