@@ -2046,17 +2046,19 @@ class QuestionViewTest(unittest.TestCase):
     def test_an_unmarked_picture_with_the_id_of_a_matched_one_stays_shown_and_uncounted(self):
         x, y = "a" * 40, "b" * 40
         same = QuestionPicture("a" * 64, "the page before", "before")
+        unmatched = QuestionPicture("c" * 64, "the settings page", None, unchanged=True)
         posted = Question(
             40, 0, T0, False, "Approve the look?", "the look", ("Approve", "Change"), "Approve",
             answer="Approve", chosen="Approve", answered_at=T0, pictures=(same,),
             look=QuestionLook(12, 34, x, "Approve"), look_state="posted")
         repeat = Question(
             41, 0, T0, False, "Approve the look again?", "the look", ("Approve", "Change"), "Approve",
-            pictures=(dataclasses.replace(same, unchanged=True), dataclasses.replace(same, line="the page after", pair="after")),
+            pictures=(dataclasses.replace(same, unchanged=True), unmatched,
+                      dataclasses.replace(same, line="the page after", pair="after")),
             look=QuestionLook(12, 34, y, "Approve", repeat=(x, "the pictures re-shot differ")))
         state_ = dataclasses.replace(started(A), questions=(posted, repeat))
         (found,) = derive_view([state("p00", 1)], sprints={A: state_})["inbox"]["open"]
-        self.assertEqual([p["line"] for p in found["pictures"]], ["the page after"])
+        self.assertEqual([p["line"] for p in found["pictures"]], ["the settings page", "the page after"])
         self.assertTrue(found["context"].endswith("1 more picture is the same as the one you approved"))
 
     def test_a_repeat_card_hides_nothing_for_an_approval_not_recorded_or_from_another_project(self):
