@@ -195,6 +195,15 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    unreadable picture is still a usage error. An approval with no `pictures` field keeps the bare
    `own-files-touched`. The reuse check is the strict `look_marker.carry_line` of the picture-match form,
    so a digest-only line of the pair does not stop the write. `rule` may therefore be `picture-match`.
+   Page files (issue 2546): `--own-files` with no pictures given tries the page-files rule when
+   `look_marker.settle_own_files` decides false, before it answers `own-files-touched`, so the order is own
+   files, then page files. The set file at the base is read once (absent: `needed` with `no-look-files`);
+   `look_marker.page_file_changed` naming a file of a look set or one of `look_marker.PICTURE_TOOL_FILES` in
+   `A...H` is `needed` with `page-file-changed: <file>` (`rule` stays `own-files`); otherwise it is `carried`
+   with `rule` `page-files` and `pictures` null, the comment id of the candidate's `page_line` when it has one,
+   else of the line written, whose sentence names the look file globs and the fixture files compared. A compare
+   that could not be read whole keeps the bare `own-files-touched`. With pictures given the picture match is
+   tried first and the page-files rule is not.
    An approval with a `pictures` digest and no picture given (the manager took the pictures)
    is carried by the own-files rule once the pictures' inputs are also unchanged: it is decided as
    `--own-files` is, then `A...H` must list no file of a look file set at the base (`.github/look-files.json`,
@@ -528,6 +537,7 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         return needed("pictures-unreadable")
     state["rule"] = rule
     inputs = False
+    globs: tuple[str, ...] = ()
     match = bool(args.own_files and candidate.pictures is not None and args.paths)
     if rule == lm.PICTURES_RULE:
         if args.digest is None:
@@ -562,6 +572,17 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
                         return needed("pictures-differ: " + ", ".join(path for _, path in args.paths))
                 elif inputs and touched is not None:
                     return needed(f"own-files-touched: {touched}")
+                elif args.own_files and not args.paths \
+                        and lm.compare_files(read(lm.compare_path(args.from_head, args.head))) is not None:
+                    # A merge changed an own file: the approval stands when it changed no file the page is made of.
+                    contents = read(lm.contents_path(base))
+                    if contents is None:
+                        return needed("no-look-files")
+                    changed = lm.page_file_changed(args.from_head, args.head, _seen(args, base, read, True))
+                    if changed is not None:
+                        return needed(f"page-file-changed: {changed}")
+                    rule = state["rule"] = lm.PAGE_FILES_RULE
+                    globs = tuple(g for group in (lm.read_look_files(contents) or {}).values() for g in group)
                 else:
                     return needed("own-files-touched")
             if inputs:
@@ -579,6 +600,8 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
         raise forge_api.ForgeError("payload_invalid", str(error)) from None
     if rule == lm.OWN_FILES_RULE:
         existing = candidate.own_line
+    elif rule == lm.PAGE_FILES_RULE:
+        existing = candidate.page_line
     elif rule == lm.PICTURE_MATCH_RULE:
         existing = lm.carry_line(comments, args.issue, args.pr, args.from_head, args.head, args.digest, rule)
     else:
@@ -586,10 +609,10 @@ def carry_result(repo: str, issue: int, pr: int, head: str, from_head: str | Non
     if existing is not None:
         return finish("carried", comment_id=existing)
     pictures = args.digest if rule in (lm.PICTURES_RULE, lm.PICTURE_MATCH_RULE) else None
-    named = rule if rule in (lm.OWN_FILES_RULE, lm.PICTURE_MATCH_RULE) else None
+    named = rule if rule in (lm.OWN_FILES_RULE, lm.PICTURE_MATCH_RULE, lm.PAGE_FILES_RULE) else None
     fields = lm.carry_fields(args.issue, args.pr, args.from_head, args.head, pictures, named)
     result = forge_markers.write(args.repo, args.issue, lm.CARRY_KIND, fields,
-                                 lm.carry_sentence(args.pr, args.from_head, args.head, rule, inputs), match=fields,
+                                 lm.carry_sentence(args.pr, args.from_head, args.head, rule, inputs, globs), match=fields,
                                  associations=lm.TRUSTED,
                                  accept=lambda m: lm.carry_matches(m.fields, args.issue, args.pr, args.from_head,
                                                                    args.head, pictures, named))

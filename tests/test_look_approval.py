@@ -1093,20 +1093,50 @@ class CarryVerbTest(unittest.TestCase):
         self.assertEqual(self.world.stored()[-1]["body"].splitlines()[0],
                          f"<!-- agent:look-carry v1 issue=7 pr=12 from={A} to={HEAD} rule=own-files -->")
         self.assertEqual(len(self.posted()), 1)
-        self.seed([self.pics(5)], self.touched())
+        compares = self.touched()
+        compares[f"contents/.github/look-files.json?ref={B}"] = CONSOLE
+        self.seed([self.pics(5)], compares)
         out = look_approval.carry_own_files(SLUG, ISSUE, PR, HEAD)
         self.assertEqual((out["verdict"], out["reason"], out["rule"], out["comment_id"]),
-                         ("needed", "own-files-touched", "own-files", None))
+                         ("needed", f"page-file-changed: {PAGE}", "own-files", None))
         self.assertEqual(len(self.posted()), 1)
 
     def test_carry_own_files_refuses_when_a_merge_touches_an_own_file(self):
-        compares = self.merges()
-        compares[f"compare/{A}...{HEAD}"] = cmp([PAGE])
+        compares = self.touched()
+        compares[f"contents/.github/look-files.json?ref={B}"] = CONSOLE
         self.seed([self.pics(5)], compares)
         code, out = self.own_files_run()
         self.assertEqual((code, out["verdict"], out["reason"], out["rule"], out["comment_id"]),
-                         (0, "needed", "own-files-touched", "own-files", None))
+                         (0, "needed", f"page-file-changed: {PAGE}", "own-files", None))
         self.assertEqual(self.posted(), [])
+
+    def test_carry_own_files_carries_by_the_page_files_rule_across_four_merges_that_touch_an_own_file(self):
+        skips = "python/agent_tools/delivery/allowed_skips.json"
+        heads = [str(n) * 40 for n in (1, 2, 3, 4)]
+        for count, head in enumerate(heads, 1):
+            with self.subTest(head=head):
+                self.world = ForgeWorld(self)
+                chain = [(A, [FORK])] + [(h, [heads[i - 1] if i else A, self.X]) for i, h in enumerate(heads[:count])]
+                compares = {f"compare/{B}...{A}": cmp([PAGE, skips], commits=[(A, [FORK])]),
+                            f"compare/{A}...{head}": cmp([skips]),
+                            f"compare/{B}...{head}": cmp([PAGE, skips], commits=chain),
+                            f"contents/.github/look-files.json?ref={B}": CONSOLE}
+                self.seed([self.pics(5)], compares, head=head)
+                argv = ["--repo", SLUG, "--issue", "7", "--pr", "12", "--head", head]
+                out = look_approval.carry_own_files(SLUG, ISSUE, PR, head)
+                self.assertEqual((out["verdict"], out["from"], out["reason"], out["rule"], out["pictures"],
+                                  out["comment_id"]), ("carried", A, None, "page-files", None, 100))
+                line = self.world.stored()[-1]["body"]
+                self.assertEqual(line.splitlines()[0], f"<!-- agent:look-carry v1 issue=7 pr=12 from={A} to={head} "
+                                                       f"rule=page-files -->")
+                self.assertIn("python/agent_tools/console/**", line)
+                self.assertIn("tests/console_screenshots.py", line)
+                code, status = run("status", *argv)
+                self.assertEqual((code, status["verdict"], status["comment_id"], status["kept_from"]),
+                                 (0, "approved", 5, A))
+                again = look_approval.carry_own_files(SLUG, ISSUE, PR, head)
+                self.assertEqual((again["verdict"], again["rule"], again["comment_id"]), ("carried", "page-files", 100))
+                self.assertEqual(len(self.posted()), 1)
 
     def test_carry_own_files_refuses_a_malformed_pictures_field(self):
         bad = comment(5, forge_markers.render(lm.KIND, {"issue": "7", "pr": "12", "head": A,

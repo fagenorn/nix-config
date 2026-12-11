@@ -232,21 +232,22 @@ class LookLandTest(LedgerMaker, Replayed):
             # rule cannot call the merge clean, the own-files rule does not read patches
             "merge": ({**merged, f"compare/{H1}...{H2}": listing, f"compare/{H1}...{main_commit}": listing,
                        f"compare/{main_commit}...{H2}": cmp([PAGE]), f"compare/{main_commit}...{H1}": cmp([PAGE])},
-                      "held", 1),
+                      "held", 1, "own-files"),
             # a clean merge by the issue 1211 rule too: the own-files carry still runs and records its line
             "clean merge": ({**merged, f"compare/{H1}...{H2}": cmp([other]),
                              f"compare/{H1}...{main_commit}": cmp([other]),
                              f"compare/{main_commit}...{H2}": cmp([PAGE]), f"compare/{main_commit}...{H1}": cmp([PAGE])},
-                            "held", 1),
-            "fix": ({f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0),
-            "fix of a test file": ({f"compare/{H1}...{H2}": cmp(["tests/test_greet.py"])}, "look", 0),
-            "resolution": ({**merged, f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0),
+                            "held", 1, "own-files"),
+            "fix": ({f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0, None),
+            "fix of a test file": ({f"compare/{H1}...{H2}": cmp(["tests/test_greet.py"])}, "look", 0, None),
+            "resolution": ({**merged, f"compare/{H1}...{H2}": cmp([PAGE])}, "look", 0, None),
+            # the merge changed an own file but no file that can change the page: the page-files rule carries it
             "resolution outside the look files": ({**owned, **merged, f"compare/{H1}...{H2}": cmp([docs]),
                                                    f"compare/{H1}...{main_commit}": cmp(),
                                                    f"compare/{main_commit}...{H2}": cmp([docs]),
-                                                   f"compare/{main_commit}...{H1}": cmp()}, "look", 0),
+                                                   f"compare/{main_commit}...{H1}": cmp()}, "held", 1, "page-files"),
         }
-        for name, (compares, verdict, lines) in cases.items():
+        for name, (compares, verdict, lines, rule) in cases.items():
             with self.subTest(name):
                 status, answer = self.held(H1, compares)
 
@@ -255,7 +256,7 @@ class LookLandTest(LedgerMaker, Replayed):
                 carried = [c["body"].splitlines()[0] for c in self.forge.stored()
                            if c["body"].startswith("<!-- agent:look-carry")]
                 self.assertEqual(carried, [f"<!-- agent:look-carry v1 issue={ISSUE} pr={PR} from={H1} to={H2}"
-                                           " rule=own-files -->"] * lines)
+                                           f" rule={rule} -->"] * lines)
 
     def test_approving_the_head_that_moved_in_land_merges_it_at_the_first_continue(self):
         approved = [("renew", "renewed"), LOOKED, ("reread", "approved", {"answer": "approved", "words": None}),
