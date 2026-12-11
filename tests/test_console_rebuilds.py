@@ -488,6 +488,50 @@ class InputCompareTest(Case):
         self.assertEqual(self.plans_after(set_in_place), (0, 2))
 
 
+class PassCountTest(Case):
+    """Each UTC hour the log carries one line with the passes skipped and run in it (#2647)."""
+
+    HOUR = 3600
+    START = 1_796_898_000.0  # 2026-12-10T10:20:00Z
+
+    def test_each_hour_the_log_carries_one_line_with_the_skipped_and_run_passes(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0  # the passes that set the service up are not the ones under test
+        skipped = lambda: svc._publish(cause="poll_sessions")  # noqa: E731 -- equal inputs, no force: drawn with no derive
+        run = lambda: svc._publish(cause="due")  # noqa: E731 -- forced: plans and derives
+
+        def fail():
+            with mock.patch.object(service, "derive_view", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+                run()
+
+        def lines():
+            return [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            skipped(), run(), skipped(), skipped()  # 10:20 to 10:59: three skipped, one run
+            svc.poll_pass_counts()
+            now[0] = self.START + 30 * MINUTE
+            svc.poll_pass_counts()
+            self.assertEqual(lines(), [], "no line within the hour")
+            now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
+            self.assertEqual(lines(), [], "no line without the step")
+            svc.poll_pass_counts()
+            self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1"])
+            skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
+            now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
+            svc.poll_pass_counts()
+            svc.poll_pass_counts()
+        self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1",
+                                   "console: passes 2026-12-10T11 skipped 2 run 2"])
+
+
 def rebuilt_writes(svc):
     return svc._rebuild_tally.get("write", [0, 0.0])[0]
 
