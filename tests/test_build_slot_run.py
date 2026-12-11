@@ -95,7 +95,7 @@ class BuildSlotRunTest(unittest.TestCase):
         footprint.chmod(0o755)
         patched = mock.patch.dict(os.environ, {
             build_slot.DIR_ENV: str(self.slots), "VERIFY_SLOT_DIR": str(self.history.parent),
-            "VERIFY_SLOT_FOOTPRINT": str(footprint)})
+            "VERIFY_SLOT_FOOTPRINT": str(footprint), "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"})
         patched.start()
         self.addCleanup(patched.stop)
         for name in SLOT_AND_DOTNET_ENV:  # the proof itself may run inside a held slot, which sets these for its children

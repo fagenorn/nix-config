@@ -831,7 +831,8 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None) -> int:
     # A signal that arrived while the child was being created found no child to forward to.
     if run.received is not None:
         run.handle(run.received, None)
-    sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path())
+    first, interval = verify_tree.schedule()
+    sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval)
     sampler.start()
     try:
         code = _wait_forwarded(child, run) if bound is None else _wait_bounded(child, bound, run)

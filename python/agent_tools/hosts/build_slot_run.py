@@ -70,7 +70,8 @@ def _start(argv: list[str], measured: bool) -> tuple[int, tuple[int | None, str 
     The command is killed and waited for when an exception reaches this wait; a Ctrl-C is answered as the exit 130 so
     the hold is still recorded. The sampler stops as soon as the command has exited."""
     child = subprocess.Popen(argv, pass_fds=build_slot.fds(), env=build_slot.dotnet_off(os.environ))
-    sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path()) if measured else None
+    first, interval = verify_tree.schedule()
+    sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval) if measured else None
     if sampler is not None:
         sampler.start()
     try:

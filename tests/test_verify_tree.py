@@ -66,7 +66,8 @@ class VerifyRunTreeTest(unittest.TestCase):
 
     def run_verify(self, argv, footprint):
         env = {**os.environ, "PYTHONPATH": str(ROOT / "python"), "HOME": str(self.d / "home"),
-               "VERIFY_SLOT_DIR": str(self.d / "slots"), "VERIFY_SLOT_FOOTPRINT": str(footprint)}
+               "VERIFY_SLOT_DIR": str(self.d / "slots"), "VERIFY_SLOT_FOOTPRINT": str(footprint),
+               "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"}
         (self.d / "home").mkdir(exist_ok=True)
         result = subprocess.run(
             [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", *argv],
@@ -103,7 +104,7 @@ class VerifyRunTreeTest(unittest.TestCase):
         self.addCleanup(child.kill)
         ticks = iter(range(1000))
         clock = lambda: datetime(2026, 11, 24, 12, 0, next(ticks), tzinfo=timezone.utc)
-        peak = verify_tree.TreePeak(child.pid, str(fake), interval=0.05, clock=clock)
+        peak = verify_tree.TreePeak(child.pid, str(fake), first=0, interval=0.05, clock=clock)
         peak.start()
         deadline = time.monotonic() + 10
         while len(self.log_lines()) < 5 and time.monotonic() < deadline:
@@ -113,6 +114,38 @@ class VerifyRunTreeTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(result, (3 * GIB, "2026-11-24T12:00:01Z"))
         self.assertEqual(len(self.log_lines()), reads)
+
+    def test_a_seventy_second_command_is_read_at_five_thirty_five_and_sixty_five_seconds(self):
+        now = [0.0]
+        reads = []
+
+        def wait(timeout):  # a stop at 70 s ends the wait that reaches it
+            if now[0] + timeout >= 70:
+                now[0] = 70.0
+                return True
+            now[0] += timeout
+            return False
+
+        def read(footprint, pid):
+            reads.append(now[0])
+            return GIB
+
+        fake = fake_footprint(self.d, [TREE])
+        with mock.patch.object(verify_tree, "read_tree", read):
+            peak = verify_tree.TreePeak(os.getpid(), str(fake), monotonic=lambda: now[0], wait=wait)
+            peak.start()
+            peak._thread.join(10)
+        self.assertEqual(reads, [5.0, 35.0, 65.0])
+        self.assertEqual(peak.stop()[0], GIB)
+
+    def test_the_tree_schedule_seam_takes_two_positive_finite_numbers_else_the_defaults(self):
+        defaults = (verify_tree.TREE_FIRST_SECONDS, verify_tree.TREE_SECONDS)
+        self.assertEqual(defaults, (5.0, 30.0))
+        self.assertEqual(verify_tree.schedule({}), defaults)
+        self.assertEqual(verify_tree.schedule({"VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"}), (0.05, 0.2))
+        for bad in ("", "1", "1,2,3", "x,2", "0,2", "1,-2", "nan,2", "1,inf"):
+            with self.subTest(bad=bad):
+                self.assertEqual(verify_tree.schedule({"VERIFY_SLOT_TREE_SECONDS": bad}), defaults)
 
     def test_a_report_counts_only_as_a_complete_byte_report(self):
         self.assertEqual(verify_tree.parse_tree(TREE), 3 * GIB)
@@ -162,7 +195,7 @@ class VerifyRunTreeTest(unittest.TestCase):
             '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-j" ]; then dest="$2"; fi; shift; done\n'
             f'sleep 1.5\ncp "{report}" "$dest"\n')
         slow.chmod(0o755)
-        peak = verify_tree.TreePeak(os.getpid(), str(slow), interval=60)
+        peak = verify_tree.TreePeak(os.getpid(), str(slow), first=0, interval=60)
         peak.start()
         figure, at = peak.stop()
         self.assertEqual(figure, 3 * GIB)
