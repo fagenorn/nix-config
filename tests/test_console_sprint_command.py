@@ -1830,7 +1830,8 @@ class ManagerContractTest(unittest.TestCase):
                        "marks only a question that stops all work",
                        "`replaces` is only for a question that changes",
                        "A replacing question keeps the waiting time of the question it replaces",
-                       "are never carried again in a later round, in any form",
+                       "are never carried again unchanged in a later round, in any form: "
+                       "neither as a new question nor with `replaces`",
                        "A `replaces` that changes nothing is refused with the reason"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, questions)
