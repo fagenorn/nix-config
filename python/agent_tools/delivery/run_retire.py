@@ -36,7 +36,7 @@ unmerged work, an open pull request, a claim the run never recorded). It takes n
 `<root>` and takes the newest root run of each issue of the project that was created under the current tracker identity
 (`engine_housekeeping.tracker_identity`) and is stopped and not ended, except the run of `<n>`, the issue being delivered. It asks the
 tracker once per such issue (`engine_housekeeping.default_tracker`, within `engine_housekeeping.SWEEP_SECONDS`; an issue the tracker cannot read
-is skipped) and, for each closed issue, plans the retire as `retire` does (without `--discard`): a run with a live holder, unmerged work or an
+is skipped; so is a run directory whose `run.json` or ledger cannot be read) and, for each closed issue, plans the retire as `retire` does (without `--discard`): a run with a live holder, unmerged work or an
 open pull request is left unchanged and named in `kept` with its reason; any other is retired with reason `closed`, claim, event, history line and
 retire mark as above. It prints `{verdict: "swept", retired: [{issue, run, branch, head}], kept: [{issue, run, reason}]}`. A tracker or forge
 failure is exit 1 and `{verdict: "error", reason}` with nothing written, every read coming before the first write. It never deletes a run directory.
@@ -313,10 +313,13 @@ def _stopped_runs(root: Path, snapshot: dict, skip: int) -> dict[int, Path]:
         if match is None or int(match.group(1)) == skip or int(match.group(1)) in found:
             continue
         issue = int(match.group(1))
-        newest = engine_ledger.find_run(root, issue, project)
-        if newest is not None and engine_ledger.read_run(newest).get("tracker") == identity \
-                and _unretirable(_state(newest)) is None:
-            found[issue] = newest
+        try:  # one run of the shared root that cannot be read (another project's, half-created) is skipped, not the pass
+            newest = engine_ledger.find_run(root, issue, project)
+            if newest is not None and engine_ledger.read_run(newest).get("tracker") == identity \
+                    and _unretirable(_state(newest)) is None:
+                found[issue] = newest
+        except engine_ledger.LedgerError:
+            continue
     return found
 
 

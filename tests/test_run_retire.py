@@ -228,6 +228,14 @@ SWEEP_GH = ('#!/bin/sh\nfor last; do :; done\ncase "$last" in\n  */issues/*) cat
 
 
 class SweepTest(RetireCase):
+    def closed_issue(self, issue: int) -> None:
+        gh = self.project.bin / "gh"
+        gh.write_text(SWEEP_GH % {"dir": self.project.tmp}, encoding="utf-8")
+        gh.chmod(0o755)
+        (self.project.tmp / f"issue-{issue}.json").write_text(json.dumps({
+            "number": issue, "state": "closed", "closed_at": "2026-12-06T00:00:00Z", "title": "t", "body": None,
+            "repository_url": f"https://api.github.com/repos/{PROJECT}"}), encoding="utf-8")
+
     def branch_in_worktree(self, issue: int, name: str) -> Path:
         tree = self.project.tmp / name
         self.project.world.git(self.project.root, "worktree", "add", "-q", "-b", name, str(tree), "main")
@@ -268,3 +276,18 @@ class SweepTest(RetireCase):
         self.assertTrue(all(run.is_dir() for run in runs.values()))
         self.assertIn(f"release --repo {PROJECT} --issue {merged} --holder host/{merged}-holder", self.claims.read_text())
         self.assertNotIn(f"--issue {ahead}", self.claims.read_text())
+
+
+    def test_a_run_directory_whose_run_json_cannot_be_read_does_not_stop_the_sweep(self):
+        self.closed_issue(11)
+        stopped = self.seed(11)
+        with self.project.inside():
+            broken = engine_ledger.runs_root() / "99-20261101T000000Z-abcd"
+        broken.mkdir()
+        (broken / "run.json").write_text("{}", encoding="utf-8")
+
+        code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", "13")
+
+        self.assertEqual(code, 0, out)
+        self.assertEqual([entry["run"] for entry in json.loads(out)["retired"]], [stopped.name])
+        self.assertEqual(self.status(11)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
