@@ -8,6 +8,8 @@ import http.client
 import io
 import json
 import os
+import re
+import sys
 import threading
 import time
 import unittest
@@ -34,6 +36,13 @@ COLLEAGUE = "colleague@example.invalid"
 # or the pass's own bookkeeping that releasing `_ingest` reads.
 FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_name", "_launcher", "_nudger", "_revive_since_ms",
                    "_ingest", "_stale", "_marked", "_drawn"})
+
+
+def without_held(lines):
+    """The lines with the trailing ` held <digits>` removed; each must end in it (the byte count depends on the interpreter)."""
+    stripped = [re.fullmatch(r"(.*) held \d+", line) for line in lines]
+    assert all(stripped), lines
+    return [match.group(1) for match in stripped]
 
 
 def reading(utilization, session_id="ses-1"):
@@ -541,13 +550,14 @@ class PassCountTest(Case):
             now[0] = self.START + 45 * MINUTE  # 11:05: past a boundary, with no step to say so
             self.assertEqual(lines(), [], "no line without the step")
             svc.poll_pass_counts()
-            self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -"])
+            self.assertEqual(without_held(lines()), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -"])
             skipped(), fail(), run(), skipped()  # 11:05: a failed pass is a run, and so is its retry
             now[0] = self.START + 2 * self.HOUR  # 12:20: past the second boundary
             svc.poll_pass_counts()
             svc.poll_pass_counts()
-        self.assertEqual(lines(), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -",
-                                   "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst -"])
+        self.assertEqual(without_held(lines()), [
+            "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 writes 0 median - worst -",
+            "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 writes 0 median - worst -"])
 
 
     def test_each_run_pass_is_counted_under_the_input_or_term_that_asked_for_it(self):
@@ -620,6 +630,45 @@ class PassCountTest(Case):
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
         self.assertEqual(len(lines), 1)
         self.assertIn(" writes 3 median 5.00 worst 7.50", lines[0])
+
+
+    def test_the_hourly_line_carries_the_size_of_the_held_copy_of_the_inputs(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        err = io.StringIO()
+
+        def hour_ends(hours):
+            """The line the hour's end writes: the held figure it carries, after the one line of the hour."""
+            now[0] = self.START + hours * self.HOUR
+            before = err.getvalue()
+            svc.poll_pass_counts()
+            lines = [line for line in err.getvalue()[len(before):].splitlines() if line.startswith("console: passes")]
+            self.assertEqual(len(lines), 1)
+            return int(re.search(r" held (\d+)$", lines[0]).group(1))
+
+        def grow(entries, **replaced):
+            """More entries of the in-place `_suite_time`, and inputs replaced; then a pass that pins the copy of them."""
+            with svc._ingest:
+                for name, value in replaced.items():
+                    setattr(svc, name, value)
+                for number in range(entries):
+                    svc._suite_time[f"owner/grown{len(svc._suite_time)}"] = suite_time.SuiteTime((float(number),), f"Suite time {number} min")
+            svc._publish(cause="poll_sessions")
+
+        with contextlib.redirect_stderr(err):
+            grow(50)
+            first = hour_ends(1)
+            shared = {f"k{number}": number for number in range(20_000)}  # held by the live service once the pass pins it
+            grow(200, _account_numbers={**svc._account_numbers, **shared})
+            second = hour_ends(2)
+        self.assertGreater(first, 0)
+        self.assertGreater(second, first, "the copy of the in-place input grew")
+        self.assertLess(second - first, sys.getsizeof(shared), "an object the live service still holds is not the held copy")
 
 
 def rebuilt_writes(svc):

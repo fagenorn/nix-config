@@ -59,7 +59,7 @@ alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the 
 skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
 misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s>` line to
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> held <bytes>` line to
 stderr when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
 match; run is a pass that planned and derived, published or failed. Each run pass is counted under the name of what asked for it (#2667),
 the first of: `first` (no pass has planned in this process), `unkeyed` (the last pass left no signature), the first member of the signature
@@ -69,6 +69,8 @@ the floor; a failed pass's re-force is `retry`). The names follow `by`, most fre
 Each write to the desk made while a reader is connected is timed from its answer to the pass that draws or skips it, read on `request_clock`
 (`note_write_answered`, `_resolve_writes`): the count, median and worst of the hour's follow `writes` with two decimals (`writes 0 median - worst -`
 when none); a write whose pass failed waits for the retry's, and one still unresolved when the last reader leaves is not timed (#2667).
+The size of the held copy follows `held`, in bytes: read once an hour under `_ingest` (`_held_bytes`), the deep size of the members of the pinned
+signature that are not the live object, leaving out whatever the live inputs reach; 0 with no signature (#2667).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -2175,6 +2177,7 @@ import copy
 import dataclasses
 import errno
 import fcntl
+import gc
 import glob
 import hashlib
 import hmac
@@ -6191,7 +6194,7 @@ class ConsoleService(ActionPermit):
             self._pending_writes = [(mark, sent) for mark, sent in self._pending_writes if mark > covered]
 
     def poll_pass_counts(self) -> None:
-        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s>` line to stderr when the UTC hour the counts began in has ended, then reset them.
+        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... writes <n> median <s> worst <s> held <bytes>` line to stderr when the UTC hour the counts began in has ended, then reset them.
 
         The first line after a start covers the partial hour from the start (#2647).
         """
@@ -6199,12 +6202,42 @@ class ConsoleService(ActionPermit):
         with self._pass_counts_lock:
             if hour == self._passes_hour:
                 return
+        with self._ingest:  # taken before `_pass_counts_lock`, as `close_reader` does
+            held = self._held_bytes()
+        with self._pass_counts_lock:
+            if hour == self._passes_hour:
+                return
             line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
-                                                     self._write_seconds)
+                                                     self._write_seconds, held)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._pass_reasons.clear()
             self._write_seconds = []
         print(line, file=sys.stderr)
+
+    def _held_bytes(self) -> int:
+        """The bytes the last pass's pinned signature holds of its own (#2667): the deep size of each member that is not the live
+        object, leaving out every object reachable from the live `VIEW_INPUTS` values and counting each object once. `_ingest` held."""
+        if self._last_signature is None:
+            return 0
+        seen: set[int] = set()
+        skipped = (type, types.ModuleType, types.FunctionType, types.BuiltinFunctionType)
+
+        def walk(roots: list, size: bool) -> int:
+            total, pending = 0, list(roots)
+            while pending:
+                item = pending.pop()
+                if id(item) in seen or isinstance(item, skipped):
+                    continue
+                seen.add(id(item))
+                if size:
+                    total += sys.getsizeof(item)
+                pending.extend(gc.get_referents(item))
+            return total
+
+        live = [getattr(self, name) for name in VIEW_INPUTS]
+        held = [member for member, current in zip(self._last_signature[2:], live) if member is not current]
+        walk(live, False)
+        return walk(held, True)
 
     def _input_signature(self, guests: bool) -> tuple:
         """The inputs a pass derives from, read before anything is planned: `guests`, whether a guest server stands, and
