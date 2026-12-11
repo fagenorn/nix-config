@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import peer, service, suite_time
+from agent_tools.console import peer, service, signin, suite_time
 from agent_tools.console.event_log import SHARING_COLLEAGUE, SHARING_TAILNET, EventLog
 
 from . import console_test_support as support
@@ -335,6 +335,28 @@ class IdleRebuildTest(Case):
         self.assertEqual(read_at(), "2026-12-10T10:00:07.000000+00:00")
         self.assertGreater(svc.version, version)
 
+    def test_a_repeat_reading_taken_after_a_sign_in_boundary_is_drawn_at_once_not_at_the_floor(self):
+        """The quiet compare keeps every seq comparison the page makes: a reading below the profile's `account_seq` is not
+        counted, a repeat of its figures above it is, and the row must not wait for the floor to say so (#2701)."""
+        work = self.work_profile()
+        svc = self.start(clock=lambda: time.time(), session_dirs=[work / "sessions"], profile_dirs=[work],
+                         session_poll_seconds=3600)  # verify_signature stays on
+        entry = lambda: [p for p in support.published_view(svc)["capacity"]["profiles"] if p["profile"] == "work"][0]  # noqa: E731
+        svc.ingest_reading(reading(0.42))
+        for step in IDLE_STEPS:
+            getattr(svc, step)()
+        self.assertEqual((entry()["state"], entry()["week_left"]), ("ok", 58))
+        held = svc._capacity.readings["work"].seq
+        with svc._ingest:  # the profile signs out and in to the same account: the reading held is below the new boundary
+            svc._signins = {"work": signin.SignIn("signed_in", None, "2026-12-10T10:00:00+00:00", True, "acc-1", account_seq=held)}
+        svc._publish(cause="poll_sessions")
+        self.assertEqual(entry()["state"], "unknown")
+        svc.ingest_reading(reading(0.42, "ses-2"))  # the same figures, above the boundary
+        self.assertGreater(svc._capacity.readings["work"].seq, held)
+        svc.poll_sessions()  # an unforced mark, no floor
+        self.assertEqual((entry()["state"], entry()["week_left"]), ("ok", 58))
+        self.assertEqual(svc.signature_misses, [])
+
     def test_a_reading_whose_figure_changes_by_one_step_asks_for_a_pass_at_once(self):
         work = self.work_profile()
         logged = ["2026-12-10T10:00:00.000000+00:00"]
@@ -373,9 +395,9 @@ class IdleRebuildTest(Case):
         for figure, (change, shown) in steps.items():
             with self.subTest(figure):
                 logged[0] = f"2026-12-10T10:00:{10 + list(steps).index(figure):02d}.000000+00:00"
-                with mock.patch.object(svc, "_plan", wraps=svc._plan) as plans:
-                    svc.ingest_reading(json.dumps({**base, **change}).encode())  # the mark the reading makes, unforced
-                    self.assertGreaterEqual(plans.call_count, 1)
+                before = svc.version
+                svc.ingest_reading(json.dumps({**base, **change}).encode())  # the mark the reading makes, unforced
+                self.assertGreater(svc.version, before)  # a pass ran and published
                 self.assertEqual(svc._drawn, svc._marked)
                 self.assertEqual(entry()["read_at"], logged[0])  # the page is drawn from this reading
                 self.assertEqual({name: entry()[name] for name in shown}, shown)
@@ -577,16 +599,15 @@ class InputCompareTest(Case):
         def listed_later(svc):  # as `_manager_listed` does: a key of the same dict, to a later time
             svc._last_listed["sprint-1"] = svc._last_listed.get("sprint-1", 0) + 60_000
 
-        named = []
-
-        def listed_later_and_numbered(svc):
+        def listed_later_and_timed(svc):  # a suite time is in the derive's key, so this pass runs and is counted
             listed_later(svc)
-            svc._account_numbers = {**svc._account_numbers, "work": 7}
-            named.append(svc._pass_reason(svc._input_signature(svc._last_signature[0])))  # what the pass the change asks for would be counted under
+            svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
 
         self.assertEqual(self.plans_after(listed_later), (0, 0))
-        self.assertEqual(self.plans_after(listed_later_and_numbered), (0, 1))
-        self.assertEqual(named, ["account_numbers"], "the pass is named for the input that asked for it, not for last_listed")
+        self.assertEqual(self.plans_after(listed_later_and_timed), (0, 2))
+        counted = self.svc._pass_reasons  # before the next call replaces the service
+        self.assertEqual({name: count for name, count in counted.items() if name in ("suite_time", "last_listed")},
+                         {"suite_time": 1}, "the pass is counted for the input that asked for it, not for last_listed")
         # verify_signature plans in its check, so the plans are not counted here: the quiet skip must raise no SignatureMissed
         self.plans_after(listed_later, verify_signature=True)
         self.assertEqual(self.svc.signature_misses, [])

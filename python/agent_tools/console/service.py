@@ -54,7 +54,9 @@ each by identity and then by equality against the last pass's, pinned beside `_l
 `IN_PLACE_INPUTS` member, which the service changes in place). An equal signature on a mark that is not forced draws the writes with no
 `_view_inputs`, `_input_key` or derive; a differing one runs the plan, the key compare and the derive as above. `_capacity` is compared
 through `capacity.figures` (`QUIET_PROJECTIONS`, ADR-console-132): a reading equal in its figures to the account's last, apart from its time
-(`seq`, `at`) and session, is an equal member, so it asks for no pass; the skip it makes re-pins the signature it read, and the floor's
+(`at`) and session, is an equal member, so it asks for no pass (its `seq` counts through its rank against the other readings and the
+`account_seq` of `_signins`, so a reading that falls on the other side of a sign-in boundary differs); the skip it makes re-pins only
+`_capacity` and `_last_listed` of the signature, and the floor's
 pass (below) draws the new time, so the age on the page is at most a floor plus one poll round old. A change in any figure differs at once.
 `verify_signature` (on in `console_test_support`) also computes the key on an equal signature, with `_capacity` as the last drawn pass held
 it (`_drawn_capacity`, which the quiet compare does not move) and `_last_listed` likewise (`_drawn_last_listed`, its pinned copy; a listing's time alone asks for no pass), and raises `SignatureMissed` when it differs. The clock forces no
@@ -5015,23 +5017,27 @@ def _same_member(pinned: object, current: object) -> bool:
         return False
 
 
-# The members compared through a projection that drops what the page does not derive from (#2701): signature name -> projection.
+# The members compared through a projection that drops what the page does not derive from (#2701): signature name -> projection,
+# called with the member and the pinned signature's `signins` (the page compares a reading's seq with each `account_seq`).
 # `last_listed` keeps nothing: a listing's time never asks for a pass by itself (the floor's pass draws what it shows).
-QUIET_PROJECTIONS: dict[str, Callable[[object], object]] = {"capacity": capacity.figures, "last_listed": lambda listed: None}
+QUIET_PROJECTIONS: dict[str, Callable[[object, object], object]] = {"capacity": capacity.figures, "last_listed": lambda listed, signins: None}
 QUIET_AT = tuple(SIGNATURE_NAMES.index(name) for name in QUIET_PROJECTIONS)  # their places in a signature
 CAPACITY_AT = SIGNATURE_NAMES.index("capacity")
 LAST_LISTED_AT = SIGNATURE_NAMES.index("last_listed")
+SIGNINS_AT = SIGNATURE_NAMES.index("signins")
 
 
-def _same_quiet(name: str, pinned: object, current: object) -> bool:
-    """`_same_member`, and for a member with a projection (`QUIET_PROJECTIONS`) also equal in what the projection keeps."""
+def _same_quiet(name: str, pinned: object, current: object, signins: object) -> bool:
+    """`_same_member`, and for a member with a projection (`QUIET_PROJECTIONS`) also equal in what the projection keeps, with
+    both sides ranked against the `account_seq` of `signins` (the pinned signature's: a signature whose `signins` differ is not
+    the same whatever this says)."""
     if _same_member(pinned, current):
         return True
     project = QUIET_PROJECTIONS.get(name)
     if project is None:
         return False
     try:
-        return bool(project(pinned) == project(current))
+        return bool(project(pinned, signins) == project(current, signins))
     except Exception:
         return False
 
@@ -5039,7 +5045,7 @@ def _same_quiet(name: str, pinned: object, current: object) -> bool:
 def _same_signature(pinned: tuple, current: tuple) -> bool:
     """Whether every member of `current` is the object pinned, or equals it (`_same_quiet`: a member that differs only in what
     the page does not show counts as equal)."""
-    return len(pinned) == len(current) and all(_same_quiet(n, a, b) for n, a, b in zip(SIGNATURE_NAMES, pinned, current))
+    return len(pinned) == len(current) and all(_same_quiet(n, a, b, pinned[SIGNINS_AT]) for n, a, b in zip(SIGNATURE_NAMES, pinned, current))
 
 
 def _input_key(arguments: object) -> bytes:
@@ -6141,7 +6147,7 @@ class ConsoleService(ActionPermit):
                         by_capacity, by_last_listed = (not _same_member(self._last_signature[at], signature[at]) for at in (CAPACITY_AT, LAST_LISTED_AT))
                         if by_capacity or by_last_listed:
                             self._count_quiet(by_capacity, by_last_listed)
-                            self._last_signature = self._pin_signature(signature)  # the next reading is compared with this one (#2701)
+                            self._last_signature = self._repin_quiet(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
                         with self._published:
                             self._drawn = covered
@@ -6225,7 +6231,7 @@ class ConsoleService(ActionPermit):
         if self._last_signature is None:
             return "unkeyed"
         for name, pinned, current in zip(SIGNATURE_NAMES, self._last_signature, signature):
-            if not _same_quiet(name, pinned, current):
+            if not _same_quiet(name, pinned, current, self._last_signature[SIGNINS_AT]):
                 return name
         return forced_by or "floor"
 
@@ -6312,6 +6318,14 @@ class ConsoleService(ActionPermit):
     def _pin_signature(signature: tuple) -> tuple:
         """`signature` as a later pass compares against it: the objects themselves, and a copy of each input changed in place."""
         return (*signature[:2], *(_pinned(name, value) for name, value in zip(VIEW_INPUTS, signature[2:])))
+
+    def _repin_quiet(self, signature: tuple) -> tuple:
+        """The last signature with its `QUIET_PROJECTIONS` members (`_capacity`, `_last_listed`) pinned from `signature`: every
+        other member is equal to the one pinned, so a quiet skip moves only these two."""
+        moved = list(self._last_signature)
+        for at in QUIET_AT:
+            moved[at] = _pinned("_" + SIGNATURE_NAMES[at], signature[at])
+        return tuple(moved)
 
     def _check_signature(self, guests: bool, last: tuple[bytes, float]) -> None:
         """`verify_signature`: a signature that says nothing changed must agree with the full key at the last rebuild's clock."""

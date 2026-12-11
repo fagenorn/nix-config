@@ -284,17 +284,25 @@ def _figure(held: Reading) -> tuple:
     return tuple(getattr(held, name) for name in FIGURES)
 
 
-def figures(state: CapacityState) -> CapacityState:
-    """`state` as the page derives from it: each Reading, in `readings` and in `kept`, without its `seq`, `at` and `session_id`.
+def figures(state: CapacityState, signins: Mapping[str, signin_state.SignIn] | None = None) -> CapacityState:
+    """`state` as the page derives from it: each Reading, in `readings` and in `kept`, without its `at` and `session_id`, and
+    with its `seq` replaced by its rank among the seqs of every reading in `state` and the `account_seq` of each of `signins`.
 
-    Two states with equal figures draw the same page apart from `read_at` (the time of the reading), so the pass's quiet compare
-    treats them as equal (#2701). `accounts` and `out_through` are kept whole.
+    The page compares seqs only with each other and with an `account_seq` (`_current`, `left_candidate`, `_of_left`, the
+    newest pick and the pool's dedupe), and a rank keeps every such comparison. Two states with equal figures, drawn under
+    the same `signins`, draw the same page apart from `read_at` (the time of the reading), so the pass's quiet compare treats
+    them as equal (#2701); a reading that falls on the other side of an `account_seq` is not equal. `accounts` and
+    `out_through` are kept whole.
     """
-    def bare(held: Reading) -> Reading:
-        return replace(held, seq=0, at="", session_id=None)
+    held = [*state.readings.values(), *(r for each in state.kept.values() for r in each.values())]
+    bounds = (one.account_seq for one in (signins or {}).values() if one.account_seq is not None)
+    ranks = {seq: rank for rank, seq in enumerate(sorted({*(r.seq for r in held), *bounds}))}
 
-    return CapacityState({name: bare(held) for name, held in state.readings.items()}, state.accounts,
-                         {name: {key: bare(held) for key, held in each.items()} for name, each in state.kept.items()},
+    def bare(reading: Reading) -> Reading:
+        return replace(reading, seq=ranks[reading.seq], at="", session_id=None)
+
+    return CapacityState({name: bare(reading) for name, reading in state.readings.items()}, state.accounts,
+                         {name: {key: bare(reading) for key, reading in each.items()} for name, each in state.kept.items()},
                          state.out_through)
 
 
