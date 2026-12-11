@@ -31,9 +31,15 @@ SHIPPED_LIMITS = {"planner": ("30 minutes", "150 turns", "15 USD"),
 _UNITS = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth " \
          "sixteenth seventeenth eighteenth nineteenth twentieth thirtieth fortieth fiftieth sixtieth seventieth eightieth " \
          "ninetieth hundredth"
-# An ordinal (word, or numeral such as 12th, 3rd, 21st) standing directly before "message": a message-count pacing hint.
-ORDINAL_MESSAGE_RE = re.compile(rf"\b(?:{'|'.join(_UNITS.split())}|\d+(?:st|nd|rd|th))\s+messages?\b", re.IGNORECASE)
-
+_CARDINALS = "two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen " \
+             "nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred"
+_ORDINAL = rf"(?:{'|'.join(_UNITS.split())}|\d+(?:st|nd|rd|th))"
+_CARDINAL = rf"(?:{'|'.join(_CARDINALS.split())}|\d+)"
+# A message-count pacing hint: an ordinal (word, or numeral such as 12th) before "message", up to two words between
+# ("first lookup message"), or a cardinal count before the plural ("two follow-up lookup messages"). "one message" is
+# batching advice, not a count, and stays allowed.
+ORDINAL_MESSAGE_RE = re.compile(rf"\b(?:{_ORDINAL}\s+(?:[\w-]+\s+){{0,2}}messages?|{_CARDINAL}\s+(?:[\w-]+\s+){{0,2}}messages)\b",
+                                re.IGNORECASE)
 
 def limits_lines(text: str) -> list[str]:
     return [line for line in text.splitlines() if line.startswith("Limits:")]
@@ -63,10 +69,7 @@ class StepLimitsTest(unittest.TestCase):
         self.assertEqual((code, line["end"]), (0, "done"), line)
         (run,) = project.runs()
         sent = [json.loads(text)["stdin"] for text in log.read_text(encoding="utf-8").splitlines()]
-        expected = {"planner": ("30 minutes", "150 turns", "15 USD"),
-                    "implementer": ("40 minutes", "123 turns", "7.5 USD"),
-                    "reviewer": ("30 minutes", "150 turns", "15 USD"),
-                    "reviewer-lite": ("15 minutes", "80 turns", "3 USD")}
+        expected = {**SHIPPED_LIMITS, "implementer": ("40 minutes", "123 turns", "7.5 USD")}
         self.assertEqual(len(sent), 4)
         for step, role, stdin in zip(("p", "i", "r", "l"), ROLE_NAMES, sent):
             with self.subTest(role=role):
@@ -102,6 +105,9 @@ class StepLimitsTest(unittest.TestCase):
         prompts = sorted(SHIPPED.glob("*.md"))
         self.assertGreater(len(prompts), 20)
         self.assertEqual(ORDINAL_MESSAGE_RE.findall("by your twelfth message, or the 3rd Message"), ["twelfth message", "3rd Message"])
+        self.assertEqual(ORDINAL_MESSAGE_RE.findall("in the first lookup message, then at most two follow-up lookup messages, within 12 messages"),
+                         ["first lookup message", "two follow-up lookup messages", "12 messages"])
+        self.assertEqual(ORDINAL_MESSAGE_RE.findall("as parallel Read calls in one message, then in the same message"), [])
         for path in prompts:
             with self.subTest(prompt=path.name):
                 self.assertEqual(ORDINAL_MESSAGE_RE.findall(path.read_text(encoding="utf-8")), [])
