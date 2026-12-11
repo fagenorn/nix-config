@@ -220,3 +220,51 @@ class DryRunTest(BranchWorldCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.status(2607)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
         self.assertNotEqual((run / "events.jsonl").read_bytes(), before["run"]["events.jsonl"])
+
+
+# A stand-in `gh`: an issue read answers that issue's payload file, the open pull request listing answers `pulls.json`.
+SWEEP_GH = ('#!/bin/sh\nfor last; do :; done\ncase "$last" in\n  */issues/*) cat "%(dir)s/issue-${last##*/}.json" ;;\n'
+            '  *) echo "[[]]" ;;\nesac\n')
+
+
+class SweepTest(RetireCase):
+    def branch_in_worktree(self, issue: int, name: str) -> Path:
+        tree = self.project.tmp / name
+        self.project.world.git(self.project.root, "worktree", "add", "-q", "-b", name, str(tree), "main")
+        (tree / f"{name}.txt").write_text("work\n", encoding="utf-8")
+        self.project.world.git(tree, "add", f"{name}.txt")
+        self.project.world.git(tree, "commit", "-q", "-m", f"work of issue {issue}")
+        return tree
+
+    def test_a_closed_issue_run_with_merged_work_is_retired_and_one_with_unmerged_work_is_kept(self):
+        merged, ahead, delivering = 11, 12, 13
+        gh = self.project.bin / "gh"
+        gh.write_text(SWEEP_GH % {"dir": self.project.tmp}, encoding="utf-8")
+        gh.chmod(0o755)
+        for issue in (merged, ahead, delivering):
+            (self.project.tmp / f"issue-{issue}.json").write_text(json.dumps({
+                "number": issue, "state": "closed", "closed_at": "2026-12-06T00:00:00Z", "title": "t", "body": None,
+                "repository_url": f"https://api.github.com/repos/{PROJECT}"}), encoding="utf-8")
+        merged_branch, ahead_branch = "issue-11-merged-work", "issue-12-unmerged-work"
+        self.branch_in_worktree(merged, merged_branch)
+        self.branch_in_worktree(ahead, ahead_branch)
+        git = self.project.world.git
+        git(self.project.root, "merge", "-q", "--ff-only", merged_branch)
+        git(self.project.root, "push", "-q", "origin", "main")
+        runs = {issue: self.seed(issue) for issue in (merged, ahead, delivering)}
+        before = {issue: (run / "events.jsonl").read_bytes() for issue, run in runs.items()}
+
+        code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", str(delivering))
+
+        self.assertEqual(code, 0, out)
+        said = json.loads(out)
+        self.assertEqual(said["verdict"], "swept")
+        self.assertEqual([entry["run"] for entry in said["retired"]], [runs[merged].name])
+        self.assertEqual([entry["run"] for entry in said["kept"]], [runs[ahead].name])
+        self.assertNotEqual((runs[merged] / "events.jsonl").read_bytes(), before[merged])
+        self.assertEqual(self.status(merged)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
+        self.assertEqual((runs[ahead] / "events.jsonl").read_bytes(), before[ahead])
+        self.assertEqual((runs[delivering] / "events.jsonl").read_bytes(), before[delivering])
+        self.assertTrue(all(run.is_dir() for run in runs.values()))
+        self.assertIn(f"release --repo {PROJECT} --issue {merged} --holder host/{merged}-holder", self.claims.read_text())
+        self.assertNotIn(f"--issue {ahead}", self.claims.read_text())

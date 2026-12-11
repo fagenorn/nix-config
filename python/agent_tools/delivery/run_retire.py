@@ -32,6 +32,15 @@ stop, claim, worktree, branch, pull_request}` instead of retiring: `run` and `st
 `ended` (the run, its stop, the claim, a clean merged worktree that would be removed) or `kept` (the branch always, a worktree with changes or
 unmerged work, an open pull request, a claim the run never recorded). It takes no lock and writes, removes and releases nothing.
 
+`sweep --repo-root <root> --issue <n>` is the engine-start pass (the first step of the shipped `setup` procedure). It resolves the project from
+`<root>` and takes the newest root run of each issue of the project that was created under the current tracker identity
+(`engine_housekeeping.tracker_identity`) and is stopped and not ended, except the run of `<n>`, the issue being delivered. It asks the
+tracker once per such issue (`engine_housekeeping.default_tracker`, within `engine_housekeeping.SWEEP_SECONDS`; an issue the tracker cannot read
+is skipped) and, for each closed issue, plans the retire as `retire` does (without `--discard`): a run with a live holder, unmerged work or an
+open pull request is left unchanged and named in `kept` with its reason; any other is retired with reason `closed`, claim, event, history line and
+retire mark as above. It prints `{verdict: "swept", retired: [{issue, run, branch, head}], kept: [{issue, run, reason}]}`. A tracker or forge
+failure is exit 1 and `{verdict: "error", reason}` with nothing written, every read coming before the first write. It never deletes a run directory.
+
 It never starts a run, never deletes a run directory (`engine_housekeeping.sweep_runs` does, 14 days after the issue closes) and
 never deletes a branch. A later `engine deliver` of the issue starts a fresh run and acquires a new claim. A usage
 error is exit 2; a project, ledger, git or claim failure that stops the command is exit 1 with `{verdict: "error", reason}`.
@@ -46,6 +55,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
@@ -226,51 +236,126 @@ def _planned(run_dir: Path, reason: str, state: engine_ledger.RunState, holder: 
             "pull_request": None if pull is None else {"number": pull, "verdict": "kept"}}
 
 
-def retire(args: argparse.Namespace) -> dict:
+def _project(repo_root: str | None) -> tuple[dict, engine_commands.CommandTable]:
+    """The resolved project of `repo_root` (the working directory for None) and its command table."""
     try:
-        snapshot = resolve_project.resolve(None)
-        table = engine_commands.CommandTable.from_snapshot(snapshot)
+        snapshot = resolve_project.resolve(repo_root)
+        return snapshot, engine_commands.CommandTable.from_snapshot(snapshot)
     except resolve_project.ContractError as error:
         raise Refusal(f"{error.code}: {error.repair_id}", "error") from None
     except procedure_terms.DeclarationError as error:
         raise Refusal(str(error), "error") from None
+
+
+Planned = tuple[str | None, str | None, str | None, int | None, bool]
+
+
+def _plan_run(snapshot: dict, issue: int, run_dir: Path, discard: bool) -> Planned:
+    """`plan` of a run that is still retirable; a `Refusal` for one that is not."""
+    if (why := _unretirable(_state(run_dir))) is not None:
+        raise Refusal(why)
+    return plan(snapshot, issue, run_dir, discard)
+
+
+def _apply(snapshot: dict, table: engine_commands.CommandTable, root: Path, run_dir: Path, issue: int, reason: str,
+           planned: Planned) -> dict:
+    """Retire `run_dir` as `planned` under its locks (steps 1 to 5 above) and answer the `retired` document."""
+    branch, head, worktree, pull, unmerged = planned
+    with _locked(root, issue, run_dir):
+        state = _state(run_dir)  # read again under the locks: a delivery may have ended or continued the run
+        if (why := _unretirable(state)) is not None:
+            raise Refusal(why)
+        holder = _claim_holder(run_dir)
+        try:
+            engine_runs.release_claim(table, engine_guard.locate(engine_guard.settings_path(os.environ)), run_dir,
+                                      snapshot["bindings"]["tracker"].get("repo_slug"), issue)
+        except engine_runs.Refused as refusal:
+            raise Refusal(str(refusal)) from None
+        step = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "stop_reached"][-1]["step"]
+        engine_ledger.append_event(run_dir, {
+            "event": "stop_reached", "at": engine_ledger.now(), "step": step, "stop": "superseded", "need": "nothing",
+            "retired": reason, **({} if head is None else {"head": head})})
+        engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
+        if branch is not None:
+            mark_retired(snapshot["project"]["root"], branch, run_dir.name, head)
+        kept = None if worktree is None else {
+            "path": worktree, "state": "kept" if unmerged or pull is not None
+            else _remove_worktree(snapshot["project"]["root"], worktree)}
+    return {"verdict": "retired", "run": run_dir.name, "stop": state.stop["name"], "retired": reason,
+            "claim": holder, "branch": branch, "head": head, "worktree": kept,
+            "kept": {"branch": branch, "worktree": kept["path"] if kept and kept["state"] == "kept" else None,
+                     "pull_request": pull}}
+
+
+def retire(args: argparse.Namespace) -> dict:
+    snapshot, table = _project(None)
     project = args.project or snapshot["project"]["id"]
     root = engine_ledger.runs_root()
     try:
         run_dir = engine_ledger.find_run(root, args.issue, project)
         if run_dir is None:
             raise Refusal(f"issue {args.issue} has no run of project {project}")
-        if (why := _unretirable(_state(run_dir))) is not None:
-            raise Refusal(why)
-        branch, head, worktree, pull, unmerged = plan(snapshot, args.issue, run_dir, args.discard)
+        planned = _plan_run(snapshot, args.issue, run_dir, args.discard)
         if args.dry_run:  # no lock is taken and nothing is written or removed
-            return _planned(run_dir, args.reason, _state(run_dir), _claim_holder(run_dir), branch, head, worktree, pull, unmerged)
-        with _locked(root, args.issue, run_dir):
-            state = _state(run_dir)  # read again under the locks: a delivery may have ended or continued the run
-            if (why := _unretirable(state)) is not None:
-                raise Refusal(why)
-            holder = _claim_holder(run_dir)
-            try:
-                engine_runs.release_claim(table, engine_guard.locate(engine_guard.settings_path(os.environ)), run_dir,
-                                          snapshot["bindings"]["tracker"].get("repo_slug"), args.issue)
-            except engine_runs.Refused as refusal:
-                raise Refusal(str(refusal)) from None
-            step = [e for e in engine_ledger.replay(run_dir / "events.jsonl") if e["event"] == "stop_reached"][-1]["step"]
-            engine_ledger.append_event(run_dir, {
-                "event": "stop_reached", "at": engine_ledger.now(), "step": step, "stop": "superseded", "need": "nothing",
-                "retired": args.reason, **({} if head is None else {"head": head})})
-            engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
-            if branch is not None:
-                mark_retired(snapshot["project"]["root"], branch, run_dir.name, head)
-            kept = None if worktree is None else {
-                "path": worktree, "state": "kept" if unmerged or pull is not None
-                else _remove_worktree(snapshot["project"]["root"], worktree)}
+            return _planned(run_dir, args.reason, _state(run_dir), _claim_holder(run_dir), *planned)
+        return _apply(snapshot, table, root, run_dir, args.issue, args.reason, planned)
     except (engine_ledger.LedgerError, OSError, KeyError) as error:
         raise Refusal(" ".join(str(error).split()), "error") from None
-    return {"verdict": "retired", "run": run_dir.name, "stop": state.stop["name"], "retired": args.reason,
-            "claim": holder, "branch": branch, "head": head, "worktree": kept,
-            "kept": {"branch": branch, "worktree": kept["path"] if kept and kept["state"] == "kept" else None,
-                     "pull_request": pull}}
+
+
+def _stopped_runs(root: Path, snapshot: dict, skip: int) -> dict[int, Path]:
+    """The newest root run of each issue of the project, by issue, that was created under the current tracker identity
+    and is stopped and not ended; the issue `skip` is left out."""
+    project, identity = snapshot["project"]["id"], engine_housekeeping.tracker_identity(snapshot["bindings"]["tracker"])
+    found: dict[int, Path] = {}
+    for entry in sorted(root.iterdir()):
+        match = engine_ledger.RUN_ID_RE.match(entry.name)
+        if match is None or int(match.group(1)) == skip or int(match.group(1)) in found:
+            continue
+        issue = int(match.group(1))
+        newest = engine_ledger.find_run(root, issue, project)
+        if newest is not None and engine_ledger.read_run(newest).get("tracker") == identity \
+                and _unretirable(_state(newest)) is None:
+            found[issue] = newest
+    return found
+
+
+def sweep(args: argparse.Namespace) -> dict:
+    snapshot, table = _project(args.repo_root)
+    root = engine_ledger.runs_root()
+    try:
+        runs = _stopped_runs(root, snapshot, args.issue)
+        tracker = engine_housekeeping.default_tracker(snapshot["bindings"]["tracker"], snapshot["project"]["root"])
+        start, closed = time.monotonic(), []
+        for issue in sorted(runs):  # every tracker read comes before the first write
+            if time.monotonic() >= start + engine_housekeeping.SWEEP_SECONDS:
+                break
+            try:
+                if tracker(issue) is not None:
+                    closed.append(issue)
+            except engine_housekeeping.IssueUnreadable:
+                continue
+            except engine_housekeeping.TrackerError as error:
+                raise Refusal(f"the tracker could not be read: {error}", "error") from None
+        kept, retirable = [], []
+        for issue in closed:
+            try:
+                retirable.append((issue, _plan_run(snapshot, issue, runs[issue], False)))
+            except Refusal as refusal:
+                if refusal.verdict == "error":
+                    raise
+                kept.append({"issue": issue, "run": runs[issue].name, "reason": str(refusal)})
+        retired = []
+        for issue, planned in retirable:
+            try:
+                done = _apply(snapshot, table, root, runs[issue], issue, "closed", planned)
+            except Refusal as refusal:
+                kept.append({"issue": issue, "run": runs[issue].name, "reason": str(refusal)})
+                continue
+            retired.append({"issue": issue, "run": done["run"], "branch": done["branch"], "head": done["head"]})
+    except (engine_ledger.LedgerError, OSError, KeyError) as error:
+        raise Refusal(" ".join(str(error).split()), "error") from None
+    return {"verdict": "swept", "retired": retired, "kept": sorted(kept, key=lambda entry: entry["issue"])}
 
 
 def _issue(text: str) -> int:
@@ -292,6 +377,9 @@ def build_parser() -> argparse.ArgumentParser:
     one.add_argument("--reason", required=True, choices=REASONS)
     one.add_argument("--dry-run", action="store_true", help="print what would be ended, kept or refused; write nothing and keep no lock")
     one.add_argument("--discard", action="store_true", help="retire although the branch holds unmerged work or has an open pull request; nothing is deleted")
+    sweeping = commands.add_parser("sweep", help="retire the stopped runs of closed issues whose work is merged")
+    sweeping.add_argument("--repo-root", required=True)
+    sweeping.add_argument("--issue", required=True, type=_issue, help="the issue being delivered, whose run is left alone")
     return parser
 
 
@@ -302,7 +390,7 @@ def _say(document: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        _say(retire(args))
+        _say(retire(args) if args.command == "retire" else sweep(args))
     except Refusal as refusal:
         _say({"verdict": refusal.verdict, "reason": str(refusal)})
         return 1
