@@ -45,6 +45,11 @@ class StartNeedsContractTest(unittest.TestCase):
             with self.subTest(later=needle):
                 self.assertIn(needle, later)
 
+    def test_a_plan_outline_issue_sends_its_needs_first_marked_as_asked_at_the_start(self) -> None:
+        clause = self.after.partition("--plan outline`")[2].partition(", and follow")[0]
+        self.assertIn("`sprint ask`", clause)
+        self.assertIn('"start": true', clause)
+
     def test_a_sprint_of_one_issue_with_needs_starts_through_one_batch_and_never_a_direct_delivery_after_it(
             self) -> None:
         text = self.after

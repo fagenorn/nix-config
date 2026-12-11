@@ -479,8 +479,8 @@ def _no_reply_reaches_the_reviewers(toy: dict) -> None:
     step(toy, "draft")["on"]["no-reply"] = "review"
 
 
-def _summary_with_min_length(schema: dict) -> None:
-    schema["properties"]["summary"] = {"type": "string", "minLength": 1}
+def _summary_with_max_length(schema: dict) -> None:
+    schema["properties"]["summary"] = {"type": "string", "maxLength": 1}
 
 
 def _out_of_bounds_stop(toy: dict) -> None:
@@ -783,7 +783,7 @@ CASES = [
          [("toy", "review-a", "unproduced_input"), ("toy", "review-b", "unproduced_input"),
           ("toy", "children", "unproduced_input")]),
     Case("reply_schema_outside_the_subset",
-         _editing_draft_reply(_summary_with_min_length),
+         _editing_draft_reply(_summary_with_max_length),
          [("toy", "draft", "unsupported_reply")]),
     Case("agent_step_without_out_of_bounds",
          editing("toy", _without(lambda toy: step(toy, "draft")["on"], "out-of-bounds")),
@@ -1208,13 +1208,13 @@ class RefusalTableTest(unittest.TestCase):
 
 class RefusalDetailTest(unittest.TestCase):
     def test_a_schema_outside_the_subset_names_the_schema_and_the_construct(self):
-        directory = broken_copy(_editing_draft_reply(_summary_with_min_length))
+        directory = broken_copy(_editing_draft_reply(_summary_with_max_length))
         code, out = check(str(directory))
         refusals = json.loads(out)["refusals"]
         self.assertEqual(code, 1)
         self.assertEqual(len(refusals), 1)
         self.assertIn("toy-draft.reply.json", refusals[0]["detail"])
-        self.assertIn("minLength", refusals[0]["detail"])
+        self.assertIn("maxLength", refusals[0]["detail"])
 
 
 def _object(**properties: object) -> dict:
@@ -1245,6 +1245,9 @@ class ReplySubsetTest(unittest.TestCase):
             ({"$ref": "#/x"}, "$ref"),
             ({"type": "string", "description": "d"}, "description"),
             ({"type": "string", "pattern": "a"}, "pattern"),
+            ({"type": "string", "minLength": 0}, "minLength"),
+            ({"type": "string", "minLength": 2}, "minLength"),
+            ({"type": "integer", "minLength": 1}, "minLength"),
             ({"enum": [1, 2]}, "enum"),
             ({"enum": []}, "enum"),
             ({"enum": ["a", "a"]}, "enum"),
@@ -1256,6 +1259,7 @@ class ReplySubsetTest(unittest.TestCase):
                 problem = engine_reply.schema_problem(_object(p=node))
                 self.assertIsNotNone(problem)
                 self.assertIn(word, problem)
+        self.assertIsNone(engine_reply.schema_problem(_object(p={"type": "string", "minLength": 1})))
         open_root = {"type": "object", "properties": {}, "additionalProperties": True}
         self.assertIn("additionalProperties", engine_reply.schema_problem(open_root))
         absent = {"type": "object", "properties": {}, "required": ["absent"],
@@ -1265,8 +1269,8 @@ class ReplySubsetTest(unittest.TestCase):
 
     def test_a_phrase_names_where_the_construct_is(self):
         self.assertEqual(
-            engine_reply.schema_problem(_object(summary={"type": "string", "minLength": 1})),
-            "the keyword 'minLength' at reply.properties.summary")
+            engine_reply.schema_problem(_object(summary={"type": "string", "maxLength": 1})),
+            "the keyword 'maxLength' at reply.properties.summary")
         self.assertEqual(
             engine_reply.schema_problem(_object(n={"type": "number"})),
             "the type 'number' at reply.properties.n")
