@@ -8,11 +8,14 @@ the stand-in command and the shared step helpers come from there.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import signal
+import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.delivery import engine_ledger, engine_shell
 from tests.test_engine_deliver_on_dotnet import (
@@ -26,6 +29,11 @@ def gated(project: EngineProject, b_holds: str = "run", c_holds: str = "run") ->
         step("c", "count-c", "b", holds=c_holds), step("g", "standin-gate", "done"),
         step("d", "count-d", "done")],
         stops={"needs-owner": {"need": "owner-decision", "reenter": "d"}})
+
+
+
+def head(project: EngineProject) -> str:
+    return project.world.git(project.root, "rev-parse", "HEAD").strip()
 
 
 
@@ -217,6 +225,22 @@ class ContinueTest(unittest.TestCase):
         self.assertEqual(json.loads(second.stdout)["end"], "needs-owner")
         self.assertEqual([e["event"] for e in project.events(run)],
                          ["transition_taken", "stop_reached"])
+
+    def test_the_head_is_read_from_the_project_though_git_dir_names_another_checkout(self):
+        project = EngineProject(self)
+        other = Path(tempfile.mkdtemp(dir=project.tmp))
+        project.world.git(other, "init", "--quiet")
+        project.world.git(other, "commit", "--quiet", "--allow-empty", "-m", "elsewhere")
+        elsewhere = project.world.git(other, "rev-parse", "HEAD").strip()
+        before = head(project)
+        self.assertNotEqual(elsewhere, before)
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            self.assertEqual(engine_shell.read_head(str(project.root)), before)
+        project.world.git(project.root, "commit", "--quiet", "--allow-empty", "-m", "moved")
+        after = head(project)
+        self.assertNotEqual(after, before)
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(other / ".git")}):
+            self.assertEqual(engine_shell.read_head(str(project.root)), after)
 
     def test_a_continued_run_reads_its_own_procedure_copy_not_the_source(self):
         project = EngineProject(self)
