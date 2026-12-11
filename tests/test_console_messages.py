@@ -6,6 +6,7 @@ import ast
 import contextlib
 import io
 import json
+import os
 import dataclasses
 import pathlib
 import socket
@@ -1053,6 +1054,42 @@ class NudgeServiceTest(MessageRouteTest):
         self.now[0] += 299
         svc.renudge()
         self.assertEqual(self.queued.jobs, [])
+
+    def test_a_manager_in_a_step_is_said_under_the_box_and_the_minute_returns_when_the_step_ends(self):
+        sessions_dir = support.profile_dir(self.store, "work") / "sessions"
+        svc = self.begin(session_dirs=[sessions_dir])
+        sid = self.running(svc)
+        svc.send_message("owner/p01", sid, TEXT)
+        self.queued.run_next()
+        path = sessions_dir.parent / "projects" / "-srv-p01" / "s-1.jsonl"
+        path.parent.mkdir(parents=True)
+        began = datetime.fromtimestamp(T0 - 30, timezone.utc).isoformat(timespec="seconds")
+        call = {"type": "assistant", "timestamp": began, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash",
+             "input": {"command": "sleep 900", "description": "Wait for the nightly build"}}]}}
+        path.write_text(json.dumps(call) + "\n", encoding="utf-8")
+        tell = lambda: {k: view_of(svc)["entries"][0]["sprints"][0][k] for k in ("tell_text", "tell_since")}
+
+        def session(status):
+            support.write_session(sessions_dir, pid=os.getpid(), session_id="s-1", cwd="/srv/p01",
+                                  status=status, name=self.name(sid))
+
+        minute = {"tell_text": "The manager picks it up within a minute.", "tell_since": None}
+        session("idle")
+        svc.poll_sessions()
+        self.assertEqual(tell(), minute)
+        session("busy")
+        svc.poll_sessions()
+        said = tell()
+        self.assertIn("Wait for the nightly build", said["tell_text"])
+        self.assertNotIn("within a minute", said["tell_text"])
+        self.assertEqual(said["tell_since"], datetime.fromtimestamp(T0 - 30, timezone.utc).isoformat())
+        result = {"type": "user", "timestamp": began, "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "done"}]}}
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(result) + "\n")
+        svc.poll_sessions()
+        self.assertEqual(tell(), minute)
 
     def test_an_unconfirmed_read_is_nudged_again_after_the_usual_wait(self):
         svc = self.begin()
