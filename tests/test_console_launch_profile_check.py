@@ -143,12 +143,13 @@ class VerdictTest(Layout):
 
     def test_the_launch_environment_drops_what_would_redirect_it(self):
         self.environ.update(CLAUDE_ACCOUNT="home", CLAUDE_CONFIG_DIR="/x", CLAUDE_CODE_PLUGIN_DIRS="/y",
-                            CONSOLE_SPRINT_ID="s", CONSOLE_SPRINT_SECRET="t", KEEP="1")
+                            CONSOLE_SPRINT_ID="s", CONSOLE_SPRINT_SECRET="t",
+                            CLAUDE_ACCOUNT_HOST_SETTINGS="required", KEEP="1")
         self.main()
         for _, _, kw in self.calls:
             env = kw["env"]
             for key in ("CLAUDE_ACCOUNT", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_PLUGIN_DIRS",
-                        "CONSOLE_SPRINT_ID", "CONSOLE_SPRINT_SECRET"):
+                        "CONSOLE_SPRINT_ID", "CONSOLE_SPRINT_SECRET", "CLAUDE_ACCOUNT_HOST_SETTINGS"):
                 self.assertNotIn(key, env)
             self.assertEqual(env["KEEP"], "1")
 
@@ -297,9 +298,19 @@ class InstalledLayoutTest(Layout):
         (t / "home").mkdir()
         for url, expected in ((closed_url(), "home"), (self.serve('{"profile":"work"}'), "work")):
             out = t / ("out-" + expected)
-            env = check.launch_env(os.environ, accounts, t / "home", client, out)
+            # an engine session exports the guard switch; the launch must not inherit it
+            env = check.launch_env({**os.environ, "CLAUDE_ACCOUNT_HOST_SETTINGS": "required"},
+                                   accounts, t / "home", client, out)
             copy = check.copy_mod(found, t / ("copy-" + expected), url)
-            self.assertEqual(check.launch(subprocess.run, [str(copy), "run"], t / "work", env), 0)
+            stderr = []
+
+            def run(argv, **kw):
+                result = subprocess.run(argv, **{**kw, "stderr": subprocess.PIPE, "text": True})
+                stderr.append(result.stderr)
+                return result
+
+            code = check.launch(run, [str(copy), "run"], t / "work", env)
+            self.assertEqual(code, 0, "".join(stderr))
             self.assertEqual(out.read_text().rstrip("\n"), str(accounts / "profiles" / expected))
 
     def serve(self, body):
