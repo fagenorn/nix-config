@@ -34,7 +34,7 @@ a CI runner job, takes no build slot, so a run that holds one while it waits for
 its CI cannot deadlock against that job. The engine's verify step holds a slot as a heavy step, around its own process only, and a nested
 `--build` run inherits that step's slot, not a whole-walk one. A hand-started trial is wrapped as `verify-slot run --build -- <argv>`.
 
-The memory budget (issue 2638, ADR-delivery-048). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
+The memory budget (issue 2638, ADR-delivery-049). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
 `_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it takes its kind's
 charge through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
 `verify_memory` wait, so it is counted in no verify slot count. A `_github-runner-*` run keeps the `verify_slots` count and
@@ -965,9 +965,9 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             if (build and short is None and (pooled or not budgeted)) or pooled:
                 build_held.enter_context(build_slot.hold(
                     None if declaration is None else build_slot.count(declaration),
-                    on_wait=lambda: _say(BUILD_WAITING_LINE.format(count=build_slot.count(declaration))),
+                    on_wait=lambda: None if budgeted else _say(BUILD_WAITING_LINE.format(count=build_slot.count(declaration))),
                     on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live,
-                    kind=verify_history.job_kind(group, argv)))
+                    kind=verify_history.job_kind(group, argv), say=lambda text: _say(f"verify-slot: {text}")))
                 remaining = None if wait_limit is None else max(0.0, wait_limit - (time.monotonic() - begin))
         except (build_slot.NoBuildSlot, build_slot.WaitStopped) as error:
             acquired = True

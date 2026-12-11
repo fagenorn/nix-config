@@ -50,7 +50,7 @@ ordinary waiter of this module likewise takes none while the marker is held, bec
 of an older module that has no ticket. An older live waiter can still take a slot ahead of an ordinary waiter that
 polls first, and an older ordinary waiter can take one ahead of the line.
 
-The memory budget (issue 2638, ADR-delivery-048, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
+The memory budget (issue 2638, ADR-delivery-049, `agent_tools.hosts.build_budget`). On a host whose declaration states `memory_budget_gib`,
 `count` is `build_budget.MAX_HOLDERS`, the pool `slot-0..11.lock`, and `kind` (`verify_history.job_kind`; none charges as an
 unmeasured kind) names what a holder is charged. Under `queue.lock` the taker writes the JSON `kind`, `charge`,
 `admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it empty), and a ticket carries the waiter's
@@ -95,6 +95,10 @@ LIVE_MARKER = "live-waiting.lock"
 ACTIVATION_MARKER = "activation-holding.lock"
 ACTIVATION_ENV = "AGENT_BUILD_ACTIVATION"
 POLL_SECONDS = 0.2
+BUDGET_REPORT_SECONDS = 60.0
+BUDGET_WAITING_LINE = ("waiting for the memory budget of this host: {held:.1f} GiB of {budget:g} held by {jobs} "
+                       "{noun}, and this job needs {needs:.1f} GiB")
+BUDGET_STILL_WAITING_LINE = "still waiting for the memory budget of this host: waited {seconds:.1f}s"
 # No compiler server (VBCSCompiler), no MSBuild server and no reused MSBuild node: each would outlive a .NET build and keep
 # the slot's descriptor, and with it the slot (leftover VBCSCompiler servers held slots four times on 9 Dec, #2511).
 # Every command started inside a held slot gets these.
@@ -290,6 +294,24 @@ def budget_admission() -> build_budget.Admission | None:
     except host_admission.DeclarationError:
         return None
     return None if declaration is None else build_budget.inputs(declaration, verify_slot.slot_dir(), time.time())
+
+
+def budget_gib() -> float | None:
+    """The host's declared `memory_budget_gib`, or None on a host that states none (or has no usable declaration)."""
+    try:
+        declaration = host_admission.load_optional_declaration()
+    except host_admission.DeclarationError:
+        return None
+    return None if declaration is None else host_admission.memory_budget_gib(declaration)
+
+
+def _budget_waiting(directory: Path, count: int, charge: int) -> str:
+    """The line that tells a waiter what the memory budget holds now: the GiB held, by how many jobs, and its own charge."""
+    held = held_claims(directory, count)
+    jobs = len(held)
+    return BUDGET_WAITING_LINE.format(
+        held=sum(claim.charge for claim in held) / build_budget.GIB, budget=budget_gib() or 0, jobs=jobs,
+        noun="job" if jobs == 1 else "jobs", needs=charge / build_budget.GIB)
 
 
 def _raise_claim(descriptor: int, charge: int, kind: str) -> Callable[[], None]:
@@ -672,7 +694,7 @@ class Slot:
 def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
          key: str | None = None, exit_on_sigterm: bool = False, kind: str | None = None,
-         activation: bool = False) -> Iterator[Slot | None]:
+         activation: bool = False, say: Callable[[str], None] | None = None) -> Iterator[Slot | None]:
     """Take one of the host's `count` build slots for the block, waiting in line for a free one, and yield it.
 
     Yields None at once when `count` is None (no bound) or when an ancestor holds a slot it handed no descriptor down
@@ -694,7 +716,11 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
 
     `kind` names what the holder is charged on a host that states `memory_budget_gib` (the module docstring): its slot waits
     for room in the memory budget rather than for a free file, and an inherited slot is raised to the charge of a `kind` charged
-    more for the block, without waiting."""
+    more for the block, without waiting.
+
+    On a budget host with a `say`, a waiter says once, as `on_wait` is called, what the budget holds and what its own start
+    needs (`BUDGET_WAITING_LINE`), then `BUDGET_STILL_WAITING_LINE` with the time it has waited every `BUDGET_REPORT_SECONDS`
+    while it waits. It is the caller's `on_wait` that says nothing about a count of slots on such a host."""
     if count is None:
         yield None
         return
@@ -712,8 +738,10 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     if HANDED_ENV not in os.environ and slot_ancestry.held_by_ancestor(directory):
         yield None  # an ancestor holds a slot it handed nothing down: the block runs in it, taking none
         return
-    deadline = None if wait_limit is None else time.monotonic() + wait_limit
+    began = time.monotonic()
+    deadline = None if wait_limit is None else began + wait_limit
     waited = False
+    reported = began
     previous_term = None
     waiting = None
     announced = None
@@ -737,6 +765,12 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
                 if exit_on_sigterm:
                     previous_term = _exit_on_sigterm()
                 on_wait()
+                reported = time.monotonic()
+                if admission is not None and say is not None:
+                    say(_budget_waiting(directory, count, admission.charge(kind or "")))
+            elif waited and admission is not None and say is not None and time.monotonic() - reported >= BUDGET_REPORT_SECONDS:
+                reported = time.monotonic()
+                say(BUDGET_STILL_WAITING_LINE.format(seconds=reported - began))
             if stop is not None and stop():
                 raise WaitStopped("a stop was requested while every build slot was taken")
             pause = POLL_SECONDS if waiting is not None else QUEUE_RETRY_SECONDS
@@ -777,13 +811,13 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
 def hold(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[[], None],
          wait_limit: float | None = None, stop: Callable[[], bool] | None = None, live: bool = False,
          key: str | None = None, exit_on_sigterm: bool = False, kind: str | None = None,
-         activation: bool = False) -> Iterator[Slot | None]:
+         activation: bool = False, say: Callable[[str], None] | None = None) -> Iterator[Slot | None]:
     """`take` a slot for the block and export `AGENT_BUILD_SLOT=<file>:<descriptor>` to the process's descendants while
     it is held (the value it found is put back as the block ends). Yields at once when `count` is None or the
     environment already names a slot. It yields `take`'s `Slot`: the one it took, the inherited one, or None when
     there is no bound or an ancestor holds a slot. The arguments, the waiting and the exceptions are `take`'s."""
     with take(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, stop=stop, live=live, key=key,
-              exit_on_sigterm=exit_on_sigterm, kind=kind, activation=activation) as slot:
+              exit_on_sigterm=exit_on_sigterm, kind=kind, activation=activation, say=say) as slot:
         if slot is None or slot.inherited:
             yield slot
             return

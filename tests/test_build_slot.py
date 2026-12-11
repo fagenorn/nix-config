@@ -426,6 +426,42 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(seen["restored"], seen["small"])  # and put back
         self.assertEqual(sorted(path.name for path in self.slots.glob("ticket-*.lock")), [])
 
+    def test_a_waiter_for_the_memory_budget_says_what_the_budget_holds_and_then_how_long_it_has_waited(self) -> None:
+        gib = 1 << 30
+        history = self.tmp / "verify"
+        history.mkdir()
+        (history / verify_history.HISTORY_FILE).write_text("", encoding="utf-8")
+        floor = self.tmp / "floor.json"
+        floor.write_text(json.dumps({"available_bytes": 43 * gib, "floor_bytes": 10 * gib,
+                                     "available_at": datetime.now(timezone.utc).isoformat()}))
+        declaration = host_admission.validate_declaration({
+            "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}}, "memory_budget_gib": 30,
+            "verify_memory": {"floor_record": str(floor), "default_run_gib": 2, "repository_run_gib": {}}})
+        for patched in (mock.patch.multiple(host_admission, load_optional_declaration=lambda: declaration),
+                        mock.patch.dict(os.environ, {"VERIFY_SLOT_DIR": str(history)}),
+                        mock.patch.object(build_slot, "BUDGET_REPORT_SECONDS", 0.3)):
+            patched.start()
+            self.addCleanup(patched.stop)
+        directory = build_slot.slot_dir()
+        held = [build_slot._take(directory, 12, build_slot.Claim("held", charge * gib, time.time())) for charge in (20, 5)]
+        self.addCleanup(lambda: [os.close(descriptor) for _path, descriptor in held])
+        said: list[str] = []
+        waits: list[str] = []
+
+        with self.assertRaises(build_slot.NoBuildSlot):  # an unmeasured kind is charged 8 GiB, which 25 held leave no room for
+            with build_slot.take(12, kind="unmeasured", on_wait=lambda: waits.append("wait"), on_waited=lambda: None,
+                                 wait_limit=1.0, say=said.append):
+                self.fail("a start that does not fit the budget took a slot")
+
+        self.assertEqual(waits, ["wait"])
+        self.assertEqual(said[0], "waiting for the memory budget of this host: 25.0 GiB of 30 held by 2 jobs, and this job needs 8.0 GiB")
+        repeats = [float(line.removeprefix("still waiting for the memory budget of this host: waited ").removesuffix("s"))
+                   for line in said[1:]]
+        self.assertGreaterEqual(len(repeats), 2)  # a line each interval of 0.3 s over the one second it waited
+        self.assertEqual(repeats, sorted(repeats))
+        self.assertTrue(all(0.3 <= waited <= 1.0 + 0.3 for waited in repeats), repeats)
+        self.assertFalse([line for line in said if "slots" in line])
+
     def budget_admission(self, budget_gib: float | None, table: dict[str, int] | None = None) -> build_budget.Admission:
         """An admission over a fresh floor reading of 43 GiB free over 10 GiB (None: the fallback count)."""
         if budget_gib is None:

@@ -255,7 +255,9 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         with self.blocker() as held:
             self.assertEqual(json.loads(held.path.read_text())["charge"], 25 * GIB)
             session = self.launch("session", "anis")
-            read_until(session, is_line(verify_slot.BUILD_WAITING_LINE.format(count=12)))
+            # the blocker's 25 GiB of the 30 are held by one job and the session's kind is charged 10: no count of slots is told
+            read_until(session, is_line("verify-slot: waiting for the memory budget of this host: "
+                                        "25.0 GiB of 30 held by 1 job, and this job needs 10.0 GiB"))
             ci = self.launch("ci", "_github-runner-1")  # the pool is full, and CI starts beside it
             self.assertTrue(wait_for(self.mark("ci", "start")))
             self.assertEqual(sorted(path.name for path in self.slots.glob("slot-*")), ["slot-0.lock"])

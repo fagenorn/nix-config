@@ -20,7 +20,7 @@ during the wait exits 128 plus its number. A process that inherited a slot (an e
 tree's validator refuses (the previous generation's, until `just switch` installs the matching one), has no bound: the
 second case prints `UNUSABLE_LINE` on stderr and `ARGV` runs at once, so `just build` and `just switch` can still install
 the declaration that fixes it. On a host that states `memory_budget_gib` the run is admitted by the memory its kind (`verify_history.job_kind` of
-its argv) is charged (`build_slot`, issue 2638, ADR-delivery-048).
+its argv) is charged (`build_slot`, issue 2638, ADR-delivery-049).
 
 History. A run that took a slot of its own appends one line to `history.jsonl` of the verify slot directory
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
@@ -138,7 +138,8 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
     previous: dict[int, object] = {}
 
     def on_wait() -> None:
-        _say(WAITING_LINE.format(count=count))
+        if build_slot.budget_gib() is None:  # a budget host is told what its memory budget holds, never a count of slots
+            _say(WAITING_LINE.format(count=count))
         for number in _WAIT_SIGNALS:
             previous[number] = signal.signal(number, _leave_on_signal)
 
@@ -158,7 +159,7 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
         # `hold` unlocks a slot it took as the block ends, whatever a detached child kept open; a slot the caller handed in stays its own
         with build_slot.hold(count, on_wait=on_wait, on_waited=on_waited, wait_limit=wait_limit, exit_on_sigterm=True,
                              kind=verify_history.job_kind(verify_slot.repository_group(Path.cwd()), argv),
-                             activation=activation) as slot:
+                             activation=activation, say=lambda text: _say(f"build-slot: {text}")) as slot:
             taken = time.monotonic()
             waited = taken - begin
             waiting = False
