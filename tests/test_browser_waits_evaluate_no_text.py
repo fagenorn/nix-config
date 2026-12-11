@@ -25,8 +25,13 @@ from __future__ import annotations
 import ast
 import re
 import unittest
+import warnings
+from pathlib import Path
 
 TIER = "fast"
+
+TESTS = Path(__file__).resolve().parent
+ROOT = TESTS.parent
 
 WAIT = "wait_for_function"
 PLAIN_NAME = re.compile(r"[A-Za-z_$][\w$]*")
@@ -102,7 +107,9 @@ def wait_expression(call: ast.Call) -> ast.expr | None:
 
 def bare_waits(text: str, path: str) -> list[str]:
     """`path:line` of each `wait_for_function` call in `text` whose expression is not function text."""
-    tree = ast.parse(text, filename=path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        tree = ast.parse(text, filename=path)
     constants = module_constants(tree)
     refused = []
     for node in ast.walk(tree):
@@ -154,6 +161,12 @@ class BareStringWaitTest(unittest.TestCase):
             "    page.wait_for_function('asyncValue === 1')\n"
         )
         self.assertEqual(bare_waits(source, "planted.py"), ["planted.py:5", "planted.py:6"])
+
+    def test_no_browser_test_in_the_tree_waits_on_a_bare_expression_string(self) -> None:
+        refused = []
+        for path in sorted(TESTS.rglob("*.py")):
+            refused += bare_waits(path.read_text(encoding="utf-8"), path.relative_to(ROOT).as_posix())
+        self.assertEqual(refused, [])
 
 
 if __name__ == "__main__":
