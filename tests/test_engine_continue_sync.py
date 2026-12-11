@@ -87,7 +87,7 @@ def landed_stop(name: str, worktree, stop: str) -> list[dict]:
 
 def continue_at(procedure: dict, inputs: dict, events: list[dict]) -> tuple[engine_core.Reentry, object]:
     """Continue the run: where it re-enters, and the action after the `continued` event is appended to `events`."""
-    point = engine_core.reentry(procedure, inputs, events, None)
+    point = engine_core.reentry(procedure, inputs, events)
     events.append({"type": "continued", "step": point.step, "visit": point.visit})
     return point, engine_core.replay(procedure, inputs, events).action
 
@@ -211,7 +211,7 @@ class ContinueSyncTest(LedgerMaker, unittest.TestCase):
             self.assertEqual(named, answer["named"])
             self.assertIn("the branch is 1 commit behind origin/main", engine_rounds.named_sentence(named))
             self.assertIn("conflicts in shared.txt", engine_rounds.named_sentence(named))
-            again = engine_core.reentry(procedure, inputs, events, None)
+            again = engine_core.reentry(procedure, inputs, events)
             self.assertEqual((again.step, again.visit, again.stale), ("continue-sync", 1, ()))
 
     def test_a_continue_on_a_branch_that_holds_main_goes_to_its_checks_with_no_new_commit(self):

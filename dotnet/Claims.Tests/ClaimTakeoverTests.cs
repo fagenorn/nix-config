@@ -4,7 +4,7 @@ using Xunit;
 namespace AgentTools.Claims.Tests;
 
 /// <summary>The pure takeover rules of <c>claim_takeover</c> over a host: <c>qualifies</c> needs the host to read the
-/// holder's session gone, <c>handover_eligible</c> needs no reading. Of the <c>ReadingTest</c> of the removed Python test_forge_claims_takeover it ports
+/// holder's session gone. Of the <c>ReadingTest</c> of the removed Python test_forge_claims_takeover it ports
 /// <c>test_the_sprint_pattern_is_the_consoles</c> (TheSprintPatternIsSixteenLowercaseHex; the .NET console holds no pattern of its own, so the Python's
 /// comparison with the console's becomes the rows of the form the console gives a sprint id) and <c>test_qualifies_needs_every_condition</c>
 /// (QualifiesNeedsEveryCondition, the old-shape rows in OldShapeNeedsTheStalenessJudge).</summary>
@@ -39,12 +39,9 @@ public sealed class ClaimTakeoverTests
             KeyValuePair.Create("session", "other-1"),
             KeyValuePair.Create("pid", "4242"),
             KeyValuePair.Create("pstart", "99"));
-        var parked = Claim(production.ThisHost, KeyValuePair.Create("stopped", "plan-blocked"));
 
         Assert.True(ClaimTakeover.Qualifies(live, fake));
         Assert.False(ClaimTakeover.Qualifies(live, production));
-        Assert.True(ClaimTakeover.HandoverEligible(parked, fake));
-        Assert.True(ClaimTakeover.HandoverEligible(parked, production));
     }
 
     [Fact]

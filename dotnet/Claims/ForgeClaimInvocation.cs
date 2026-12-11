@@ -20,16 +20,14 @@ public sealed record AcquireRequest(string Repo, BigInteger Issue, string Holder
     public ForgeClaimInvocation Invocation { get; } = new();
 }
 
-/// <summary>What a takeover or handover found: the taken claim, its holder and branch, and the claimed worktree and its
-/// uncommitted paths as the host read them (each null when it could not). <paramref name="Reason"/> is
-/// <c>handover</c> for a handover and null otherwise.</summary>
+/// <summary>What a takeover found: the taken claim, its holder and branch, and the claimed worktree and its
+/// uncommitted paths as the host read them (each null when it could not).</summary>
 public sealed record TakeoverReport(
     BigInteger Claim,
     string? Holder,
     string? Branch,
     string? Worktree,
-    IReadOnlyList<string>? Uncommitted,
-    string? Reason = null);
+    IReadOnlyList<string>? Uncommitted);
 
 /// <summary><c>acquire</c>'s own keys: the claims the owner released by ticking the box, the claims released as abandoned, and
 /// the takeover (null unless one happened).</summary>
