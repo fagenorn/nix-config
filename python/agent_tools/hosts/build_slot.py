@@ -377,8 +377,9 @@ def try_admit(directory: Path, count: int, waiting: Waiting) -> tuple[Path, int]
     free slot (`_take`): it never takes a held one and ends no holder. One activation at a time: it also takes an
     exclusive `flock` on `ACTIVATION_MARKER` (`Waiting.holding`, kept with the slot), under `queue.lock`; while another
     process holds the marker an activation takes nothing, and activation waiters and announcements are left out of the
-    order, so the deliveries behind a waiting activation are not blocked. None as well while another process holds
-    `queue.lock`."""
+    order, so the deliveries behind a waiting activation are not blocked. The marker's descriptor is the caller's to close
+    when its slot is freed (`take` does; `leave` must not, as the waiter leaves as the slot is taken). None as well while
+    another process holds `queue.lock`."""
     ticket = waiting.ticket
     if ticket is None:
         raise ValueError("this waiter has left the line")
@@ -427,7 +428,8 @@ def leave(waiting: Waiting) -> None:
 
 def line() -> list[verify_queue.Waiter]:
     """The waiters in line in service order (an activation first, then live ones, then arrival), each with its
-    `activation` flag.
+    `activation` flag; while a process holds `ACTIVATION_MARKER` the waiting activations come last, as `try_admit`
+    leaves them out of the order.
 
     A read-only reader for `engine status`: it takes no `queue.lock`, creates no directory or file and removes
     nothing. It lists the tickets whose lock another process holds (a ticket nobody holds is no waiter; the next
@@ -458,25 +460,28 @@ def line() -> list[verify_queue.Waiter]:
                 pass
         finally:
             os.close(descriptor)
-    return verify_queue.service_order(waiters)
+    ordered = verify_queue.service_order(waiters)
+    if any(waiter.activation for waiter in ordered) and _activation_held(directory):
+        # `try_admit` leaves a waiting activation out of the order while another holds the marker: it is shown last.
+        ordered = [*(w for w in ordered if not w.activation), *(w for w in ordered if w.activation)]
+    return ordered
+
+
+def standing(key: str) -> tuple[int | None, bool]:
+    """`(place, activation_ahead)` of the waiter named `key`, from one read of `line`: its 1-based place in line, and
+    whether an activation waits ahead of it (never for the activation itself). `(None, False)` when no waiter of that
+    name is in line."""
+    ahead = False
+    for index, waiter in enumerate(line()):
+        if waiter.key == key:
+            return index + 1, ahead
+        ahead = ahead or waiter.activation
+    return None, False
 
 
 def place(key: str) -> int | None:
     """The 1-based place in line of the waiter named `key` (`line`), or None when no waiter of that name is in line."""
-    for index, waiter in enumerate(line()):
-        if waiter.key == key:
-            return index + 1
-    return None
-
-
-def activation_ahead(key: str) -> bool:
-    """True when an activation waits ahead of the waiter named `key` in `line` (never for the activation itself)."""
-    for waiter in line():
-        if waiter.key == key:
-            return False
-        if waiter.activation:
-            return True
-    return False
+    return standing(key)[0]
 
 
 def _exit_on_sigterm() -> object:
@@ -500,8 +505,8 @@ def wait_view(state: RunState, now: datetime | None = None) -> RunState:
     if wait is None or wait["wait"] != procedure_terms.BUILD_WAIT:
         return state
     seconds = ((now or datetime.now(timezone.utc)) - parse_rfc3339_utc(wait["since"])).total_seconds()
-    return dataclasses.replace(state, wait={**wait, "place": place(state.run), "activation_ahead": activation_ahead(state.run),
-                                              "seconds": max(0, seconds)})
+    where, ahead = standing(state.run)
+    return dataclasses.replace(state, wait={**wait, "place": where, "activation_ahead": ahead, "seconds": max(0, seconds)})
 
 
 def waiting_after(events: Sequence[Mapping], last: Mapping | None) -> bool:

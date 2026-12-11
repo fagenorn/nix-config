@@ -352,6 +352,7 @@ class BuildSlotTest(unittest.TestCase):
         self.assertIsNone(build_slot.try_admit(directory, 2, line["b"]))
         first = build_slot.try_admit(directory, 2, line["activation"])
         self.assertIsNotNone(first)
+        self.addCleanup(os.close, line["activation"].holding)  # the activation marker goes with its slot
 
         # The next freed slots go to a, then b, whatever the order of their polls.
         os.close(occupants[1][1])
@@ -492,6 +493,33 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual({name: wait["activation_ahead"] for name, wait in viewed.items()},
                          {"activation": False, "a": True})
         self.assertEqual(sorted(path.name for path in directory.iterdir()), before)
+
+    def test_the_status_reading_of_a_run_not_in_line_shows_no_activation_ahead_of_it(self) -> None:
+        directory = build_slot.slot_dir()
+        waiting = build_slot.join(directory, "activation", False, activation=True)
+        self.addCleanup(build_slot.leave, waiting)
+        state = RunState(run="between-polls", project="p", issue=1, stage=None, step=None,
+                         wait={"wait": "host-build", "since": "2026-11-21T16:00:00Z"},
+                         stop=None, done=False, last_event=None, process=None, alive=True)
+        viewed = build_slot.wait_view(state, datetime(2026, 11, 21, 16, 0, 5, tzinfo=timezone.utc)).wait
+        self.assertEqual((viewed["place"], viewed["activation_ahead"]), (None, False))
+
+    def test_the_line_reader_ranks_a_waiting_activation_last_while_another_activation_holds_the_marker(self) -> None:
+        directory = build_slot.slot_dir()
+        first = build_slot.join(directory, "first", False, activation=True)
+        second = build_slot.join(directory, "second", False, activation=True)
+        delivery = build_slot.join(directory, "delivery", False)
+        for waiting in (first, second, delivery):
+            self.addCleanup(build_slot.leave, waiting)
+        taken = build_slot.try_admit(directory, 1, first)  # the first activation takes the slot and the marker
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, taken[1])
+        self.addCleanup(os.close, first.holding)
+
+        # try_admit passes a delivery over the second activation now, and the readers show the same order.
+        self.assertEqual([waiter.key for waiter in build_slot.line()], ["delivery", "second"])
+        self.assertEqual(build_slot.standing("delivery"), (1, False))
+        self.assertEqual(build_slot.standing("second"), (2, False))
 
     def test_a_waiter_killed_in_line_leaves_it_and_the_next_waiter_takes_the_freed_slot(self) -> None:
         occupant, _ = self.start_holder("occupant", 1)

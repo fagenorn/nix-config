@@ -701,11 +701,12 @@ class FoldTableTest(unittest.TestCase):
             return engine_ledger.fold(RUN, [engine_ledger.validate_event(e) for e in events], never)
 
         build = state("host-build")
-        with mock.patch.object(build_slot, "place", return_value=2) as line:
+        waiters = [build_slot.verify_queue.Waiter(1, False, None, "ahead"), build_slot.verify_queue.Waiter(2, False, None, build.run)]
+        with mock.patch.object(build_slot, "line", return_value=waiters) as line:
             for seconds in (5, 9):
                 viewed = build_slot.wait_view(build, started + timedelta(seconds=seconds))
                 self.assertEqual(viewed.wait, {**build.wait, "place": 2, "activation_ahead": False, "seconds": seconds})
-            line.assert_called_with(build.run)
+            line.assert_called_with()
             self.assertEqual(build_slot.wait_view(build, started).wait["seconds"], 0)
             self.assertNotIn("place", build.wait)  # the recorded state is not changed
             for other in (state("usage-limit"), state(None)):

@@ -164,7 +164,7 @@ class LinesTest(unittest.TestCase):
         shown = lines(running)
         slots = shown.index("build slots: none of this sprint's deliveries waits for one")
         self.assertEqual(shown[slots + 1:], [
-            "  activation of 0123456789ab is running: it takes the next free build slot ahead of every delivery"])
+            "  activation of 0123456789ab is running: while it waits for a build slot it is served ahead of every delivery"])
         for other in ({**running, "state": state_} for state_ in ("pending", "failed", "activated")):
             self.assertEqual(lines(other)[-1], shown[slots])
         self.assertEqual(lines(None)[-1], shown[slots])

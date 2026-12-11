@@ -25,7 +25,7 @@ and whether it lives. It writes nothing and creates no directory:
   `no-record`) and `strays`, a list of `{pid, cwd}` (`engine_strays`):
   the live processes with no controlling tty in a worktree the run recorded, empty when there are none or the run's lock
   has a live holder. An open `host-build` wait (for a build slot of the host) also carries `place` (1-based in the slot
-  line, from `build_slot.place`, which creates nothing; null in no line), `activation_ahead` (true when an activation
+  line, from `build_slot.standing`, which creates nothing; null in no line), `activation_ahead` (true when an activation
   of main waits ahead of the run in that line, issue 2634) and `seconds` (now minus `since`);
 - exit 1: `{"issue": <n>, "run": null}`, no run of that issue (and project);
 - exit 2, stdout empty and one stderr line: a usage error, an issue that is not an integer of 1 or more, runs of several
