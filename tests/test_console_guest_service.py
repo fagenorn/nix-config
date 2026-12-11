@@ -318,11 +318,21 @@ class GuestQuestionTest(GuestCase):
                     ("X-Console-Token", self.guest_token()), ("Origin", "https://" + TAILNET),
                     ("Content-Length", str(len(raw)))):
                 connection.putheader(name, value)
-            connection.endheaders(raw)
+            try:
+                connection.endheaders(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # a door that refuses before it reads the body may close while it is sent; its answer is still read
             response = connection.getresponse()
             return response.status, response.read()
         finally:
             connection.close()
+
+    def test_an_owner_only_refusal_is_read_though_the_door_closed_before_the_body_was_sent(self):
+        self.seed()
+        svc = self.start()
+        status, body = self.post(svc, "/api/project-question-delete",
+                                 {"project_id": "owner/p01", "thread_id": "x" * 8_000_000})
+        self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
 
     def test_a_guest_asks_only_about_listed_projects_and_the_records_hold_no_spend_or_account_name(self):
         self.seed()
