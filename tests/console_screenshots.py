@@ -447,7 +447,7 @@ ASK_ANSWER_SUMMARY = "It builds the three hosts and their checks."
 ASK_OPEN = 'li[data-project="owner/web"] button.ask-open'
 # The question field the row's Ask a question opens: the chat box's (#2625), or on a page before it the row's own box.
 ASK_FIELD = '#chat textarea.chat-text, li.asks[data-project="owner/web"] textarea.ask-text'
-# The chat box open as the phone's full-page overlay, which covers the folds the shot then clicks.
+# The chat box open over the page (the phone's full-page overlay, a wider screen's panel at the top right), which covers rows and folds the shot then clicks.
 CHAT_OVERLAY = "#chat[data-open] button.chat-close"
 ASK_FOLD = 'details[data-key="questions:owner/web"] > summary'
 ASK_THREADS = tuple(f'details[data-key="thread:owner/web:{qid}"] > summary'
@@ -3665,7 +3665,7 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                                  else (ASK_FOLD, *ASK_THREADS)):
                     page.click(selector)
             ask = tuple(page.evaluate(ASK_READING))
-            if overlaid:  # the field is read open, then the page is read behind it, and the picture shows the box open again
+            if overlaid:  # the field is read open, then the page is read with the box closed, and the picture shows the box open again
                 ask = (field_shown, *ask[1:])
                 page.click("#chat-ask")
         goal = None

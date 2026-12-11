@@ -1782,31 +1782,75 @@ class PageChatTest(unittest.TestCase):
 
 
 class PageChatChromiumTest(unittest.TestCase):
-    """The chat box's narrow and phone layouts, which only a real browser computes (#2625, ADR-console-132)."""
+    """The chat box's slim Ask bar, narrow and phone layouts, which only a real browser computes (#2625, ADR-console-132)."""
 
-    def test_at_390_px_the_box_is_behind_an_ask_button_that_opens_it_over_the_page(self) -> None:
-        chromium_or_skip(self)
-        from playwright.sync_api import sync_playwright
+    @staticmethod
+    def open_page(browser, width: int, height: int):
         frame = view([project(n, []) for n in range(12)])
         fakes = (
             "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
             " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
             "window.fetch = () => Promise.resolve(new Response(null, {status: 204}));")
         html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.add_init_script(fakes)
+        page.route("http://console.test/", lambda route: route.fulfill(body=html, content_type="text/html"))
+        page.goto("http://console.test/")
+        page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
+        return page
+
+    def test_on_a_wide_screen_the_chat_is_a_slim_ask_bar_that_opens_the_box_over_the_page(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
         box = "(sel) => document.querySelector(sel).getBoundingClientRect().toJSON()"
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
-                def open_page(width: int, height: int):
-                    page = browser.new_page(viewport={"width": width, "height": height})
-                    page.add_init_script(fakes)
-                    page.route("http://console.test/", lambda route: route.fulfill(
-                        body=html, content_type="text/html"))
-                    page.goto("http://console.test/")
-                    page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
-                    return page
+                for width in (1440, 800):
+                    with self.subTest(width=width):
+                        page = self.open_page(browser, width, 900)
+                        self.assertFalse(page.is_visible("#chat"))
+                        bar = page.evaluate(box, "button.chat-ask")
+                        self.assertLessEqual(bar["height"], 40)
+                        self.assertGreater(bar["left"], width / 2)
+                        self.assertLessEqual(bar["right"], width)
+                        rows = page.evaluate("() => [...document.querySelectorAll('li.sprint, #projects > ul > li')].map((n) => n.getBoundingClientRect().top)")
+                        page.evaluate("() => window.scrollTo(0, 900)")
+                        self.assertGreater(page.evaluate("() => window.scrollY"), 0)
+                        stuck = page.evaluate(box, "button.chat-ask")
+                        self.assertGreaterEqual(stuck["top"], 0)
+                        self.assertLess(stuck["bottom"], 120)
+                        page.evaluate("() => window.scrollTo(0, 0)")
+                        page.click("button.chat-ask")
+                        self.assertTrue(page.is_visible("#chat"))
+                        over = page.evaluate(box, "#chat")
+                        self.assertGreater(over["left"], width / 2 - 250)
+                        self.assertLessEqual(over["right"], width)
+                        self.assertLessEqual(over["bottom"], 900)
+                        self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#chat')).position"), "absolute")
+                        self.assertEqual(page.evaluate("() => document.querySelector('#chat').contains(document.activeElement)"), True)
+                        self.assertEqual(rows, page.evaluate("() => [...document.querySelectorAll('li.sprint, #projects > ul > li')].map((n) => n.getBoundingClientRect().top)"))
+                        page.keyboard.type("what runs?")
+                        page.keyboard.press("Escape")
+                        self.assertFalse(page.is_visible("#chat"))
+                        page.click("button.chat-ask")
+                        self.assertEqual(page.input_value("#chat textarea.chat-text"), "what runs?")
+                        page.click("button.chat-close")
+                        self.assertFalse(page.is_visible("#chat"))
+                        page.locator("button.ask-open").nth(3).click()
+                        self.assertEqual(page.inner_text("#chat .chat-for"), "Asking about owner/p03")
+                        page.close()
+            finally:
+                browser.close()
 
-                page = open_page(390, 844)
+    def test_at_390_px_the_box_is_behind_an_ask_button_that_opens_it_over_the_page(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+        box = "(sel) => document.querySelector(sel).getBoundingClientRect().toJSON()"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            try:
+                page = self.open_page(browser, 390, 844)
                 self.assertFalse(page.is_visible("#chat"))
                 self.assertTrue(page.is_visible("button.chat-ask"))
                 ask = page.evaluate(box, "button.chat-ask")
@@ -1836,20 +1880,6 @@ class PageChatChromiumTest(unittest.TestCase):
                 self.assertEqual(page.inner_text("#chat .chat-for"), "Asking about owner/p03")
                 page.click("button.chat-close")
                 self.assertEqual(page.evaluate("() => window.scrollY"), row_scroll)
-                page.close()
-
-                page = open_page(1440, 900)
-                self.assertTrue(page.is_visible("#chat"))
-                self.assertFalse(page.is_visible("button.chat-ask"))
-                main, chat = page.evaluate(box, "main"), page.evaluate(box, "#chat")
-                self.assertGreaterEqual(chat["left"], main["right"])
-                page.close()
-
-                page = open_page(800, 900)
-                self.assertTrue(page.is_visible("#chat"))
-                main, chat = page.evaluate(box, "main"), page.evaluate(box, "#chat")
-                self.assertGreaterEqual(chat["top"], main["bottom"] - 1)
-                self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#chat')).position"), "static")
                 page.close()
             finally:
                 browser.close()

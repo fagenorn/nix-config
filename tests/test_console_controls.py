@@ -89,8 +89,6 @@ SPEND_CONTROLS: dict = {"span": QUIET_ONLY}
 BARE_BUTTONS = frozenset({"cap", "pic-thumb", "sprint-check", "draft-pick", "thread-open", "chat-thread"})
 BARE_FIELDS = frozenset({"goal-text"})
 BARE_ROLES = BARE_BUTTONS | BARE_FIELDS
-# Drawn only in the phone layout (under 480px), where the chat box is a full-page overlay with its own Close; hidden at every wider width.
-NARROW_ONLY = frozenset({"chat-close"})
 
 
 def role(cls: str) -> str:
@@ -1026,8 +1024,6 @@ class ControlTargetTest(unittest.TestCase):
                                 self.assertEqual(display, "grid", f"{name} {key} {display}")
                 with self.subTest(page=name, width=width, completeness=True):
                     roles = DESK_CONTROLS if name == "desk" else SPEND_CONTROLS
-                    if width >= 480:
-                        roles = {key: kinds for key, kinds in roles.items() if key not in NARROW_ONLY}
                     self.assertEqual(sorted(set(roles) - measured), [])
 
     def test_a_disabled_or_busy_control_shows_its_border_in_chromium(self) -> None:
