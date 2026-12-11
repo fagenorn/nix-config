@@ -1076,7 +1076,7 @@ refusal appends and publishes nothing. A round's question may carry `"replaces":
 `_checked_ask` (so `check_round`, the dry run, too) runs `sprints.withdrawable` for each mark, a refusal
 being `Refused(REPLACES_REFUSED)` naming the question's number, the pair and the reason, and
 `REPEATS_OPEN` as above, then (#2332) `Refused(REPLACES_UNCHANGED)` for a replacing question that equals the
-open question it names (`sprints.unchanged`), after `REPEATS_OPEN`; `ask_questions` appends the one `questions.asked` row, which carries the marks and withdraws what they name in the fold, and no other row. `answer_question` answers a
+open question it names (`sprints.unchanged`), after `REPEATS_OPEN`; `ask_questions` appends the one `questions.asked` row, which carries the marks and withdraws what they name in the fold, and no other row; for each card of a new round that marks pictures `unchanged` the console does not match to an approved card (`card_entries.matched_unchanged`, issue 2674) it then writes one stderr line `console: look_unchanged_shown <sprint> <round> <index>: <ids>` (the distinct ids, in card order), and a round answered as `again` writes none. `answer_question` answers a
 question the manager took back (withdrawn or replaced) with `Refused(TAKEN_BACK)`, checked after
 `NOT_OPEN` and before `ENDED` (withdrawing a done sprint's last open question ends the sprint, and the
 owner is still told why), appending no row and storing no message; a question not taken back in an ended sprint is still `ENDED`.
@@ -2207,7 +2207,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -11561,7 +11561,23 @@ class ConsoleService(ActionPermit):
                     payload["look_repo"] = bound
             appended = self.log.append([(QUESTIONS_ASKED, sprint.project_id, payload)])
             self._apply(appended)
+            self._log_unmatched_unchanged(sprint_id, appended[-1].seq)
             return appended[-1].seq, len(checked["questions"]), card_parts.no_steps(checked["questions"]), False
+
+    def _log_unmatched_unchanged(self, sprint_id: str, round_id: int) -> None:
+        """One stderr line `console: look_unchanged_shown <sprint> <round> <index>: <ids>` for each card of the round that marks
+        pictures `unchanged` the console does not match to an approved card (issue 2674): the distinct ids, in card order."""
+        approved = card_entries.approved_pictures(self._sprints.values())
+        sprint = self._sprints[sprint_id]
+        for question in sprint.questions:
+            if question.round_id != round_id:
+                continue
+            matched = card_entries.matched_unchanged(sprint.project_id, question, approved)
+            ids = list(dict.fromkeys(picture.picture for picture in question.pictures
+                                     if picture.unchanged and picture.picture not in matched))
+            if ids:
+                print(f"console: look_unchanged_shown {sprint_id} {round_id} {question.index}: {' '.join(ids)}",
+                      file=sys.stderr)
 
     def withdraw_question(self, sprint_id: str, secret: str, round_id: int, index: int) -> int:
         """Append one `question.withdrawn` event for an open question of the sprint; its seq."""
