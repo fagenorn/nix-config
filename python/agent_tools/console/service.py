@@ -1083,8 +1083,8 @@ uploading)` passes them to `_checked_ask`, which skips the ownership check (`PIC
 `PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
 checked as above. The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
 for the first question whose ask or context names screenshots, a `.png` file or a screenshots folder
-and carries no picture, and `LOOK_PAIR` for a look card without its after picture, are `sprints.checked_round`'s, and for a look card whose pictures
-mark an `after` and no `before`, `look_card.shoot_refusal` (#2707) refuses what the engine's recorded shoot does not list by picture id, as `sprint ask` does; a dry
+and carries no picture, and `LOOK_PAIR` for a look card without its before and after pair (the console passes `after_only=True`: a card with no `before` needs only its after picture), are `sprints.checked_round`'s, and for a look card whose pictures
+mark an `after` and no `before`, `look_card.shoot_refusal` (#2707) refuses what the engine's recorded shoot does not list by picture id (the sha256 the shoot recorded on the stop), as `sprint ask` does, and sets the shoot's line on its `after` picture; a dry
 run passes `files_withheld` and skips them only without `uploading` (a body whose round has its `file` members left out,
 which `sprint ask` has already judged whole); with `uploading`, even empty, the round is whole and both rules apply.
 `answer_question(project_id, sprint_id, round_id, index, choice, text)`, under the lock, raises
@@ -11881,7 +11881,7 @@ class ConsoleService(ActionPermit):
             raise sprints.Refused(sprints.NOT_STARTED)
         if not sprints.takes_questions(sprint):
             raise sprints.Refused(sprints.ENDED)
-        checked = sprints.checked_round(round_, files_withheld=files_withheld)
+        checked = sprints.checked_round(round_, files_withheld=files_withheld, after_only=True)  # `look_card` reads them below
         for n, question in enumerate(checked["questions"], 1):
             for m, member in enumerate(question.get("pictures", ()), 1):
                 if member["picture"] in uploading:
@@ -11891,6 +11891,8 @@ class ConsoleService(ActionPermit):
                                   sprints.PICTURE_FOREIGN.format(n=n, m=m))
             if not files_withheld and (why := look_card.shoot_refusal(n, question)) is not None:
                 raise sprints.Refused(why)  # #2707: an after-only look card stands only as the engine's shoot made it
+            if not files_withheld:
+                checked["questions"][n - 1] = look_card.with_shoot_line(question)  # #2707: and with the shoot's own line
         again = sprints.repeated_round(sprint, checked, None if files_withheld else self._same_picture)
         if again is not None:
             return sprint, checked, again

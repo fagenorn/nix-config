@@ -23,7 +23,7 @@ any case (`look_marker.near_misses`); prose is never one.
 threshold), `no_gathering_command` for an `[evidence]` criterion whose measure clause has no `command:`. It also lists each
 bad `look states:` line (issue 2707, `look_marker.states_refusals`) with reason `look_states`: the one indented line
 directly under a before-merge marker, `  look states: <state>, <state>`, names one or two page states, each of the form
-`[a-z0-9][a-z0-9-]*`. A second line, one not directly under a marker, an empty list, a bad name or a third state is
+`[a-z0-9][a-z0-9-]*`. A second line, one not directly under a marker, an empty list, a bad name, a state named twice or a third state is
 refused, and the detail of a third state names the 8-picture bound of a shoot (2 states x 2 widths x before and after).
 `refused` is in line order. The verdict is `malformed` when
 there is a near miss, else `refused` when there is a refusal, else `ok`.

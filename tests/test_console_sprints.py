@@ -3529,7 +3529,7 @@ class LookCardTest(unittest.TestCase):
     def test_a_look_card_without_its_before_and_after_pictures_is_refused(self):
         bare = {key: value for key, value in LOOK_QUESTION.items() if key != "pictures"}
         for name, pictures in {"none": None, "empty": [],
-                               "only before": PAIR[:1],
+                               "only before": PAIR[:1], "only after": PAIR[1:],
                                "unmarked": [{k: v for k, v in m.items() if k != "pair"} for m in PAIR]
                                }.items():
             with self.subTest(name), self.assertRaises(sprints.Refused) as caught:
@@ -3543,13 +3543,16 @@ class LookCardTest(unittest.TestCase):
         sprints.checked_round({"questions": [dict(LOOK_QUESTION, pictures=[*PAIR, extra])]})
 
     def test_a_look_card_with_only_its_after_picture_is_kept(self):
-        """Issue 2707: a state new at the head has no before picture; the card carries the after picture alone."""
+        """Issue 2707: a caller that reads the card against the shoot takes it with the after picture alone; the default still refuses."""
         extra = {"picture": "3" * 64, "line": "more"}
         for name, pictures in {"after only": PAIR[1:], "after and a detail": [*PAIR[1:], extra]}.items():
             with self.subTest(name):
-                kept = sprints.checked_round({"questions": [dict(LOOK_QUESTION, pictures=pictures)]})
+                kept = sprints.checked_round({"questions": [dict(LOOK_QUESTION, pictures=pictures)]}, after_only=True)
                 self.assertEqual([m.get("pair") for m in kept["questions"][0]["pictures"]],
                                  [m.get("pair") for m in pictures])
+                with self.assertRaises(sprints.Refused) as caught:
+                    sprints.checked_round({"questions": [dict(LOOK_QUESTION, pictures=pictures)]})
+                self.assertEqual(str(caught.exception), sprints.LOOK_PAIR.format(n=1))
 
     def test_an_answer_with_words_is_not_held_as_an_approval(self):
         state = self.state(look_answer(6, words="but make the heading bold"))

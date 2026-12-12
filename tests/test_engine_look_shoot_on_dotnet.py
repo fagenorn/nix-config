@@ -7,6 +7,7 @@ the `look` steps that shoot (`JUDGED`); the shoot itself is `tests/test_look_sho
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import unittest
 from pathlib import Path
@@ -41,6 +42,11 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], Scenario)
 
 
+def identified(items: list[dict]) -> list[dict]:
+    """`items` with the `id` the shoot records for each: the sha256 of the file's bytes on disk (issue 2707)."""
+    return [{**item, "id": hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()} for item in items]
+
+
 class LookShootTest(LookRun):
     def stop(self, run: StubbedRun, procedures: Path) -> tuple[dict, dict, Path, str]:
         """Deliver to the `awaiting-look` stop: its line, its `stop_reached` event (of step `looking`), the root run
@@ -55,10 +61,10 @@ class LookShootTest(LookRun):
         run = self.stubbed(body=LOOK_STATES_BODY, screenshot="two")
         line, event, root, head = self.stop(run, self.procedures(run))
         shot = root.resolve() / "look" / head
-        look = {"head": head, "pictures": [{"kind": "before", "path": str(shot / "before" / "a.png")},
-                                           {"kind": "after", "path": str(shot / "after" / "a.png")},
-                                           {"kind": "picture", "path": str(shot / "before" / "b.png")},
-                                           {"kind": "picture", "path": str(shot / "after" / "b.png")}]}
+        look = {"head": head, "pictures": identified([{"kind": "before", "path": str(shot / "before" / "a.png")},
+                                                      {"kind": "after", "path": str(shot / "after" / "a.png")},
+                                                      {"kind": "picture", "path": str(shot / "before" / "b.png")},
+                                                      {"kind": "picture", "path": str(shot / "after" / "b.png")}])}
         self.assertEqual((event["look"], line["look"]), (look, look))
         self.assertEqual(sorted(path.name for path in (shot / "before").iterdir()), ["a.png", "b.png"])
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "shot")
@@ -99,8 +105,8 @@ class LookShootTest(LookRun):
             (older / "old.png").write_bytes(b"old")
         line, event, _, _ = self.stop(run, procedures)
         shot = look / head
-        expected = {"head": head, "pictures": [{"kind": "before", "path": str(shot / "before" / "new.png")},
-                                               {"kind": "after", "path": str(shot / "after" / "new.png")}]}
+        expected = {"head": head, "pictures": identified([{"kind": "before", "path": str(shot / "before" / "new.png")},
+                                                          {"kind": "after", "path": str(shot / "after" / "new.png")}])}
         self.assertEqual((event["look"], line["look"]), (expected, expected))
         self.assertEqual(sorted(path.name for path in (shot / "before").iterdir()), ["new.png"])
         self.assertEqual([path.name for path in look.iterdir()], [head])

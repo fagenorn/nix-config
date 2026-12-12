@@ -773,7 +773,7 @@ class CarryVerbTest(unittest.TestCase):
                                    "recommended": "Approve this version", "look": {"issue": 7, "pr": 12, "head": HEAD, "approve": "Approve this version"}, "pictures": members}]}
         kept = sprints.checked_round(card(("before", "before"), ("after", "after"), ("detail", None)))["questions"][0]["pictures"]
         self.assertEqual([m.get("pair") for m in kept], ["before", "after", None])
-        for name, pairs, refusal in (("one detail", [("detail", None)], sprints.LOOK_PAIR.format(n=1)),
+        for name, pairs, refusal in (("one after", [("after", "after"), ("detail", None)], sprints.LOOK_PAIR.format(n=1)),
                                      ("two afters", [("before", "before"), ("after", "after"), ("again", "after")], sprints.PAIR_TWICE.format(n=1, pair="after"))):
             with self.subTest(name), self.assertRaises(sprints.Refused) as caught:
                 sprints.checked_round(card(*pairs))
@@ -1057,9 +1057,12 @@ class CarryVerbTest(unittest.TestCase):
         self.assertIn(shots, look["repeat"]["why"])
         run_head = self.tmp / "run" / "look" / HEAD
         self.assertEqual(look["pictures"],
-                         [{"kind": "before", "path": str(run_head / "before/a.png"), "unchanged": True},
-                          {"kind": "after", "path": str(run_head / "after/a.png")},
-                          {"kind": "picture", "path": str(run_head / "after/z.png"), "unchanged": True}])
+                         [{"kind": "before", "path": str(run_head / "before/a.png"), "unchanged": True,
+                           "id": hashlib.sha256(b"before").hexdigest()},
+                          {"kind": "after", "path": str(run_head / "after/a.png"),
+                           "id": hashlib.sha256(b"after, moved").hexdigest()},
+                          {"kind": "picture", "path": str(run_head / "after/z.png"), "unchanged": True,
+                           "id": hashlib.sha256(b"extra").hexdigest()}])
         self.assertEqual(self.posted(), [])
         kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
         self.assertEqual((kept["verdict"], kept["reason"], kept["comment_id"]),
@@ -1112,6 +1115,26 @@ class CarryVerbTest(unittest.TestCase):
         with self.subTest("no pictures shot"):
             code, out = run("rematch", *POST, "--run-dir", str(self.tmp / "none"))
             self.assertEqual((code, out["error"]), (2, "usage"))
+
+    def test_rematch_says_which_states_the_before_run_took_a_picture_of_and_names_none_it_cannot_tell(self):
+        """Issue 2707: a stop names the states the before run is known to have run; an after-only stop names none."""
+        folder = self.tmp / "run" / "look" / HEAD
+        cases = (("a state new beside one the before run took",
+                  {"before/settings-390.png": b"b", "after/settings-390.png": b"a", "after/dashboard-390.png": b"d"},
+                  ["settings"]),
+                 ("an after-only look", {"after/dashboard-390.png": b"d"}, []),
+                 ("every state pictured at main", {"before/settings-390.png": b"b", "after/settings-390.png": b"a"}, None))
+        for name, files, ran in cases:
+            with self.subTest(name):
+                shutil.rmtree(folder, ignore_errors=True)
+                (folder / "before").mkdir(parents=True)
+                for path, data in files.items():
+                    (folder / path).parent.mkdir(parents=True, exist_ok=True)
+                    (folder / path).write_bytes(data)
+                self.world = ForgeWorld(self)
+                self.seed([], self.screenshots_merge())
+                code, out = self.rematch()
+                self.assertEqual((code, out["verdict"], out["look"].get("before_ran")), (0, "asked", ran))
 
     def test_status_does_not_read_an_own_files_carry_line_as_a_kept_approval(self):
         self.seed([self.pics(5), self.own_files_comment(6)])

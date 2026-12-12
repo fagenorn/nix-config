@@ -21,7 +21,7 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 TIER = "fast"
 
 HEAD = "a" * 40
-NEW_STATE = "No picture was taken of this page state at main."
+NEW_STATE = "No picture was taken of this page state at main, so the shoot cannot tell whether main ran it."
 OPTIONS = ["Approve this version", "Ask for changes"]
 
 
@@ -45,14 +45,14 @@ class LookCardAgainstShootTest(unittest.TestCase):
             events.write(json.dumps(event) + "\n")
 
     def shoot(self, **names):
-        """A shoot's folder holding `names` (run -> file names); the stop's pictures `look_shoot.listed` names, recorded."""
+        """A shoot's folder holding `names` (run -> file names); the stop's pictures `look_shoot.shot_pictures` lists, recorded."""
         for run in ("before", "after"):  # a shoot always leaves both folders, `before/` empty for a new state
             (self.final / run).mkdir(parents=True, exist_ok=True)
         for run, found in names.items():
             for name in found:
                 (self.final / run / name).parent.mkdir(parents=True, exist_ok=True)
-                (self.final / run / name).write_bytes(b"png")
-        stop = look_shoot.listed(self.final, {"before": [], "after": [], **names})
+                (self.final / run / name).write_bytes(f"{run}/{name}".encode())  # each picture has bytes, so an id, of its own
+        stop = look_shoot.shot_pictures(str(self.run_dir), HEAD)
         self.record(stop)
         return stop
 
@@ -94,7 +94,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
                 self.checked({"questions": [{
                     **self.card(("/x", "after"))["questions"][0],
                     "pictures": [{**member, "pair": "after", "line": "the settings page"}]}]})
-            self.assertIn("only a shoot's after file", str(caught.exception))
+            self.assertIn("Only the engine's shoot of a page state it took no picture of at main", str(caught.exception))
 
     def test_a_pair_the_card_carries_is_sent_as_given_whatever_its_files(self):
         card = self.card(("/tmp/mine/before.png", "before"), ("/tmp/mine/after.png", "after"))
@@ -128,7 +128,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
         for name, card in cards.items():
             with self.subTest(name), self.assertRaises(look_card.Refused) as caught:
                 self.checked(card)
-            self.assertIn("only a shoot's after file", str(caught.exception))
+            self.assertIn("Only the engine's shoot of a page state it took no picture of at main", str(caught.exception))
 
     def test_an_after_only_card_for_files_no_recorded_stop_lists_is_refused(self):
         """Files in a run directory the engine never recorded as a stop's pictures are no shoot's."""
@@ -137,7 +137,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
         (self.final / "after" / "settings-1280.png").write_bytes(b"png")
         with self.assertRaises(look_card.Refused) as caught:
             self.checked(self.card((str(self.final / "after" / "settings-1280.png"), "after")))
-        self.assertIn("only a shoot's after file", str(caught.exception))
+        self.assertIn("Only the engine's shoot of a page state it took no picture of at main", str(caught.exception))
 
     def test_a_recorded_pair_whose_before_file_has_gone_is_not_an_after_only_shoot(self):
         stop = self.shoot(before=["settings-1280.png"], after=["settings-1280.png"])
@@ -160,7 +160,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
         after, detail = (item["path"] for item in stop if item["kind"] in ("after", "picture"))
         with self.assertRaises(look_card.Refused) as caught:
             self.checked(self.card((detail, "after"), (after, None)))
-        self.assertIn("only a shoot's after file", str(caught.exception))
+        self.assertIn("Only the engine's shoot of a page state it took no picture of at main", str(caught.exception))
 
     def test_a_recorded_stop_whose_pictures_lie_outside_the_runs_folder_is_no_shoot(self):
         outside = self.scratch / "elsewhere" / "after"
@@ -170,7 +170,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
         self.record([{"kind": "after", "path": str(outside / "settings-1280.png")}])
         with self.assertRaises(look_card.Refused) as caught:
             self.checked(self.card((str(outside / "settings-1280.png"), "after")))
-        self.assertIn("only a shoot's after file", str(caught.exception))
+        self.assertIn("Only the engine's shoot of a page state it took no picture of at main", str(caught.exception))
 
     def test_a_shoot_that_listed_no_picture_gives_no_after_only_card(self):
         (self.final / "before").mkdir(parents=True)

@@ -15,7 +15,7 @@ so it is one safe argv word and one file-name part; the names are comma-separate
 allowed) and kept in issue order as `Look.states`. A body carries at most one such line. A line that is malformed gives
 no states, and `states_refusals` names each bad line outside fences: a second states line, one not directly under a
 marker line, one with no indent, an empty list, more than two states (a shoot takes at most 8 pictures: 2 states x 2
-widths x before and after) or a bad name. The line is neither a marker nor criterion-shaped, so `marker_lines`,
+widths x before and after), a state named twice or a bad name. The line is neither a marker nor criterion-shaped, so `marker_lines`,
 `near_misses` and `tick_markers` do not see it.
 
 Fences: a line of at most three spaces then three or more backticks or tildes opens a fence
@@ -331,6 +331,8 @@ def _states_lines(body: str | None) -> Iterator[tuple[int, str, str | None, tupl
             problem = "the look states line has no names"
         elif not all(STATE_NAME.fullmatch(name) for name in names):
             problem = "a state name is not of the form [a-z0-9][a-z0-9-]* (comma-separated)"
+        elif len(set(names)) != len(names):
+            problem = "a state is named twice; a look names each state once"
         elif len(names) > STATES_LIMIT:
             problem = (f"{len(names)} states; a look names at most {STATES_LIMIT}, "
                        f"for a shoot takes at most 8 pictures (2 states x 2 widths x before and after)")

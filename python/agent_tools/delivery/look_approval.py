@@ -187,7 +187,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    (`command`, `action`, `repo`, `issue`, `pr`, `head`, `verdict`, `from`, `reason`, `rule`, `pictures`, `comment_id`;
    `pictures` the digest of the shot pictures, each with its role: `before` and `after` by kind, a `picture` with none),
    then `look` for `asked` and `needed`. `verdict`, decided in this order: `unmarked` (exit 0), `approved` (an exact
-   approved marker names `--head`; nothing written), `asked` with `look` {`head`, `pictures`: [{`kind`, `path`}]} when there
+   approved marker names `--head`; nothing written), `asked` with `look` {`head`, `pictures`: [{`kind`, `path`, `id`}], and `before_ran` (`look_shoot.before_ran`)} (issue 2707) when there
    is no approval to match (no candidate, or one that is not `approved` or has no digest), `moved` (exit 1) and `needed`
    with `reason` `not-merges` (and `look`) as `carry` decides them, then `carried` (the digest is the approval's: a
    picture-match line from the approved head to `--head` is written or reused, `rule` `picture-match`, nothing
@@ -658,7 +658,7 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
     exact = lm.look_answer(comments, issue, pr, head)
     if exact is not None and exact.fields.get("answer") == "approved":
         return finish("approved")
-    look: dict[str, Any] = {"head": head, "pictures": shot}
+    look: dict[str, Any] = {"head": head, "pictures": shot, **look_shoot.before_ran(shot)}
     candidate = lm.carry_candidate(comments, issue, pr, head)
     if candidate is None or candidate.answer != "approved" or candidate.pictures is None:
         return finish("asked", look=look)

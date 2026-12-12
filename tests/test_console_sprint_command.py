@@ -1642,10 +1642,8 @@ class ManagerContractTest(unittest.TestCase):
 
     def test_the_contract_tells_a_manager_to_attach_unpaired_pictures_to_a_design_choice(self):
         text = " ".join(CONTRACT.read_text(encoding="utf-8").split())
-        for needle in ("`pair` `before` and `after`", "an after-only look has the `after` mark alone",
-                       "the pictures of any other question carry no `pair`"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, text)
+        self.assertIn("Mark the two pictures of a look before merge `pair` `before` and `after`; "
+                      "the pictures of any other question carry no `pair`.", text)
         self.assertNotIn("a colleague who started the sprint cannot answer it", text)
 
     def test_the_contract_does_not_say_the_owner_stated_every_goal(self):

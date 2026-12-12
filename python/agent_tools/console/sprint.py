@@ -1204,7 +1204,7 @@ def send_round(args: argparse.Namespace, sprint: str) -> str:
     if members:
         named = with_ids(round_, {id(m): "0" * 64 for m in members})
         try:
-            sprints.checked_round(named)
+            sprints.checked_round(named, after_only=True)  # `checked_against_shoot` read the after-only cards
         except sprints.Refused as error:
             raise Refused(f"sprint: refused before sending: {error}") from error
         # An id is as long as its placeholder, so the whole request's size is known before a file is read.

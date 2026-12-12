@@ -680,10 +680,10 @@ class QuestionWithdrawTest(QuestionRouteTest):
 
         refused = (409, sprints.LOOK_PAIR.format(n=1).encode() + b"\n")
         self.assertEqual(dry(None, None), (200, b'{"questions":1}'))
-        # A supplied list, even an empty one, says the round is whole: a look card without its after picture is refused.
+        # A supplied list, even an empty one, says the round is whole: a look card without its pair is refused.
         self.assertEqual(dry(None, []), refused)
         # issue 2707: an after-only look card stands only as a recorded shoot made it, so a hand-made picture is refused
-        self.assertEqual(dry(lone, ["1" * 64]), (409, look_card.LONE_AFTER.format(n=1).encode() + b"\n"))
+        self.assertEqual(dry(lone, ["1" * 64]), refused)
         self.assertEqual(dry([{"picture": "1" * 64, "line": "unmarked"}], ["1" * 64]), refused)
         self.assertEqual(dry(pair, ["1" * 64, "2" * 64]), (200, b'{"questions":1}'))
 
@@ -703,7 +703,8 @@ class QuestionWithdrawTest(QuestionRouteTest):
         for name, data in files.items():
             (shot / name).write_bytes(data)
         ids = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-        items = [{"kind": "after", "path": str(shot / "after.png")}, {"kind": "picture", "path": str(shot / "detail.png")}]
+        items = [{"kind": "after", "path": str(shot / "after.png"), "id": ids["after.png"]},
+                 {"kind": "picture", "path": str(shot / "detail.png"), "id": ids["detail.png"]}]
         event = {"event": "stop_reached", "at": "2026-12-12T09:00:00Z", "step": "looking", "stop": "awaiting-look",
                  "need": "owner-look", "look": {"head": head, "pictures": items}}
         (run / "events.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
@@ -718,12 +719,26 @@ class QuestionWithdrawTest(QuestionRouteTest):
             return support.post_page(svc.address, ASK, JSON, body.encode())[::2]
 
         refused = (409, look_card.LONE_AFTER.format(n=1).encode() + b"\n")
+
+        def asked(*members):
+            card = {**look, "pictures": [{"picture": ident, "line": "the line typed in", **({"pair": pair} if pair else {})}
+                                         for ident, pair in members]}
+            return svc._checked_ask(sid, secret, {"questions": [card]}, uploading=frozenset(i for i, _ in members))[1]
+
         with mock.patch.object(look_card, "engine_run_dirs", lambda issue: [run] if issue == 7 else []):
             self.assertEqual(dry((ids["after.png"], "after")), (200, b'{"questions":1}'))
             self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), (200, b'{"questions":1}'))
             self.assertEqual(dry(("1" * 64, "after")), refused)  # a hand-made picture with the sentence typed in
             self.assertEqual(dry((ids["after.png"], "after"), ("1" * 64, None)), refused)  # another file beside it
             self.assertEqual(dry((ids["detail.png"], "after")), refused)  # an unpaired detail as the after picture
+            # Any sentence beside the after picture is the shoot's own line; the other pictures keep theirs.
+            lines = [m["line"] for m in asked((ids["after.png"], "after"), (ids["detail.png"], None))["questions"][0]["pictures"]]
+            self.assertEqual(lines, [look_card.NEW_STATE_LINE, "the line typed in"])
+            # A file overwritten after the shoot is no picture of the stop: its new bytes have another id.
+            (shot / "after.png").write_bytes(b"overwritten after the shoot")
+            overwritten = hashlib.sha256(b"overwritten after the shoot").hexdigest()
+            self.assertEqual(dry((overwritten, "after")), refused)
+            self.assertEqual(dry((ids["after.png"], "after")), (200, b'{"questions":1}'))  # the id the shoot recorded
         self.assertEqual(dry((ids["after.png"], "after")), refused)  # a run the ledger does not name
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):

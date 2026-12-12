@@ -36,8 +36,9 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    when the before run wrote none, else a before-run picture is a `picture` and `sprint ask` refuses an after-only card beside it. They are copied, before the
    checkout is removed, into `<run-dir>/look/<head>/{before,after}/`, which replaces any earlier
    `<run-dir>/look/<head>/` whole and never merges with it.
-5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
-   absolute (`shot_pictures(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
+5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path", "id"}]}}`, each path
+   absolute and each `id` (issue 2707) the sha256 of that picture's bytes, the id the console gives the file once uploaded, which
+   the console reads a look card's pictures against (`shot_pictures`(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
    "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
    command exits non-zero or times out, the after run wrote no `.png` (or neither run did: "the before run wrote no PNG"), wrote a `.png` the console would refuse
    (`console.pictures.checked_png`) or over `MAX_BYTES`, left no readable `output`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
@@ -46,6 +47,7 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -217,11 +219,12 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, stat
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    items = listed(final, {run: [name for name, _data in found] for run, found in read.items()})
+    items = listed(final, {run: [name for name, _data in found] for run, found in read.items()},
+                   {run: {name: hashlib.sha256(data).hexdigest() for name, data in found} for run, found in read.items()})
     return {"verdict": "shot", "look": {"head": head, "pictures": items}}
 
 
-def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
+def listed(final: Path, names: dict[str, list[str]], ids: dict[str, dict[str, str]]) -> list[dict]:
     """The look's pictures by kind: the pair, then every other picture as kind `picture`.
 
     `names` maps a run to its picture file names, sorted. The pair is the first name both runs wrote (a
@@ -229,11 +232,13 @@ def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
     `before`, in `after` kind `after`. The others are the before run's, then the after run's, each in name order.
     With no name in common (issue 2707) there is no `before` item: the first `after` picture is kind `after` and every
     before picture is a `picture`. The look is after-only, a state new at the head, only when the before run wrote none.
+    Each item carries `id` (issue 2707), the sha256 of that picture's bytes, which `ids` maps by run and name.
     """
     shared = sorted(set(names["before"]) & set(names["after"]))
     paired = {"before": shared[:1], "after": shared[:1]} if shared else {"before": [], "after": names["after"][:1]}
-    items = [{"kind": run, "path": str(final / run / name)} for run in ("before", "after") for name in paired[run]]
-    items += [{"kind": "picture", "path": str(final / run / name)}
+    items = [{"kind": run, "path": str(final / run / name), "id": ids[run][name]}
+             for run in ("before", "after") for name in paired[run]]
+    items += [{"kind": "picture", "path": str(final / run / name), "id": ids[run][name]}
               for run in ("before", "after") for name in names[run] if name not in paired[run]]
     return items
 
@@ -246,12 +251,29 @@ def shot_pictures(run_dir: str, head: str) -> list[dict]:
     """
     final = Path(os.path.abspath(run_dir)) / "look" / head
     names: dict[str, list[str]] = {}
+    ids: dict[str, dict[str, str]] = {}
     for run in ("before", "after"):
         try:
-            names[run] = [path.name for path in pictures_of(final / run)]
+            found = pictures_of(final / run)
+            ids[run] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in found}
         except OSError:
             return []
-    return listed(final, names) if names["after"] else []
+        names[run] = [path.name for path in found]
+    return listed(final, names, ids) if names["after"] else []
+
+
+def before_ran(items: list[dict]) -> dict:
+    """`{"before_ran": [state, ...]}` when an after picture's state has no before picture, else `{}` (issue 2707).
+
+    A file named `<state>-<width>.png` is a picture of `<state>` (`desk-rows-390.png` is `desk-rows`); any other name is of no
+    state. A before run that took a picture of a state ran it, so the list names the states the stop can say the before run
+    ran; the shoot cannot tell whether it ran a state it took no picture of (an empty list: none of them).
+    """
+    seen: dict[str, set[str]] = {"before": set(), "after": set()}
+    for item in items:
+        if named := re.fullmatch(r"(.+)-[^-]+", Path(item["path"]).stem):
+            seen.setdefault(Path(item["path"]).parent.name, set()).add(named[1])
+    return {"before_ran": sorted(seen["before"])} if seen["after"] - seen["before"] else {}
 
 
 def states_of(text: str, parser: argparse.ArgumentParser) -> str:

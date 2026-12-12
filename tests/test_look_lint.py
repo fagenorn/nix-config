@@ -142,6 +142,8 @@ class LookLintCommandTest(unittest.TestCase):
             (LINE + "\n  look states:  ", 4, "no names"),
             (LINE + "\n  look states: a, b, c", 4, "8 pictures"),
             (LINE + "\n  look states: a,,b", 4, "name"),
+            (LINE + "\n  look states: a, a", 4, "twice"),
+            (LINE + "\n  look states: a,a", 4, "twice"),
             (LINE + "\n  look states: Desk Rows", 4, "name"),
             (LINE + "\n  look states: -a", 4, "name"),
             (LINE + "\nlook states: a", 4, "indented"),

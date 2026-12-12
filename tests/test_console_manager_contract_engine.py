@@ -124,23 +124,6 @@ class EngineDeliveryContractTest(unittest.TestCase):
             sprints.checked_round({"questions": [card]})
         self.assertEqual(str(caught.exception), sprints.LOOK_PAIR.format(n=1))
 
-    def test_an_after_only_look_stop_has_the_manager_mark_the_after_picture_alone(self) -> None:
-        """Issue 2707: a stop with no `before` item is a card `sprint ask` takes with its after picture alone."""
-        look = self.text.partition("## A look before merge")[2].partition("\n## ")[0]
-        step = _flat(look.partition("\n3. ")[2].partition("\n4. ")[0])
-        for needle in ("lists no picture under `before/`", "mark the `after` picture alone", "still attach the others unmarked",
-                       "mark the before and after pictures you took yourself", "a `picture` under `before/` included"):
-            with self.subTest(needle=needle):
-                self.assertIn(needle, step)
-        card = {"question": "Does the settings page look right?", "context": "",
-                "blocks": "the settings slice", "options": ["Approve this version", "Ask for changes"],
-                "recommended": "Approve this version",
-                "look": {"issue": 7, "pr": 12, "head": "a" * 40, "approve": "Approve this version"},
-                "pictures": [{"picture": "2" * 64, "line": "after", "pair": "after"}]}
-        card.pop("context")
-        kept = sprints.checked_round({"questions": [card]})["questions"][0]
-        self.assertEqual([m.get("pair") for m in kept["pictures"]], ["after"])
-
 
 if __name__ == "__main__":
     unittest.main()

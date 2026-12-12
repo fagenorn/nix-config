@@ -7,6 +7,7 @@ the shoot.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -32,6 +33,13 @@ STUB = PNG_SOURCE + (
     "for name in ('a.png', 'b.png'):\n"
     "    (out / name).write_bytes(png((mark + name).encode()))\n"
 )
+
+
+def identified(items):
+    """`items` with the `id` the shoot records for each: the sha256 of the file's bytes now on disk (issue 2707)."""
+    return [{**item, "id": hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()} for item in items]
+
+
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
            "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
            "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -92,11 +100,11 @@ class LookShootTest(unittest.TestCase):
 
             shot = look / head
             self.assertEqual(result["verdict"], "shot")
-            self.assertEqual(result["look"], {"head": head, "pictures": [
+            self.assertEqual(result["look"], {"head": head, "pictures": identified([
                 {"kind": "before", "path": str(shot / "before" / "a.png")},
                 {"kind": "after", "path": str(shot / "after" / "a.png")},
                 {"kind": "picture", "path": str(shot / "before" / "b.png")},
-                {"kind": "picture", "path": str(shot / "after" / "b.png")}]})
+                {"kind": "picture", "path": str(shot / "after" / "b.png")}])})
             for name, note in ((shot / "before" / "a.png", b"beforea.png"), (shot / "after" / "b.png", b"afterb.png")):
                 data = name.read_bytes()
                 pictures.checked_png(data)
@@ -265,11 +273,12 @@ class LookShootTest(unittest.TestCase):
             resolved = snapshot(root, {"command": "shoot", "output": "shots"})
             result = self.shoot(root, run_dir, "main", head, resolved)
             shot = run_dir / "look" / head
-            expected = [{"kind": "after", "path": str(shot / "after" / "new-w.png")},
-                        {"kind": "picture", "path": str(shot / "after" / "new-x.png")}]
+            expected = identified([{"kind": "after", "path": str(shot / "after" / "new-w.png")},
+                                   {"kind": "picture", "path": str(shot / "after" / "new-x.png")}])
             self.assertEqual(result, {"verdict": "shot", "look": {"head": head, "pictures": expected}})
             self.assertEqual(list((shot / "before").iterdir()), [])
             self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
+            self.assertEqual(look_shoot.before_ran(expected), {"before_ran": []})  # no picture at main: it cannot be told
         head, result = self.failure("pass\n")
         self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the before run wrote no PNG"}})
 
@@ -330,11 +339,18 @@ class LookShootTest(unittest.TestCase):
             resolved = snapshot(root, {"command": "shoot", "output": "shots"})
             result = self.shoot(root, run_dir, "main", head, resolved)
             shot = run_dir / "look" / head
-            expected = [{"kind": "before", "path": str(shot / "before" / "settings-390.png")},
-                        {"kind": "after", "path": str(shot / "after" / "settings-390.png")},
-                        {"kind": "picture", "path": str(shot / "after" / "dashboard-390.png")}]
+            expected = identified([{"kind": "before", "path": str(shot / "before" / "settings-390.png")},
+                                   {"kind": "after", "path": str(shot / "after" / "settings-390.png")},
+                                   {"kind": "picture", "path": str(shot / "after" / "dashboard-390.png")}])
             self.assertEqual(result["look"]["pictures"], expected)
             self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
+            # The stop says the before run ran `settings` (it took a picture) and names no other state.
+            self.assertEqual(look_shoot.before_ran(expected), {"before_ran": ["settings"]})
+
+    def test_a_listing_with_every_state_pictured_at_main_adds_no_before_ran(self):
+        items = [{"kind": "before", "path": "/r/look/h/before/desk-rows-390.png"},
+                 {"kind": "after", "path": "/r/look/h/after/desk-rows-390.png"}]
+        self.assertEqual(look_shoot.before_ran(items), {})
 
 
 if __name__ == "__main__":
