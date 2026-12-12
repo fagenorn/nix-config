@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import Mapping
 
 ENV = "ENGINE_TRIAL_SWITCH"
-SWITCHES = ("one-builder",)
+SWITCHES = ("one-builder", "review-calibration")
 
 
 class TrialError(Exception):
