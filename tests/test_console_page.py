@@ -5932,6 +5932,25 @@ class PageLookTest(unittest.TestCase):
                                  [{**body, "choice": nth, "text": "make the heading bold"}])
                 self.assertNotIn(console_answer.LOOK_WORDS_REFUSED, full(snap["inbox"]))
 
+    def test_a_look_cards_fix_option_without_words_is_refused_under_it_and_sends_nothing(self) -> None:
+        options = ["approve", "approve with one fix", "ask for changes"]
+        card = question(0, "May this merge?", options, "approve",
+                        look={**look_of("open", "Choosing approve records it."), "fix_index": 1, "changes_index": 2})
+        body = {"project_id": "owner/p00", "sprint_id": SID, "round": 41, "question": 0}
+        (refused, said, changes) = render([
+            START, {"frame": frame([card])}, {"click": "opt", "nth": 1}, {"click": "send"}, {"clock": 5000},
+            {"snapshot": True},
+            {"type": {"class": "words-text", "text": "make the heading bold"}}, {"click": "send"},
+            {"clock": 10000}, {"snapshot": True}, {"frame": frame([card])},
+            {"click": "opt", "nth": 2}, {"click": "send"}, {"clock": 15000}, {"snapshot": True}])
+        self.assertEqual(round_posts(refused), [])
+        self.assertIn(console_answer.LOOK_FIX_WORDS, full(refused["inbox"]))
+        self.assertNotIn(WAIT_TEXT, full(refused["inbox"]))
+        self.assertEqual([posted(p) for p in round_posts(said)],
+                         [{**body, "choice": 1, "text": "make the heading bold"}])
+        self.assertEqual([posted(p) for p in round_posts(changes)][-1]["choice"], 2)
+        self.assertNotIn(console_answer.LOOK_FIX_WORDS, full(changes["inbox"]))
+
     def test_a_failed_retry_says_why(self) -> None:
         failed = look_answered("failed", FAILED_LINE)
         (snap,) = render([START, {"frame": frame([failed])},

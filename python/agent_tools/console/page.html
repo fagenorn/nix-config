@@ -5289,6 +5289,7 @@ function startQuestion(item, state) {
   const picked = typeof pick === "number";
   if (!picked && !typed) return false;
   const refusal = picked && (typed ? (lookOf(item) || {}).approve_index === pick && LOOK_WORDS_NOTICE
+    : (lookOf(item) || {}).fix_index === pick ? LOOK_FIX_WORDS_NOTICE
     : needsWords(item.questions[0], pick) && WORDS_NEEDED_NOTICE);
   if (refusal) { state.notice = refusal; return true; }
   state.headline = item.headline;
@@ -5375,6 +5376,7 @@ function postPlanAnswer(body) {
 const NO_REASON = "the console did not say why.";
 const WORDS_NEEDED_NOTICE = "Say what to change.";
 const LOOK_WORDS_NOTICE = "Nothing was sent: the approve option takes no words beside it. Clear the words to approve as shown, or choose the fix or changes option to send them.";
+const LOOK_FIX_WORDS_NOTICE = "Nothing was sent: approving with one fix needs your words. Say what to fix, then send.";
 function trackerAnswer(state) {
   return state.pending !== undefined && state.pending !== null
     && !state.pending.retry && !state.pending.plan;
