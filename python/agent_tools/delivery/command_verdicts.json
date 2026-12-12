@@ -90,6 +90,9 @@
   "git-push": {
     "verdicts": []
   },
+  "grounded-facts": {
+    "verdicts": ["grounded", "ungrounded"]
+  },
   "guard-policy": null,
   "host-readiness": null,
   "independent-review": {

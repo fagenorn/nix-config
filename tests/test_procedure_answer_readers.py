@@ -513,6 +513,18 @@ class AnswerReadersTest(unittest.TestCase):
         lines = [f"{key}: exits {sorted(routes[key].exits)}, readers {sorted(routes[key].readers)}" for key in new]
         self.assertEqual(new, [], "a stop whose answer can go unread before a reader:\n" + "\n".join(lines))
 
+    def test_the_stop_after_each_no_longer_applies_note_is_answerable_read_and_without_an_exit(self):
+        routes = inventory(PROCEDURES)
+        for name, document in _load(PROCEDURES).items():
+            for step in document["steps"]:
+                if step["id"] != "gone-note":
+                    continue
+                with self.subTest(procedure=name):
+                    target = step["on"]["posted"]
+                    self.assertTrue(_answerable(document["stops"][target]))
+                    self.assertNotEqual(routes[name, target].readers, frozenset())
+                    self.assertEqual(routes[name, target].exits, frozenset())
+
     def test_the_allowlist_only_shrinks(self):
         routes = inventory(PROCEDURES)
         stale = sorted(key for key in ALLOWED if key not in routes or not routes[key].unread)

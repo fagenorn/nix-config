@@ -219,10 +219,11 @@ class OutlineRefusalTest(OutlineScenario):
 
     def test_no_agent_step_of_the_outline_procedures_carries_a_per_step_value(self):
         for name in ("outline", "outline-build", "outline-slice"):
-            allowed = PLAN_MEMBERS | {"worktree", "nonblank"} | ({"max_visits"} if name in ("outline-build", "outline-slice") else set())
+            allowed = PLAN_MEMBERS | {"worktree", "nonblank", "grounded"} | ({"max_visits"} if name in ("outline-build", "outline-slice") else set())
             for step in procedure_document(name)["steps"]:
                 if step["kind"] == "agent":
                     self.assertLessEqual(set(step), allowed, f"{name}.{step['id']}")
+                    self.assertEqual("grounded" in step, "no-longer-applies" in step.get("on", {}), f"{name}.{step['id']}")
 
     def test_no_command_step_of_the_outline_route_is_given_outline_or_setup_text(self):
         seen = 0

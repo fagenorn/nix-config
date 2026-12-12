@@ -103,6 +103,7 @@ let
     "folder-trust" = "console.folder_trust";
     "forge-claim" = "dotnet";
     "forge-issue" = "dotnet";
+    "grounded-facts" = "delivery.grounded_facts";
     "guard-policy" = "guard.guard_policy";
     "host-readiness" = "project_contract.host_readiness";
     "independent-review" = "delivery.independent_review";

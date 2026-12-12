@@ -25,7 +25,7 @@ reply with each unknown id set to `""`. This module imports nothing from the eng
 
 from __future__ import annotations
 
-from typing import Collection, Mapping
+from typing import Callable, Collection, Mapping
 
 _SCALARS = {
     "string": lambda v: isinstance(v, str),
@@ -44,16 +44,30 @@ def schema_problem(schema: object, where: str = "reply") -> str | None:
 
 
 def reply_problem(schema: Mapping, value: object, where: str = "reply", nonblank: Mapping | None = None, outcome_from: str = "",
-                  refuse: Mapping | None = None, args: Mapping | None = None) -> str | None:
-    """None when `value` conforms to the subset `schema`, leaves blank no member `nonblank` lists for its outcome and
-    answers no outcome `refuse` lists while one of its paths is set (not None, not "") in the step's resolved `args`."""
+                  refuse: Mapping | None = None, args: Mapping | None = None, grounded: Mapping | None = None,
+                  names_real: Callable[[object, object, object], bool] | None = None) -> str | None:
+    """None when `value` conforms to the subset `schema`, leaves blank no member `nonblank` lists for its outcome,
+    answers no outcome `refuse` lists while one of its paths is set (not None, not "") in the step's resolved `args`, and,
+    for an outcome `grounded` lists (`{"member", "worktree", "branch"}`, the last two paths of `args`), has a member for which
+    `names_real(text, worktree, branch)` holds; with no checker such an outcome is no usable reply."""
     if problem := schema_problem(schema, where):
         return f"the schema uses {problem}"
     return (_value_problem(schema, value, where)
             or next((f"{where}.{outcome_from} {value[outcome_from]!r} is refused: {p} is set"
                      for p in (refuse or {}).get(value.get(outcome_from), ()) if (args or {}).get(p) not in (None, "")), None)
             or next((f"{where}.{m} is blank for the outcome {value[outcome_from]!r}"
-                     for m in (nonblank or {}).get(value.get(outcome_from), ()) if not value[m].strip()), None))
+                     for m in (nonblank or {}).get(value.get(outcome_from), ()) if not value[m].strip()), None)
+            or _grounded_problem((grounded or {}).get(value.get(outcome_from)), value, where, args or {}, names_real))
+
+
+def _grounded_problem(rule: Mapping | None, value: Mapping, where: str, args: Mapping,
+                      names_real: Callable[[object, object, object], bool] | None) -> str | None:
+    if rule is None:
+        return None
+    branch = args.get(rule["branch"])
+    if names_real is not None and names_real(value[rule["member"]], args.get(rule["worktree"]), branch):
+        return None
+    return f"{where}.{rule['member']} names neither a commit of origin/{branch} nor a file at its tip"
 
 
 def cites_rules(reply: object) -> bool:

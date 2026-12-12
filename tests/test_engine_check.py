@@ -172,6 +172,9 @@ def editing(name: str, change: Callable[[dict], None]) -> Callable[[Path], None]
     return mutate
 
 
+GROUNDED = {"member": "summary", "worktree": "run.issue", "branch": "run.issue"}
+
+
 @dataclass(frozen=True)
 class Case:
     name: str
@@ -609,6 +612,18 @@ CASES = [
         ("empty_path_list", {"stuck": []}, "invalid_field"),
         ("repeated_path", {"stuck": ["run.issue", "run.issue"]}, "invalid_field"),
         ("not_an_object", ["run.issue"], "invalid_field"))),
+    *(Case(f"grounded_{name}", editing("toy", _set(lambda toy: step(toy, "draft"), "grounded", rule)),
+           [("toy", "draft", defect)]) for name, rule, defect in (
+        ("outcome_outside_the_enum", {"nope": GROUNDED}, "invalid_reply"),
+        ("member_not_a_required_string", {"drafted": {**GROUNDED, "member": "items"}}, "invalid_reply"),
+        ("member_not_in_the_schema", {"drafted": {**GROUNDED, "member": "absent"}}, "invalid_reply"),
+        ("worktree_not_in_the_steps_in", {"drafted": {**GROUNDED, "worktree": "run.range"}}, "invalid_reply"),
+        ("branch_not_in_the_steps_in", {"drafted": {**GROUNDED, "branch": "run.range"}}, "invalid_reply"),
+        ("empty_object", {}, "invalid_field"),
+        ("a_part_missing", {"drafted": {"member": "summary", "worktree": "run.issue"}}, "invalid_field"),
+        ("an_extra_part", {"drafted": {**GROUNDED, "path": "run.issue"}}, "invalid_field"),
+        ("outcome_not_an_object", {"drafted": ["summary"]}, "invalid_field"),
+        ("not_an_object", ["summary"], "invalid_field"))),
     Case("unknown_grader",
          editing("toy", _set(lambda toy: step(toy, "tally"), "grader", "nope")),
          [("toy", "tally", "unknown_grader")]),
@@ -1775,7 +1790,7 @@ class ShippedProcedureTest(unittest.TestCase):
             procedure = load(PROCEDURES, name)
             self.assertEqual(step(procedure, first)["on"]["no-longer-applies"], "gone-note", name)
             self.assertEqual(step(procedure, "gone-note")["on"],
-                             {"posted": "setup", "error": "setup", "refused": "setup"}, name)
+                             {"posted": "gone", "error": "setup", "refused": "setup"}, name)
         acquire = step(setup, "acquire")["on"]
         self.assertEqual((acquire["held_by"], acquire["lost_to"], acquire["error"]),
                          ("claimed", "claimed", "claim"))
