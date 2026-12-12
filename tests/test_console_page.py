@@ -1561,6 +1561,20 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(self.found(snap, "chat-text")[0]["value"], "")
         self.assertEqual(full(self.found(snap, "chat-reason")[0]), project_question.CREDENTIAL)
 
+    def test_a_credential_refusal_drops_every_copy_of_the_paste_from_a_draft_that_pasted_it_again_while_it_pended(self) -> None:
+        secret = "h" + "f_" + "abcd12" * 5
+        paste = "my key is " + secret
+        (snap,) = render([
+            self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+            {"type": {"class": "chat-text", "text": paste}}, {"hold": True},
+            {"click": "chat-send"}, {"append": {"class": "chat-text", "text": " and again " + paste}},
+            {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+            {"snapshot": "page"}])
+        value = self.found(snap, "chat-text")[0]["value"]
+        self.assertNotIn(secret, value)
+        self.assertEqual(value, "and again")
+        self.assertNotIn(secret, json.dumps(snap["page"]))
+
     def test_a_credential_refusal_keeps_what_the_owner_wrote_besides_the_paste_or_instead_of_it(self) -> None:
         paste = "my key is " + "h" + "f_" + "abcd12" * 5
         added, replaced = render([
