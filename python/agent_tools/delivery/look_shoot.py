@@ -54,6 +54,7 @@ from pathlib import Path
 
 from agent_tools.console import pictures
 from agent_tools.delivery import never_rise
+from agent_tools.delivery.look_marker import STATE_NAME, STATES_LIMIT  # the grammar `look-lint` checks: one owner
 from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 
@@ -65,8 +66,6 @@ MAX_BYTES = 2 * 1024 * 1024
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 HEAD = re.compile(r"[0-9a-f]{40}")
-STATE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
-STATES_LIMIT = 2
 STATES_ENV = "LOOK_STATES"
 
 
@@ -258,7 +257,7 @@ def states_of(text: str, parser: argparse.ArgumentParser) -> str:
     """`text` as given when it is empty or one or two comma-separated state names; a usage error otherwise."""
     names = text.split(",") if text else []
     if len(names) > STATES_LIMIT or not all(STATE_NAME.fullmatch(name) for name in names):
-        parser.error(f"--states must be at most {STATES_LIMIT} comma-separated names of the form [a-z0-9][a-z0-9-]*")
+        parser.error(f"--states must be at most {STATES_LIMIT} comma-separated names of the form {STATE_NAME.pattern}")
     return text
 
 

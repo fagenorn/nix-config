@@ -100,7 +100,7 @@ class LookShootTest(LookRun):
         for run_name in ("before", "after"):
             self.assertEqual(sorted(path.name for path in (shot / run_name).iterdir()), list(names))
             for path in (shot / run_name).iterdir():
-                self.assertIn(b"note\0desk-rows,stopped-runs", path.read_bytes())
+                self.assertIn(b"note\0stopped-runs,desk-rows", path.read_bytes())
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "shot")
 
     def test_a_picture_already_in_output_is_not_among_the_stop_items(self):

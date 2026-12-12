@@ -1023,9 +1023,9 @@ class CarryVerbTest(unittest.TestCase):
         return comment(cid, forge_markers.render(lm.CARRY_KIND, fields, "x"))
 
     def shot(self, head, changed=None):
-        """`<run>/look/<head>/` as `look_shoot.shoot` leaves it: before/b.png, after/a.png, after/z.png."""
+        """`<run>/look/<head>/` as `look_shoot.shoot` leaves it: before/a.png, after/a.png, after/z.png."""
         folder = self.tmp / "run" / "look" / head
-        for name, data in {"before/b.png": b"before", "after/a.png": b"after", "after/z.png": b"extra",
+        for name, data in {"before/a.png": b"before", "after/a.png": b"after", "after/z.png": b"extra",
                            **(changed or {})}.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(data)
@@ -1057,7 +1057,7 @@ class CarryVerbTest(unittest.TestCase):
         self.assertIn(shots, look["repeat"]["why"])
         run_head = self.tmp / "run" / "look" / HEAD
         self.assertEqual(look["pictures"],
-                         [{"kind": "before", "path": str(run_head / "before/b.png"), "unchanged": True},
+                         [{"kind": "before", "path": str(run_head / "before/a.png"), "unchanged": True},
                           {"kind": "after", "path": str(run_head / "after/a.png")},
                           {"kind": "picture", "path": str(run_head / "after/z.png"), "unchanged": True}])
         self.assertEqual(self.posted(), [])
@@ -1072,7 +1072,7 @@ class CarryVerbTest(unittest.TestCase):
             self.assertIn("not kept", out["look"]["repeat"]["why"])
             self.assertEqual(out["look"]["repeat"]["changed"], shots)
         with self.subTest("a folder of other pictures is not compared"):
-            self.shot(A, {"before/b.png": b"older before"})
+            self.shot(A, {"before/a.png": b"older before"})
             code, out = self.rematch()
             self.assertFalse([p for p in out["look"]["pictures"] if "unchanged" in p])
             self.assertIn("not kept", out["look"]["repeat"]["why"])
@@ -1139,10 +1139,10 @@ class CarryVerbTest(unittest.TestCase):
 
     def test_keep_names_the_issues_look_states(self):
         marker = BODY.rstrip("\n")
-        cases = (("two states", marker + "\n  look states: desk-rows, stopped-runs\n", [self.pics(5, head=HEAD)],
-                  "approved", "desk-rows,stopped-runs"),
-                 ("needed with two states", marker + "\n  look states: desk-rows, stopped-runs\n", [],
-                  "needed", "desk-rows,stopped-runs"),
+        cases = (("two states", marker + "\n  look states: stopped-runs, desk-rows\n", [self.pics(5, head=HEAD)],
+                  "approved", "stopped-runs,desk-rows"),
+                 ("needed with two states", marker + "\n  look states: stopped-runs, desk-rows\n", [],
+                  "needed", "stopped-runs,desk-rows"),
                  ("one state", marker + "\n  look states: desk-rows\n", [], "needed", "desk-rows"),
                  ("no line", BODY, [], "needed", ""),
                  ("no marker", "no marker here", [], "unmarked", ""))

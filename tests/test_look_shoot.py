@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import pictures, sprints
-from agent_tools.delivery import look_shoot
+from agent_tools.delivery import look_marker, look_shoot
 from tests.engine_fixture import PNG_SOURCE
 
 TIER = "integration"
@@ -233,14 +233,14 @@ class LookShootTest(unittest.TestCase):
             run_dir = Path(tmp).resolve() / "run"
             resolved = snapshot(root, {"command": "shoot", "output": "shots"})
             self.assertEqual(resolved["bindings"]["commands"]["shoot"]["env"], [])
-            result = self.shoot(root, run_dir, "main", head, resolved, "desk-rows,stopped-runs")
+            result = self.shoot(root, run_dir, "main", head, resolved, "stopped-runs,desk-rows")
             self.assertEqual(result["verdict"], "shot")
             shot = run_dir / "look" / head
             for run in ("before", "after"):
                 self.assertEqual(sorted(p.name for p in (shot / run).iterdir()),
                                  ["desk-rows-w.png", "stopped-runs-w.png"])
                 for path in (shot / run).iterdir():
-                    self.assertIn(b"note\0desk-rows,stopped-runs", path.read_bytes())
+                    self.assertIn(b"note\0stopped-runs,desk-rows", path.read_bytes())
             shutil.rmtree(run_dir)
             for states in ("", "Desk", "a,b,c", "a,,b"):
                 with self.subTest(states=states):
@@ -281,6 +281,21 @@ class LookShootTest(unittest.TestCase):
             self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
         head, result = self.failure("pass\n")
         self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the before run wrote no PNG"}})
+
+    def test_the_shoot_and_the_lint_accept_the_same_state_lists(self):
+        """Issue 2707: one grammar and one limit, so a list the lint passes is a list the shoot takes."""
+        for text in ("a", "a,b", "2up,b-2", "a,b,c", "a,,b", "", "Desk", "-a", "a b", "a,b-", "a,\u00e9"):
+            with self.subTest(text=text):
+                line = f"- [ ] [human] before merge: the page — measured: the owner\n  look states: {text}\n"
+                linted = bool(text) and not look_marker.states_refusals(line)
+                parser = look_shoot.build_parser()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        look_shoot.states_of(text, parser)
+                        shot = True
+                    except SystemExit:
+                        shot = False
+                self.assertEqual(shot, linted or not text)
 
     def test_a_new_state_is_never_paired_with_another_states_before_picture(self):
         """Issue 2707: the pair is the first file name both runs wrote; a state only the head wrote stays unpaired."""

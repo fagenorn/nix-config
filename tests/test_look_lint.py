@@ -126,7 +126,7 @@ class LookLintCommandTest(unittest.TestCase):
 
     def test_a_look_states_line_names_one_or_two_states(self):
         for line, states in (
-            ("  look states: desk-rows, stopped-runs", ("desk-rows", "stopped-runs")),
+            ("  look states: stopped-runs, desk-rows", ("stopped-runs", "desk-rows")),
             ("  look states: desk-rows", ("desk-rows",)),
             ("  look states: 2up,b-2", ("2up", "b-2")),
         ):
@@ -155,7 +155,7 @@ class LookLintCommandTest(unittest.TestCase):
                 self.assertEqual([(r["line"], r["reason"]) for r in out["refused"]], [(line_no, "look_states")])
                 self.assertEqual(out["refused"][0]["text"], text.splitlines()[line_no - 3].rstrip())
                 self.assertIn(mark, out["refused"][0]["detail"])
-                self.assertEqual(lm.read_look(body).states if mark != "second" else (), ())
+                self.assertEqual(lm.read_look(body).states, ("a",) if mark == "second" else ())
         fenced = HEAD + LINE + "\n```\n  look states: a, b, c\n```\n"
         self.assertEqual(lint(fenced), (0, verdict("ok", True, ["the settings page at 390 px"], [])))
 
@@ -197,8 +197,8 @@ class TemplateTest(unittest.TestCase):
         lines = template.splitlines()
         marker = next(n for n, line in enumerate(lines) if line.startswith("- [ ] [human] before merge:"))
         self.assertEqual(lines[marker + 1], "  look states: <state>, <state>")
-        filled = template.replace("<state>, <state>", "desk-rows, stopped-runs")
-        self.assertEqual(lm.read_look(filled).states, ("desk-rows", "stopped-runs"))
+        filled = template.replace("<state>, <state>", "stopped-runs, desk-rows")
+        self.assertEqual(lm.read_look(filled).states, ("stopped-runs", "desk-rows"))
         self.assertEqual(lm.states_refusals(filled), ())
         self.assertEqual(lm.near_misses(filled), ())
         human = next(line for line in text.splitlines() if line.startswith("- `human`:"))
