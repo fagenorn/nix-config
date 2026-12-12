@@ -41,7 +41,7 @@ ended_run_ms=None, asked=False)` returns `sprints.WAKE`,
    first launch that failed or waits is the owner's retry, not a bring-back.
 3. `cause(...)` is `None` (#2445, ADR-console-124): no cause, no step.
 4. The report states a wait whose time `now_ms` has not reached (`sprints.stated_hold` is a
-   `WAIT_UNTIL` hold), the cause is not `MESSAGE`, no run of the sprint ended after the manager was last listed
+   `WAIT_UNTIL` hold; a typed wait whose helper is gone, `helper_gone`, #2490, is none), the cause is not `MESSAGE`, no run of the sprint ended after the manager was last listed
    (`ended_run_ms` after `last_listed_ms`, whatever the cause: a sprint with work included) and not (`out` and
    `room_elsewhere`): `None`, so nothing wakes, replaces or stalls a manager that said it waits;
    out with room elsewhere the quota move of rule 8 goes on, and a stated pause holds nothing here.
@@ -170,8 +170,9 @@ def _failed_wake(revival: sprints.Revival) -> bool:
 
 def next_step(state: SprintState, waiting: int, last_listed_ms: int, now_ms: int,
               can_wake: bool, out: bool = False, room_elsewhere: bool = False,
-              limit_stopped: bool = False, ended_run_ms: int | None = None, asked: bool = False) -> str | None:
-    hold = sprints.stated_hold(state, now_ms)
+              limit_stopped: bool = False, ended_run_ms: int | None = None, asked: bool = False,
+              helper_gone: bool = False) -> str | None:
+    hold = sprints.stated_hold(state, now_ms, helper_gone)
     why = cause(state, waiting, limit_stopped, ended_run_ms, last_listed_ms)
     asked = asked and askable(state, waiting)
     ended = ended_run_ms is not None and ended_run_ms > last_listed_ms

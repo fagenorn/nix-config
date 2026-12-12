@@ -9,8 +9,9 @@ None (not seen, or no helper):
 - a `session` is the registry session with that id: alive while a turn is in progress (`working`, or waiting on a permission
   or an answer), gone when it is `idle`, at its `limit` or `ended`.
 
-The console shows only the newest root engine run of each issue and engine states are empty until the first poll after a
-restart, so a run it has not seen reads None, and the wait then holds to its `wait_until`. The reading is made fresh on every
+A newer run of the same issue moves the awaited one to the poll's `earlier` runs, which the lookup reads as well; a session
+the registry poll confirmed gone (`sessions.gone_ids`) reads gone though the fold dropped it. Engine states are empty until the
+first poll after a restart, so a run it has not seen reads None, and the wait then holds to its `wait_until`. The reading is made fresh on every
 poll and never logged: both sources survive a restart, and a resumed session reads alive again.
 
 `waited_text(elapsed_ms)` is the wait's age in plain words as the published `helper` carries it, `waited 12 min`; its text
@@ -19,7 +20,7 @@ changes where `sprints.ago_text`'s does (each minute, hour and day), which `cloc
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 
 from agent_tools.console import engine_runs, sessions as sessions_module
 
@@ -34,8 +35,11 @@ _DAY_MS = 24 * _HOUR_MS
 
 
 def liveness(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.SessionState],
-             engine_states: Iterable[engine_runs.RunState]) -> bool | None:
-    """True while `helper` runs, False once it is gone, None when it names none or the console has not seen it."""
+             engine_states: Iterable[engine_runs.RunState], gone_sessions: Collection[str] = ()) -> bool | None:
+    """True while `helper` runs, False once it is gone, None when it names none or the console has not seen it.
+
+    `engine_states` hold every root run the console reads, the issue's older ones too, and `gone_sessions` the sessions the
+    registry poll confirmed gone, which the session fold no longer lists."""
     if helper is None:
         return None
     kind, ident = helper
@@ -48,6 +52,7 @@ def liveness(helper: tuple[str, str] | None, sessions: Iterable[sessions_module.
         for session in sessions:
             if session.session_id == ident:
                 return session.state in ALIVE_SESSIONS
+        return False if ident in gone_sessions else None
     return None
 
 

@@ -9,8 +9,11 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from agent_tools.console import nudge
+from fractions import Fraction
+
+from agent_tools.console import nudge, revive, sessions as sessions_module, sprints
 from agent_tools.console.engine_runs import EngineRuns
+from agent_tools.console.event_log import Event
 
 from . import test_console_idle_service as idle_service
 from . import test_console_sprint_command as commands
@@ -19,7 +22,9 @@ from .test_console_engine_runs import DEAD, LIVE, make_run
 from .test_console_sprint_command import run_sprint
 from .test_console_sprint_engine import BASE, ROOT, engine_state
 from .test_console_view import MIN, R, entry, idle_session, iso, line, session
-from .test_console_revive_service import T0
+from .console_desk_moments import folded_sprint
+from .test_console_revive import BASE as REVIVE_BASE, with_rows
+from .test_console_revive_service import T0, ReviveCase
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
@@ -88,9 +93,9 @@ def typed_wait(sprint_state, helper, until_ms=R + 25 * MIN):
 class HelperWaitStateTest(unittest.TestCase):
     now = R + 12 * MIN
 
-    def shown(self, helper, engine_runs=(), sessions=(idle_session,), now=None, until_ms=R + 25 * MIN):
+    def shown(self, helper, engine_runs=(), sessions=(idle_session,), now=None, until_ms=R + 25 * MIN, **extra):
         return entry(line(typed_wait(BASE, helper, until_ms), self.now if now is None else now,
-                          sessions=list(sessions), engine_runs=list(engine_runs)))
+                          sessions=list(sessions), engine_runs=list(engine_runs), **extra))
 
     def test_the_published_row_carries_the_helper_its_liveness_and_the_waits_age(self):
         run = ("delivery", ROOT)
@@ -122,6 +127,64 @@ class HelperWaitStateTest(unittest.TestCase):
                 self.assertEqual(got["now_text"] == "waiting until", alive)
         with self.subTest("a session the registry does not list"):
             self.assertIsNone(self.shown(helper)["helper"]["alive"])
+        with self.subTest("a session the registry poll confirmed gone, which the fold no longer lists"):
+            got = self.shown(helper, gone_sessions=frozenset({"h1"}))
+            self.assertEqual((got["helper"]["alive"], got["now_text"] == "waiting until"), (False, False))
+
+    def test_a_run_a_newer_delivery_of_the_issue_moved_to_the_earlier_runs_is_still_read(self):
+        run = ("delivery", ROOT)
+        got = self.shown(run, engine_earlier=[engine_state("sprint-moving.jsonl", DEAD)])
+        self.assertEqual((got["helper"]["alive"], got["now_text"] == "waiting until"), (False, False))
+
+
+class GoneSessionsTest(unittest.TestCase):
+    def test_a_gone_session_stays_gone_until_a_hook_or_a_reading_brings_it_back(self):
+        def row(seq, kind, sid="h1"):
+            return Event(seq, iso(R), kind, "p00", {"session_id": sid})
+        gone = sessions_module.gone_ids([row(1, sessions_module.GONE), row(2, sessions_module.GONE, "h2")])
+        self.assertEqual(gone, {"h1", "h2"})
+        back = sessions_module.gone_ids([row(3, sessions_module.SEEN)], gone)
+        self.assertEqual(back, {"h2"})
+        again = sessions_module.gone_ids([row(4, sessions_module.HOOK), row(5, sessions_module.GONE)], back)
+        self.assertEqual(again, {"h1", "h2"})
+
+
+class HelperWaitSinceTest(unittest.TestCase):
+    def test_a_report_after_the_previous_wait_ended_starts_the_helper_wait_afresh(self):
+        helper = {"kind": "delivery", "id": ROOT}
+
+        def stated(minutes):
+            return (R + minutes * MIN, ((4, "building"),), {
+                "wait_until": iso(R + minutes * MIN + 25 * MIN), "wait_reason": REASON, "wait_helper": helper})
+        for label, later, since in (("while the first wait stands", 10, R), ("after the first wait ended", 26, R + 26 * MIN)):
+            with self.subTest(label):
+                got = folded_sprint(stated(0), stated(later)).report
+                self.assertEqual(got.helper_since, iso(since))
+
+
+class HelperWaitRevivalTest(unittest.TestCase):
+    def test_a_gone_helper_releases_the_wait_that_holds_the_manager_s_revival(self):
+        wait = REVIVE_BASE + 3_600_000
+        bare = with_rows(lambda rows: [])
+        report = dataclasses.replace(bare.report, wait_until=iso(wait), wait_reason=REASON,
+                                     wait_helper=("session", "h1"))
+        state = dataclasses.replace(bare, report=report)
+        self.assertIsNone(revive.next_step(state, 0, REVIVE_BASE, wait - 1, True))
+        self.assertEqual(revive.next_step(state, 0, REVIVE_BASE, wait - 1, True, helper_gone=True), "wake")
+
+
+class HelperWaitBoundaryTest(unittest.TestCase):
+    """The 30 minutes are inclusive: exactly 30 is accepted, one microsecond beyond is refused (a fixed clock)."""
+
+    def test_a_helper_wait_exactly_30_minutes_ahead_is_accepted_and_one_microsecond_beyond_refused(self):
+        now_ms = 1_800_000_000_000  # 2027-01-15T08:00:00Z
+        base = {**REPORT, "wait_reason": REASON, "wait_helper": {"kind": "delivery", "id": RUN}}
+        accepted = {**base, "wait_until": "2027-01-15T08:30:00Z"}
+        self.assertEqual(sprints.checked_report(accepted, Fraction(now_ms))["wait_helper"], {"kind": "delivery", "id": RUN})
+        refused = {**base, "wait_until": "2027-01-15T08:30:00.000001Z"}
+        with self.assertRaises(sprints.Refused) as caught:
+            sprints.checked_report(refused, Fraction(now_ms))
+        self.assertEqual(str(caught.exception), sprints.WAIT_HELPER_TOO_FAR)
 
 
 class HelperWaitNudgeTest(idle_service.IdleCase):
@@ -144,3 +207,39 @@ class HelperWaitNudgeTest(idle_service.IdleCase):
         self.poll(svc, 700)  # past the idle threshold, well before the wait's 1560 s
         self.assertEqual(self.continues(), [
             nudge.Nudge(sid, "continue", self.name(sid), "s-1", "work", "/srv/p01")])
+
+
+class HelperSessionNudgeTest(idle_service.IdleCase):
+    def test_a_session_helper_the_registry_poll_confirmed_gone_ends_the_wait_and_the_manager_is_nudged(self):
+        svc, sid = self.idle_service()
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": "h1", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "working", "name": "helper"})])
+        self.now[0] = T0 + 60
+        svc.send_report(sid, self.secret(sid), {
+            **REPORT, "wait_until": idle_service.at(T0 + 60 + 25 * 60), "wait_reason": REASON,
+            "wait_helper": {"kind": "session", "id": "h1"}})
+        self.poll(svc, 400)
+        self.assertEqual(self.continues(), [])
+        self.append(svc, [("session.gone", "owner/p01", {"session_id": "h1"})])
+        self.poll(svc, 700)  # well before the wait's 1560 s
+        self.assertEqual(self.continues(), [
+            nudge.Nudge(sid, "continue", self.name(sid), "s-1", "work", "/srv/p01")])
+
+
+class HelperWaitReviveTest(ReviveCase):
+    def test_a_gone_manager_is_brought_back_once_the_helper_its_wait_names_is_gone(self):
+        svc = self.begin()
+        sid = self.on_track(svc)
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": "h1", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "working", "name": "helper"})])
+        svc.send_report(sid, self.secret(sid), {
+            **REPORT, "wait_until": datetime.fromtimestamp(T0 + 25 * 60, timezone.utc).isoformat(),
+            "wait_reason": REASON, "wait_helper": {"kind": "session", "id": "h1"}})
+        self.tick(svc, 0)
+        self.gone(svc)
+        self.tick(svc, 120)
+        self.assertEqual(self.revives(), [])
+        self.append(svc, [("session.gone", "owner/p01", {"session_id": "h1"})])
+        self.tick(svc, 130)
+        self.assertEqual(self.revives(), [nudge.Nudge(
+            sid, "revive", self.name(sid), "s-1", "work", "/srv/p01")])

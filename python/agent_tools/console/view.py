@@ -2709,7 +2709,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
                   unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS,
                   steps: Mapping[str, OpenStep] | None = None, registry: Sequence[SessionState] = (),
-                  runs: Sequence[engine_runs_module.RunState] = ()) -> dict:
+                  runs: Sequence[engine_runs_module.RunState] = (), gone_sessions: Collection[str] = ()) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     if now_ms is not None:
@@ -2745,7 +2745,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
         manager_ids.add(state.manager_session)
     waits = wait_signals(state, movement, manager_ids, engine=engine)
     # The helper a typed wait names (#2490): read from every session and engine run the console holds, fresh on each derive.
-    alive = helper_wait.liveness(None if report is None else report.wait_helper, registry, runs)
+    alive = helper_wait.liveness(None if report is None else report.wait_helper, registry, runs, gone_sessions)
     helper_gone = alive is False
     name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
     ended = ended_at(state)
@@ -2953,7 +2953,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    unmoved: Collection[str] = (), gone: Collection[str] = (), no_room: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
                    progress: Mapping[str, tuple[int | None, int | None]] | None = None,
                    steps: Mapping[str, OpenStep] | None = None,
-                   registry: Sequence[SessionState] = ()) -> dict:
+                   registry: Sequence[SessionState] = (), earlier: Sequence[engine_runs_module.RunState] = (),
+                   gone_sessions: Collection[str] = ()) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2985,7 +2986,7 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               colleague=(colleague_of or {}).get(s.sprint_id),
                               room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone, no_room=s.sprint_id in no_room,
                               signals=(progress or {}).get(s.sprint_id, NO_SIGNALS), steps=steps,
-                              registry=registry, runs=engine_states)
+                              registry=registry, runs=[*engine_states, *earlier], gone_sessions=gone_sessions)
                 for s in group]
 
     return {
@@ -3441,7 +3442,7 @@ def derive_view(
     prompted_sprints: Iterable[str] = (), host_alerts: Mapping | None = None, host: str | None = None,
     engine_events: Mapping[str, Sequence[Mapping]] | None = None,
     engine_roots: Mapping[str, Sequence[Mapping]] | None = None,
-    engine_earlier: Iterable[engine_runs_module.RunState] = (),
+    engine_earlier: Iterable[engine_runs_module.RunState] = (), gone_sessions: Collection[str] = (),
     past_records: Mapping[tuple[str, str, str], InboxRecord] | None = None,
     owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), no_room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
     console_faults: Iterable[Mapping] = (), steps: Mapping[str, OpenStep] | None = None,
@@ -3698,7 +3699,8 @@ def derive_view(
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id),
                               held_away=held_away, working_managers=working_managers, colleague_of=colleague_of,
-                              progress=progress, steps=steps, registry=sessions)
+                              progress=progress, steps=steps, registry=sessions, earlier=list(engine_earlier),
+                              gone_sessions=gone_sessions)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,

@@ -246,7 +246,7 @@ After those checks, in this order: a report stating both `wait_until` and `pause
 microsecond, so `Z` reads `+00:00`), `"paused"` and `"wait_reason"` (stripped) only when given, so a report without any is exactly the dict above.
 
 The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason, finished_at, wait_helper, helper_since)`.
-`wait_helper` is the checked (kind, id) tuple or None, and `helper_since` (#2490) is the previous report's `helper_since` when that report names the same helper, else the `at` of this report, None without a helper;
+`wait_helper` is the checked (kind, id) tuple or None, and `helper_since` (#2490) is the previous report's `helper_since` when that report names the same helper and its wait had not ended at this report, else the `at` of this report, None without a helper;
 both are folded from the `sprint.reported` rows on every load and never stored apart, so a later report that names no helper or another helper replaces them.
 `sprint.reported` changes an open sprint only when its brief is approved (`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
 is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple, `next_step` the `next` member, `pictures` the read-back below, `wait_until`, `paused` and `wait_reason` the checked
@@ -3653,9 +3653,12 @@ def _folded_report(state: SprintState, event: Event) -> SprintState:
         finished = tuple(issue for issue in state.report.finished if issue in landed)
         finished_at = state.report.finished_at if finished else None
     helper = _helper_pair(checked)
+    before_wait = None if state.report is None or state.report.wait_until is None else _wait_us(state.report.wait_until)
+    # The same helper keeps its wait's start only while the earlier report's wait still stood at this one (#2490).
     helper_since = None if helper is None else (
         state.report.helper_since if state.report is not None and state.report.wait_helper == helper
-        and state.report.helper_since is not None else event.at)
+        and state.report.helper_since is not None and before_wait is not None
+        and before_wait > _ms(event.at) * 1000 else event.at)
     folded = Report(event.at, checked["status"], checked["phase"],
                     checked["milestone"], checked["tracker_url"], rows,
                     tuple(checked["inbox"]), checked["next"],

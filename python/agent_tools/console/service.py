@@ -5048,7 +5048,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_access", "_account_identities", "_account_numbers", "_account_owners", "_accounts_added", "_activation",
     "_activation_after", "_activation_run", "_adoptions", "_answer_refusal", "_answering", "_approving", "_capacity",
     "_closed_issues", "_copy_faults", "_deferred", "_deliveries", "_engine_earlier", "_engine_events", "_engine_roots",
-    "_engine_states", "_enrolling", "_excluded", "_guest_epoch", "_guest_reading", "_health", "_host_alerts_entry",
+    "_engine_states", "_enrolling", "_excluded", "_gone_sessions", "_guest_epoch", "_guest_reading", "_health", "_host_alerts_entry",
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
@@ -5495,6 +5495,7 @@ class ConsoleService(ActionPermit):
         self._session_poll_seconds = session_poll_seconds
         self._repo_of = repo_of
         self._sessions: dict[str, sessions.SessionState] = {}
+        self._gone_sessions: frozenset[str] = frozenset()  # sessions the registry poll confirmed gone (#2490)
         self._use = manager.ProfileUse({}, {})
         self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
@@ -5704,6 +5705,7 @@ class ConsoleService(ActionPermit):
                 self._states = project_states(events)
                 self._rerun_record = permit.rerun_record(events)
                 self._sessions = sessions.session_states(events)
+                self._gone_sessions = sessions.gone_ids(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._spend_questions = spend.question_sessions(events)
@@ -6742,7 +6744,7 @@ class ConsoleService(ActionPermit):
                 access = self._access
                 name = self._tailnet_name
                 owner = dict(inputs, engine_events=self._engine_events, engine_roots=self._engine_roots,
-                             engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name,
+                             engine_earlier=self._engine_earlier, gone_sessions=self._gone_sessions, activity=self._worked, host=self._host_name,
                              sharing=guest.sharing_entry(
                                  access, name,
                                  guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
@@ -10948,7 +10950,8 @@ class ConsoleService(ActionPermit):
             self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now,
             self._nudger is not None, out,
             out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint),
-            self._limit_stopped(sprint), self._ended_run_ms(sprint), asked=asked)
+            self._limit_stopped(sprint), self._ended_run_ms(sprint), asked=asked,
+            helper_gone=self._helper_gone(sprint))
 
     def _limit_stopped(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether the sprint's manager session stopped on a usage limit, either window (#2445).
@@ -11328,7 +11331,8 @@ class ConsoleService(ActionPermit):
         (`SprintState.low_cancelled`), the sprint's report states no pause or wait that holds, and no engine run the manager
         started is moving or waiting (its session's stop would cut a delivery that runs as its background task)."""
         profile = self._manager_profile(sprint, token)
-        if profile is None or sprints.stated_hold(sprint, int(self._clock() * 1000)) is not None or any(
+        if profile is None or sprints.stated_hold(
+                sprint, int(self._clock() * 1000), self._helper_gone(sprint)) is not None or any(
                 state.project == sprint.project_id and state.starter is not None
                 and manager.is_manager_session(sprint, state.starter)
                 and engine_runs.reading(state) in ("moving", "waiting") for state in self._engine_states):
@@ -11653,7 +11657,8 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether the helper the sprint's typed wait names reads gone (#2490)."""
         report = sprint.report
         return report is not None and helper_wait.liveness(
-            report.wait_helper, self._sessions.values(), self._engine_states) is False
+            report.wait_helper, self._sessions.values(), (*self._engine_states, *self._engine_earlier),
+            self._gone_sessions) is False
 
     def _idle_due(self, sprint_id: str, forced: bool,
                   selected: str | None = None) -> tuple[sprints.SprintState, str] | None:
@@ -13185,6 +13190,7 @@ class ConsoleService(ActionPermit):
         self._states = project_states(appended, self._states)
         self._rerun_record = permit.rerun_record(appended, self._rerun_record)
         self._sessions = sessions.session_states(appended, self._sessions)
+        self._gone_sessions = sessions.gone_ids(appended, self._gone_sessions)
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
@@ -13243,6 +13249,7 @@ class ConsoleService(ActionPermit):
             events = self.log.events()
             if removed:
                 self._sessions = sessions.session_states(events)
+                self._gone_sessions = sessions.gone_ids(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._inbox = inbox_records(events)
