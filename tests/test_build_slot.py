@@ -737,6 +737,31 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(said[0], "waiting for the memory budget of this host: 4.0 GiB of 30.0 held by 1 job, and this job needs "
                                   "8.0 GiB; only 5.0 GiB is free above the floor")
 
+    def test_with_a_lite_checks_session_held_a_second_suite_check_waits_needing_20_gib_and_a_prove_session_is_admitted(self) -> None:
+        self.budget_host(available_gib=60.0)  # 50 GiB above the floor: the 30 GiB budget decides, not the floor
+        said: list[str] = []
+        outcome: list[BaseException] = []
+
+        def second_check() -> None:
+            try:
+                with build_slot.take(12, kind="narrowed", on_wait=lambda: None, on_waited=lambda: None, wait_limit=3.0, say=said.append):
+                    outcome.append(AssertionError("a second suite check took a slot beside the held one"))
+            except build_slot.NoBuildSlot as error:
+                outcome.append(error)
+
+        with build_slot.take(12, kind="lite-checks", on_wait=lambda: None, on_waited=lambda: None):
+            waiter = threading.Thread(target=second_check)
+            waiter.start()
+            deadline = time.monotonic() + 2.0
+            while not said and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(said and "this job needs 20.0 GiB" in said[0], said)
+            with build_slot.take(12, kind="prove", on_wait=lambda: self.fail("a prove session waited beside a held check"),
+                                 on_waited=lambda: None, wait_limit=1.0):
+                pass  # 8 GiB beside the held 20 fits the 30 GiB budget
+            waiter.join()
+        self.assertEqual([type(error) for error in outcome], [build_slot.NoBuildSlot], outcome)
+
     def test_the_waiting_words_name_the_first_waiters_reservation_when_it_is_what_blocks(self) -> None:
         self.budget_host()
         directory = build_slot.slot_dir()
