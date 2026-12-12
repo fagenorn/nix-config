@@ -7,9 +7,9 @@ description: Splits a plan, spec or PRD into independently grabbable tracker iss
 
 ## Project bindings (resolve first)
 
-Run `resolve-project resolve --repo-root <checkout>` once at phase entry, retain the returned `ResolvedProject`, and treat every resolver error as fatal before mutation or external effects. On refusal, report the resolver's `error.code`, `repair_id` and ordered `violations` exactly, never as a partial snapshot or fallback. Use `bindings.tracker` and `bindings.paths`; required blocked capabilities stop, authored unsupported takes its documented tracker-free route.
+Run `resolve-project resolve --repo-root <checkout>`. Resolve once at phase entry, retain the returned `ResolvedProject` in memory, and treat every resolver error as fatal before mutation or external effects. On refusal, preserve and report the resolver's `error.code`, `repair_id`, and ordered `violations` exactly; never translate it into a partial snapshot or fallback. Use `bindings.tracker` and `bindings.paths`; required blocked capabilities stop, and authored unsupported takes its documented tracker-free route.
 
-`bindings.tracker.{kind,cli,repo_slug,credential_env.unset_before_invocation}` say where and how issues are filed. An authored unsupported tracker or `kind: none` means no filing: publish a Markdown list, one template block per slice, for the user to file.
+`bindings.tracker.{kind,cli,repo_slug,credential_env.unset_before_invocation}` say where and how issues are filed. An authored unsupported tracker or `kind: none` means no filing: publish a Markdown list, one block per slice, for the user to file.
 
 ## Process
 
@@ -49,7 +49,7 @@ Publish each approved slice with the template below, blockers first so "Blocked 
 
 Record blocking edges natively where the tracker supports it:
 
-- **GitHub**: `forge-issue create --repo <slug> --title <t> --body-file <f> [--label <l>] --blocked-by <n>...` files the slice and links its blockers by database id, read back. On exit 1 with an `issue`, repair it with `forge-issue link`; on `create_unconfirmed`, search for its title before filing again.
+- **GitHub**: `forge-issue create --repo <slug> --title <t> --body-file <f> [--label <l>] --blocked-by <n>...` files the slice and links its blockers by database id, read back. On exit 1 with an `issue`, repair it with `forge-issue link`; on `create_unconfirmed`, search for its title before refiling.
 - **GitLab**: `glab issue note <child> --message "/blocked_by #<blocker>"`.
 
 Without native links, "Blocked by" is the record.
@@ -93,12 +93,12 @@ Write each criterion as `- [ ] [code|evidence|human] <observable outcome> — me
 
 - `code`: a test, build or CI job rerun at the head.
 - `evidence`: what only a deploy, an activation or time shows, per the template.
-- `human`: who judges, where, and why no agent can. A changed look has the templated `before merge:` line, whose `look states:` line names the one or two page states of the project's screenshot command that it changes; a look without it shoots no pictures and is approved as before.
+- `human`: who judges, where, and why no agent can. A changed look has the templated `before merge:` line, whose `look states:` line names the one or two page states of the screenshot command it changes; a look without it shoots nothing and is approved as before.
 
 Prefer `code`, then `evidence`; hold after merge only for production, money, a customer or a number with a threshold (`~/.agents/standards/acceptance-planning.md` R10). The `measured:` clause is the only place the body names a test, file or command.
 
 The body is the contract, read weeks later by a stranger holding only that page: behavior and outcomes, no line numbers, nothing an implementer needs left to a comment. Explain or link each glossary term, decision ID or slice label at first use. Before publishing, reread each body as that stranger and rewrite or link any sentence that needs the spec, the plan or the conversation; then run `look-lint --body-file <f>` on it and fix each refusal.
 
-Every criterion must be falsifiable: name the `measured:` observation that would show it false and confirm by hand it fails at the implementer's starting commit. Also reject a criterion only another slice can satisfy, or one that restates the request instead of deriving from the artifact.
+Every criterion must be falsifiable: name the `measured:` observation that would show it false and confirm by hand it fails at the starting commit. Also reject a criterion only another slice can satisfy, or one that restates the request instead of deriving from the artifact.
 
 Do NOT close or modify any parent issue.
