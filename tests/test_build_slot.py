@@ -1265,22 +1265,45 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(len(started), 1)
         self.assertFalse(started[0].is_alive())
 
-    def test_a_waiter_that_found_the_queue_lock_taken_keeps_its_place_ahead_of_later_arrivals(self) -> None:
-        directory = build_slot.slot_dir()
-        occupant = build_slot._take(directory, 1)
-        lock = build_slot.verify_queue.lock_queue(directory)
-        self.assertIsNotNone(lock)
-        waited: list[str] = []
-        events: list[str] = []
-        release = threading.Event()
-        with mock.patch.object(build_slot, "QUEUE_RETRY_SECONDS", 1.0):
+    def place_scenario(self, folder: str, unlocked_for: float = 0.0) -> None:
+        """A waiter that found the queue lock taken keeps its place ahead of two later arrivals, in a fresh slot folder.
+
+        With `unlocked_for`, the new ticket of the waiter's thread stays unlocked that long after its creation."""
+        real_open = build_slot.verify_queue.open_shared
+
+        def open_shared(path: Path) -> int:
+            created = "ticket-" in path.name and not path.exists() and threading.current_thread() is not main
+            descriptor = real_open(path)
+            if created:
+                time.sleep(unlocked_for)
+            return descriptor
+
+        main = threading.current_thread()
+        before = set(threading.enumerate())
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.tmp / folder)}))
+            directory = build_slot.slot_dir()
+            occupant = build_slot._take(directory, 1)
+            lock = build_slot.verify_queue.lock_queue(directory)
+            self.assertIsNotNone(lock)
+            events: list[str] = []
+            release = threading.Event()
+            stack.callback(release.set)
+            stack.enter_context(mock.patch.object(build_slot, "QUEUE_RETRY_SECONDS", 0.02))
+            stack.enter_context(mock.patch.object(build_slot, "POLL_SECONDS", 0.02))
+            stack.enter_context(mock.patch.object(build_slot, "budget_admission", lambda: None))  # the count decides here
+            stack.enter_context(mock.patch.object(build_slot.verify_queue, "open_shared", open_shared))
             got = self.start_waiter("a", events, release)
-            time.sleep(0.5)  # A has arrived, found the queue lock taken and sleeps until its retry
+            self.wait_for(lambda: any(directory.glob("arriving-*.lock")), "A never arrived")
             os.close(lock)
-            line = {name: build_slot.join(directory, name, False) for name in ("b", "c")}
-            for waiting in line.values():
-                self.addCleanup(build_slot.leave, waiting)
-            self.wait_for(lambda: len(list(directory.glob("ticket-*.lock"))) == 3, "A never joined the line")
+            line = {}
+            for name in ("b", "c"):
+                stamp = build_slot.arrival_stamp()
+                self.wait_for(lambda: line.update({name: build_slot.join(directory, name, False, stamp)}) or line[name],
+                              f"{name} never joined")  # A may hold queue.lock for a moment
+                stack.callback(build_slot.leave, line[name])
+            held = lambda: [path for path in directory.glob("ticket-*.lock") if build_slot.verify_queue.held(path)]
+            self.wait_for(lambda: len(held()) == 3, "A never held its ticket")  # a file alone is no place in line
             self.assertEqual(build_slot.place("a"), 1)
             self.assertEqual([build_slot.place(name) for name in ("b", "c")], [2, 3])
             os.close(occupant[1])
@@ -1290,6 +1313,15 @@ class BuildSlotTest(unittest.TestCase):
             self.assertEqual(events, ["a"])
             self.assertIsNone(build_slot.try_admit(directory, 1, line["b"]))
             release.set()
+            for thread in set(threading.enumerate()) - before:
+                thread.join(30)
+
+    def test_a_waiter_that_found_the_queue_lock_taken_keeps_its_place_ahead_of_later_arrivals(self) -> None:
+        self.place_scenario("slots-once")
+
+    def test_the_place_test_reads_the_line_only_after_three_held_tickets_fifty_times(self) -> None:
+        for run in range(50):
+            self.place_scenario(f"slots-{run}", unlocked_for=0.03)
 
     def test_a_free_slot_is_not_taken_by_a_later_arrival_while_an_earlier_one_has_no_ticket_yet(self) -> None:
         directory = build_slot.slot_dir()
