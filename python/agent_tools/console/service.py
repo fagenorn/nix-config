@@ -1083,7 +1083,8 @@ uploading)` passes them to `_checked_ask`, which skips the ownership check (`PIC
 `PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
 checked as above. The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
 for the first question whose ask or context names screenshots, a `.png` file or a screenshots folder
-and carries no picture, and `LOOK_PAIR` for a look card without its after picture, are `sprints.checked_round`'s; a dry
+and carries no picture, and `LOOK_PAIR` for a look card without its after picture, are `sprints.checked_round`'s, and for a look card whose pictures
+mark an `after` and no `before`, `look_card.shoot_refusal` (#2707) refuses what the engine's recorded shoot does not list by picture id, as `sprint ask` does; a dry
 run passes `files_withheld` and skips them only without `uploading` (a body whose round has its `file` members left out,
 which `sprint ask` has already judged whole); with `uploading`, even empty, the round is whole and both rules apply.
 `answer_question(project_id, sprint_id, round_id, index, choice, text)`, under the lock, raises
@@ -2253,7 +2254,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox, low_allowance,
+    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox, look_card, low_allowance,
     folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -11888,6 +11889,8 @@ class ConsoleService(ActionPermit):
                 self._own_picture(sprint, member["picture"],
                                   sprints.PICTURE_UNKNOWN.format(n=n, m=m),
                                   sprints.PICTURE_FOREIGN.format(n=n, m=m))
+            if not files_withheld and (why := look_card.shoot_refusal(n, question)) is not None:
+                raise sprints.Refused(why)  # #2707: an after-only look card stands only as the engine's shoot made it
         again = sprints.repeated_round(sprint, checked, None if files_withheld else self._same_picture)
         if again is not None:
             return sprint, checked, again

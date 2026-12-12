@@ -3,11 +3,15 @@
 Run: just agent-workflow-tests
 """
 import contextlib
+import hashlib
 import io
 import json
+import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
+from unittest import mock
 
-from agent_tools.console import manager, nudge, sessions, sprints, service
+from agent_tools.console import look_card, manager, nudge, sessions, sprints, service
 
 from . import console_test_support as support
 from .test_console_answer import view_of
@@ -678,9 +682,49 @@ class QuestionWithdrawTest(QuestionRouteTest):
         self.assertEqual(dry(None, None), (200, b'{"questions":1}'))
         # A supplied list, even an empty one, says the round is whole: a look card without its after picture is refused.
         self.assertEqual(dry(None, []), refused)
-        self.assertEqual(dry(lone, ["1" * 64]), (200, b'{"questions":1}'))  # issue 2707: an after-only look
+        # issue 2707: an after-only look card stands only as a recorded shoot made it, so a hand-made picture is refused
+        self.assertEqual(dry(lone, ["1" * 64]), (409, look_card.LONE_AFTER.format(n=1).encode() + b"\n"))
         self.assertEqual(dry([{"picture": "1" * 64, "line": "unmarked"}], ["1" * 64]), refused)
         self.assertEqual(dry(pair, ["1" * 64, "2" * 64]), (200, b'{"questions":1}'))
+
+    def test_an_after_only_look_card_is_taken_only_with_the_pictures_the_recorded_shoot_made(self):
+        """Issue 2707: the console repeats `sprint ask`'s shoot check, by picture id, for a card posted straight to it."""
+        svc = self.open()
+        sid = self.approved(svc)
+        secret = self.secret(sid)
+        head = "a" * 40
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        run = Path(scratch.name)
+        shot = run / "look" / head / "after"
+        shot.mkdir(parents=True)
+        (run / "look" / head / "before").mkdir()
+        files = {name: name.encode() for name in ("after.png", "detail.png")}
+        for name, data in files.items():
+            (shot / name).write_bytes(data)
+        ids = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        items = [{"kind": "after", "path": str(shot / "after.png")}, {"kind": "picture", "path": str(shot / "detail.png")}]
+        event = {"event": "stop_reached", "at": "2026-12-12T09:00:00Z", "step": "looking", "stop": "awaiting-look",
+                 "need": "owner-look", "look": {"head": head, "pictures": items}}
+        (run / "events.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+        look = {**Q0, "options": ["Approve this version", "Ask for changes"], "recommended": "Approve this version",
+                "look": {"issue": 7, "pr": 12, "head": head, "approve": "Approve this version"}}
+
+        def dry(*members):
+            card = {**look, "pictures": [{"picture": ident, "line": "the line typed in", **({"pair": pair} if pair else {})}
+                                         for ident, pair in members]}
+            body = json.dumps({"sprint_id": sid, "secret": secret, "dry_run": True, "uploading": [i for i, _ in members],
+                               "round": {"questions": [card]}})
+            return support.post_page(svc.address, ASK, JSON, body.encode())[::2]
+
+        refused = (409, look_card.LONE_AFTER.format(n=1).encode() + b"\n")
+        with mock.patch.object(look_card, "engine_run_dirs", lambda issue: [run] if issue == 7 else []):
+            self.assertEqual(dry((ids["after.png"], "after")), (200, b'{"questions":1}'))
+            self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), (200, b'{"questions":1}'))
+            self.assertEqual(dry(("1" * 64, "after")), refused)  # a hand-made picture with the sentence typed in
+            self.assertEqual(dry((ids["after.png"], "after"), ("1" * 64, None)), refused)  # another file beside it
+            self.assertEqual(dry((ids["detail.png"], "after")), refused)  # an unpaired detail as the after picture
+        self.assertEqual(dry((ids["after.png"], "after")), refused)  # a run the ledger does not name
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
         svc = self.open()

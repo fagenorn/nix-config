@@ -15,12 +15,20 @@ directory is a shoot: the recorded stop is.
 - the stop holds no picture of the before run (a `before` item, or a `picture` under `before/` when the runs shared no
   file name), else the card is refused naming it: it leaves out a before the shoot made, and the new-state line would
   be false;
-- only then does the shoot, not the manager, give that picture `NEW_STATE_LINE` as its line.
+- only then does the shoot, not the manager, give that picture `NEW_STATE_LINE` as its line. The line says what the shoot
+  saw, that it took no picture of the state at main, never that the state is new: the recipe writes nothing for a state it
+  does not know, so an existing page could be told as new.
+
+The console repeats the check on every ask (`shoot_refusal`, from `service._checked_ask`), whoever sent the card, comparing
+picture ids (the sha256 of a picture's bytes, as the console stores it) instead of paths: a card posted straight to the
+console with a hand-made `after` picture is refused as `sprint ask` refuses it. A recorded stop holds paths only, so the
+console reads each file as it is now; a file overwritten since the shoot is not told apart.
 
 A card with a `before` mark, or with no `after` mark, is as given (the console judges it).
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -30,7 +38,12 @@ from agent_tools.delivery import engine_ledger
 
 HEAD = re.compile(r"[0-9a-f]{40}")  # `look_shoot.HEAD`'s shape; the console may not import it
 REFUSED = "sprint: refused before sending:"
-NEW_STATE_LINE = "This page state is new at this head and has no earlier picture."
+NEW_STATE_LINE = "No picture was taken of this page state at main."
+LEAVES_OUT = ("question {n} leaves out the before picture the shoot made ({before}): attach it marked "
+              '"pair": "before"')
+LONE_AFTER = ("question {n} is a look card with an after picture and no before: only a shoot's after file (the `after` "
+              "picture of the stop the engine run recorded for the card's look issue, with every other file of the card "
+              'a picture of that stop) can stand alone, so attach the before picture marked "pair": "before"')
 
 
 class Refused(Exception):
@@ -62,43 +75,81 @@ def recorded_pictures(run_dir: Path, head: str) -> list[dict]:
     return found
 
 
-def shoot_listing(question: dict, after: dict, run_dirs: Callable[[int], list[Path]]) -> list[dict] | None:
-    """The pictures one recorded shoot lists for the card's `look`, or None when `after` or another `file` of the card
-    is none of that stop's `after` or `picture` paths."""
+def path_of_member(member: dict) -> str | None:
+    """The card file a member names, as the real path `sprint ask` compares with a stop's `path`."""
+    return os.path.realpath(member["file"]) if isinstance(member.get("file"), str) else None
+
+
+def path_of_item(item: dict) -> str | None:
+    return os.path.realpath(item["path"])
+
+
+def id_of_member(member: dict) -> str | None:
+    """The picture id a member names, as the console compares it with the id of a stop's file."""
+    return member["picture"] if isinstance(member.get("picture"), str) else None
+
+
+def id_of_item(item: dict) -> str | None:
+    """The picture id of a stop's file as it is now (the sha256 of its bytes); None when it cannot be read."""
+    try:
+        return hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def shoot_listing(question: dict, after: dict, run_dirs: Callable[[int], list[Path]],
+                  of_member: Callable[[dict], str | None] = path_of_member,
+                  of_item: Callable[[dict], str | None] = path_of_item) -> list[dict] | None:
+    """The pictures one recorded shoot lists for the card's `look`, or None when `after` or another member of the card
+    is none of that stop's `after` or `picture` items, each told by `of_member` and `of_item` (paths, or picture ids)."""
     look = question.get("look")
     issue, head = (look.get("issue"), look.get("head")) if isinstance(look, dict) else (None, None)
-    if (not isinstance(after.get("file"), str) or not isinstance(issue, int) or isinstance(issue, bool)
+    if (of_member(after) is None or not isinstance(issue, int) or isinstance(issue, bool)
             or not isinstance(head, str) or not HEAD.fullmatch(head)):
         return None
-    files = [os.path.realpath(m["file"]) for m in question["pictures"]
-             if isinstance(m, dict) and isinstance(m.get("file"), str)]
+    keys = [of_member(m) for m in question["pictures"] if isinstance(m, dict)]
     for run_dir in run_dirs(issue):
         listing = recorded_pictures(run_dir, head)
-        held = {os.path.realpath(item["path"]) for item in listing if item["kind"] in ("after", "picture")}
-        if os.path.realpath(after["file"]) in held and all(path in held for path in files):
+        held = {of_item(item) for item in listing if item["kind"] in ("after", "picture")}
+        if of_member(after) in held and all(key is None or key in held for key in keys):
             return listing
     return None
 
 
-def checked_question(n: int, question: dict, run_dirs: Callable[[int], list[Path]]) -> dict:
-    """`question` as given, or, for an after-only look card, with the shoot's line on its `after` picture."""
+def after_only(question: dict) -> dict | None:
+    """The `after` member of a look card that marks an `after` picture and no `before` one, else None."""
     listed = question.get("pictures") if "look" in question else None
     pictures = [m for m in listed if isinstance(m, dict)] if isinstance(listed, list) else []
     after = next((m for m in pictures if m.get("pair") == "after"), None)
-    if after is None or any(m.get("pair") == "before" for m in pictures):
-        return question
-    shot = shoot_listing(question, after, run_dirs)
+    return None if after is None or any(m.get("pair") == "before" for m in pictures) else after
+
+
+def refusal(n: int, question: dict, after: dict, run_dirs: Callable[[int], list[Path]],
+            of_member: Callable[[dict], str | None], of_item: Callable[[dict], str | None]) -> str | None:
+    """Why the shoot does not let the after-only card `question` stand, or None when it does."""
+    shot = shoot_listing(question, after, run_dirs, of_member, of_item)
     before = next((Path(item["path"]).name for item in shot or [] if Path(item["path"]).parent.name == "before"), None)
     if before is not None:
-        raise Refused(f"{REFUSED} question {n} leaves out the before picture the shoot made ({before}): "
-                      "attach it marked \"pair\": \"before\"")
-    if shot is None or {os.path.realpath(item["path"]) for item in shot if item["kind"] == "after"} != {
-            os.path.realpath(after["file"])}:
-        raise Refused(f"{REFUSED} question {n} is a look card with an after picture and no before: only a shoot's "
-                      "after file (the `after` picture of the stop the engine run recorded for the card's look issue, "
-                      "with every other file of the card a picture of that stop) can stand alone, so attach the "
-                      "before picture marked \"pair\": \"before\"")
-    return {**question, "pictures": [{**m, "line": NEW_STATE_LINE} if m is after else m for m in listed]}
+        return LEAVES_OUT.format(n=n, before=before)
+    if shot is None or {of_item(item) for item in shot if item["kind"] == "after"} != {of_member(after)}:
+        return LONE_AFTER.format(n=n)
+    return None
+
+
+def shoot_refusal(n: int, question: dict, run_dirs: Callable[[int], list[Path]] | None = None) -> str | None:
+    """The console's repeat of `checked_question`: why an after-only look card's picture ids are no shoot's, else None."""
+    after = after_only(question)
+    return None if after is None else refusal(n, question, after, run_dirs or engine_run_dirs, id_of_member, id_of_item)
+
+
+def checked_question(n: int, question: dict, run_dirs: Callable[[int], list[Path]]) -> dict:
+    """`question` as given, or, for an after-only look card, with the shoot's line on its `after` picture."""
+    after = after_only(question)
+    if after is None:
+        return question
+    if (why := refusal(n, question, after, run_dirs, path_of_member, path_of_item)) is not None:
+        raise Refused(f"{REFUSED} {why}")
+    return {**question, "pictures": [{**m, "line": NEW_STATE_LINE} if m is after else m for m in question["pictures"]]}
 
 
 def checked_against_shoot(round_: dict, run_dirs: Callable[[int], list[Path]] = engine_run_dirs) -> dict:

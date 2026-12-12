@@ -273,6 +273,25 @@ class LookShootTest(unittest.TestCase):
         head, result = self.failure("pass\n")
         self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the before run wrote no PNG"}})
 
+    def test_an_after_run_that_wrote_no_picture_while_the_before_run_did_fails_the_shoot(self):
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "if not Path('new-state.txt').exists():\n"
+            "    (out / 'old-w.png').write_bytes(png(b'old'))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            result = self.shoot(root, Path(tmp).resolve() / "run", "main", head,
+                                snapshot(root, {"command": "shoot", "output": "shots"}))
+        self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the after run wrote no PNG"}})
+
     def test_the_shoot_and_the_lint_accept_the_same_state_lists(self):
         """Issue 2707: one grammar and one limit, so a list the lint passes is a list the shoot takes."""
         for text in ("a", "a,b", "2up,b-2", "a,b,c", "a,,b", "", "Desk", "-a", "a b", "a,b-", "a,\u00e9"):

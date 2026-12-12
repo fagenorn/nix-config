@@ -16,10 +16,12 @@ from agent_tools.console import look_card
 from agent_tools.delivery import engine_ledger, look_shoot
 from tests.land_ledger_support import LedgerMaker
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
 TIER = "fast"
 
 HEAD = "a" * 40
-NEW_STATE = "This page state is new at this head and has no earlier picture."
+NEW_STATE = "No picture was taken of this page state at main."
 OPTIONS = ["Approve this version", "Ask for changes"]
 
 
@@ -68,6 +70,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
         checked = self.checked(self.card((after, "after"), (detail, None)))
         lines = [(m["line"], m.get("pair")) for m in checked["questions"][0]["pictures"]]
         self.assertEqual(lines, [(NEW_STATE, "after"), ("what to look at", None)])
+        self.assertNotIn("new", NEW_STATE)  # the recipe writes nothing for a state it does not know: that is no proof of a new page
 
     def test_a_card_that_leaves_out_a_before_picture_the_shoot_made_is_refused(self):
         stop = self.shoot(before=["settings-1280.png"], after=["settings-1280.png"])
@@ -157,6 +160,16 @@ class LookCardAgainstShootTest(unittest.TestCase):
         after, detail = (item["path"] for item in stop if item["kind"] in ("after", "picture"))
         with self.assertRaises(look_card.Refused) as caught:
             self.checked(self.card((detail, "after"), (after, None)))
+        self.assertIn("only a shoot's after file", str(caught.exception))
+
+    def test_a_recorded_stop_whose_pictures_lie_outside_the_runs_folder_is_no_shoot(self):
+        outside = self.scratch / "elsewhere" / "after"
+        outside.mkdir(parents=True)
+        self.run_dir.mkdir()
+        (outside / "settings-1280.png").write_bytes(b"png")
+        self.record([{"kind": "after", "path": str(outside / "settings-1280.png")}])
+        with self.assertRaises(look_card.Refused) as caught:
+            self.checked(self.card((str(outside / "settings-1280.png"), "after")))
         self.assertIn("only a shoot's after file", str(caught.exception))
 
     def test_a_shoot_that_listed_no_picture_gives_no_after_only_card(self):

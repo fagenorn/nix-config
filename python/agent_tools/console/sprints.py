@@ -1037,7 +1037,7 @@ ACTIVATE_SHAPE = ('question {n}\'s activate is not an object of exactly merge, a
                   'hex commit id')
 ACTIVATE_BESIDE = "question {n} has an activate beside a look or an action: a card names one thing it asks"
 LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "after", with one '
-             'marked "pair": "before" unless the page state is new at the head: attach the pictures with pictures')
+             'marked "pair": "before" unless the shoot took no picture of the page state at main: attach the pictures with pictures')
 REPLACES_SHAPE = "question {n}'s replaces is not an object of round and index"
 REPLACES_TWICE = "question {n} replaces a question another question of the round replaces"
 REPLACES_REFUSED = "question {n} cannot replace round {round} question {index}: {reason}"
