@@ -405,6 +405,31 @@ summary { min-height: 24px; }
 .side { margin-top: 12px; }
 .side h2 { display: flex; align-items: baseline; gap: 10px; }
 .side h2 span { font-weight: 400; font-size: .8125rem; color: var(--ov2); }
+/* The chat is a slim Ask bar stuck at the page's top right, in a dock that is no height itself, so the bar adds none above the project rows (the desk's four whole rows fit the first screen); the bar opens the box over the page, which may cover rows (#2625). */
+.chat-dock { position: sticky; top: calc(var(--top-h, 56px) + 8px); z-index: 9; max-width: 1360px; height: 0; margin: 0 auto; padding: 0 48px; display: flex; justify-content: flex-end; align-items: flex-start; pointer-events: none; }
+.chat-dock > * { pointer-events: auto; }
+.chat-ask { min-height: 32px; padding: 0 16px; }
+.chat { display: none; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
+.chat[data-open] { display: flex; position: absolute; top: 40px; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - var(--top-h, 56px) - 64px); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+.chat-title { margin: 0; font-weight: 600; }
+.chat-close { align-self: flex-end; justify-content: center; }
+.chat-for { margin: 0; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; }
+/* A native select ignores .field-line's line-height and cursor; the kind check reads every field-line against a bare input, so the picker drops its native look and takes the input's, and its arrow is drawn on the wrapper. */
+.chat-pick { position: relative; }
+.chat-pick::after { content: ""; position: absolute; right: 14px; top: 50%; width: 6px; height: 6px; border: solid var(--ov2); border-width: 0 2px 2px 0; transform: translateY(-70%) rotate(45deg); pointer-events: none; }
+.chat-project { width: 100%; appearance: none; cursor: text; }
+.chat-threads { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; max-height: 12rem; overflow: auto; list-style: none; }
+.chat-thread { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; width: 100%; min-height: 32px; padding: 4px 8px; text-align: left; }
+.chat-thread[aria-expanded="true"] { background: var(--hover); }
+.chat-thread-first { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lav); }
+.chat-thread-project, .chat-thread-age { font-size: .8125rem; color: var(--ov2); overflow-wrap: anywhere; }
+.chat-conversation { display: flex; flex-direction: column; gap: 8px; }
+.chat-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: .8125rem; color: var(--ov2); }
+.chat-head-project { min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--sub0); }
+.chat-question { margin: 0; font-weight: 600; white-space: pre-line; overflow-wrap: anywhere; }
+.chat .ask-list { margin-top: 4px; }
+.chat .ask-answer { font-size: .9375rem; }
+.chat-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: .8125rem; color: var(--sub0); }
 .empty { margin-top: 12px; color: var(--sub0); font-size: .84375rem; }
 #list { margin-top: 12px; }
 .line { padding: 5px 0; font-size: .875rem; color: var(--ov2); }
@@ -444,8 +469,6 @@ summary { min-height: 24px; }
 .line.notices summary::-webkit-details-marker { display: revert; }
 .notice .notice-long, .notice code { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .asks .asks-project { display: block; min-width: 0; margin-bottom: 4px; font-weight: 600; color: var(--sub0); overflow-wrap: anywhere; }
-.ask-box { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: .8125rem; color: var(--sub0); }
-.ask-text { width: 100%; box-sizing: border-box; min-height: 3.5rem; resize: vertical; }
 .ask-spend { margin-top: 4px; font-size: .8125rem; color: var(--sub0); }
 .ask-deep-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: .8125rem; color: var(--sub0); }
 .ask-deep-estimate { width: 100%; margin: 0; overflow-wrap: anywhere; }
@@ -500,7 +523,7 @@ code.md-code { padding: 0 4px; font-size: .875em; background: var(--mantle); bor
 .ask-callout .ask-choice { max-width: 100%; }
 .ask-callout .callout-reason { font-size: .8125rem; color: var(--sub0); }
 .ask-callout .callout-reason:empty { display: none; }
-.ask-back, .ask-state, .ask-reason, .follow-reason { color: var(--sub0); }
+.ask-back, .ask-state, .follow-reason { color: var(--sub0); }
 .ask-read, .ask-ran, .ask-unknown, .ask-production { color: var(--ov2); }
 #list > li.line + li.line.after-line { margin-top: 0; padding-top: 0; border-top: 0; }
 .quietfold { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--hair); }
@@ -610,6 +633,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .desk-grid { grid-template-columns: minmax(0, 1fr); padding: 32px 16px 56px; }
   .top-in { padding: 10px 16px; gap: 10px 16px; flex-wrap: wrap; }
   .side { margin-top: 48px; }
+  .chat-dock { padding: 0 16px; }
+  .chat[data-open] { right: 16px; width: min(420px, calc(100vw - 32px)); }
   .statement h1 { font-size: 2.375rem; letter-spacing: -.022em; }
   .statement .sub { font-size: 1rem; }
 }
@@ -649,6 +674,14 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   .sprint-checks .live-fault { min-height: 44px; }
   .sprint-acts .tell-open, #inbox :is(.card, .row) :is(button, a, summary):is(.btn-primary, .btn-quiet, .btn-danger, .btn-option):not(.btn-bare) { min-height: 44px; }
 }
+@media (max-width: 479.98px) {
+  /* A phone keeps the chat box closed behind a fixed Ask button and opens it as a full-page overlay (#2625); Close hands the page's scroll position back. */
+  .chat-dock { position: static; }
+  .chat[data-open] { position: fixed; inset: 0; z-index: 40; width: auto; max-height: none; margin: 0; padding: 16px; border: 0; border-radius: 0; box-shadow: none; }
+  html:has(.chat[data-open]) { overflow: hidden; }
+  .chat-ask { position: fixed; right: 16px; bottom: 16px; z-index: 35; display: inline-flex; justify-content: center; min-width: 44px; min-height: 44px; }
+  .chat-close { min-width: 44px; min-height: 44px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-delay: 0s !important; transition-duration: .001ms !important; }
 }
@@ -656,6 +689,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </head>
 <body>
 <header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<div class="chat-dock"><button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button><section class="chat" id="chat" aria-label="Chat"></section></div>
 <div class="desk-grid">
 <main>
 <p class="offline" id="offline" role="status" hidden></p>
@@ -1006,10 +1040,16 @@ const noticeDrafts = new Map();
 const noticeOpen = new Set();
 const noticePosts = new Map();
 const noticeWithdrawals = new Map();
-const askDrafts = new Map();
-const askOpen = new Set();
-const askPosts = new Map();
 const askSent = new Map();
+// The chat box (#2625): its one draft under CHAT_KEY, the project the owner picked (null: the words choose), its new question's post ({project, phase, reason, text, at}), and its controls once drawn.
+const CHAT_KEY = "chat";
+const chatDrafts = new Map();
+let chatPick = null;
+let chatPost = null;
+let chatUi = null;
+let chatList = [];
+// The thread open in the chat box, {project, thread}, per tab and in memory: dropped when the view no longer carries it.
+let chatOpen = null;
 const askLatest = new Map();
 const followOpen = new Set();
 const followDrafts = new Map();
@@ -1026,10 +1066,30 @@ const CREDENTIAL_REFUSAL = "this looks like a password, token or key, so it was 
 // While the stream's first frame after a break is drawn, an accepted question that frame does not carry was deleted meanwhile.
 let settleBroken = false;
 // A credential refusal drops the refused paste from its draft: a draft that still is the paste goes, one the owner added to keeps what is not the paste, one the owner replaced stays.
+// A draft edited while the send was pending no longer holds the whole submission, and the console never says which part was the credential: every word of the submission that could be one (it holds a digit or a sign, or is 8 letters or more: the shortest value the console reads as an assignment's is 8 characters, so a letters-only one is not hidden by a missing prefix) is cut from the draft wherever it stands, also with a comma, bracket or quote beside it, and the plain short words stay.
 function dropRefusedPaste(drafts, key, text) {
   const typed = drafts.get(key);
-  if (typed === undefined || !typed.value.includes(text)) return;
-  const rest = typed.value.replace(text, "").trim();
+  if (typed === undefined) return;
+  let rest;
+  if (typed.value.includes(text)) rest = typed.value.split(text).join("").replace(/[ \t]{2,}/g, " ").trim();
+  else {
+    const plain = (word) => /^\p{L}{1,7}[.,;:!?]?$/u.test(word);
+    const edge = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+    // A word of the submission is cut wherever the draft holds it, glued to a new comma, bracket or quote or not.
+    const cut = new Set();
+    for (const word of text.split(/\s+/)) {
+      if (word !== "" && !plain(word)) cut.add(word);
+      const bare = word.replace(edge, "");
+      if (bare !== "" && !plain(bare)) cut.add(bare);
+      // An assignment such as password="value" is one word here, but the draft may keep only its value (or its name): each piece between signs is judged on its own.
+      for (const piece of word.split(/[^\p{L}\p{N}]+/u)) {
+        if (piece !== "" && !plain(piece)) cut.add(piece);
+      }
+    }
+    rest = [...cut].sort((a, b) => b.length - a.length).reduce((left, word) => left.split(word).join(""), typed.value);
+    if (rest === typed.value) return;
+    rest = rest.replace(/[ \t]{2,}/g, " ").trim();
+  }
   if (!/[\p{L}\p{N}]/u.test(rest)) drafts.delete(key);
   else drafts.set(key, { value: rest, start: rest.length, end: rest.length });
 }
@@ -2640,10 +2700,8 @@ function projectLine(entry) {
     acts.appendChild(actionButton("give-goal btn-quiet", "Give it a goal", () => openGoalFor(entry.project_id)));
     buttons += 1;
   }
-  if (!askOpen.has(entry.project_id)) {
-    acts.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openAsk(entry.project_id)));
-    buttons += 1;
-  }
+  acts.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openChatFor(entry.project_id)));
+  buttons += 1;
   const suite = suiteTime(entry.suite_time);
   if (suite !== null) line.appendChild(suite);
   if (buttons > 0) line.appendChild(acts);
@@ -2677,6 +2735,7 @@ function noticeField(projectId) {
 // A redraw of the Work column that keeps every open fold open, as `render` does around its own redraw.
 function redrawNotices() {
   if (lastView === null) return;
+  if (chatUi !== null) chatUi.drawn = null;
   if (guestDoor) {
     renderGuest(lastView);
     return;
@@ -2685,6 +2744,7 @@ function redrawNotices() {
     const wasOpen = new Set();
     for (const fold of document.querySelectorAll("details[open]")) wasOpen.add(fold.dataset.key);
     renderProjects(lastView);
+    renderChat(lastView);
     for (const fold of document.querySelectorAll("details")) {
       if (wasOpen.has(fold.dataset.key)) fold.open = true;
     }
@@ -2889,23 +2949,6 @@ function noticeFold(entry, afterLine) {
   item.appendChild(fold);
   return item;
 }
-function askField(projectId) {
-  return Array.from(document.querySelectorAll("textarea.ask-text")).find((area) => area.dataset.askDraft === projectId);
-}
-function openAsk(projectId) {
-  askOpen.add(projectId);
-  redrawNotices();
-  const field = askField(projectId);
-  if (field !== undefined) field.focus();
-}
-function cancelAsk(projectId) {
-  askOpen.delete(projectId);
-  askDrafts.delete(projectId);
-  // A question already sent stays outstanding, in flight or accepted, until the view carries its row; only a refusal is dropped.
-  const post = askPosts.get(projectId);
-  if (post !== undefined && post.phase !== "sending") askPosts.delete(projectId);
-  redrawNotices();
-}
 function askThreads(entry) {
   const folded = entry !== undefined && entry.questions !== null && typeof entry.questions === "object" ? entry.questions : null;
   return folded !== null && Array.isArray(folded.threads) ? folded.threads.filter((thread) => Array.isArray(thread.questions) && thread.questions.length > 0) : [];
@@ -2936,7 +2979,7 @@ function askMatches(projectId, entry) {
   const sent = askSent.get(projectId);
   const fresh = sent === undefined || entry === undefined ? []
     : askThreads(entry).map((thread) => thread.questions[0]).filter((question) => !sent.base.has(question.id)).reverse();
-  return matchSent(sent, askPosts.get(projectId), fresh);
+  return matchSent(sent, chatPost !== null && chatPost.project === projectId ? chatPost : undefined, fresh);
 }
 function askOutstanding(projectId, entry) {
   const { submissions, taken } = askMatches(projectId, entry);
@@ -2951,43 +2994,127 @@ function askReconcile(projectId, entry) {
     if (sent.list.includes(submission)) sent.base.add(taken.get(submission));
     if (submission.revealed === true) continue;
     submission.revealed = true;
-    // The view now carries the question: its fold is drawn open and its thread opens in the reading panel, once (D8).
+    // The view now carries the question: its fold is drawn open and its thread opens once in the chat box when that is open and empty, else in the reading panel (D8).
     askReveal.add("questions:" + projectId);
     const carried = askThreads(entry).find((thread) => thread.questions.some((question) => question.id === taken.get(submission)));
-    if (carried !== undefined) readingReveal = { project: projectId, thread: carried.id };
+    if (carried === undefined) continue;
+    // With the phone's full-page chat box open over the reading panel and its draft empty or still the submission, the answer opens in the box, where the next Send continues it; else in the reading panel.
+    const chat = document.getElementById("chat");
+    if (chat !== null && chatOverlaid() && chat.dataset.open !== undefined && chatOpen === null && [submission.text, ""].includes(chatWords().trim() === "" ? "" : chatWords())) chatOpen = { project: projectId, thread: carried.id };
+    else readingReveal = { project: projectId, thread: carried.id };
   }
   sent.list = sent.list.filter((submission) => !taken.has(submission));
 }
-async function postAsk(projectId, entry) {
-  const current = askPosts.get(projectId);
-  if (current !== undefined && current.phase === "sending") return;
-  const draft = askDrafts.get(projectId);
-  const text = draft === undefined ? "" : draft.value;
-  if (text.trim() === "") return;
-  const state = { phase: "sending", reason: "", text, at: new Date(Date.now()).toISOString() };
-  const sent = askSent.get(projectId);
-  if (sent === undefined || sent.list.length === 0) askSent.set(projectId, { base: new Set(askIds(entry)), list: [] });
-  askPosts.set(projectId, state);
-  redrawNotices();
-  let reason;
+// One project question posted with the door's headers: null when accepted, else the console's reason (or that it did not answer).
+async function postQuestion(projectId, text, threadId = null) {
   try {
-    reason = await ownerAnswer(await fetch("/api/project-question", {
-      method: "POST", headers: ownerHeaders(), body: JSON.stringify({ project_id: projectId, question: text }),
+    return await ownerAnswer(await fetch("/api/project-question", {
+      method: "POST", headers: ownerHeaders(),
+      body: JSON.stringify(threadId === null ? { project_id: projectId, question: text } : { project_id: projectId, question: text, thread_id: threadId }),
     }));
   } catch (error) {
     console.error(error);
-    reason = "the console did not answer";
+    return "the console did not answer";
   }
-  if (askPosts.get(projectId) !== state) return;
+}
+// The one project whose id, or name after the slash, the words hold as a whole word (case ignored); null with none or several.
+function chatProject(words, projects) {
+  const hits = [];
+  for (const project of projects) {
+    const id = project.project_id;
+    for (const form of new Set([id, id.slice(id.indexOf("/") + 1)])) {
+      if (form === "") continue;
+      const escaped = form.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+      for (const found of words.matchAll(new RegExp("(?<![\\p{L}\\p{N}_])" + escaped + "(?![\\p{L}\\p{N}_])", "giu"))) {
+        hits.push({ id, start: found.index, end: found.index + found[0].length, qualified: form === id });
+      }
+    }
+  }
+  // A match inside a longer match is that mention's own part, so it names no other project: a short name inside a qualified id (alpha/web), and an id inside a longer id (owner/web in owner/web-api).
+  const found = new Set(hits.filter((hit) => !hits.some((other) => other.start <= hit.start && hit.end <= other.end && other.end - other.start > hit.end - hit.start)).map((hit) => hit.id));
+  return found.size === 1 ? [...found][0] : null;
+}
+function chatWords() {
+  const draft = chatDrafts.get(CHAT_KEY);
+  return draft === undefined ? "" : draft.value;
+}
+// The project a send goes to: the owner's pick while it is still listed, else the one the words name.
+function chatChosen() {
+  if (chatPick !== null && chatList.some((project) => project.project_id === chatPick)) return chatPick;
+  return chatProject(chatWords(), chatList);
+}
+// The open thread as {project, thread} while the view still carries it, else null (the open id is dropped then).
+function chatOpenThread() {
+  if (chatOpen === null) return null;
+  const thread = followLatest.get(followKey(chatOpen.project, chatOpen.thread));
+  if (thread === undefined) {
+    chatOpen = null;
+    return null;
+  }
+  return { project: chatOpen.project, thread };
+}
+// The post a Send of the box is in: a follow-up's own while a thread is open, else the new question's.
+function chatState(open) {
+  if (open === null) return chatPost;
+  const post = followPosts.get(followKey(open.project, open.thread.id));
+  return post !== undefined && post.chat === true ? post : null;
+}
+// Brings the drawn controls to the draft, the pick, the open thread and the post; the field is never replaced, so a streamed frame keeps its focus and selection.
+function syncChat() {
+  if (chatUi === null) return;
+  const words = chatWords();
+  const open = chatOpenThread();
+  const chosen = open !== null ? open.project : chatChosen();
+  const state = chatState(open);
+  const sending = state !== null && state.phase === "sending";
+  // Waiting is the last question still working or a follow-up not yet carried; a thread that cannot be continued (another person's, or its last question failed) is only read, with Send off.
+  const lastQuestion = open === null ? null : open.thread.questions[open.thread.questions.length - 1];
+  const waiting = open !== null
+    && (lastQuestion.state === "working" || followOutstanding(followKey(open.project, open.thread.id), open.thread).length > 0);
+  const readOnly = open !== null && open.thread.follow_up !== true;
+  // Each write is made only when it changes something, so a frame that changes nothing here mutates nothing.
+  if (chatUi.field.value !== words) chatUi.field.value = words;
+  const pick = chosen === null ? "" : chosen;
+  if (chatUi.picker.value !== pick) chatUi.picker.value = pick;
+  if (chatUi.picker.disabled !== (open !== null)) chatUi.picker.disabled = open !== null;
+  const about = open !== null ? (waiting ? "Waiting for the answer in " : readOnly ? "Reading " : "Following up in ") + chosen
+    : chosen !== null ? "Asking about " + chosen
+    : chatList.length === 0 ? "No project to ask about" : "Choose the project this is about";
+  if (chatUi.about.textContent !== about) chatUi.about.textContent = about;
+  const blocked = sending || waiting || readOnly || chosen === null || words.trim() === "";
+  if (chatUi.send.disabled !== blocked) chatUi.send.disabled = blocked;
+  if (chatUi.busy !== sending) {
+    chatUi.busy = sending;
+    markBusy(chatUi.send, sending);
+  }
+  const reason = state !== null && state.phase === "failed" ? state.reason : "";
+  if (chatUi.reason.textContent !== reason) chatUi.reason.textContent = reason;
+}
+async function postChat() {
+  const open = chatOpenThread();
+  if (open !== null) return postChatFollowUp(open.project, open.thread);
+  if (chatPost !== null && chatPost.phase === "sending") return;
+  const text = chatWords();
+  const project = chatChosen();
+  if (project === null || text.trim() === "") return;
+  const state = { phase: "sending", reason: "", text, project, at: new Date(Date.now()).toISOString() };
+  const sent = askSent.get(project);
+  if (sent === undefined || sent.list.length === 0) askSent.set(project, { base: new Set(askIds(askLatest.get(project))), list: [] });
+  chatPost = state;
+  redrawNotices();
+  const reason = await postQuestion(project, text);
+  if (chatPost !== state) return;
   if (reason === null) {
-    const typed = askDrafts.get(projectId);
-    if (typed !== undefined && typed.value === text) askDrafts.delete(projectId);
-    askPosts.delete(projectId);
-    askSent.get(projectId).list.push({ text, at: state.at, phase: "sent", revealed: state.revealed === true });
-    askReconcile(projectId, askLatest.get(projectId));
+    if (chatWords() === text) chatDrafts.delete(CHAT_KEY);
+    chatPost = null;
+    const held = askSent.get(project);
+    if (held !== undefined) {
+      held.list.push({ text, at: state.at, phase: "sent", revealed: state.revealed === true });
+      askReconcile(project, askLatest.get(project));
+    }
   } else {
     if (reason === CREDENTIAL_REFUSAL) {
-      dropRefusedPaste(askDrafts, projectId, text);
+      dropRefusedPaste(chatDrafts, CHAT_KEY, text);
       state.text = "";
     }
     state.phase = "failed";
@@ -2995,40 +3122,230 @@ async function postAsk(projectId, entry) {
   }
   redrawNotices();
 }
-function askBox(projectId, entry) {
-  const state = askPosts.get(projectId);
-  const sending = state !== undefined && state.phase === "sending";
-  const box = el("div", "ask-box");
-  const field = el("textarea", "ask-text field-area");
-  field.setAttribute("aria-label", "Question about " + projectId);
-  field.setAttribute("placeholder", "What do you want to know about this project?");
-  field.dataset.askDraft = projectId;
-  const draft = askDrafts.get(projectId);
-  if (draft !== undefined) field.value = draft.value;
-  const send = actionButton("ask-send btn-quiet", "Send", () => postAsk(projectId, entry));
-  const reason = el("span", "ask-reason", state !== undefined && state.phase === "failed" ? state.reason : "");
-  send.disabled = sending || field.value.trim() === "";
-  markBusy(send, sending);
-  field.addEventListener("input", () => {
-    askDrafts.set(projectId, { value: field.value, start: field.selectionStart, end: field.selectionEnd });
-    const shown = askPosts.get(projectId);
-    if (shown !== undefined && shown.phase === "failed") {
-      askPosts.delete(projectId);
-      reason.textContent = "";
+// A follow-up typed in the box: it posts with its thread's id and is kept as outstanding, as the reading panel's follow-up is, until the view carries its row.
+async function postChatFollowUp(projectId, thread) {
+  const key = followKey(projectId, thread.id);
+  const current = followPosts.get(key);
+  if (current !== undefined && current.phase === "sending") return;
+  const text = chatWords();
+  if (text.trim() === "" || thread.follow_up !== true || followOutstanding(key, thread).length > 0) return;
+  const state = { phase: "sending", reason: "", text, at: new Date(Date.now()).toISOString(), choice: false, deep: false, chat: true };
+  const sent = followSent.get(key);
+  if (sent === undefined || sent.list.length === 0) followSent.set(key, { base: new Set(thread.questions.map((question) => question.id)), list: [] });
+  followPosts.set(key, state);
+  redrawNotices();
+  const reason = await postQuestion(projectId, text, thread.id);
+  if (followPosts.get(key) !== state) return;
+  if (reason === null) {
+    if (chatWords() === text) chatDrafts.delete(CHAT_KEY);
+    followPosts.delete(key);
+    const held = followSent.get(key);
+    if (held !== undefined) {
+      held.list.push({ text, at: state.at, phase: "sent" });
+      followReconcile(key, followLatest.get(key));
     }
-    const busy = shown !== undefined && shown.phase === "sending";
-    send.disabled = busy || field.value.trim() === "";
-    markBusy(send, busy);
+  } else {
+    if (reason === CREDENTIAL_REFUSAL) {
+      dropRefusedPaste(chatDrafts, CHAT_KEY, text);
+      state.text = "";
+    }
+    state.phase = "failed";
+    state.reason = reason;
+  }
+  redrawNotices();
+}
+// The box is closed behind the Ask bar and opens over the page; below 480 px it opens as a full-page overlay, and the page's scroll position before opening is kept here while it is open and handed back on close.
+let chatScroll = null;
+function chatOverlaid() {
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 479.98px)").matches;
+}
+function openChatOverlay() {
+  const section = document.getElementById("chat");
+  if (section === null || section.dataset.open !== undefined) return;
+  chatScroll = chatOverlaid() ? window.scrollY : null;
+  section.dataset.open = "true";
+  const ask = document.getElementById("chat-ask");
+  if (ask !== null) ask.setAttribute("aria-expanded", "true");
+}
+function closeChatOverlay() {
+  const section = document.getElementById("chat");
+  if (section === null || section.dataset.open === undefined) return;
+  const top = chatScroll;
+  chatScroll = null;
+  delete section.dataset.open;
+  const ask = document.getElementById("chat-ask");
+  if (ask !== null) {
+    ask.setAttribute("aria-expanded", "false");
+    ask.focus({ preventScroll: true });
+  }
+  if (top !== null) window.scrollTo(0, top);
+}
+// The sticky header wraps taller than 56 px on a narrow screen, so the Ask bar sticks just below its measured height (--top-h) and the header never covers it.
+const topBar = document.querySelector("header.top");
+if (topBar !== null && typeof ResizeObserver === "function") {
+  new ResizeObserver(() => document.documentElement.style.setProperty("--top-h", topBar.offsetHeight + "px")).observe(topBar);
+}
+const chatAsk = document.getElementById("chat-ask");
+if (chatAsk !== null) {
+  chatAsk.addEventListener("click", () => {
+    openChatOverlay();
+    if (chatUi !== null) chatUi.field.focus();
   });
-  field.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-    if (field.value === "") cancelAsk(projectId);
+}
+// A row's Ask a question: the chat box with that project chosen and its field focused, which a browser also scrolls into view when the box sits below the page.
+function openChatFor(projectId) {
+  chatOpen = null;
+  chatPick = projectId;
+  openChatOverlay();
+  redrawNotices();
+  if (chatUi !== null) chatUi.field.focus();
+}
+function openChatThread(projectId, thread) {
+  chatOpen = { project: projectId, thread: thread.id };
+  redrawNotices();
+  if (chatUi !== null) chatUi.field.focus({ preventScroll: true });
+}
+function closeChatThread() {
+  chatOpen = null;
+  redrawNotices();
+  if (chatUi !== null) chatUi.field.focus({ preventScroll: true });
+}
+// Open wide: the thread in the reading panel of the main column, which keeps Delete.
+function openWide(projectId, thread) {
+  closeChatOverlay();  // a phone's full-page box would cover the reading panel it moves to
+  reading = { project: projectId, thread: thread.id };
+  redrawNotices();
+  const heading = document.querySelector("h2.reading-question");
+  if (heading !== null) heading.focus();
+}
+// Every listed project's threads, newest first by their last question.
+function chatThreads() {
+  const found = [];
+  for (const project of chatList) {
+    for (const thread of askThreads(project)) found.push({ project: project.project_id, thread, last: thread.questions[thread.questions.length - 1].asked_at });
+  }
+  // Two questions logged in one millisecond are told apart by the log's own order, the thread's `last_seq`.
+  const seqOf = (entry) => (Number.isFinite(entry.thread.last_seq) ? entry.thread.last_seq : 0);
+  return found.map((entry, order) => ({ ...entry, order, at: Date.parse(entry.last) }))
+    .sort((a, b) => (Number.isNaN(b.at) ? 0 : b.at) - (Number.isNaN(a.at) ? 0 : a.at) || seqOf(b) - seqOf(a) || a.order - b.order);
+}
+function chatThreadItem(projectId, thread, open) {
+  const item = el("li", "chat-thread-item");
+  const button = el("button", "chat-thread btn-quiet btn-bare");
+  button.type = "button";
+  button.setAttribute("aria-expanded", open !== null && open.project === projectId && open.thread.id === thread.id ? "true" : "false");
+  const first = thread.questions[0].question;
+  const head = el("span", "chat-thread-first", first);
+  head.setAttribute("title", first);
+  button.appendChild(head);
+  button.appendChild(el("span", "chat-thread-project", projectId));
+  button.appendChild(timeEl("ago", thread.questions[thread.questions.length - 1].asked_at, "chat-thread-age"));
+  button.addEventListener("click", () => openChatThread(projectId, thread));
+  item.appendChild(button);
+  return item;
+}
+// The conversation of the open thread: its questions drawn by askRow (formatting, choices, Dig deeper, Make it a goal), then the follow-ups still outstanding.
+function drawChatConversation(open) {
+  const box = chatUi.conversation;
+  if (open === null) {
+    // Questions sent and not yet carried by the view: working rows, each under its project.
+    const parts = [];
+    for (const project of chatList) {
+      const pending = askOutstanding(project.project_id, project).reverse();
+      if (pending.length === 0) continue;
+      const list = el("ol", "ask-list");
+      for (const post of pending) list.appendChild(pendingRow(post));
+      const head = el("div", "chat-head");
+      head.appendChild(el("span", "chat-head-project", project.project_id));
+      parts.push(head, list);
+    }
+    box.hidden = parts.length === 0;
+    box.replaceChildren(...parts);
+    return;
+  }
+  const { project, thread } = open;
+  const key = followKey(project, thread.id);
+  const head = el("div", "chat-head");
+  head.appendChild(el("span", "chat-head-project", project));
+  head.appendChild(actionButton("chat-wide btn-quiet", "Open wide", () => openWide(project, thread)));
+  head.appendChild(actionButton("chat-new btn-quiet", "New question", closeChatThread));
+  const list = el("ol", "ask-list");
+  thread.questions.forEach((question, index) => {
+    list.appendChild(askRow(project, question, index === 0, index === thread.questions.length - 1, thread));
   });
-  box.appendChild(field);
-  box.appendChild(send);
-  box.appendChild(actionButton("ask-cancel btn-quiet", "Cancel", () => cancelAsk(projectId)));
-  box.appendChild(reason);
-  return box;
+  for (const post of followOutstanding(key, thread)) list.appendChild(pendingRow(post));
+  box.hidden = false;
+  box.replaceChildren(head, el("p", "chat-question", thread.questions[0].question), list);
+}
+function buildChat(section) {
+  const picker = el("select", "chat-project field-line");
+  picker.setAttribute("aria-label", "Project to ask about");
+  const field = el("textarea", "chat-text field-area");
+  field.setAttribute("aria-label", "Question");
+  field.setAttribute("placeholder", "What do you want to know about a project?");
+  const send = actionButton("chat-send btn-quiet", "Send", () => postChat());
+  const reason = el("span", "chat-reason");
+  const about = el("p", "chat-for");
+  const threads = el("ul", "chat-threads");
+  threads.setAttribute("aria-label", "Past questions");
+  const conversation = el("div", "chat-conversation");
+  conversation.hidden = true;
+  picker.addEventListener("input", () => {
+    chatPick = picker.value === "" ? null : picker.value;
+    syncChat();
+  });
+  field.addEventListener("input", () => {
+    chatDrafts.set(CHAT_KEY, { value: field.value, start: field.selectionStart, end: field.selectionEnd });
+    if (chatPost !== null && chatPost.phase === "failed") chatPost = null;
+    const open = chatOpenThread();
+    if (open !== null) {
+      const key = followKey(open.project, open.thread.id);
+      const shown = followPosts.get(key);
+      if (shown !== undefined && shown.chat === true && shown.phase === "failed") followPosts.delete(key);
+    }
+    syncChat();
+  });
+  const acts = el("div", "chat-acts");
+  acts.appendChild(send);
+  acts.appendChild(reason);
+  const pick = el("div", "chat-pick");
+  pick.appendChild(picker);
+  section.replaceChildren(actionButton("chat-close btn-quiet", "Close", closeChatOverlay), el("p", "chat-title", "Ask a question"), pick, about, threads, conversation, field, acts);
+  return { picker, field, send, reason, about, threads, conversation, listed: null, drawn: null, busy: false };
+}
+// The chat box, drawn from the projects the view carries (a guest's view carries only theirs): its controls once and kept in place by later frames, its past threads and open conversation redrawn.
+function renderChat(view) {
+  const section = document.getElementById("chat");
+  if (section === null) return;
+  chatList = [];
+  for (const entry of view.entries) {
+    for (const project of entry.type === "quiet_group" ? entry.projects : [entry]) {
+      if (typeof project.project_id === "string") chatList.push(project);
+    }
+  }
+  if (chatUi === null) chatUi = buildChat(section);
+  const ids = chatList.map((project) => project.project_id).join("\n");
+  if (chatUi.listed !== ids) {
+    chatUi.listed = ids;
+    const choose = el("option", "", "Choose a project");
+    choose.value = "";
+    chatUi.picker.replaceChildren(choose, ...chatList.map((project) => {
+      const option = el("option", "", project.project_id);
+      option.value = project.project_id;
+      return option;
+    }));
+  }
+  const open = chatOpenThread();
+  // The box is redrawn only when the question records it draws, the questions still working in it or the thread it has open change; `redrawNotices` (an action of the owner's) clears the signature.
+  const signature = JSON.stringify([
+    chatList.map((project) => [project.project_id, askThreads(project), askOutstanding(project.project_id, project)]),
+    chatOpen, open === null ? [] : followOutstanding(followKey(open.project, open.thread.id), open.thread)]);
+  if (chatUi.drawn !== signature) {
+    chatUi.drawn = signature;
+    chatUi.threads.replaceChildren(...chatThreads().map((entry) => chatThreadItem(entry.project, entry.thread, open)));
+    drawChatConversation(open);
+  }
+  syncChat();
 }
 function answerBlocks(text) {
   const lines = String(text).split("\n").map((line) => line.replace(/\r$/, ""));
@@ -3144,7 +3461,10 @@ function askRow(projectId, question, first, last, thread) {
   if (question.deep_offer === true && last && thread.follow_up === true && followOutstanding(digKey, thread).length === 0) {
     row.appendChild(deepControl(projectId, question, thread, digKey));
   }
-  if (answered) row.appendChild(actionButton("ask-goal btn-quiet", "Make it a goal", () => goalFromAnswer(projectId, question)));
+  if (answered) row.appendChild(actionButton("ask-goal btn-quiet", "Make it a goal", () => {
+    closeChatOverlay();  // the box may lie over the goal editor the focus moves to
+    goalFromAnswer(projectId, question);
+  }));
   if (typeof question.back_text === "string") row.appendChild(askCallout(projectId, question, last, thread));
   return row;
 }
@@ -3195,21 +3515,13 @@ function pendingRow(post) {
   row.appendChild(el("p", "ask-state", post.phase === "sending" ? "Sending\u2026" : "Working on it"));
   return row;
 }
-function askBlock(entry, afterLine, lined) {
-  if (guestDoor) return null;
+// A project whose row is not drawn has no line to hold its button: this one-button item stands in for it.
+function askLine(entry) {
   const id = entry.project_id;
-  const pending = askOutstanding(id, entry).reverse();
-  if (lined && !askOpen.has(id) && pending.length === 0) return null;
-  const item = el("li", afterLine ? "line asks after-line" : "line asks");
+  const item = el("li", "line asks");
   item.dataset.project = id;
-  if (!afterLine) item.appendChild(el("span", "asks-project", id));
-  if (askOpen.has(id)) item.appendChild(askBox(id, entry));
-  else if (!lined) item.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openAsk(id)));
-  if (pending.length > 0) {
-    const list = el("ul", "ask-list");
-    for (const post of pending) list.appendChild(pendingRow(post));
-    item.appendChild(list);
-  }
+  item.appendChild(el("span", "asks-project", id));
+  item.appendChild(actionButton("ask-open btn-quiet", "Ask a question", () => openChatFor(id)));
   return item;
 }
 function followKey(projectId, threadId) {
@@ -3312,7 +3624,7 @@ function followBox(projectId, thread) {
   const draft = followDrafts.get(key);
   if (draft !== undefined) field.value = draft.value;
   const send = actionButton("follow-send btn-quiet", "Send", () => postFollowUp(projectId, thread));
-  const reason = el("span", "follow-reason", state !== undefined && state.phase === "failed" && state.choice !== true && state.deep !== true ? state.reason : "");
+  const reason = el("span", "follow-reason", state !== undefined && state.phase === "failed" && state.choice !== true && state.deep !== true && state.chat !== true ? state.reason : "");
   send.disabled = sending || field.value.trim() === "";
   markBusy(send, sending);
   field.addEventListener("input", () => {
@@ -3493,8 +3805,9 @@ function renderReading(view) {
   const head = el("div", "reading-head");
   head.appendChild(el("span", "reading-project", projectId));
   head.appendChild(timeEl("ago", thread.questions[0].asked_at, "ask-age"));
-  const deletion = deleteControls(projectId, thread);
-  head.appendChild(deletion.button);
+  // A guest never deletes a thread (the console refuses it), so the panel offers them neither Delete nor its confirmation.
+  const deletion = guestDoor ? { button: null, box: null } : deleteControls(projectId, thread);
+  if (deletion.button !== null) head.appendChild(deletion.button);
   head.appendChild(actionButton("reading-close btn-quiet", "Close", closeReading));
   const heading = el("h2", "reading-question", thread.questions[0].question);
   heading.setAttribute("tabindex", "-1");
@@ -6407,15 +6720,6 @@ function drawProjects(view) {
   for (const key of [...noticeWithdrawals.keys()]) {
     if (!listed.has(key)) noticeWithdrawals.delete(key);
   }
-  for (const id of [...askDrafts.keys()]) {
-    if (!asked.has(id)) askDrafts.delete(id);
-  }
-  for (const id of [...askOpen]) {
-    if (!asked.has(id)) askOpen.delete(id);
-  }
-  for (const id of [...askPosts.keys()]) {
-    if (!asked.has(id)) askPosts.delete(id);
-  }
   for (const id of [...askSent.keys()]) {
     if (asked.has(id)) {
       askReconcile(id, askLatest.get(id));
@@ -6543,7 +6847,7 @@ function drawProjects(view) {
     if (entry.type === "quiet_group") {
       const fold = el("details", "quietfold");
       fold.dataset.key = "quiet";
-      if (entry.projects.some((project) => (project.notice_post === true && noticeOpen.has(project.project_id)) || askOpen.has(project.project_id) || followHolds(project.project_id) || askReveal.has("questions:" + project.project_id))) fold.open = true;
+      if (entry.projects.some((project) => (project.notice_post === true && noticeOpen.has(project.project_id)) || followHolds(project.project_id) || askReveal.has("questions:" + project.project_id))) fold.open = true;
       const summary = el("summary");
       summary.appendChild(quietIcon());
       summary.appendChild(el("b", "", entry.label));
@@ -6553,8 +6857,6 @@ function drawProjects(view) {
         inner.appendChild(projectLine(project));
         const notices = noticeFold(project, true);
         if (notices !== null) inner.appendChild(notices);
-        const asks = askBlock(project, true, true);
-        if (asks !== null) inner.appendChild(asks);
         const questions = questionsFold(project, true);
         if (questions !== null) inner.appendChild(questions);
       }
@@ -6570,7 +6872,7 @@ function drawProjects(view) {
       const notices = noticeFold(entry, drawn);
       if (notices !== null) list.appendChild(notices);
       const above = drawn || notices !== null;
-      const asks = askBlock(entry, above, drawn);
+      const asks = drawn || guestDoor ? null : askLine(entry);
       if (asks !== null) list.appendChild(asks);
       const questions = questionsFold(entry, above || asks !== null);
       if (questions !== null) list.appendChild(questions);
@@ -7556,6 +7858,7 @@ function render(view) {
     renderHostAlerts(view);
     renderDigest(view);
     renderProjects(view);
+    renderChat(view);
     renderUnmanaged(view);
     renderRegister(view);
     for (const fold of document.querySelectorAll("details")) {
@@ -7584,7 +7887,7 @@ const GUEST_TOP = "The owner's console, shared with you";
 const STALE_LEAD = "The tracker could not be read for ";
 // The headline a desk with only deaf sprints reads (`DEAF_HEADLINE`, `DEAF_HEADLINE_MANY`); the sentence names the sprints, so it cannot be matched.
 const DEAF_HEADLINE = /^(A sprint's manager|\d+ sprints' managers) cannot hear the console$/;
-const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check"]);
+const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check", "ask-open"]);
 const OWNER_PARTS = ["spend-link", "spend-note", "capacity", "accounts", "accounts-body", "account-add", "sharing-open",
   "sharing", "sharing-body", "host-alerts-open", "host-alerts", "host-alerts-body", "promoted", "digest", "unmanaged", "register"];
 const guestDoor = document.getElementById("console-door").content !== "owner";
@@ -8045,6 +8348,7 @@ function renderGuest(view) {
     drawInbox(view, { fresh });
     renderGuestInbox(view);
     renderProjects(view);
+    renderChat(view);
     renderPool(view);
     renderOwnAccount(view);
     for (const fold of document.querySelectorAll("details")) {
@@ -8070,6 +8374,12 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 document.addEventListener("keydown", (event) => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.repeat || lastView === null) return;
   if (viewerKey(event)) return;
+  const chat = document.getElementById("chat");
+  if (event.key === "Escape" && !event.shiftKey && chat !== null && chat.dataset.open !== undefined) {
+    event.preventDefault();
+    closeChatOverlay();
+    return;
+  }
   if (guestDoor) return;
   const shown = Object.keys(TOP_PANELS).find((name) => TOP_PANELS[name].isOpen());
   if (shown !== undefined) {

@@ -298,7 +298,8 @@ class PollThreadTest(Case):
         self.assertFalse(closer.is_alive())
         self.assertEqual(len(argvs), 1)
         self.assertFalse([t for t in threading.enumerate() if t.name == service.TRACKER_THREAD])
-        self.assertEqual(errors.getvalue(), "")
+        [start_line] = errors.getvalue().splitlines()  # the close of a console under two minutes old writes the one start line (#2728), and nothing else
+        self.assertRegex(start_line, r"^console: start closed at=")
         self.assertFalse([k for k in self.kinds() if k.startswith("inbox.")])
 
     def test_close_sets_the_stop_flag_before_closing(self):

@@ -152,9 +152,11 @@ failed or waiting row says `"takeover": true` (exactly true; any other value or 
 `manager.woken` (a string `session_id`, a bool `ok`, a `back` member that is absent or a bool; a
 `back` that is not a bool makes the row malformed) appends `Revival(at, WAKE, ok, reason, back)`,
 `reason` the row's string `reason` when `ok` is false and else `None`, `back` true only when the row
-says so. A valid `manager.started` that is a takeover appends `Revival(at, TAKEOVER, True)` and a
-valid `manager.failed` that is a takeover appends `Revival(at, TAKEOVER, False, reason)`; a
-`manager.waiting` appends none (a wait started nothing). Every valid `manager.started` also clears
+says so. A valid `manager.started` that is a takeover appends `Revival(at, TAKEOVER, True)` (with `early` true when the
+row carries a string `low_allowance`, the early move of issue 2488, which `revive.counted` leaves out of the 3 an hour) and a
+valid `manager.failed` that is a takeover appends `Revival(at, TAKEOVER, False, reason)` (`early` likewise); a
+`manager.waiting` appends none (a wait started nothing). A `manager.held` with a string `low_allowance` (issue 2488: the
+early move of that warning key was called off) adds the key to `SprintState.low_cancelled`; one without it changes nothing. Every valid `manager.started` also clears
 `stalled` and `stalled_at` and sets `manager_short_id` to `manager.launched_short_id` of its `short_id`,
 which no other row changes (`manager.is_manager_session` reads it). A `manager.stalled` with a string `reason` sets `stalled` to it and
 `stalled_at` to the row's `at`; while the sprint is stalled a valid `manager.failed` replaces
@@ -221,9 +223,11 @@ invalid; right after a valid `status` it refuses `STATUS_NUMBER` when the stripp
 that judges the report; the fold calls it without one. `status`, `milestone` and `next` are a one-line text (a string, non-empty after stripping,
 no line break, at most `MAX_LINE_CHARS` code points after stripping); `phase` is one of
 `REPORT_PHASES`; `tracker_url` is a string of at most `MAX_LINE_CHARS` code points starting with
-`https://` whose every character is printable and not whitespace; `issues` is a list of at most
-`MAX_REPORT_ISSUES` objects of exactly `issue` (an int, not a bool, at least 1) and `stage` (one of
-`REPORT_STAGES`), no issue twice, possibly empty; `inbox` is a list of at most `MAX_REPORT_ISSUES`
+`https://` whose every character is printable and not whitespace; `issues` is a list of
+objects of exactly `issue` (an int, not a bool, at least 1) and `stage` (one of
+`REPORT_STAGES`), no issue twice, possibly empty, of which at most `MAX_REPORT_ISSUES` are in a stage
+outside `LANDED_STAGES` (landed issues do not count against the bound; the refusal is
+`TOO_MANY_ISSUES`, with the count and the bound, right after the list is valid); `inbox` is a list of at most `MAX_REPORT_ISSUES`
 ints (not bools) of at least 1, possibly empty. It returns a new dict of the seven members: texts
 stripped, `issues` sorted by issue, `inbox` sorted without duplicates, `tracker_url` and `phase` as
 given, plus `"pictures"` on the same rule as a brief's: after the seven members and `STATUS_NUMBER`,
@@ -281,7 +285,8 @@ Messages (#889) are what the owner says to a sprint, each one a `Message` kept i
 on `SprintState.messages`. Five rows carry them, the first four kept (`event_log.SPRINT_MESSAGED`,
 `SPRINT_FETCHED`, `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
-    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>}
+    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>,
+                      "low_allowance"?: <str>}
     sprint.fetched  {"sprint_id", "through": <int message id>, "covers": [<int message id>], "confirms": <bool>}
     sprint.read     {"sprint_id", "through": <int message id>, "covers"?: [<int message id>]}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
@@ -296,7 +301,10 @@ A message's id is the `seq` of the row that made it. A `brief.approved` row that
 makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messaged` row with a string `text` makes a
 `MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`, or a
 `MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
-engine run stopped, which the owner's sprint block never shows. A stale
+engine run stopped, which the owner's sprint block never shows. A string `low_allowance` (and no `check`) makes the same
+kind of message, the console's low-allowance warning (issue 2488, `low_allowance.warning_key`, the once-per-period mark),
+kept on `Message.low_allowance`; a string `low_allowance_off` (and no `check`) makes the same kind of message with no key kept, the
+console's word that the early move of that warning key will not happen. A stale
 or repeated decision, which `_folded_brief` ignores, makes none. `sprint.fetched` (#2462, ADR-console-119: what a
 manager's read was handed) with an int `through` and a list of ids `covers` sets `fetched_at` (the row's `at`) and adds one
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
@@ -736,9 +744,11 @@ and a `closing` object whose keys are a subset of `CLOSING_MEMBERS`; anything el
 `checked_closing(closing, reported)` refuses with `Refused(...)` at the first failure, in
 this order. `summary` is a string whose strip is non-empty and at most `MAX_CLOSING_CHARS` code
 points and whose `first_line` is at most `MAX_LINE_CHARS`, else `CLOSING_MEMBER` for `summary`; the
-first line matching `#` and a digit is `SUMMARY_NUMBER`. `issues` is a list of at most
-`MAX_REPORT_ISSUES` objects of exactly `issue` (an int, not a bool, at least 1) and `stage` (one of
-`CLOSING_STAGES`), no issue twice, possibly empty, else `CLOSING_MEMBER` for `issues`.
+first line matching `#` and a digit is `SUMMARY_NUMBER`. `issues` is a list of objects of exactly
+`issue` (an int, not a bool, at least 1) and `stage` (one of `CLOSING_STAGES`), no issue twice,
+possibly empty, else `CLOSING_MEMBER` for `issues`; right after a valid list, more than
+`MAX_REPORT_ISSUES` of them in a stage outside `LANDED_STAGES` is `TOO_MANY_CLOSING_ISSUES` (the
+report's bound, so a long sprint can close; landed issues do not count against it).
 `differently` is like `summary` without the first-line rules. Every number of
 `reported` must be an `issue` of the closing (landed, held or dropped), else `NOT_ENDED`. It returns
 `{"summary", "issues" (sorted by issue, new dicts), "differently"}` with the texts stripped.
@@ -814,7 +824,7 @@ from agent_tools.console.action_card import ActionPermitRequest, QuestionAction
 from agent_tools.console.deliveries import DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED,
                                            FAULT_WITHDRAWN, GOAL_STATED,
-                                           GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_NO_PROGRESS,
+                                           GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_HELD, MANAGER_NO_PROGRESS,
                                            MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED,
                                            MANAGER_STOP_FAILED, MANAGER_STOPPED, MANAGER_WAITING,
                                            MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED,
@@ -876,6 +886,7 @@ HELD = "held"
 DROPPED = "dropped"
 REPORT_STAGES = ("queued", "planning", "plan review", "building", "final review", "verifying",
                  "landing", "working", LANDED, HELD)
+LANDED_STAGES = (LANDED, HELD)
 CLOSING_STAGES = (LANDED, HELD, DROPPED)
 CLOSING_MEMBERS = ("summary", "issues", "differently")
 MAX_CLOSING_CHARS = 4000
@@ -985,6 +996,8 @@ NOT_OPEN = "this sprint is not open"
 SECRET_REFUSED = "secret refused"
 MISSING_PART = "the brief has no {part}"
 REPORT_MEMBER = "the report has no valid {member}"
+TOO_MANY_ISSUES = ("the report names {count} issues not landed, more than the bound of {bound}; "
+                   "landed issues ({stages}) do not count against it")
 STATUS_NUMBER = "the status line names an issue number"
 WAIT_PAST = "the report's wait_until is not in the future"
 WAIT_TOO_FAR = f"the report's wait_until is more than {MAX_WAIT_HOURS} hours ahead"
@@ -995,6 +1008,8 @@ WAIT_NO_REASON = "the report's wait_until needs a wait_reason: one line saying w
 WAIT_REASON_ALONE = "the report's wait_reason needs a wait_until"
 WAIT_REASON_NUMBER = "the wait reason names an issue number"
 CLOSING_MEMBER = "the closing report has no valid {member}"
+TOO_MANY_CLOSING_ISSUES = ("the closing report names {count} issues not landed, more than the bound of "
+                           "{bound}; landed issues ({stages}) do not count against it")
 SUMMARY_NUMBER = "the summary's first line names an issue number"
 NOT_ENDED = "an issue of this sprint is neither landed nor dropped"
 ENDED = "this sprint has ended"
@@ -1153,6 +1168,8 @@ MESSAGE_STOP = "stop"
 MESSAGE_LOOK_MOVED = "look-moved"
 MESSAGE_RUN_STOPPED = "run-stopped"
 ENGINE_STOP = "engine_stop"
+LOW_ALLOWANCE = "low_allowance"
+LOW_ALLOWANCE_OFF = "low_allowance_off"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -1266,6 +1283,7 @@ class Revival:
     ok: bool
     reason: str | None = None
     back: bool = False
+    early: bool = False  # the early move of issue 2488, which `revive.counted` leaves out
 
 
 @dataclass(frozen=True)
@@ -1311,6 +1329,7 @@ class Message:
     first_lost_at: str | None = None
     retry_ok: bool | None = None
     engine_stop: str | None = None
+    low_allowance: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1439,6 +1458,7 @@ class SprintState:
     faults: tuple[LiveFault, ...] = ()
     manager_short_id: str | None = None
     holds: tuple[Hold, ...] = ()
+    low_cancelled: tuple[str, ...] = ()  # the warning keys whose early move was called off (issue 2488)
 
     @property
     def state(self) -> str:
@@ -1863,6 +1883,11 @@ def _issue_row(row: object) -> bool:
             and row["stage"] in REPORT_STAGES)
 
 
+def _not_landed(rows: list) -> int:
+    """How many of a report's issue rows are in a stage outside `LANDED_STAGES`."""
+    return sum(1 for row in rows if row["stage"] not in LANDED_STAGES)
+
+
 def _valid_report_member(member: str, value: object) -> bool:
     if member in ("status", "milestone", "next"):
         return _line(value)
@@ -1873,7 +1898,7 @@ def _valid_report_member(member: str, value: object) -> bool:
                 and len(value) <= MAX_LINE_CHARS
                 and all(char.isprintable() and not char.isspace() for char in value))
     if member == "issues":
-        return (isinstance(value, list) and len(value) <= MAX_REPORT_ISSUES
+        return (isinstance(value, list)
                 and all(_issue_row(row) for row in value)
                 and len({row["issue"] for row in value}) == len(value))
     return isinstance(value, list) and len(value) <= MAX_REPORT_ISSUES and all(
@@ -1924,6 +1949,10 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
     for member in REPORT_MEMBERS:
         if not _valid_report_member(member, report.get(member)):
             raise Refused(REPORT_MEMBER.format(member=member))
+        if member == "issues" and _not_landed(report["issues"]) > MAX_REPORT_ISSUES:
+            raise Refused(TOO_MANY_ISSUES.format(count=_not_landed(report["issues"]),
+                                                 bound=MAX_REPORT_ISSUES,
+                                                 stages=", ".join(LANDED_STAGES)))
         if member == "status" and re.search(r"#\d", report["status"].strip()):
             raise Refused(STATUS_NUMBER)
     wait = None
@@ -2337,12 +2366,16 @@ def checked_closing(closing: dict, reported: Iterable[int]) -> dict:
         raise Refused(CLOSING_MEMBER.format(member="summary"))
     if re.search(r"#\d", first_line(summary)):
         raise Refused(SUMMARY_NUMBER)
-    if not (isinstance(issues, list) and len(issues) <= MAX_REPORT_ISSUES
+    if not (isinstance(issues, list)
             and all(isinstance(row, dict) and set(row) == {"issue", "stage"}
                     and _number(row["issue"]) and row["stage"] in CLOSING_STAGES
                     for row in issues)
             and len({row["issue"] for row in issues}) == len(issues)):
         raise Refused(CLOSING_MEMBER.format(member="issues"))
+    if _not_landed(issues) > MAX_REPORT_ISSUES:
+        raise Refused(TOO_MANY_CLOSING_ISSUES.format(count=_not_landed(issues),
+                                                     bound=MAX_REPORT_ISSUES,
+                                                     stages=", ".join(LANDED_STAGES)))
     differently = closing.get("differently")
     if not _closing_text_ok(differently):
         raise Refused(CLOSING_MEMBER.format(member="differently"))
@@ -3200,7 +3233,7 @@ def _landed_claims(state: SprintState, at: str) -> SprintState:
     """Marks every open claim ended whose slice the sprint's report lists as landed or held."""
     if state.report is None:
         return state
-    done = {issue for issue, stage in state.report.issues if stage in (LANDED, HELD)}
+    done = {issue for issue, stage in state.report.issues if stage in LANDED_STAGES}
     if not any(notice.kind == "claim" and notice.issue in done and notice.withdrawn_at is None
                and notice.ended_at is None for notice in state.notices):
         return state
@@ -3225,10 +3258,11 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if event.kind == SPRINT_MESSAGED:
         text, check = payload.get("text"), payload.get("check")
-        engine_stop = payload.get(ENGINE_STOP)
+        engine_stop, low_allowance = payload.get(ENGINE_STOP), payload.get(LOW_ALLOWANCE)
+        low_off = isinstance(payload.get(LOW_ALLOWANCE_OFF), str)
         if isinstance(text, str):
             steps = isinstance(check, str)
-            stopped = not steps and isinstance(engine_stop, str)
+            stopped = not steps and (isinstance(engine_stop, str) or isinstance(low_allowance, str) or low_off)
             if not stopped:  # the console's run-stopped word is not the owner's: it gives no tries back
                 state = replace(state, messages=tuple(
                     replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
@@ -3238,7 +3272,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
             kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
-                                                engine_stop=engine_stop if stopped else None))
+                                                engine_stop=engine_stop if stopped else None,
+                                                low_allowance=low_allowance if stopped else None))
     elif event.kind == SPRINT_FETCHED:
         through, covers = payload.get("through"), payload.get("covers")
         if _id(through) and isinstance(covers, list) and all(_id(item) for item in covers):
@@ -3488,7 +3523,8 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     if event.kind == MANAGER_STARTED:
         profile, name = payload.get("profile"), payload.get("session_name")
         if isinstance(profile, str) and isinstance(name, str):
-            revivals = state.revivals + ((Revival(event.at, TAKEOVER, True),) if takeover else ())
+            revivals = state.revivals + ((Revival(event.at, TAKEOVER, True, early=isinstance(
+                payload.get(LOW_ALLOWANCE), str)),) if takeover else ())
             seen_after = payload.get("seen_after")
             current = (_id(seen_after) and state.manager_seen_seq is not None
                        and state.manager_seen_seq > seen_after)
@@ -3500,7 +3536,8 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     elif event.kind == MANAGER_FAILED:
         reason = payload.get("reason")
         if isinstance(reason, str):
-            revivals = state.revivals + ((Revival(event.at, TAKEOVER, False, reason),) if takeover else ())
+            revivals = state.revivals + ((Revival(event.at, TAKEOVER, False, reason, early=isinstance(
+                payload.get(LOW_ALLOWANCE), str)),) if takeover else ())
             return replace(state, manager=Manager(FAILED, event.at, reason=reason, takeover=takeover),
                            revivals=revivals,
                            stalled=reason if state.stalled is not None else None)
@@ -3523,6 +3560,10 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
         reason = payload.get("reason")
         if isinstance(reason, str):
             return replace(state, stalled=reason, stalled_at=event.at)
+    elif event.kind == MANAGER_HELD:
+        key = payload.get(LOW_ALLOWANCE)
+        if isinstance(key, str) and key not in state.low_cancelled:
+            return replace(state, low_cancelled=(*state.low_cancelled, key))
     return state
 
 
@@ -3701,7 +3742,7 @@ def sprint_states(events: Iterable[Event],
         elif event.kind in (MANAGER_STOPPED, MANAGER_STOP_FAILED) and sprint_id in folded:
             folded[sprint_id] = _folded_stop(folded[sprint_id], event)
         elif event.kind in (MANAGER_STARTED, MANAGER_FAILED, MANAGER_WAITING, MANAGER_WOKEN,
-                            MANAGER_STALLED) and sprint_id in folded:
+                            MANAGER_STALLED, MANAGER_HELD) and sprint_id in folded:
             folded[sprint_id] = _folded_manager(folded[sprint_id], event)
             if event.kind == MANAGER_WOKEN:
                 folded[sprint_id] = _folded_permission(folded[sprint_id], event)

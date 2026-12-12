@@ -12,11 +12,19 @@ keeps, per group, the seconds each named part spent. Two ways to time code:
   meter is active on the thread, so code carrying laps behaves the same without a meter. `active(meter)` is the
   context that makes `meter` the thread's active one.
 
+`meter.checkpoint()` charges the open part's seconds so far on the calling thread, so a part still open (a long scan) is in the first tally.
+
 `meter.take()` returns the totals (`{group: {name: seconds}}`), the meter's own cost (the seconds a frame spends
 opening, from one clock read before its bookkeeping to the read that starts it, and closing, from the read that ends
 it to one more after its bookkeeping) and the count of timings (each recorded part and each lap), and clears all
 three in one step under the meter's lock, so a frame ending on another thread lands wholly in one take. No separate
 totals or reset exists.
+
+`meter.first()` returns the first tally, a `Taken`, and closes it. The tally holds what the meter recorded from its
+making, each part, lap and committed batch added with its cost and count in the same step under the meter's lock as
+the hourly totals, and `take()` never clears it, so it survives an hourly take. `first()` is the one read: after
+it the tally is closed, records reach the hourly totals only, a later `first()` returns an empty `Taken` and the
+tally is never reopened.
 
 `active(meter)` also holds back what the thread records: its parts and laps go to a `Batch` the context yields, not
 to the meter, until `meter.commit(batch)` adds the whole batch in one step under the meter's lock. A caller that
@@ -24,7 +32,8 @@ keeps a total beside the parts (the service's draw seconds) commits the batch wh
 `take()` never separates the parts from their total.
 
 State. The totals, the cost and the count live in memory on the `Meter`, persist across passes and polling rounds,
-start empty with the meter and are lost on restart; only `take()` clears them. A `Batch` is in memory too and lasts
+start empty with the meter and are lost on restart; only `take()` clears them. The first tally lives in memory too,
+from the meter's making until `first()` closes it, and is lost on restart; nothing is persisted. A `Batch` is in memory too and lasts
 as long as its `active` context and whatever holds it. The thread-local stack and active
 meter last only as long as the frames and `active` contexts that set them.
 """
@@ -63,9 +72,10 @@ class Batch:
 
 
 class _Frame:
-    __slots__ = ("start", "children")
+    __slots__ = ("group", "name", "keep", "start", "children")
 
-    def __init__(self):
+    def __init__(self, group: str, name: str):
+        self.group, self.name, self.keep = group, name, name != INSIDE
         self.start = 0.0
         self.children = 0.0  # the seconds of the frames and laps closed inside this one
 
@@ -84,12 +94,13 @@ class Meter:
         self._totals: dict[str, dict[str, float]] = {}
         self._cost = 0.0
         self._count = 0
+        self._first: Batch | None = Batch()  # the first tally: None once `first()` has closed it
 
     @contextlib.contextmanager
     def part(self, group: str, name: str) -> Iterator[None]:
         stack = _stack()
         opened = self._clock()
-        frame = _Frame()
+        frame = _Frame(group, name)
         stack.append(frame)
         frame.start = self._clock()
         setup = frame.start - opened
@@ -102,6 +113,24 @@ class Meter:
             if stack:
                 stack[-1].children += elapsed
             self._record(group, name, elapsed - frame.children, end, name != INSIDE, setup)
+
+    def checkpoint(self) -> None:
+        """Charge the seconds the thread's innermost open part has spent so far, and go on timing it from now.
+
+        A part is charged when its context exits; a long one still open when the first tally is read would be missing from it.
+        Called from inside such a part (a scan checking its stop), it charges the part's own seconds up to now and leaves
+        the open frame's parent the whole of them, so the part's total over its whole life is what it would have been
+        without a checkpoint. A thread with no open part does nothing."""
+        stack = _stack()
+        if not stack:
+            return
+        frame, now = stack[-1], self._clock()
+        elapsed = now - frame.start
+        if len(stack) > 1:
+            stack[-2].children += elapsed
+        own = elapsed - frame.children
+        frame.start, frame.children = now, 0.0
+        self._record(frame.group, frame.name, own, now, frame.keep)
 
     def lap(self, group: str, name: str, seconds: float, now: float) -> None:
         """Charge `seconds` (read at `now`) to `name`, and leave them out of the open frame's own seconds."""
@@ -120,7 +149,10 @@ class Meter:
                 parts = self._totals.setdefault(group, {})
                 parts[name] = parts.get(name, 0.0) + seconds
                 self._count += 1
-            self._cost += setup + self._clock() - now
+            cost = setup + self._clock() - now
+            self._cost += cost
+            if self._first is not None:
+                self._first.add(group, name, seconds, cost, keep)
 
     def commit(self, batch: Batch) -> None:
         """Add everything `batch` holds, in one step under the meter's lock, and empty it."""
@@ -131,6 +163,13 @@ class Meter:
                     into[name] = into.get(name, 0.0) + seconds
             self._cost += batch.cost
             self._count += batch.count
+            if self._first is not None:
+                for group, parts in batch.totals.items():
+                    into = self._first.totals.setdefault(group, {})
+                    for name, seconds in parts.items():
+                        into[name] = into.get(name, 0.0) + seconds
+                self._first.cost += batch.cost
+                self._first.count += batch.count
         batch.totals, batch.cost, batch.count = {}, 0.0, 0
 
     def take(self) -> Taken:
@@ -138,6 +177,14 @@ class Meter:
             taken = Taken({group: dict(parts) for group, parts in self._totals.items()}, self._cost, self._count)
             self._totals, self._cost, self._count = {}, 0.0, 0
         return taken
+
+    def first(self) -> Taken:
+        """Return everything recorded since the meter was made and close the tally; an empty `Taken` after the first call."""
+        with self._lock:
+            tally, self._first = self._first, None
+        if tally is None:
+            return Taken({}, 0.0, 0)
+        return Taken(tally.totals, tally.cost, tally.count)
 
     def now(self) -> float:
         return self._clock()

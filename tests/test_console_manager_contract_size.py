@@ -42,6 +42,7 @@ CHECKLIST = (
     ("rerun at most twice per head commit", r"at most twice per head commit"),
     ("no administrator merge", r"never an administrator \(`--admin`\) merge"),
     ("a refused merge is reported, never asked", r"A merge the guard refuses is reported, never asked"),
+    ("only issues not landed count against the report's bound", r"at most 200 of them neither `landed` nor `held`"),
     ("a wait is at most 24 hours ahead", r"`wait_until` is an ISO 8601 UTC time .{0,80}at most 24 hours ahead"),
     ("a wait carries its reason", r"A wait without a `wait_reason`, or a `wait_reason` without a `wait_until`, is refused"),
     ("never both a wait and a pause", r"never both a wait and a pause"),

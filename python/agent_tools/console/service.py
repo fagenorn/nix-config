@@ -111,6 +111,7 @@ charged by each write (`_write_stream`), so its seconds land in the hour they we
 inline in any of these is an `inside` frame, so it is counted in no part here; `rest` is the process seconds less `inside` less the named parts, so a
 thread that charges nothing (the accept loops, garbage collection, the guest admission before a stream) is in it.
 The first line is unchanged and nothing is written per pass. The meter's state is in memory, so a restart starts it empty.
+One more line is written once per start, at two minutes or at close: `agent_tools.console.start_cost` (#2728).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -285,10 +286,12 @@ and `GUEST_WRITES`), read with `_json_body(MAX_ANSWER_BYTES)` whatever the card'
 to each member in card order through `answer_check`, which judges each again as it reserves the slot (`member_of`). The first
 refusal stops the rest and earlier answers stay; refusals are 409, a `ForgeError` 502 and anything else 500, as above.
 
-Guest writes (#1263). Twelve page writes are open to a listed colleague on the guest door, the members of
+Guest writes (#1263). Thirteen page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
-`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager` and
-`/api/continue`. The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
+`/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager`,
+`/api/continue` and `/api/project-question` (#2625, ADR-console-136: `ask_project_question` with `by`, `409`
+`guest.NOT_YOUR_PROJECT_TEXT` for a project not on the guest's list, right after the credential check and before any other; the deletion of a thread,
+`/api/project-question-delete`, stays the owner's). The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
 `retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
 ingest lock before anything is reserved or appended, and `sprint.continued` and every row the retry's launch appends
 carry `by`. `/api/stop` and `/api/withdraw` stay the owner's.
@@ -1968,6 +1971,7 @@ every listed session carrying the manager's name through `_stop_one`, off the lo
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
+An early move (issue 2488, ADR-console-135, `low_allowance`) uses the same reservation before the account is out: when the account the manager runs under still reads 15 percent or less left and not out, the sprint holds the warning of its key, a report is newer than the warning or 10 minutes have passed since it, and that key's early move was not called off (`_low_move`; a called-off one is kept in the sprint's `low_cancelled` by its key (a `manager.held` row with `low_allowance`, so a restart keeps it), not in `_move_cancelled`; a paused or waiting sprint, and one whose manager started an engine run still moving or waiting, is not moved early; the `manager.started` of an early move carries `low_allowance` and is no revival of the 3 an hour), a listed idle or limit manager is moved with no cause for it, to the account with the most room that reads more than 15 percent left (`_move_target` with `low`); with none, nothing is reserved. An early move called off (`_cancel_move`), or due with no such account (`revive`), is ended for its key and the manager gets one plain message (`_call_off_early_move`, `low_allowance.CALLED_OFF_TEXT`, a `sprint.messaged` row with `low_allowance_off`) in the same append as the `manager.held` row, so the warned manager carries on here; a restart keeps both.
 On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
 `no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
 console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
@@ -2244,15 +2248,15 @@ import uuid
 import collections
 import concurrent.futures
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from datetime import datetime, timedelta, timezone
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from datetime import datetime, timedelta, timezone, tzinfo
 from fractions import Fraction
 from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox, low_allowance,
+    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2488,7 +2492,8 @@ OWNER_READS: frozenset[str] = frozenset({SPEND_PAGE_PATH, STATUS_PATH, PROFILE_P
 GUEST_READS: frozenset[str] = frozenset({PAGE_PATH, STATE_PATH, STREAM_PATH, WHOAMI_PATH})
 GUEST_WRITES: frozenset[str] = frozenset({GOAL_PATH, APPROVE_PATH, REPLY_PATH, ROUND_ANSWER_PATH,
                                           MESSAGE_PATH, LOOK_RETRY_PATH, ANSWER_PATH, CHECK_PATH,
-                                          ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH})
+                                          ACCEPT_ALL_PATH, PROMPT_ANSWER_PATH, RETRY_PATH, CONTINUE_PATH,
+                                          PROJECT_QUESTION_PATH})
 GUEST_ACCOUNT_WRITES: frozenset[str] = frozenset({GUEST_ACCOUNT_PATH, GUEST_SIGNIN_CODE_PATH,
                                                   GUEST_SIGNIN_CANCEL_PATH,
                                                   GUEST_ACCOUNT_SIGNOUT_PATH,
@@ -2911,8 +2916,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return False
         return True
 
-    def _project_question_request(self, console: "ConsoleService") -> bool:
-        """Read and carry out a project question; False when it was refused."""
+    def _project_question_request(self, console: "ConsoleService",
+                                  by: "guest.GuestActor | None" = None) -> bool:
+        """Read and carry out a project question, a guest's when `by` is given; False when it was refused."""
         body = self._json_body(MAX_PROJECT_QUESTION_BYTES)
         if body is None:
             return False
@@ -2922,7 +2928,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             self._refuse(400, "bad question")
             return False
         try:
-            console.ask_project_question(project_id, question, thread_id, request_key, deep=deep)
+            console.ask_project_question(project_id, question, thread_id, request_key, deep=deep, by=by)
         except project_question.Refused as error:
             print(f"console: project_question_refused {error}", file=sys.stderr)
             self._refuse(409, str(error))
@@ -4726,7 +4732,7 @@ class GuestHandler(ConsoleHandler):
         return True
 
     def _guest_write(self, route: str, policy: "guest.Policy", login: str, epoch: int):
-        """One of the sixteen guest writes (#1263, #1343, #1345): the owner's guard shape, the guest token and origin."""
+        """One of the seventeen guest writes (#1263, #1343, #1345, #2625): the owner's guard shape, the guest token and origin."""
         console = self.server.console
         refusal = write_guard.refusal(
             policy.name, self.headers.get_all("Origin") or [],
@@ -4744,6 +4750,8 @@ class GuestHandler(ConsoleHandler):
             done = self._guest_change_request(console, route, by)
         elif route == GOAL_PATH:
             done = self._goal_request(console, route, by)
+        elif route == PROJECT_QUESTION_PATH:
+            done = self._project_question_request(console, by)
         elif route in (APPROVE_PATH, REPLY_PATH):
             done = self._decision_request(console, route, by)
         elif route == ROUND_ANSWER_PATH:
@@ -5010,18 +5018,22 @@ class _ListedMoveReservation(_TakeoverReservation):
     manager's name that it did not stop keeps the launch from starting a second manager. `mine` is the account the
     manager ran under and `session` the session that was live, both as they were when the move was reserved (issue 2539):
     the move reads that account to its end, whatever the fold says once the session has ended, and resumes that session.
+    `low` is the warning key of an early move (issue 2488, `low_allowance`), None for a move off an account that is out.
     """
 
     def __init__(self, target: str, account: tuple[str | None, str | None],
                  pinned: str | None, asked: bool = False, by: dict | None = None,
-                 mine: str | None = None, session: str | None = None) -> None:
+                 mine: str | None = None, session: str | None = None, low: str | None = None) -> None:
         super().__init__(target, account, pinned, by)
         self.stopped: set[str] = set()
         self.asked = asked
         self.mine = mine
         self.session = session
+        self.low = low
 
 
+LOW_MOVE_CALLED_OFF = "the early move for a low allowance no longer holds"
+LOW_MOVE_NO_ROOM = "the early move for a low allowance has no account with room to go to"
 MOVE_NOT_STARTED = "the manager could not be started again after its account was signed out or removed"
 
 
@@ -5044,8 +5056,8 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
-    "_probing", "_profiles_read", "_project_questions", "_prompt_contact", "_prompts", "_registering", "_registration",
-    "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
+    "_probing", "_profiles_read", "_project_questions", "_project_questions_gone", "_prompt_contact", "_prompts", "_question_zone", "_registering",
+    "_registration", "_release_cards", "_retired_numbers", "_room", "_serve_status", "_sessions", "_shown_under", "_signin_ends",
     "_signin_generation", "_signin_live", "_signins", "_spend_state", "_spend_view", "_sprints", "_states", "_steps", "_suite_time",
     "_tailnet_addresses", "_tailnet_name", "_titles", "_trust_failures", "_unmoved", "_use", "_worked")
 # The inputs the service changes in place (a key set or a nested entry), not by replacing the object a fold or a poll step
@@ -5268,6 +5280,8 @@ class ConsoleService(ActionPermit):
                  request_clock: Callable[[], float] = time.monotonic,
                  thread_cpu_clock: Callable[[], float] = time.thread_time,
                  process_cpu_clock: Callable[[], float] = time.process_time,
+                 started: float | None = None,
+                 memory_reader: Callable[[], int | None] | None = start_cost.memory_reader_for(sys.platform),
                  look_reader: Callable[[str, int], tuple[str, str | None]] = answer.look_head,
                  look_recorder: Callable[[str, int, int, str, str, Sequence[tuple[str | None, str]]], int] = answer.record_look,
                  look_ender: Callable[[str, int, int], None] = answer.end_look,
@@ -5306,6 +5320,7 @@ class ConsoleService(ActionPermit):
                                          project_question.Outcome] | None = None,
                  project_reach: Callable[[str], project_question.Reach] = project_question.reach_of,
                  project_question_dispatch: Callable[[Callable[[], None]], None] | None = None,
+                 question_zone: tzinfo | None = None,
                  probe_tick_seconds: float = PROBE_TICK_SECONDS,
                  choice_file: Path | None = None,
                  screenshot_dirs: Iterable[Path] = (),
@@ -5322,6 +5337,7 @@ class ConsoleService(ActionPermit):
                      sys.platform),
                  engine_runs_root: Path | None = None,
                  host_alerts: host_alerts_panel.Panel | None = None, host_name: str | None = None):
+        boot = process_cpu_clock()  # the processor seconds the interpreter, the imports and the arguments took before construction (#2728)
         if guest_socket is not None and not Path(guest_socket).is_absolute():
             raise GuestSocketError(str(guest_socket), OSError(
                 errno.EINVAL, "the guest socket path is not absolute"))
@@ -5386,6 +5402,7 @@ class ConsoleService(ActionPermit):
         self._probe_workers: list[threading.Thread] = []
         self._project_asker = project_asker
         self._project_reach = project_reach
+        self._question_zone = question_zone
         self._project_question_dispatch = (
             self._on_project_question_thread if project_question_dispatch is None
             else project_question_dispatch)
@@ -5488,6 +5505,9 @@ class ConsoleService(ActionPermit):
         self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
         self._spend_state = "reading"  # in memory only: `reading` again on every process start (#2606)
+        self._spend_read_at: float | None = None  # the clock when the last complete read behind `_spend_view` began; None for a view set otherwise or before one
+        self._spend_partial = False  # the last read published a view lacking what it could not list or read (`spend.SpendReader.some_root_unreadable`)
+        self._question_ended_at: float | None = None  # the clock when the latest question session ended, answered or not
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
@@ -5557,6 +5577,7 @@ class ConsoleService(ActionPermit):
         self._real_clock = clock
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
+        self._born_at = self._now()  # a question asked before this moment has dollars no view held yet (`question_limits.unjudged_refusal`)
         self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
         self._drawn_capacity: capacity.CapacityState | None = None  # the `_capacity` the last drawn pass planned, for `verify_signature` (#2701); in memory only
         self._drawn_last_listed: dict[str, int] | None = None  # likewise its `_last_listed` (the pinned copy); in memory only
@@ -5639,6 +5660,7 @@ class ConsoleService(ActionPermit):
         self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
         self.cpu_meter = cpu_parts.Meter(thread_cpu_clock)  # the hour's seconds by named part; `poll_pass_counts` takes and clears it (#2723)
+        self._start = start_cost.Start(started, monotonic, memory_reader, thread_cpu_clock, boot)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -5667,6 +5689,7 @@ class ConsoleService(ActionPermit):
         self._guest_thread: threading.Thread | None = None
         self._server = ConsoleServer(port, self)
         try:
+            self._start.begin(self._stop, self.process_cpu_clock, self.cpu_meter.first)  # before the replay and the first polls, so a slow start is sampled at two minutes (#2728)
             if self._guest_socket_path is not None:
                 try:
                     self._guest_server = GuestServer(self._guest_socket_path, self)
@@ -5682,59 +5705,65 @@ class ConsoleService(ActionPermit):
                     if guest_token_path is None else guest_token_path)
                 self._guest_page = GUEST_PAGE.replace(
                     write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
-            self.log = EventLog(store, clock=log_clock)
-            self.log.retain()
-            events = self.log.events()
-            self._sweep_pictures(events)
-            self._states = project_states(events)
-            self._rerun_record = permit.rerun_record(events)
-            self._sessions = sessions.session_states(events)
-            self._use = manager.profile_use(events)
-            self._spend_profiles = spend.session_profiles(events)
-            self._spend_questions = spend.question_sessions(events)
-            self._inbox = inbox_records(events)
-            self._inbox_past = inbox_past(events, {})
-            self._health = read_states(events)
-            self._capacity = capacity.capacity_state(events)
-            self._signins = signin.signin_state(events)
-            self._excluded = exclusion.excluded_profiles(events)
-            self._pinned = pin.pinned_profile(events)
-            self._signin_ends = signin_run.ended_state(events)
-            self._accounts_added = account_add.added_state(events)
-            self._account_owners = account_add.owners_state(events)
-            self._account_identities = account_add.identities_state(events)
-            self._trust_failures = folder_trust.failures(events)
-            self._registration_fold = register.fold(events)
-            self._adoptions = approve.adoptions(events)
-            self._registration = register.shown(self._registration_fold, self._adoptions)
-            self._release_cards = release_card.cards(events)
-            self._prompts = prompt_card.prompts(events)
-            self._deferred = approve.deferrals(events)
-            self._pin_launches = pin.pin_launches(events)
-            self._derive_digest(events)
-            self._deliveries = deliveries.delivery_states(events)
-            self._engine_ended = engine_runs.ended_runs(events)
-            self._run_ended = revive.run_endings(events)
-            self._moved = idle.last_moved(events)
-            self._worked = self._pruned_activity(worked_activity.fold(events))
-            self._sprints = sprints.sprint_states(events)
-            self._withdrawn = sprints.withdrawn_ids(events)
-            self._owner_notices = sprints.owner_notices(events)
-            self._reads = _Reads(self._sprints, self._owner_notices)
-            self._project_questions = project_question.asked_questions(events)
-            self._question_keys = project_question.question_keys(events)
-            self._activation_run = activation_run.fold(events)
-            self._pending = sprints.pending_stops(events)
-            self._access = guest.access_list(events)
-            self._settle_stops()
-            self._publish()
-            self._signature = register.signature(self.registry)
-            self.refresh()
-            self.poll_sessions()
-            self.poll_deliveries()
-            self.poll_engine_runs()
+            with self.cpu_meter.part("start", "store"):  # the start line's steps are parts of the `start` group (#2728)
+                self.log = EventLog(store, clock=log_clock)
+                self.log.retain()
+                events = self.log.events()
+            with self.cpu_meter.part("start", "fold"):
+                self._sweep_pictures(events)
+                self._states = project_states(events)
+                self._rerun_record = permit.rerun_record(events)
+                self._sessions = sessions.session_states(events)
+                self._use = manager.profile_use(events)
+                self._spend_profiles = spend.session_profiles(events)
+                self._spend_questions = spend.question_sessions(events)
+                self._inbox = inbox_records(events)
+                self._inbox_past = inbox_past(events, {})
+                self._health = read_states(events)
+                self._capacity = capacity.capacity_state(events)
+                self._signins = signin.signin_state(events)
+                self._excluded = exclusion.excluded_profiles(events)
+                self._pinned = pin.pinned_profile(events)
+                self._signin_ends = signin_run.ended_state(events)
+                self._accounts_added = account_add.added_state(events)
+                self._account_owners = account_add.owners_state(events)
+                self._account_identities = account_add.identities_state(events)
+                self._trust_failures = folder_trust.failures(events)
+                self._registration_fold = register.fold(events)
+                self._adoptions = approve.adoptions(events)
+                self._registration = register.shown(self._registration_fold, self._adoptions)
+                self._release_cards = release_card.cards(events)
+                self._prompts = prompt_card.prompts(events)
+                self._deferred = approve.deferrals(events)
+                self._pin_launches = pin.pin_launches(events)
+                self._derive_digest(events)
+                self._deliveries = deliveries.delivery_states(events)
+                self._engine_ended = engine_runs.ended_runs(events)
+                self._run_ended = revive.run_endings(events)
+                self._moved = idle.last_moved(events)
+                self._worked = self._pruned_activity(worked_activity.fold(events))
+                self._sprints = sprints.sprint_states(events)
+                self._withdrawn = sprints.withdrawn_ids(events)
+                self._owner_notices = sprints.owner_notices(events)
+                self._reads = _Reads(self._sprints, self._owner_notices)
+                self._project_questions = project_question.asked_questions(events)
+                self._project_questions_gone = project_question.gone_questions(events)
+                self._question_keys = project_question.question_keys(events)
+                self._activation_run = activation_run.fold(events)
+                self._pending = sprints.pending_stops(events)
+                self._access = guest.access_list(events)
+                self._settle_stops()
+                self._publish()
+            with self.cpu_meter.part("start", "first_polls"):
+                self._signature = register.signature(self.registry)
+                self.refresh()
+                self.poll_sessions()
+                self.poll_deliveries()
+                self.poll_engine_runs()
             self._build_first_view()
+            self._start.first_view_built()  # what the passes added so far is the first view's; later ones are `passes`
         except BaseException:
+            self._stop.set()  # the start line's thread ends with a construction that failed
             if self.log is not None:
                 self.log.close()
             self._server.server_close()
@@ -5955,6 +5984,28 @@ class ConsoleService(ActionPermit):
         """`folded` without the intervals that ended before the host week window (`HOST_WEEK_DAYS` and the day of UTC midnight) plus a day."""
         return worked_activity.prune(folded, int(self._clock() * 1000) - (HOST_WEEK_DAYS + 2) * 86_400_000)
 
+    def _every_question(self) -> Iterator[project_question.AskedQuestion]:
+        """Every question the limits count: the folded rows and the deleted ones (`project_question.gone_questions`)."""
+        for held in (self._project_questions, self._project_questions_gone):
+            for items in held.values():
+                yield from items
+
+    def _spend_shown(self) -> dict | None:
+        """The spend view with today's question budget (`question_limits.budget_figures`) as its `spend.QUESTIONS_BUDGET` member.
+
+        The figures count the local date, so while any dollar is counted the view names the next local midnight as an instant its
+        derive flips (`clock_due`, ADR-console-131); with none counted nothing shown changes at midnight, and no pass is due."""
+        view = self._spend_view
+        if view is None:
+            return None
+        now = self._now()
+        figures = question_limits.budget_figures(
+            self._every_question(), view, now, self._question_zone)
+        if figures["all"] > 0:
+            clock_due.flips_at(int(now.timestamp() * 1000),
+                               question_limits.next_midnight(now, self._question_zone).timestamp() * 1000)
+        return {**view, spend.QUESTIONS_BUDGET: figures}
+
     def _view_inputs(self) -> dict:
         """The `derive_view` inputs of the owner's view as they stand; `_ingest` held, no side effect."""
         adoption, action, apply_items = self._approval_view()
@@ -5973,7 +6024,7 @@ class ConsoleService(ActionPermit):
             owner_notices=self._owner_notices,
             project_questions=self._project_questions,
             digest=digest.digest(self._moments, self._looked, self._now()),
-            spend=self._spend_view, spend_state=self._spend_state,
+            spend=self._spend_shown(), spend_state=self._spend_state,
             capacity=cap, activation=self._shown_activation(),
             activation_run=self._activation_run,
             signin_runs=self._signin_view(), accounts_added=self._accounts_added,
@@ -6328,6 +6379,7 @@ class ConsoleService(ActionPermit):
             if parts is not None:
                 self.cpu_meter.commit(parts)
             self._cpu_inside += inside
+            self._start.add_pass(inside)  # the start line's `first_view` and `passes` (#2728)
             self._cpu_plan += plan
             self._cpu_draw += draw
             self._cpu_write += write
@@ -6339,6 +6391,7 @@ class ConsoleService(ActionPermit):
             self._state_reads += 1
             self._state_reads_at_bound += at_bound
             self._state_read_cpu += seconds
+        self._start.mark("state_read")  # outside the lock: it may read the process's memory (#2728)
 
     def _count_skipped(self) -> None:
         """Count one pass for the hourly line as skipped: drawn with no derive."""
@@ -6624,6 +6677,7 @@ class ConsoleService(ActionPermit):
         """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
         view, views, seen_pictures = derived
         with self._published:
+            before_version = self._version
             if not guests:
                 if view != self._view:
                     self._version += 1
@@ -6645,6 +6699,8 @@ class ConsoleService(ActionPermit):
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
+        if self._version != before_version:
+            self._start.mark("view")  # the first bump of the version, outside `_published` (#2728)
         self._resolve_writes(covered)
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
@@ -6743,7 +6799,7 @@ class ConsoleService(ActionPermit):
                                             if sprint.started_by == login)
                         members.append((
                             login,
-                            dict(guest.scoped(inputs, projects, started), activity=self._worked),
+                            dict(guest.scoped(inputs, projects, started, login), activity=self._worked),
                             guest.pool_view(
                                 inputs["capacity"], account_numbers, mine,
                                 guest.own_tokens(account_numbers, self._bound_identities(), mine)),
@@ -7281,7 +7337,8 @@ class ConsoleService(ActionPermit):
 
     def ask_project_question(self, project_id: str, text: str,
                              thread_id: str | None = None, request_key: str | None = None,
-                             *, deep: bool = False) -> str:
+                             *, deep: bool = False,
+                             by: "guest.GuestActor | None" = None) -> str:
         """Accept one question about a registered project and return its id (#1176, ADR-console-058).
 
         Admission, the asked row and the open count are one section under the ingest lock; the
@@ -7295,11 +7352,27 @@ class ConsoleService(ActionPermit):
         refused first, before every other check and before the request-key replay (#1272). A `deep`
         question (#1274, ADR-console-101) with a `thread_id` is checked by `project_question.deep_follow_up`
         in this same section, so a stale Dig deeper confirmation appends nothing; one without a thread is a
-        new thread.
+        new thread. `question_limits.budget_refusal` joins the rate check with the money ceiling of the
+        asker and of all askers, read from the spend view and the asked rows (`question_zone`: the zone whose midnight
+        ends the day, default this computer's). A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
+        `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
+        (#2625, ADR-console-136), so a refused question appends nothing and starts no session. A follow-up continues
+        only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
+        refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
+        the profile of `_session_choice` with their login as `starter` (their own account with room first, ahead of the owner's pin,
+        ADR-console-087 and -135; with none, the pin or the pool's best), and
+        its session's roots are their listed projects' checkouts (`_question_roots`) and its records file is the
+        guest's (`question_records.project_records(guest=True)`).
         """
         if project_question.credential_shaped(text):
             raise project_question.Refused(project_question.CREDENTIAL)
         with self._ingest:
+            if by is not None:  # a guest's first check: only a listed project, before any check or session
+                refused = guest.write_refusal(guest.Policy(self._access, self._tailnet_name), by, project_id)
+                if refused is None and by.epoch is not None and by.epoch != self._guest_epoch:
+                    refused = guest.REVOKED_TEXT
+                if refused is not None:
+                    raise project_question.Refused(refused)
             if self._project_asker is None:
                 raise project_question.Refused(project_question.UNAVAILABLE_TEXT)
             if self._stop.is_set():
@@ -7315,8 +7388,24 @@ class ConsoleService(ActionPermit):
                     return known
             thread = () if thread_id is None else (
                 project_question.deep_follow_up if deep else project_question.follow_up)(
-                    self._project_questions.get(project_id, ()), thread_id, text)
-            profile = self._session_choice(self._read_profiles())
+                    self._project_questions.get(project_id, ()), thread_id, text,
+                    None if by is None else by.login)
+            limited = question_limits.rate_refusal(
+                self._every_question(),
+                self._project_questions_running, None if by is None else by.login, self._now(), deep,
+                self._question_zone)
+            limited = limited or question_limits.budget_refusal(
+                self._every_question(),
+                self._spend_view, None if by is None else by.login, self._now(), self._question_zone)
+            limited = limited or question_limits.unjudged_refusal(
+                self._every_question(), None if self._spend_unjudgeable() else self._spend_view,
+                self._now(), self._question_zone, self._born_at)
+            if limited is None and self._question_spend_unread():
+                limited = question_limits.UNREAD_TEXT  # the read just made failed or has not landed: the ceiling cannot be judged
+            if limited is not None:
+                raise project_question.Refused(limited)
+            profile = self._session_choice(
+                self._read_profiles(), starter=None if by is None else by.login, own_first=by is not None)
             if profile is None:
                 raise project_question.Refused(project_question.NO_PROFILE)
             root = self._states[project_id].root
@@ -7330,6 +7419,7 @@ class ConsoleService(ActionPermit):
                 payload["request_key"] = request_key
             if deep:
                 payload["deep"] = True
+            payload.update(_by(by))
             rows = [(PROJECT_QUESTION_ASKED, project_id, payload)]
             if request_key is not None:
                 rows.append((PROJECT_QUESTION_KEYED, project_id,
@@ -7341,7 +7431,8 @@ class ConsoleService(ActionPermit):
         try:
             self._project_question_dispatch(
                 lambda: self._run_project_question(
-                    question_id, project_id, root, text, profile, session_id, thread, deep))
+                    question_id, project_id, root, text, profile, session_id, thread, deep,
+                    by))
         except BaseException as error:
             self._record_project_answer(question_id, project_id, project_question.Outcome(
                 project_question.FAILED, reason=f"{type(error).__name__}: {error}"))
@@ -7365,13 +7456,20 @@ class ConsoleService(ActionPermit):
                 self._project_questions.get(project_id, ()), thread_id)
             if any(one in self._project_questions_running for one in ids):
                 raise project_question.Refused(project_question.THREAD_WORKING)
-            self._apply([self.log.delete_question_thread(project_id, thread_id, ids)])
+            facts = project_question.asking_facts(
+                item for item in self._project_questions.get(project_id, ()) if item.question_id in ids)
+            self._apply([self.log.delete_question_thread(project_id, thread_id, ids, facts)])
 
     def _run_project_question(self, question_id: str, project_id: str, root: str, text: str,
                               profile: str, session_id: str,
                               thread: "tuple[project_question.Turn, ...]" = (),
-                              deep: bool = False) -> None:
-        """The job of one accepted question: stop check, routes, the session, then the one answer."""
+                              deep: bool = False, by: "guest.GuestActor | None" = None) -> None:
+        """The job of one accepted question: stop check, routes, the session, then the one answer.
+
+        A guest's question is authorised again just before its session starts (`_guest_still_allowed`): access
+        revoked since admission, while the job waited, ends it as a failed answer with `guest.REVOKED_TEXT`.
+        """
+        guest_login = None if by is None else by.login
         outcome = None
         try:
             if self._stop.is_set():
@@ -7389,7 +7487,7 @@ class ConsoleService(ActionPermit):
                             detail=f"{type(error).__name__}: {error}"))
                 else:
                     try:
-                        records = self._question_records(project_id, root, deep)
+                        records = self._question_records(project_id, root, deep, guest_login is not None)
                     except Exception as error:
                         print(f"console: project_question_records_failed {question_id} "
                               f"{type(error).__name__}: {error}", file=sys.stderr)
@@ -7408,18 +7506,24 @@ class ConsoleService(ActionPermit):
                                     outcome = project_question.Outcome(
                                         project_question.FAILED,
                                         reason=project_question.CHECKOUT_MOVED)
+                                elif by is not None and not self._guest_still_allowed(project_id, by):
+                                    outcome = project_question.Outcome(
+                                        project_question.FAILED, reason=guest.REVOKED_TEXT)
                                 else:
                                     ask = project_question.new_ask(
                                         question_id, project_id, root, text, profile, reach.routes,
                                         Path(self._store).with_name(project_question.SETTINGS_DIR),
                                         session_id=session_id, thread=thread, repo=reach.repo,
-                                        unset=reach.unset, records=records, deep=deep)
+                                        unset=reach.unset, records=records, deep=deep,
+                                        roots=self._question_roots(guest_login),
+                                        unlisted=self._question_unlisted(guest_login))
                                     try:
                                         outcome = self._project_asker(ask, self._stop)
                                     except Exception as error:
                                         outcome = project_question.Outcome(
                                             project_question.FAILED,
                                             reason=f"{type(error).__name__}: {error}")
+                                    self._scrub_session(session_id)
                         except _ProfileRemoving as error:
                             outcome = project_question.Outcome(
                                 project_question.FAILED, reason=str(error))
@@ -7433,8 +7537,68 @@ class ConsoleService(ActionPermit):
                 outcome = project_question.Outcome(
                     project_question.FAILED, reason=project_question.STOPPED_TEXT)
             self._record_project_answer(question_id, project_id, outcome)
-            if deep:
-                self._spend_step(wait=False)  # the deeper session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+            if deep or self._spend_read_at is not None or self._spend_partial:
+                self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+
+    def _scrub_session(self, session_id: str) -> None:
+        """Mask what the answer's withholding drops in the files the finished session left (`project_question.scrub_session_files`)."""
+        try:
+            project_question.scrub_session_files(self._projects_dirs(), session_id)
+        except Exception as error:  # never raised on: the answer is still recorded, and what could not be scrubbed stays named here
+            print(f"console: project_question_scrub_failed {session_id} {type(error).__name__}: {error}", file=sys.stderr)
+
+    def _question_roots(self, guest_login: str | None = None) -> tuple[str, ...]:
+        """The paths a question session may read: the checkout of each project it may ask about and, for the owner
+        only, the engine run directories whose run names one of those projects (ADR-console-136): the owner's every
+        registered project, a guest's the projects listed for them now. A run's ledger holds spend and account names,
+        which stay the owner's (ADR-console-086), so no run directory is a guest's root."""
+        with self._ingest:
+            listed = (frozenset(self._states) if guest_login is None
+                      else self._access.colleagues.get(guest_login, frozenset()))
+            roots = [state.root for project, state in self._states.items() if project in listed]
+            if self._engine is not None and guest_login is None:
+                roots += [str(self._engine.root / run.run) for run in self._engine_states
+                          if run.project in listed and run.project in self._states]
+        return tuple(dict.fromkeys(roots))
+
+    def _question_unlisted(self, guest_login: str | None = None) -> tuple[str, ...]:
+        """The checkouts of the registered projects the asker is not listed for, which the hook keeps out of reach even
+        where one lies inside a listed checkout (ADR-console-136): none for the owner."""
+        with self._ingest:
+            listed = (frozenset(self._states) if guest_login is None
+                      else self._access.colleagues.get(guest_login, frozenset()))
+            held = [state.root for project, state in self._states.items() if project not in listed]
+            roots = {state.root for project, state in self._states.items() if project in listed}
+        return tuple(root for root in dict.fromkeys(held) if root not in roots)
+
+    def _question_spend_unread(self) -> bool:
+        """Under the ingest lock: whether a question session ended after the read that built the spend view began (ADR-console-136).
+
+        Such a view cannot show that session's dollars, so the budget is not judged from it: the question is refused with
+        `question_limits.UNREAD_TEXT` until the read the session's end asks for lands. A view set otherwise than by a
+        read (no read time) is taken as it stands. With no view at all, a session that ended in this process has dollars no
+        read holds yet, so the next question waits for the first read to land, pending or failing.
+        """
+        if self._question_ended_at is None:
+            return False
+        if self._spend_view is None or self._spend_unjudgeable():
+            return True
+        return self._spend_read_at is not None and self._question_ended_at > self._spend_read_at
+
+    def _spend_unjudgeable(self) -> bool:
+        """Under the ingest lock: whether the spend view is only a partial first read (ADR-console-136).
+
+        A read that could not list or open everything under a transcript root publishes what it found but never
+        sets `_spend_read_at`; with no complete read before it, the view holds none of the dollars of what was
+        not read, so it judges nothing: it stands for no view at all, and a question whose cost is unknown waits.
+        """
+        return self._spend_partial and self._spend_read_at is None
+
+    def _guest_still_allowed(self, project_id: str, by: "guest.GuestActor") -> bool:
+        """Whether, now and under the ingest lock, the guest may still ask about `project_id` (the admission's checks again)."""
+        with self._ingest:
+            return (guest.write_refusal(guest.Policy(self._access, self._tailnet_name), by, project_id) is None
+                    and (by.epoch is None or by.epoch == self._guest_epoch))
 
     def _holds_checkout(self, project_id: str, root: str) -> bool:
         """Whether, now and under the ingest lock, `project_id` is registered with `root` as its checkout."""
@@ -7442,7 +7606,7 @@ class ConsoleService(ActionPermit):
             held = self._states.get(project_id)
             return held is not None and held.root == root
 
-    def _question_records(self, project_id: str, root: str, deep: bool = False) -> str:
+    def _question_records(self, project_id: str, root: str, deep: bool = False, guest: bool = False) -> str:
         """The encoded document of the console's own records of one project (ADR-console-089).
 
         The events and the folded state are read in one section under the ingest lock, so a delivery
@@ -7460,7 +7624,8 @@ class ConsoleService(ActionPermit):
         checkout is compared once more under the lock with the copy: a registry that changed meanwhile (a
         checkout taken by another project included) fails the question, so no later owner's records enter the
         answer of an earlier one. `_run_project_question` checks once more, just before the session starts,
-        that the project still holds `root` (`project_question.CHECKOUT_MOVED`).
+        that the project still holds `root` (`project_question.CHECKOUT_MOVED`). A `guest`'s records are `question_records.project_records(guest=True)`: no
+        spend, which stays the owner's (ADR-console-086), and no account or profile name.
         """
         with self._ingest:
             held_state = self._states.get(project_id)
@@ -7490,21 +7655,22 @@ class ConsoleService(ActionPermit):
                         "the projects' checkouts changed while the transcripts were read")
         return question_records.encode(question_records.project_records(
             project_id, root=root, events=events, spend=spend_view, spend_state=spend_state, live_runs=live_runs,
-            sprint_states=sprint_states, inbox=inbox, transcripts=runs,
+            sprint_states=sprint_states, inbox=inbox, transcripts=runs, guest=guest,
             written_at=self._now().isoformat(timespec="seconds")))
 
     def _record_project_answer(self, question_id: str, project_id: str,
                                outcome: "project_question.Outcome") -> None:
         """Append the one answered row of an accepted question and release its open count."""
         try:
-            if outcome.outcome != project_question.ANSWERED:
-                print(f"console: project_question_unanswered {question_id} {outcome.reason}",
-                      file=sys.stderr)
             payload = {"question_id": question_id, "outcome": outcome.outcome}
             if outcome.outcome == project_question.ANSWERED:
-                payload["answer"] = outcome.answer
+                payload["answer"] = project_question.withhold(outcome.answer)[0]
             else:
-                payload["reason"] = outcome.reason
+                # A failure's reason can carry the client's own error text or stderr: it is withheld like an answer
+                # before it is logged, stored or shown.
+                payload["reason"] = project_question.withhold(outcome.reason)[0]
+                print(f"console: project_question_unanswered {question_id} {payload['reason']}",
+                      file=sys.stderr)
             try:
                 with self._ingest:
                     self._apply(self.log.append(
@@ -7514,6 +7680,7 @@ class ConsoleService(ActionPermit):
                       f"{type(error).__name__}: {error}", file=sys.stderr)
         finally:
             with self._ingest:
+                self._question_ended_at = self._clock()
                 self._project_questions_open -= 1
                 self._project_questions_running.discard(question_id)
                 self._project_questions_done.notify_all()
@@ -9868,6 +10035,8 @@ class ConsoleService(ActionPermit):
                 return
             marks = ({"takeover": True, "goal": self._sprints[launch.sprint_id].goal}
                      if launch.takeover else {})
+            if isinstance(token, _ListedMoveReservation) and token.low is not None:
+                marks[sprints.LOW_ALLOWANCE] = token.low  # an early move is no revival of the 3 an hour (issue 2488)
             if reason is None:
                 quota_move = isinstance(token, _TakeoverReservation) and token.target is not None
                 if isinstance(token, _ListedMoveReservation) or (asked and quota_move):
@@ -9993,7 +10162,7 @@ class ConsoleService(ActionPermit):
         with request_timing.timed(self._ingest):
             sprint, checked = self._checked_report(sprint_id, secret, report)
             repeated = sprints.repeated_report(sprint, checked, self._clock())
-            if repeated is not None:
+            if repeated is not None and not low_allowance.unanswered(sprint):  # a repeat answers a low-allowance warning (issue 2488)
                 return repeated, True
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "report": checked}
             if "pictures" in checked:
@@ -10650,7 +10819,7 @@ class ConsoleService(ActionPermit):
                 if step == sprints.RELAY_AGAIN:
                     self._nudging.add(sprint_id)
                     due.append(sprint_id)
-                elif step == sprints.WAKE_UNREAD:
+                elif step == sprints.WAKE_UNREAD and not self._low_move_starts(sprint):  # a due early move (issue 2488) is not a wake in place
                     self._nudging.add(sprint_id)
                     woken.append(sprint_id)
         for sprint_id in noticed:
@@ -10675,7 +10844,8 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether the sprint still needs the wake for an unread message."""
         found = self._nudgeable(sprint_id)
         return (found is not None and found[0].manager_session is not None
-                and sprints.unread_step(found[0], int(self._clock() * 1000)) == sprints.WAKE_UNREAD)
+                and sprints.unread_step(found[0], int(self._clock() * 1000)) == sprints.WAKE_UNREAD
+                and not self._low_move_starts(found[0]))
 
     def _wake_dropped(self, sprint_id: str, heard: set[int]) -> None:
         """Off the ingest lock: end a wake that sent and recorded nothing, still dispatching a message that arrived meanwhile."""
@@ -10710,7 +10880,8 @@ class ConsoleService(ActionPermit):
             sprint = None if found is None else found[0]
             project = None if sprint is None else self._states.get(sprint.project_id)
             if (sprint is None or project is None or sprint.manager_session is None
-                    or sprints.unread_step(sprint, int(self._clock() * 1000)) != sprints.WAKE_UNREAD):
+                    or sprints.unread_step(sprint, int(self._clock() * 1000)) != sprints.WAKE_UNREAD
+                    or self._low_move_starts(sprint)):
                 self._nudging.discard(sprint_id)
                 self._say_held(WAKE_HELD, sprint_id)
                 again, follow = self._wake_follow(sprint_id, heard)
@@ -10985,7 +11156,8 @@ class ConsoleService(ActionPermit):
         message, an open card or a usage-limit stop, #2445), fewer than `revive.LIMIT` counted
         revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
         does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
-        is moved as an unmarked one is, and `_record_launch` records it continued. A manager whose listed session
+        is moved as an unmarked one is, and `_record_launch` records it continued. The early move (`_low_move`, issue 2488) is due
+        in place of the quota wait, with no cause for the manager and no `cancelled` reading of its own mark. A manager whose listed session
         is working is not moved, offered no Move and left to the reset's row (issue 2539): only a later idle reading
         makes the move due. With the `token` of a move under way it reads the account that move pinned (`_manager_profile`).
         """
@@ -10994,10 +11166,11 @@ class ConsoleService(ActionPermit):
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
-                and self._revive_cause(sprint) is not None
                 and revive.counted(sprint, now) < revive.LIMIT
-                and self._quota_wait(sprint, token) is not None
-                and (cancelled or sprint.sprint_id not in self._move_cancelled))
+                and ((self._revive_cause(sprint) is not None
+                      and self._quota_wait(sprint, token) is not None
+                      and (cancelled or sprint.sprint_id not in self._move_cancelled))
+                     or (not cancelled and self._low_move(sprint, token) is not None)))
 
     def _move_note(self, sprint: sprints.SprintState, now: int) -> "capacity.MoveNote | None":
         """Under the ingest lock: why a manager whose listed move would be due but for the cancel mark is not moving."""
@@ -11008,19 +11181,21 @@ class ConsoleService(ActionPermit):
 
     def _listed_move_reservation(self, sprint: sprints.SprintState,
                                  now: int) -> "_ListedMoveReservation | None":
-        """Under the ingest lock: the reservation moving a listed, idle manager off an account that is out, else None."""
+        """Under the ingest lock: the reservation moving a listed, idle manager off an account that is out or low (`_low_move`), else None."""
         if not self._listed_move_due(sprint, now):
             return None
         session = self._manager_session(sprint)
         if session is None or session.state not in idle.IDLE_STATES:
             return None
-        target = self._move_target(sprint)
+        low = self._low_move(sprint)
+        target = self._move_target(sprint, low is not None)
         if target is None:
             return None
         view = self._move_view()
         return _ListedMoveReservation(
             target, capacity.move_account(view, self._capacity, self._signins, target), self._pinned,
-            mine=self._manager_profile(sprint), session=manager.live_session(sprint, self._accounted_sessions(sprint)))
+            mine=self._manager_profile(sprint), session=manager.live_session(sprint, self._accounted_sessions(sprint)),
+            low=low)
 
     def _unstopped_manager(self, sprint: sprints.SprintState, stopped: set[str]) -> bool:
         """Under the ingest lock: whether a folded session carrying the manager's name is not one the move stopped."""
@@ -11129,19 +11304,45 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: end a quota move that no longer holds, and keep it from being decided again.
 
         The mark stays until the manager's account has room (`_quota_wait`), so the sprint waits
-        for the reset with its session kept to wake instead of being replaced by a later poll (#1279).
+        for the reset with its session kept to wake instead of being replaced by a later poll (#1279). An early move (issue 2488)
+        is recorded by its warning key instead (`manager.held`, `SprintState.low_cancelled`): `_quota_wait` clears `_move_cancelled` while the account has room.
         """
-        self._move_cancelled.add(sprint_id)
+        if isinstance(token, _ListedMoveReservation) and token.low is not None:
+            sprint = self._sprints.get(sprint_id)
+            if sprint is not None:
+                self._call_off_early_move(sprint, token.low, LOW_MOVE_CALLED_OFF)
+        else:
+            self._move_cancelled.add(sprint_id)
         self._release(sprint_id, token)
+
+    def _call_off_early_move(self, sprint: sprints.SprintState, key: str, reason: str) -> None:
+        """Under the ingest lock: end the early move of the warning `key` for good and tell the manager it carries on here.
+
+        One append holds the `manager.held` row that keeps `key` in `SprintState.low_cancelled` and the plain message
+        (`low_allowance.CALLED_OFF_TEXT`) that the move will not happen, so a warning gets one message, a restart keeps it,
+        and the manager the warning told to start no new delivery is not left idle. A key already called off adds nothing."""
+        if key in sprint.low_cancelled:
+            return
+        self._apply(self.log.append([
+            (MANAGER_HELD, sprint.project_id, {
+                "sprint_id": sprint.sprint_id, "goal": sprint.goal, "reason": reason, sprints.LOW_ALLOWANCE: key}),
+            (SPRINT_MESSAGED, sprint.project_id, {
+                "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.CALLED_OFF_TEXT,
+                sprints.LOW_ALLOWANCE_OFF: key})]))
 
     def _move_holds(self, view: Mapping, sprint: sprints.SprintState,
                     token: "_TakeoverReservation") -> bool:
         """Under the ingest lock: whether the reserved quota move still stands (#1279).
 
         The manager's account is still out, the owner's pin is the one in force when it was
-        reserved, the target is still the same account, and it is still another account with room.
+        reserved, the target is still the same account, and it is still another account with room. An early move
+        (`_low_move`) stands in place of the account being out, and its target must still read more than 15 percent left.
         """
-        return (token.target is not None and self._quota_wait(sprint, token) is not None
+        return (token.target is not None
+                and (self._quota_wait(sprint, token) is not None
+                     or (isinstance(token, _ListedMoveReservation) and token.low is not None
+                         and self._low_move(sprint, token) is not None
+                         and low_allowance.room(next((e for e in view["profiles"] if e["profile"] == token.target), None))))
                 and self._pinned == token.pinned
                 and capacity.move_account(view, self._capacity, self._signins, token.target) == token.account
                 and capacity.room_for_move(view, self._capacity, self._signins,
@@ -11154,14 +11355,21 @@ class ConsoleService(ActionPermit):
         return (sprints.ended_at(sprint) is None and sprint.stop_at is None
                 and self._quota_wait(sprint) is not None)
 
-    def _move_target(self, sprint: sprints.SprintState) -> str | None:
-        """Under the ingest lock: the profile a quota move would take over on, else None."""
+    def _move_target(self, sprint: sprints.SprintState, low: bool = False) -> str | None:
+        """Under the ingest lock: the profile a quota move would take over on, else None.
+
+        With `low`, the early move's (issue 2488): the choice must also read more than 15 percent of its week left."""
         view = self._move_view()
-        choice = manager.choose_profile(view, self._use.last, sprint.started_by,
-                                        self._waiting_logins())
-        return choice if capacity.room_for_move(view, self._capacity, self._signins,
-                                                self._waiting_logins(), sprint, self._manager_profile(sprint),
-                                                choice) else None
+        waiting, mine = self._waiting_logins(), self._manager_profile(sprint)
+        if low:  # rank only the accounts the move may take (not the manager's own, even one its starter owns); a pin stays in force
+            view = {**view, "profiles": [
+                e if e.get("pinned") or (low_allowance.room(e) and capacity.room_for_move(
+                    view, self._capacity, self._signins, waiting, sprint, mine, e["profile"]))
+                else {**e, "excluded": True} for e in view["profiles"]]}
+        choice = manager.choose_profile(view, self._use.last, sprint.started_by, waiting)
+        return choice if capacity.room_for_move(view, self._capacity, self._signins, waiting, sprint, mine,
+                                                choice) and (not low or low_allowance.room(
+                                                    next((e for e in view["profiles"] if e["profile"] == choice), None))) else None
 
     def _continue_at_reset(self) -> None:
         """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
@@ -11208,6 +11416,7 @@ class ConsoleService(ActionPermit):
             self._move_cancelled.intersection_update(self._sprints)
             self._unmatched.intersection_update(self._sprints)
             self._continue_at_reset()
+            warned = self._post_low_allowance()
             notes = {}
             room = set()
             no_room = set()
@@ -11231,6 +11440,9 @@ class ConsoleService(ActionPermit):
                         if moved is not None:
                             self._launching[sprint_id] = moved
                             jobs.append((sprints.TAKEOVER, sprint_id))
+                        elif ((low := self._low_move(sprint)) is not None and self._listed_move_due(sprint, now)
+                              and self._move_target(sprint, True) is None):
+                            self._call_off_early_move(sprint, low, LOW_MOVE_NO_ROOM)
                     continue
                 if sprint_id in self._launching or sprint_id in self._nudging:
                     continue
@@ -11241,8 +11453,64 @@ class ConsoleService(ActionPermit):
                 self._move_notes, self._room, self._unmoved = notes, frozenset(room), frozenset(unmoved)
                 self._no_room = frozenset(no_room)
                 self._publish()
+        for sprint_id in warned:
+            self._dispatch_nudge(sprint_id)
         for step, sprint_id in jobs:
             self._dispatch_revive(step, sprint_id)
+
+    def _low_keys(self, view: Mapping, profile: str) -> tuple[str, ...]:
+        """The warning keys of the account `profile` runs under in `view` (`low_allowance.warning_keys`), `()` when it has room
+        or its reading has no week reset time."""
+        entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
+        return low_allowance.warning_keys(entry, capacity.move_account(view, self._capacity, self._signins, profile)[1])
+
+    def _low_move(self, sprint: sprints.SprintState, token: object = None) -> str | None:
+        """Under the ingest lock: the warning key of the sprint's early move (issue 2488) when it holds, else None.
+
+        It holds when the account the manager runs under (`_manager_profile`, the pinned one during a move) still reads 15 percent
+        or less left and is not out, `low_allowance.move_due` holds for that key, that key's early move was not called off
+        (`SprintState.low_cancelled`), the sprint's report states no pause or wait that holds, and no engine run the manager
+        started is moving or waiting (its session's stop would cut a delivery that runs as its background task)."""
+        profile = self._manager_profile(sprint, token)
+        if profile is None or sprints.stated_hold(sprint, int(self._clock() * 1000)) is not None or any(
+                state.project == sprint.project_id and state.starter is not None
+                and manager.is_manager_session(sprint, state.starter)
+                and engine_runs.reading(state) in ("moving", "waiting") for state in self._engine_states):
+            return None
+        keys = self._low_keys(capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins), profile)
+        key = low_allowance.move_due(sprint, keys, self._clock())
+        return None if key is None or key in sprint.low_cancelled else key
+
+    def _low_move_starts(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the sprint's early move would start now (`_listed_move_reservation`: the gates of
+        `_listed_move_due`, an idle reading and an account to go to); otherwise an unread message is still woken in place."""
+        reservation = self._listed_move_reservation(sprint, int(self._clock() * 1000))
+        return reservation is not None and reservation.low is not None
+
+    def _post_low_allowance(self) -> list[str]:
+        """Under the ingest lock: post the low-allowance warning (issue 2488, `low_allowance`) to each open sprint whose started
+        manager runs under an account that reads 15 percent or less left and holds no warning of that key yet.
+
+        The sprint ids returned are reserved for a nudge, which the caller dispatches after the lock. A manager that is not
+        listed is not reserved: its wake or takeover (`_reserve_revive`) delivers the warning and is not skipped by a nudge."""
+        view, rows = None, []
+        for sprint in self._sprints.values():
+            if (sprint.manager is None or sprint.manager.state != sprints.STARTED or sprint.stop_at is not None
+                    or sprints.ended_at(sprint) is not None or (profile := self._manager_profile(sprint)) is None):
+                continue
+            if view is None:
+                view = capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
+            keys = self._low_keys(view, profile)
+            if keys and low_allowance.find(sprint, keys) is None:
+                rows.append((SPRINT_MESSAGED, sprint.project_id, {
+                    "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.WARNING_TEXT,
+                    sprints.LOW_ALLOWANCE: keys[0]}))
+        if not rows:
+            return []
+        self._apply(self.log.append(rows))
+        return [row[2]["sprint_id"] for row in rows
+                if self._manager_listed(self._sprints[row[2]["sprint_id"]])
+                and self._reserve_nudge(row[2]["sprint_id"])]
 
     def _dispatch_wake(self, sprint_id: str) -> None:
         """Hand a reserved sprint's wake to the dispatcher; one that cannot start is a failed wake."""
@@ -12472,17 +12740,19 @@ class ConsoleService(ActionPermit):
                                       pinned=self._pinned if pinned is _FOLDED else pinned,
                                       owners=self._owners_now())
 
-    def _choice_over(self, view: dict) -> str | None:
-        """Under the ingest lock: the profile a new session should use, over `view`."""
-        return manager.session_profile(view, self._use.last, None, self._waiting_logins())
+    def _choice_over(self, view: dict, starter: str | None = None, own_first: bool = False) -> str | None:
+        """Under the ingest lock: the profile a new session should use, over `view`; a `starter`'s own account first
+        (ahead of the pin too with `own_first`)."""
+        return manager.session_profile(view, self._use.last, starter, self._waiting_logins(), own_first)
 
     def _session_choice(self, profiles: frozenset[str], excluded: frozenset[str] | None = None,
-                        pinned: object = _FOLDED) -> str | None:
+                        pinned: object = _FOLDED, starter: str | None = None, own_first: bool = False) -> str | None:
         """Under the ingest lock: the profile a new session should use, over `profiles`.
 
-        `excluded` and `pinned` are as in `_session_view`.
+        `excluded` and `pinned` are as in `_session_view`; `starter` is the guest asking, whose own account is
+        chosen first (ADR-console-087), ahead of the pin with `own_first`.
         """
-        return self._choice_over(self._session_view(profiles, excluded, pinned))
+        return self._choice_over(self._session_view(profiles, excluded, pinned), starter, own_first)
 
     def set_exclusion(self, profile: str, excluded: bool) -> list[Event]:
         """Exclude `profile` from the console's choice, or put it back; `exclusion.Refused` when it cannot.
@@ -13084,6 +13354,7 @@ class ConsoleService(ActionPermit):
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
         self._reads = _Reads(self._sprints, self._owner_notices)
         self._project_questions = project_question.asked_questions(appended, self._project_questions)
+        self._project_questions_gone = project_question.gone_questions(appended, self._project_questions_gone)
         self._question_keys = project_question.question_keys(appended, self._question_keys)
         self._activation_run = activation_run.fold(appended, self._activation_run)
         self._pending = sprints.pending_stops(appended, self._pending)
@@ -13131,6 +13402,7 @@ class ConsoleService(ActionPermit):
                 self._deferred = approve.deferrals(events)
                 self._pin_launches = pin.pin_launches(events)
                 self._project_questions = project_question.asked_questions(events)
+                self._project_questions_gone = project_question.gone_questions(events)
                 self._question_keys = project_question.question_keys(events)
                 self._derive_digest(events)
                 self._publish()
@@ -13173,10 +13445,11 @@ class ConsoleService(ActionPermit):
             projects = Path(directory).parent / "projects"
             if projects not in projects_dirs:
                 projects_dirs.append(projects)
-        today = datetime.fromtimestamp(self._clock(), timezone.utc).date()
+        began = self._clock()
+        today = datetime.fromtimestamp(began, timezone.utc).date()
         since = (today - timedelta(days=spend.WINDOW_DAYS - 1)).isoformat()
         self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root,
-                         stop=self._stop.is_set)
+                         stop=self._spend_stop)
         if self._spend.stopped or self._spend.rebuilding:
             return  # a stopped read publishes nothing, nor does one that found its record damaged: the next read is cold (#2619)
         if self._spend.roots_unreadable and self._spend_view is None:
@@ -13196,7 +13469,17 @@ class ConsoleService(ActionPermit):
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
             self._spend_state = "read"
+            self._spend_partial = self._spend.some_root_unreadable
+            if not self._spend.some_root_unreadable:  # a view re-drawn from stale totals, or lacking one root's sessions, does not cover the sessions that ended since
+                self._spend_read_at = began
+            readable = self._monotonic()  # the spend mark's moment; its memory is read after the lock is let go (#2728)
             self._publish(cause="poll_spend")
+        self._start.mark("spend", at=readable)
+
+    def _spend_stop(self) -> bool:
+        """The spend read's stop check, before each file: it first charges the scan's seconds so far to its part, so a scan open at the start line's sample is in it (#2728)."""
+        self.cpu_meter.checkpoint()
+        return self._stop.is_set()
 
     def _spend_step(self, *, wait: bool = True) -> None:
         """One spend read under the spend lock; with `wait` false it is skipped when a read already holds the lock."""
@@ -14269,6 +14552,7 @@ class ConsoleService(ActionPermit):
         if self._closed:
             return
         self._closed = True
+        self._start.write("closed", self.process_cpu_clock, self.cpu_meter.first)  # first, if the start thread has not written it
         self._stop.set()
         with self._published:
             self._closing = True
@@ -14292,6 +14576,7 @@ class ConsoleService(ActionPermit):
         ):
             if thread is not None:
                 thread.join()
+        self._start.join()
         if self._signin_runs is not None:
             self._signin_runs.close()
         with self._ingest:

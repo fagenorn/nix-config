@@ -83,7 +83,7 @@ Contract:
   so `close()` has nothing to wait on), one prober raises `ProbeFailed('timed_out')` and one profile is listed only after the round, so its first probe has
   yet to start; all three are signed in, so the rows read "being read now", the timed-out phrase with the next try and "not read yet" with its time; a base console without the
   rows' `read` member draws "no reading yet" for all three, the before picture;
-  `ask-box` is `owner/web`'s Ask box opened over one answered question (its answer, Read and Ran
+  `ask-box` is `owner/web`'s question field (the chat box's, `ASK_FIELD`) opened by the row's Ask button over one answered question (its answer, Read and Ran
   lines) and one question still working, each its own thread, the Questions fold and both
   threads opened when the page has them; a page with no `ASK_OPEN` button is the desk without
   the control, which is the before picture; `questions-closed` is the desk with `owner/web`'s
@@ -446,6 +446,10 @@ ASK_READ_LINE = "Read: flake.nix, lib/helpers.nix"
 # line and this summary must each fit one line of its ~380 px width.
 ASK_ANSWER_SUMMARY = "It builds the three hosts and their checks."
 ASK_OPEN = 'li[data-project="owner/web"] button.ask-open'
+# The question field the row's Ask a question opens: the chat box's (#2625), or on a page before it the row's own box.
+ASK_FIELD = '#chat textarea.chat-text, li.asks[data-project="owner/web"] textarea.ask-text'
+# The chat box open over the page (the phone's full-page overlay, a wider screen's panel at the top right), which covers rows and folds the shot then clicks.
+CHAT_OVERLAY = "#chat[data-open] button.chat-close"
 ASK_FOLD = 'details[data-key="questions:owner/web"] > summary'
 ASK_THREADS = tuple(f'details[data-key="thread:owner/web:{qid}"] > summary'
                     for qid in ("1177a2", "1177a1"))
@@ -3403,18 +3407,33 @@ TELL_READING = """(() => {
           text('button.tell-send'), text('p.tell-hint'), laidOut];
 })()"""
 
+CHAT_ANSWERED_THREAD = f'#chat button.chat-thread:has(.chat-thread-first:text-is({json.dumps(ASK_ANSWERED_QUESTION)}))'
+CHAT_ANSWER = "#chat li.ask p.ask-read"
+# The Read line sits in the answer's sources disclosure, which opens closed: the driver opens each in the box before it waits for the line.
+CHAT_SOURCES_OPEN = "document.querySelectorAll('#chat details.ask-sources').forEach((fold) => { fold.open = true; })"
+# The answer the open box draws, read only when it is on screen inside the box: one hidden behind the overlay or scrolled out of it reads null.
+CHAT_ANSWER_SHOWN = f"""(() => {{
+  const node = document.querySelector({json.dumps(CHAT_ANSWER)});
+  const box = document.getElementById('chat');
+  if (!node || !box || node.getClientRects().length === 0) return null;
+  const rect = node.getBoundingClientRect();
+  const frame = box.getBoundingClientRect();
+  const inside = rect.bottom > frame.top && rect.top < frame.bottom && rect.bottom > 0 && rect.top < window.innerHeight;
+  return inside ? node.textContent.trim() : null;
+}})()"""
+
+ASK_FIELD_SHOWN = f"""(() => {{
+  const field = document.querySelector({json.dumps(ASK_FIELD)});
+  if (!field) return false;
+  const rect = field.getBoundingClientRect();
+  return field.getClientRects().length > 0 && rect.width > 0 && rect.height > 0
+    && getComputedStyle(field).visibility !== 'hidden';
+}})()"""
+
 ASK_READING = f"""(() => {{
-  const mine = document.querySelector('li.asks[data-project="owner/web"]');
-  if (!mine) return [false, null, null];
+  const shown = {ASK_FIELD_SHOWN};
   const homes = Array.from(document.querySelectorAll(
     'li[data-project="owner/web"], details[data-key="questions:owner/web"]'));
-  const field = mine.querySelector('textarea.ask-text');
-  let shown = false;
-  if (field) {{
-    const rect = field.getBoundingClientRect();
-    shown = field.getClientRects().length > 0 && rect.width > 0 && rect.height > 0
-      && getComputedStyle(field).visibility !== 'hidden';
-  }}
   const visible = (node) => node.getClientRects().length > 0;
   const panel = document.querySelector({json.dumps(READING_PANEL)});
   if (panel) {{
@@ -3664,12 +3683,22 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         ask = None
         if state == "ask-box" and page.query_selector(ASK_OPEN):
             page.click(ASK_OPEN)
-            page.wait_for_selector('li.asks[data-project="owner/web"] textarea.ask-text')
+            page.wait_for_selector(ASK_FIELD)
+            overlaid = page.query_selector(CHAT_OVERLAY) is not None
+            if overlaid:
+                page.click(CHAT_OVERLAY)
             if page.query_selector(ASK_FOLD):
                 for selector in ((ASK_FOLD, thread_line("1177a1")) if paneled
                                  else (ASK_FOLD, *ASK_THREADS)):
                     page.click(selector)
             ask = tuple(page.evaluate(ASK_READING))
+            if overlaid:  # the page is read with the box closed; the box is opened again for the picture, its answered thread is chosen in it, and its field and answer are read open just before it
+                page.click("#chat-ask")
+                page.wait_for_selector(ASK_FIELD)
+                page.click(CHAT_ANSWERED_THREAD)
+                page.evaluate(CHAT_SOURCES_OPEN)
+                page.wait_for_selector(CHAT_ANSWER)
+                ask = (page.evaluate(ASK_FIELD_SHOWN), ask[1], page.evaluate(CHAT_ANSWER_SHOWN))
         goal = None
         if state == "ask-goal":
             if page.query_selector(ASK_FOLD):

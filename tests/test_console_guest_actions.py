@@ -42,6 +42,9 @@ BAD = {"/api/goal": "bad goal", "/api/approve": "bad approve", "/api/reply": "ba
 # Starter tests (StarterTrackerTest, GuestPermissionTest) answer them.
 TRACKER_WRITES = frozenset({"/api/answer", "/api/check-answer", "/api/check-accept-all",
                             "/api/permission-answer"})
+# The project question is no sprint's write: it names only a project, and the guest door's own test
+# (GuestQuestionTest) answers it.
+QUESTION_WRITES = frozenset({"/api/project-question"})
 QUESTION = {"question": "Which store keeps the checkpoints?", "blocks": "the resume slice",
             "options": ["sqlite", "files"], "recommended": "files"}
 CLOSED = object()  # the connection was closed under the client (broken pipe or reset)
@@ -632,11 +635,11 @@ class StarterStallTest(GuestWriteCase):
 
 
 class GuestWriteTableTest(GuestWriteCase):
-    def test_the_guest_writes_are_exactly_twelve(self):
+    def test_the_guest_writes_are_exactly_thirteen(self):
         self.assertEqual(service.GUEST_WRITES, {
             "/api/goal", "/api/approve", "/api/reply", "/api/round-answer", "/api/message",
             "/api/look-retry", "/api/answer", "/api/check-answer", "/api/check-accept-all",
-            "/api/permission-answer", "/api/retry-manager", "/api/continue"})
+            "/api/permission-answer", "/api/retry-manager", "/api/continue", "/api/project-question"})
         self.assertLessEqual(service.GUEST_WRITES, service.PAGE_WRITES)
         self.assertFalse(service.GUEST_WRITES & service.OWNER_ONLY)
 
@@ -676,13 +679,15 @@ class GuestWriteTableTest(GuestWriteCase):
                                     ("theirs", guest.NOT_YOUR_SPRINT_TEXT, "owner/p01")):
             bodies = self.bodies(*made[name], project)
             rows += [(f"{route} {name}", route, bodies[route], 409, text)
-                     for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES)]
+                     for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES - QUESTION_WRITES)]
         bodies = self.bodies(*made["other"], "owner/p01")
         rows += [(f"{route} other in p01", route, bodies[route], 409, sprints.NOT_OPEN)
-                 for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES)]
+                 for route in sorted(service.GUEST_WRITES - {"/api/goal"} - TRACKER_WRITES - QUESTION_WRITES)]
         bodies = self.bodies(*made["mine"])
         rows += [(f"{route} extra member", route, {**bodies[route], "by": "owner"}, 400,
-                  BAD[route]) for route in sorted(service.GUEST_WRITES)]
+                  BAD[route]) for route in sorted(service.GUEST_WRITES - QUESTION_WRITES)]
+        rows.append(("/api/project-question extra member", "/api/project-question",  # a guest's author is the door's, never the body's
+                     {"project_id": "owner/p01", "question": "why did it fail?", "by": "owner"}, 400, "bad question"))
         return rows
 
     def test_every_page_write_refuses_the_guest_with_nothing_appended(self):
