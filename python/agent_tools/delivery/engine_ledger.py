@@ -75,7 +75,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import engine_stop, procedure_terms
+from agent_tools.delivery import engine_stop
 from agent_tools.delivery.procedure_terms import (
     BUILD_WAIT, ENGINE_FAULT, INPUT_RE, NAME_RE, NEEDS, NO_RECORD, ROLES, STAGES, WAITS, _inside)
 from agent_tools.project_contract import agent_platform
@@ -109,6 +109,37 @@ class LedgerError(Exception):
     """A run or an event the ledger refuses."""
 
 
+def _strict_load(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"),
+                          object_pairs_hook=reject_duplicate_keys,
+                          parse_constant=reject_nonfinite_literal)
+    except (OSError, ValueError, RecursionError) as error:
+        raise LedgerError(f"cannot read {path.name}: {error}") from error
+
+
+# The members of each event type this module reads without a default (`validate_event`, `summarize`, the
+# result check): a table lacking one of these types or members is refused when loaded.
+READ_BY_CODE: Mapping[str, frozenset[str]] = {
+    "step_entered": frozenset(("step", "visit", "stage")),
+    "session_starting": frozenset(("session", "role", "account")),
+    "session_resuming": frozenset(("session",)),
+    "session_answered": frozenset(("session", "account")),
+    "result_stored": frozenset(("step", "visit", "result")),
+    "outcome_graded": frozenset(("outcome",)),
+    "transition_taken": frozenset(("outcome",)),
+    "wait_started": frozenset(("wait", "until")),
+    "wait_ended": frozenset(("wait",)),
+    "stop_reached": frozenset(("stop",)),
+    "call": frozenset(("index", "items")),
+    "answer_unread": frozenset(("stop",)),
+    "run_continued": frozenset(),
+    "run_reloaded": frozenset(),
+    "run_done": frozenset(),
+    "run_started": frozenset(("trials",)),
+}
+
+
 def _member_lists(table: object, label: str) -> dict[str, frozenset[str]]:
     if not isinstance(table, dict):
         raise LedgerError(f"{label} is not an object")
@@ -123,16 +154,14 @@ def _member_lists(table: object, label: str) -> dict[str, frozenset[str]]:
     return lists
 
 
-def load_events(path: Path) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+def load_events(path: Path, needed: Mapping[str, frozenset[str]]) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
     """The event table in `path` as (required members, optional members) per event type.
 
     The file is `{"members": {type: [member]}, "optional": {type: [member]}}`. A file that cannot be
     read, repeats a key, lacks or adds a top-level member, names an `optional` type absent from
-    `members`, or lists an optional member that is also required is a `LedgerError`: no shape is defaulted."""
-    try:
-        document = procedure_terms._strict_load(path)
-    except (OSError, ValueError) as error:
-        raise LedgerError(f"cannot read {path.name}: {error}") from error
+    `members`, lists an optional member that is also required, or lacks an event type of `needed` or one of
+    its members is a `LedgerError`: no shape is defaulted."""
+    document = _strict_load(path)
     if not isinstance(document, dict) or set(document) != {"members", "optional"}:
         raise LedgerError(f"{path.name} does not have exactly the members and optional tables")
     members = _member_lists(document["members"], "members")
@@ -142,12 +171,17 @@ def load_events(path: Path) -> tuple[dict[str, frozenset[str]], dict[str, frozen
             raise LedgerError(f"optional: {kind} is not an event type in members")
         if extra & members[kind]:
             raise LedgerError(f"optional: {kind} lists a required member as optional")
+    for kind, read in needed.items():
+        if kind not in members:
+            raise LedgerError(f"members: the event type {kind} is missing")
+        if not read <= members[kind]:
+            raise LedgerError(f"members: {kind} lacks {sorted(read - members[kind])}")
     return members, optional
 
 
 # Per event type, the members besides `event` and `at` (`EVENT_MEMBERS`) and the ones it may also carry
 # (`EVENT_OPTIONAL`), read from the shipped file at import.
-EVENT_MEMBERS, EVENT_OPTIONAL = load_events(Path(__file__).with_name("ledger_events.json"))
+EVENT_MEMBERS, EVENT_OPTIONAL = load_events(Path(__file__).with_name("ledger_events.json"), READ_BY_CODE)
 
 
 def runs_root() -> Path:
@@ -312,15 +346,6 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
         shutil.rmtree(temporary, ignore_errors=True)
         raise
     return final
-
-
-def _strict_load(path: Path) -> object:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"),
-                          object_pairs_hook=reject_duplicate_keys,
-                          parse_constant=reject_nonfinite_literal)
-    except (OSError, ValueError, RecursionError) as error:
-        raise LedgerError(f"cannot read {path.name}: {error}") from error
 
 
 def read_run(run_dir: Path) -> dict:

@@ -289,7 +289,7 @@ class EventShapeTest(unittest.TestCase):
 
     def test_an_event_table_file_with_a_missing_or_wrong_member_is_refused_when_loaded(self):
         shipped = DELIVERY / "ledger_events.json"
-        members, optional = engine_ledger.load_events(shipped)
+        members, optional = engine_ledger.load_events(shipped, engine_ledger.READ_BY_CODE)
         self.assertEqual(set(members), set(EXAMPLES))
         self.assertTrue(all(isinstance(v, frozenset) for v in (*members.values(), *optional.values())))
         self.assertEqual((members, optional), (EVENT_MEMBERS, engine_ledger.EVENT_OPTIONAL))
@@ -307,21 +307,34 @@ class EventShapeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "events.json"
             path.write_text(json.dumps(good), encoding="utf-8")
-            self.assertEqual(engine_ledger.load_events(path),
+            path.with_name("good.json").write_text(json.dumps(good), encoding="utf-8")
+            self.assertEqual(engine_ledger.load_events(path, {}),
                              ({"a": frozenset(("x", "y")), "b": frozenset()}, {"a": frozenset(("z",))}))
             for label, document in bad.items():
                 with self.subTest(label):
                     path.write_text(json.dumps(document), encoding="utf-8")
                     with self.assertRaises(LedgerError):
-                        engine_ledger.load_events(path)
+                        engine_ledger.load_events(path, {})
+            for label, needed in {"missing type": {"c": frozenset()}, "missing member": {"a": frozenset(("w",))}}.items():
+                with self.subTest(label), self.assertRaises(LedgerError):
+                    engine_ledger.load_events(path.with_name("good.json"), needed)
             path.write_text('{"members": {}, "optional": {}, "members": {}}', encoding="utf-8")
             with self.assertRaises(LedgerError):
-                engine_ledger.load_events(path)
+                engine_ledger.load_events(path, {})
             path.write_text("{", encoding="utf-8")
             with self.assertRaises(LedgerError):
-                engine_ledger.load_events(path)
+                engine_ledger.load_events(path, {})
             with self.assertRaises(LedgerError):
-                engine_ledger.load_events(Path(tmp) / "absent.json")
+                engine_ledger.load_events(Path(tmp) / "absent.json", {})
+            shipped_table = json.loads(shipped.read_text(encoding="utf-8"))
+            shipped_table["members"]["call"].remove("items")  # the shipped file with `call` lacking `items`
+            path.write_text(json.dumps(shipped_table), encoding="utf-8")
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(path, engine_ledger.READ_BY_CODE)
+            del shipped_table["members"]["call"]
+            path.write_text(json.dumps(shipped_table), encoding="utf-8")
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(path, engine_ledger.READ_BY_CODE)
 
     def test_a_review_round_holds_a_list_of_findings(self):
         round_ = EXAMPLES["review_round"]
