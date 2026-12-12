@@ -507,6 +507,30 @@ def _is_held(item: Mapping) -> bool:
         reason.startswith(HELD_PREFIX) or reason == inbox_module.REVIEW_REASON)
 
 
+def _owned_sections(
+    project_id: str, root: str, rows: Sequence[Event], live_runs: Collection[tuple[str, str]],
+    sprint_states: Mapping[str, sprints.SprintState], inbox: Mapping[tuple[str, str], "InboxRecord"], guest: bool,
+) -> dict[str, list[dict]]:
+    """The `sprints`, `deliveries`, `held_checks` and `activations` of one project with the ownership cut (`rows` ascending by `seq`).
+
+    One reader of these four for both scopes (`project_records` and `console_records`), so a fix to what a project owns
+    reaches the one-project file and the whole-console file alike.
+    """
+    seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
+    left = _earlier_owner_left(rows, project_id, root)
+    own = sorted((s for s in sprint_states.values() if s.project_id == project_id),
+                 key=lambda state: -state.stated_seq)
+    held = sorted((_held(record) for key, record in inbox.items()
+                   if key[0] == project_id and _is_held(record.item)),
+                  key=lambda entry: (str(entry["waiting_since"]), str(entry["key"])))
+    return {
+        "sprints": [_sprint_entry(state, guest) for state in own],
+        "deliveries": _deliveries(seen_rows, live_runs),
+        "held_checks": held,
+        "activations": _activations(
+            rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq))}
+
+
 def project_records(
     project_id: str, *, root: str, events: Iterable[Event], spend: Mapping | None, spend_state: str,
     live_runs: Collection[tuple[str, str]], sprint_states: Mapping[str, sprints.SprintState],
@@ -520,24 +544,15 @@ def project_records(
     profile name either: no section carries one (a sprint's `stop_reason`, which can name a profile, is `GUEST_STOP_REASON`), so a guest's file and the owner's differ only in those figures.
     """
     rows = sorted(events, key=lambda event: event.seq)
-    seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
-    left = _earlier_owner_left(rows, project_id, root)
-    own_sprints = sorted((s for s in sprint_states.values() if s.project_id == project_id),
-                         key=lambda state: -state.stated_seq)
-    held = sorted((_held(record) for key, record in inbox.items()
-                   if key[0] == project_id and _is_held(record.item)),
-                  key=lambda entry: (str(entry["waiting_since"]), str(entry["key"])))
+    owned = _owned_sections(project_id, root, rows, live_runs, sprint_states, inbox, guest)
     return {
         "project_id": project_id, "written_at": written_at,
         "spend": None if guest or spend is None else _spend(
             project_id, spend, {run: list(issues) for run, issues in run_issues(rows, project_id).items()},
             sprint_states, _excluded_through(rows, project_id, root)),
         "spend_state": spend_state, "spend_state_note": SPEND_STATE_NOTE,
-        "sprints": [_sprint_entry(state, guest) for state in own_sprints],
-        "deliveries": _deliveries(seen_rows, live_runs),
-        "activations": _activations(
-            rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq)),
-        "held_checks": held,
+        "sprints": owned["sprints"], "deliveries": owned["deliveries"],
+        "activations": owned["activations"], "held_checks": owned["held_checks"],
         "transcripts": None if transcripts is None else transcripts_part(transcripts, guest)}
 
 
@@ -572,19 +587,7 @@ def console_records(
     sections["cards"] = None if cards is None or view_at is None else []
     sections["notices"] = None if notices is None or view_at is None else []
     for project_id, root in projects:
-        seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
-        left = _earlier_owner_left(rows, project_id, root)
-        own = sorted((s for s in sprint_states.values() if s.project_id == project_id),
-                     key=lambda state: -state.stated_seq)
-        held = sorted((_held(record) for key, record in inbox.items()
-                       if key[0] == project_id and _is_held(record.item)),
-                      key=lambda entry: (str(entry["waiting_since"]), str(entry["key"])))
-        found = {
-            "sprints": [_sprint_entry(state, guest) for state in own],
-            "deliveries": _deliveries(seen_rows, live_runs),
-            "held_checks": held,
-            "activations": _activations(
-                rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq))}
+        found = _owned_sections(project_id, root, rows, live_runs, sprint_states, inbox, guest)
         for name, entries in found.items():
             sections[name].extend({"project_id": project_id, **entry} for entry in entries)
         if sections["cards"] is not None and cards is not None:

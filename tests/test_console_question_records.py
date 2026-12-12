@@ -421,6 +421,21 @@ class ConsoleRecordsTest(unittest.TestCase):
             self.assertTrue(unknown[name], name)
         self.assertIn('"cards": null', question_records.encode(unknown))
 
+    def test_each_listed_projects_four_owned_sections_are_those_of_its_own_project_records(self):
+        inbox = dict([held(P, "k-p", 7, "verify-ask"), held(O, "k-o", 9, "verify-ask")])
+        whole = self.console(inbox=inbox)
+        for project, root in ((P, P_ROOT), (O, O_ROOT)):
+            one = question_records.project_records(
+                project, root=root, events=EVENTS + [seen(8, self.UNLISTED, "s-9", "wf_z", [stage(99)])], spend=None,
+                spend_state="read", live_runs=frozenset({("s-1", "wf_b")}),
+                sprint_states={P_SPRINT: sprint(P_SPRINT, P, 1), O_SPRINT: sprint(O_SPRINT, O, 2),
+                               "9" * 16: sprint("9" * 16, self.UNLISTED, 3)},
+                inbox=inbox, written_at=at(30))
+            for name in ("sprints", "deliveries", "held_checks", "activations"):
+                with self.subTest(project=project, section=name):
+                    self.assertEqual([{k: v for k, v in e.items() if k != "project_id"}
+                                      for e in whole[name] if e["project_id"] == project], one[name])
+
     def test_a_guests_console_records_scrub_the_stop_reason_and_hold_no_dollars(self):
         states = {P_SPRINT: sprint(P_SPRINT, P, 1, stop_reason="profile work-account failed")}
         owner = self.console(sprint_states=states)
