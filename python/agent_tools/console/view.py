@@ -3040,13 +3040,16 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     lasts = {group[-1].question_id for group in groups if continuable(group)}
 
     def one(question: project_question.AskedQuestion) -> dict:
-        reason = question.reason
+        # A row stored before the lines were withheld at write time may still hold a credential or an address (#2625); what is
+        # drawn withholds again, which changes nothing in a row already withheld. The stored text stays as it is, so a thread that
+        # holds a credential is still refused a follow-up.
+        reason = None if question.reason is None else project_question.withhold(question.reason)[0]
         state_text = _ASK_STATE_TEXT[question.state]
         if question.state == project_question.WORKING and question.deep:
             state_text = ASK_DEEP_WORKING_TEXT
         if owner_view and question.state in (project_question.TIMED_OUT, project_question.FAILED) and reason:
             state_text = f"{state_text}: {reason}"
-        parts = (project_question.answer_parts(question.answer)
+        parts = (project_question.answer_parts(project_question.withhold(question.answer)[0])
                  if question.state == project_question.ANSWERED and question.answer is not None
                  else None)
         offer = (question.question_id in lasts and parts is not None and bool(parts.answer)

@@ -2027,18 +2027,6 @@ class QuestionFoldTest(unittest.TestCase):
                 self.assertEqual(project_question.withhold("a" * size + "@x.io"), (project_question.WITHHELD_TEXT, 1))
                 self.assertLess(time.monotonic() - started, 5.0)
 
-    def test_an_answer_stored_before_the_lines_were_withheld_is_withheld_when_the_log_is_read(self):
-        stored = "Answer: ok\nmail someone@example.org\nkey " + "h" + "f_" + "abcd12" * 5
-        result = project_question.asked_questions([
-            _asked(2, self.P1, "q1"), _answered(3, self.P1, "q1", outcome="answered", answer=stored),
-            _asked(4, self.P1, "q2"), _answered(5, self.P1, "q2", outcome="failed", reason="no account for me@example.org")])
-        q1, q2 = result[self.P1]
-        self.assertEqual(q1.answer, "Answer: ok\n" + project_question.WITHHELD_TEXT)
-        self.assertEqual(q2.reason, project_question.WITHHELD_TEXT)
-        again = project_question.asked_questions([
-            _asked(2, self.P1, "q1"), _answered(3, self.P1, "q1", outcome="answered", answer=q1.answer)])
-        self.assertEqual(again[self.P1][0].answer, q1.answer)
-
     def rows(self):
         return [
             _asked(2, self.P1, "q1"),
@@ -2387,6 +2375,19 @@ QUESTION_KEYS = {"id", "question", "asked_at", "state", "state_text", "answered_
 
 class QuestionViewTest(unittest.TestCase):
     P1 = "owner/p01"
+
+    def test_an_answer_stored_before_the_lines_were_withheld_is_shown_withheld(self):
+        stored = "Answer: ok\nmail someone@example.org\nkey " + "h" + "f_" + "abcd12" * 5
+        events = [
+            _registered(1, self.P1),
+            _asked(2, self.P1, "q1"), _answered(3, self.P1, "q1", outcome="answered", answer=stored),
+            _asked(4, self.P1, "q2"), _answered(5, self.P1, "q2", outcome="failed", reason="no account for me@example.org")]
+        shown = view.derive_view(view.project_states(events).values(), project_questions=project_question.asked_questions(events))
+        q2, q1 = [q for t in shown["entries"][0]["questions"]["threads"] for q in t["questions"]]
+        self.assertEqual(q1["answer"], "ok\n" + project_question.WITHHELD_TEXT)
+        self.assertNotIn("someone@example.org", json.dumps(shown))
+        self.assertNotIn("abcd12", json.dumps(shown))
+        self.assertEqual(q2["state_text"], view._ASK_STATE_TEXT["failed"] + ": " + project_question.WITHHELD_TEXT)
 
     def test_a_projects_view_carries_each_question_state_and_adds_nothing_to_the_count(self):
         events = [

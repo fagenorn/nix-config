@@ -1121,10 +1121,6 @@ def _answered(question: AskedQuestion, event: Event) -> AskedQuestion:
         state, answer, reason = FAILED, None, UNREADABLE_TEXT
     else:
         state, answer = (TIMED_OUT if outcome == TIMED_OUT else FAILED), None
-    # A row stored before the lines were withheld at write time may still hold a credential or an address (#2625); the
-    # fold withholds again, which changes nothing in a row that was already withheld.
-    answer = None if answer is None else withhold(answer)[0]
-    reason = None if reason is None else withhold(reason)[0]
     return replace(question, state=state, answer=answer, reason=reason, answered_at=event.at)
 
 
