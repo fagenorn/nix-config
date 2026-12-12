@@ -124,6 +124,41 @@ class LookLintCommandTest(unittest.TestCase):
                     self.assertIsInstance(out["detail"], str)
                     self.assertTrue(out["detail"])
 
+    def test_a_look_states_line_names_one_or_two_states(self):
+        for line, states in (
+            ("  look states: desk-rows, stopped-runs", ("desk-rows", "stopped-runs")),
+            ("  look states: desk-rows", ("desk-rows",)),
+            ("  look states: 2up,b-2", ("2up", "b-2")),
+        ):
+            with self.subTest(line=line):
+                body = HEAD + LINE + "\n" + line + "\n"
+                self.assertEqual(lint(body), (0, verdict("ok", True, ["the settings page at 390 px"], [])))
+                self.assertEqual(lm.read_look(body).states, states)
+                self.assertEqual(lm.states_refusals(body), ())
+        self.assertEqual(lm.read_look(HEAD + LINE + "\n").states, ())
+        for text, line_no, mark in (
+            (LINE + "\n  look states: a\n  look states: b", 5, "second"),
+            (LINE + "\n  look states:", 4, "no names"),
+            (LINE + "\n  look states:  ", 4, "no names"),
+            (LINE + "\n  look states: a, b, c", 4, "8 pictures"),
+            (LINE + "\n  look states: a,,b", 4, "name"),
+            (LINE + "\n  look states: Desk Rows", 4, "name"),
+            (LINE + "\n  look states: -a", 4, "name"),
+            (LINE + "\nlook states: a", 4, "indented"),
+            (LINE + "\n\n  look states: a", 5, "marker"),
+            ("  look states: a\n" + LINE, 3, "marker"),
+        ):
+            with self.subTest(text=text):
+                body = HEAD + text + "\n"
+                code, out = lint(body)
+                self.assertEqual((code, out["verdict"], out["malformed"]), (1, "refused", []))
+                self.assertEqual([(r["line"], r["reason"]) for r in out["refused"]], [(line_no, "look_states")])
+                self.assertEqual(out["refused"][0]["text"], text.splitlines()[line_no - 3].rstrip())
+                self.assertIn(mark, out["refused"][0]["detail"])
+                self.assertEqual(lm.read_look(body).states if mark != "second" else (), ())
+        fenced = HEAD + LINE + "\n```\n  look states: a, b, c\n```\n"
+        self.assertEqual(lint(fenced), (0, verdict("ok", True, ["the settings page at 390 px"], [])))
+
     def test_the_command_table_runs_look_lint(self):
         from agent_tools.delivery import look_lint
 

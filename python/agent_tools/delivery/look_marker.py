@@ -9,6 +9,15 @@ ticked (`[x]`, `[X]`); a ticked box stays marked. Each body line is stripped of 
 spaces, tabs and `\\r`, then must match the form in full: a misspelt form, a leading space,
 an ordinary `[human]` criterion or a hold in prose is not a marker.
 
+Look states (issue 2707): a marker may carry one indented line directly under it, `  look states: <state>,
+<state>`, naming the one or two page states the project's screenshot command shoots. A state is `[a-z0-9][a-z0-9-]*`,
+so it is one safe argv word and one file-name part; the names are comma-separated (spaces around a comma are
+allowed) and kept in issue order as `Look.states`. A body carries at most one such line. A line that is malformed gives
+no states, and `states_refusals` names each bad line outside fences: a second states line, one not directly under a
+marker line, one with no indent, an empty list, more than two states (a shoot takes at most 8 pictures: 2 states x 2
+widths x before and after) or a bad name. The line is neither a marker nor criterion-shaped, so `marker_lines`,
+`near_misses` and `tick_markers` do not see it.
+
 Fences: a line of at most three spaces then three or more backticks or tildes opens a fence
 when none is open; while open, a line of at most three spaces, the same character at least as
 many times as the opening run, and only spaces or tabs after it closes it. Lines inside a fence
@@ -210,6 +219,9 @@ LINE = re.compile(r"- \[[ xX]\] \[human\] before merge: (?P<what>\S.*?) — meas
 HEAD_PATTERN = re.compile(r"[0-9a-f]{40}")
 PICTURES_PATTERN = re.compile(r"[0-9a-f]{64}")
 NEAR = re.compile(r"before[\s_-]*merg", re.IGNORECASE)
+STATES_LINE = re.compile(r"(?P<indent>[ \t]*)look states:(?P<names>.*)")
+STATE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+STATES_LIMIT = 2
 CODE_SPAN = re.compile(r"(`+).*?\1")
 SHAPED = re.compile(r"\s*(?:[-*+]\s*)?(?P<groups>(?:\[[^\]]*\]\s*)+)")
 
@@ -223,6 +235,7 @@ class LookCriterion:
 @dataclass(frozen=True)
 class Look:
     criteria: tuple[LookCriterion, ...]
+    states: tuple[str, ...] = ()
 
     @property
     def marked(self) -> bool:
@@ -296,14 +309,56 @@ def body_lines(body: str | None) -> Iterator[tuple[int, str]]:
         yield n, line
 
 
+def _states_lines(body: str | None) -> Iterator[tuple[int, str, str | None, tuple[str, ...]]]:
+    """Each states line outside fences as `(n, line, problem, states)`: `problem` None and `states` set when it is good."""
+    marker = -1
+    seen = False
+    for n, line in body_lines(body):
+        matched = STATES_LINE.fullmatch(line)
+        if matched is None:
+            if LINE.fullmatch(line):
+                marker = n
+            continue
+        names = [name.strip() for name in matched["names"].split(",")]
+        problem: str | None = None
+        if seen:
+            problem = "a second look states line; a body carries one"
+        elif marker != n - 1:
+            problem = "the look states line is not directly under a before merge marker"
+        elif not matched["indent"]:
+            problem = "the look states line is not indented"
+        elif names == [""]:
+            problem = "the look states line has no names"
+        elif not all(STATE_NAME.fullmatch(name) for name in names):
+            problem = "a state name is not of the form [a-z0-9][a-z0-9-]* (comma-separated)"
+        elif len(names) > STATES_LIMIT:
+            problem = (f"{len(names)} states; a look names at most {STATES_LIMIT}, "
+                       f"for a shoot takes at most 8 pictures (2 states x 2 widths x before and after)")
+        seen = True
+        yield n, line, problem, () if problem else tuple(names)
+
+
 def read_look(body: str | None) -> Look:
-    """The look criteria an issue body carries outside code fences, in body order."""
+    """The look criteria an issue body carries outside code fences, in body order, and its look states."""
     found: list[LookCriterion] = []
     for _, line in body_lines(body):
         matched = LINE.fullmatch(line)
         if matched:
             found.append(LookCriterion(matched["what"], matched["measured"]))
-    return Look(tuple(found))
+    states = next((names for _, _, _, names in _states_lines(body)), ())
+    return Look(tuple(found), states)
+
+
+@dataclass(frozen=True)
+class StatesRefusal:
+    line: int
+    text: str
+    detail: str
+
+
+def states_refusals(body: str | None) -> tuple[StatesRefusal, ...]:
+    """Each look states line outside fences that `read_look` does not read, with the reason, in body order."""
+    return tuple(StatesRefusal(n, line, problem) for n, line, problem, _ in _states_lines(body) if problem)
 
 
 @dataclass(frozen=True)
