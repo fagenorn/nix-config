@@ -7428,7 +7428,8 @@ class ConsoleService(ActionPermit):
             thread = () if thread_id is None else (
                 project_question.deep_follow_up if deep else project_question.follow_up)(
                     self._project_questions.get(project_id, ()), thread_id, text,
-                    None if by is None else by.login)
+                    None if by is None else by.login,
+                    self._console_projects(by.login) if console and by is not None else None)
             limited = question_limits.rate_refusal(
                 self._every_question(),
                 self._project_questions_running, None if by is None else by.login, self._now(), deep,
@@ -7458,6 +7459,8 @@ class ConsoleService(ActionPermit):
                 payload["request_key"] = request_key
             if deep:
                 payload["deep"] = True
+            if console:  # the projects the answer's records hold: a guest whose access narrows later no longer reads this thread
+                payload["covers"] = sorted(self._console_projects(None if by is None else by.login))
             payload.update(_by(by))
             rows = [(PROJECT_QUESTION_ASKED, project_id, payload)]
             if request_key is not None:
@@ -7619,6 +7622,12 @@ class ConsoleService(ActionPermit):
         with self._ingest:
             return tuple(dict.fromkeys(
                 [state.root for state in self._states.values()] + list(self._reserved_roots)))
+
+    def _console_projects(self, guest_login: str | None = None) -> frozenset[str]:
+        """Under the ingest lock: the registered projects a whole-console question reads: the owner's every one, a guest's those listed for them now."""
+        listed = (frozenset(self._states) if guest_login is None
+                  else self._access.colleagues.get(guest_login, frozenset()))
+        return frozenset(pid for pid in self._states if pid in listed)
 
     def _console_records(self, guest_login: str | None = None) -> str:
         """The encoded records of a whole-console question: every listed project's sections in one document (ADR-console-137).

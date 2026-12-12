@@ -137,6 +137,9 @@ then `CONSOLE_RECORDS_TEXT` with the `question_records.CONSOLE_SECTIONS` offsets
 `view_at` is null, cards and notices are unknown and the answer says so, never that nothing waits), the
 thread text and the question, with no routes paragraph and no reads paragraph. `answer_text` adds no
 production line to its answer. A light ask's argv, prompt and settings are byte-identical to before.
+Its asked row carries `covers`, the projects its records held (`AskedQuestion.covers`); a guest's page shows
+and a guest's follow-up continues (`follow_up(..., listed=)`, else `THREAD_UNKNOWN`) an All projects thread only
+while every project it covered is still listed for them (`covered_by`).
 
 Fold and answer shape (#1177). `asked_questions(events, known)` folds the two row kinds into each
 project's questions, a tuple of `AskedQuestion` in ascending `seq`. An asked row counts only with
@@ -215,7 +218,7 @@ import threading
 import time
 import uuid
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -1144,6 +1147,7 @@ class AskedQuestion:
     deep: bool = False
     session_id: str | None = None
     by: str | None = None
+    covers: tuple[str, ...] | None = None
 
 
 def _part(lines: list[str], key: str) -> str | None:
@@ -1224,7 +1228,9 @@ def asked_questions(events: Iterable[Event],
                     request_key=key if isinstance(key, str) and REQUEST_KEY.fullmatch(key) else None,
                     deep=payload.get("deep") is True,
                     session_id=session if isinstance(session, str) and session else None,
-                    by=payload.get("by") if isinstance(payload.get("by"), str) and payload.get("by") else None))
+                    by=payload.get("by") if isinstance(payload.get("by"), str) and payload.get("by") else None,
+                    covers=(tuple(sorted({name for name in covered if isinstance(name, str)}))
+                            if isinstance(covered := payload.get("covers"), list) else None)))
         elif event.kind == PROJECT_QUESTION_ANSWERED:
             if index is not None and items[index].state == WORKING:
                 items[index] = _answered(items[index], event)
@@ -1310,9 +1316,21 @@ def thread_question_ids(questions: Sequence[AskedQuestion], thread_id: str) -> t
     return tuple(q.question_id for q in _thread_of(questions, thread_id))
 
 
+def covered_by(thread: Sequence[AskedQuestion], listed: Collection[str]) -> bool:
+    """Whether every question of an All projects `thread` was answered from records of `listed` projects only (ADR-console-137).
+
+    The asked row of a whole-console question names the projects its records held (`covers`); a guest whose access has
+    narrowed since sees and continues no thread that covered a project they no longer have. A question with no `covers`
+    is covered by nothing (fail closed).
+    """
+    return all(item.covers is not None and set(item.covers) <= set(listed) for item in thread)
+
+
 def follow_up(questions: Sequence[AskedQuestion], thread_id: str, question: str,
-              by: str | None = None) -> tuple[Turn, ...]:
+              by: str | None = None, listed: Collection[str] | None = None) -> tuple[Turn, ...]:
     thread = _thread_of(questions, thread_id)
+    if listed is not None and not covered_by(thread, listed):
+        raise Refused(THREAD_UNKNOWN)  # an All projects thread the asker no longer has every project of (a guest's access narrowed)
     if thread[0].by != by:
         raise Refused(THREAD_NOT_YOURS)
     if thread[-1].state != ANSWERED:
@@ -1326,9 +1344,10 @@ def follow_up(questions: Sequence[AskedQuestion], thread_id: str, question: str,
 
 
 def deep_follow_up(questions: Sequence[AskedQuestion], thread_id: str,
-                   question: str, by: str | None = None) -> tuple[Turn, ...]:
+                   question: str, by: str | None = None,
+                   listed: Collection[str] | None = None) -> tuple[Turn, ...]:
     """`follow_up`, honoured only for a Dig deeper of the thread's last light answer with this text."""
-    turns = follow_up(questions, thread_id, question, by)
+    turns = follow_up(questions, thread_id, question, by, listed)
     last = _thread_of(questions, thread_id)[-1]
     if last.deep or last.question != question:
         raise Refused(DEEP_STALE)

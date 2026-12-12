@@ -270,7 +270,7 @@ from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
 from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
 from agent_tools.console import held_checks, turns
-from agent_tools.console.project_question import ALL_PROJECTS, AskedQuestion, threads
+from agent_tools.console.project_question import ALL_PROJECTS, AskedQuestion, covered_by, threads
 from agent_tools.console.view import project_for, tracker_sprint  # noqa: F401 -- `guest.tracker_sprint` is the service's reader
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
@@ -678,12 +678,14 @@ def own_questions(folded: Mapping[str, Sequence[AskedQuestion]] | None, projects
                   login: str | None) -> dict[str, tuple[AskedQuestion, ...]] | None:
     """The folded questions of the threads `login` started (the first asked row's `by`), on `projects` only (ADR-console-107, #2625).
 
-    None without a login or a fold. A thread is kept whole: a follow-up belongs to the thread its first question started.
+    None without a login or a fold. A thread is kept whole: a follow-up belongs to the thread its first question started. An All projects thread is kept only while every
+    project its questions covered (`AskedQuestion.covers`) is still in `projects` (ADR-console-137), so narrowed access hides the answers about a project no longer listed.
     `spend_text` is not read here: the guest's derive has no spend, so no question of theirs carries one.
     """
     if folded is None or login is None:
         return None
-    return {project: tuple(question for thread in threads(items) if thread[0].by == login for question in thread)
+    return {project: tuple(question for thread in threads(items) if thread[0].by == login
+                           and (project != ALL_PROJECTS or covered_by(thread, projects)) for question in thread)
             for project, items in folded.items() if project in projects or project == ALL_PROJECTS}
 
 

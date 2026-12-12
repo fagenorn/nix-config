@@ -473,6 +473,29 @@ class GuestQuestionTest(GuestCase):
         self.assertFalse(svc._guest_still_allowed(project_question.ALL_PROJECTS, guest.GuestActor(
             COLLEAGUE, TAILNET, svc._guest_epoch)))
 
+    def test_an_all_projects_thread_covering_a_project_no_longer_listed_is_hidden_and_not_continued(self):
+        svc, asked = self.question_service(project_question_dispatch=lambda job: job())
+        actor = guest.GuestActor(COLLEAGUE, TAILNET, None)
+        svc.set_colleague(COLLEAGUE, ("owner/p00", "owner/p01"))
+        status, _ = self.post(
+            svc, "/api/project-question", {"project_id": project_question.ALL_PROJECTS, "question": "what runs?"})
+        self.assertEqual(status, 204)
+        thread = svc._project_questions[project_question.ALL_PROJECTS][0].question_id
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(len(json.loads(state)["console_questions"]["threads"]), 1)
+        svc.set_colleague(COLLEAGUE, ("owner/p01",))  # access narrows: the answer may hold p00's records
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertIsNone(json.loads(state)["console_questions"])
+        asked.clear()
+        with self.assertRaises(project_question.Refused) as refused:
+            svc.ask_project_question(
+                project_question.ALL_PROJECTS, "and then?", thread_id=thread, by=actor)
+        self.assertEqual(str(refused.exception), project_question.THREAD_UNKNOWN)
+        self.assertEqual(asked, [])
+        svc.set_colleague(COLLEAGUE, ("owner/p00", "owner/p01"))  # listed again: the thread is theirs again
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        self.assertEqual(len(json.loads(state)["console_questions"]["threads"]), 1)
+
     def question_service(self, **kwargs):
         self.seed()
         self.append([account_add.added("colleague-1", by=COLLEAGUE),
