@@ -1769,7 +1769,7 @@ class PageChatTest(unittest.TestCase):
         (found,) = [n for n in nodes(self.chat(snap)) if has_class(n, cls)]
         return found
 
-    def test_words_naming_one_project_choose_it_and_none_or_several_leave_send_disabled(self) -> None:
+    def test_words_naming_one_project_choose_it_and_none_or_several_fall_back_to_all_projects(self) -> None:
         def typed(words: str) -> list:
             return [{"type": {"class": "chat-text", "text": words}}, {"snapshot": "page"}]
 
@@ -1782,11 +1782,31 @@ class PageChatTest(unittest.TestCase):
         self.assertEqual(full(self.role(chosen, "chat-for")), "Asking about owner/jarbird")
         self.assertIs(self.role(chosen, "chat-send")["disabled"], False)
         for snap in (none, several):
-            self.assertEqual(full(self.role(snap, "chat-for")), "Choose the project this is about")
-            self.assertIs(self.role(snap, "chat-send")["disabled"], True)
+            self.assertEqual(full(self.role(snap, "chat-for")), "Asking about All projects")
+            self.assertIs(self.role(snap, "chat-send")["disabled"], False)
         self.assertEqual(full(self.role(picked, "chat-for")), "Asking about owner/p01")
         self.assertIs(self.role(picked, "chat-send")["disabled"], False)
         self.assertEqual(full(self.role(switched, "chat-for")), "Asking about owner/p01")
+
+    def test_words_naming_no_single_project_choose_all_projects_and_send_it(self) -> None:
+        sprints = "what are the sprints doing right now?"
+        one = "what happened with the JarBird free trial credits"
+        (all_projects,) = render([self.begin, self.frame, {"type": {"class": "chat-text", "text": sprints}}, {"snapshot": "page"}])
+        picker = self.role(all_projects, "chat-project")
+        self.assertEqual(picker["value"], "*")
+        self.assertIn(("*", "All projects"), [(o["value"], full(o)) for o in picker["children"]])
+        self.assertEqual(full(self.role(all_projects, "chat-for")), "Asking about All projects")
+        self.assertIs(self.role(all_projects, "chat-send")["disabled"], False)
+        self.assertNotIn("project", self.role(all_projects, "chat-text")["placeholder"])
+        sent, named, picked = [
+            render([self.begin, self.frame, *steps, {"click": "chat-send"}, {"snapshot": "page"}])[0]
+            for steps in (
+                [{"type": {"class": "chat-text", "text": sprints}}],
+                [{"type": {"class": "chat-text", "text": one}}],
+                [{"type": {"class": "chat-text", "text": one}}, {"input": {"cls": "chat-project", "value": "*"}}])]
+        for snap, project_id, question in ((sent, "*", sprints), (named, "owner/jarbird", one), (picked, "*", one)):
+            (post,) = snap["posts"]
+            self.assertEqual(json.loads(post["body"]), {"project_id": project_id, "question": question})
 
     def test_a_qualified_id_names_its_project_though_another_shares_its_short_name(self) -> None:
         frame = {"frame": view([{**project(0, []), "project_id": "alpha/web"}, {**project(1, []), "project_id": "beta/web"}])}
@@ -1797,8 +1817,8 @@ class PageChatTest(unittest.TestCase):
             {"type": {"class": "chat-text", "text": "compare alpha/web and beta/web"}}, {"snapshot": "page"}])
         self.assertEqual(full(self.role(qualified, "chat-for")), "Asking about alpha/web")
         self.assertIs(self.role(qualified, "chat-send")["disabled"], False)
-        self.assertEqual(full(self.role(short, "chat-for")), "Choose the project this is about")
-        self.assertEqual(full(self.role(other, "chat-for")), "Choose the project this is about")
+        self.assertEqual(full(self.role(short, "chat-for")), "Asking about All projects")
+        self.assertEqual(full(self.role(other, "chat-for")), "Asking about All projects")
 
     def test_an_id_that_begins_another_id_does_not_make_the_longer_one_ambiguous(self) -> None:
         frame = {"frame": view([{**project(0, []), "project_id": "owner/web"}, {**project(1, []), "project_id": "owner/web-api"}])}
@@ -1813,7 +1833,7 @@ class PageChatTest(unittest.TestCase):
         self.assertIs(self.role(longer, "chat-send")["disabled"], False)
         self.assertEqual(full(self.role(shorter, "chat-for")), "Asking about owner/web")
         self.assertEqual(full(self.role(shorter_short, "chat-for")), "Asking about owner/web")
-        self.assertEqual(full(self.role(both, "chat-for")), "Choose the project this is about")
+        self.assertEqual(full(self.role(both, "chat-for")), "Asking about All projects")
 
     def test_send_posts_the_chosen_project_and_the_question_with_the_doors_headers(self) -> None:
         one = "what happened with the JarBird free trial credits"

@@ -7,7 +7,7 @@ from agent_tools.console.movement import SessionMovement
 from agent_tools.console.sprints import SprintState, sprint_states
 from agent_tools.console.view import derive_view
 
-from .test_console_engine_runs import LAST_AT, LIVE, bare_state
+from .test_console_engine_runs import DEAD, LAST_AT, LIVE, bare_state
 from .test_console_sprint_engine import engine_state
 from .test_console_view import (
     A, MIN, NAME, PARTS, R, SEVEN, T0_MS, asked, briefed, iso, moving, open_item, reported, session, sprint, started, state,
@@ -19,6 +19,9 @@ STATED_UNTIL = iso(R + 120 * MIN)
 MOVING_ISSUES = (4, 5, 6)
 WAIT_REASON = "the project's online checks have not started"
 CARD_QUESTION = "Open the Amazon account?"
+HELPER_REASON = "waiting on the check of the importer change"
+HELPER_RUN = "4-20261112T100100Z-ab12"  # the run `engine_state` builds for issue 4
+HELPER_NOW = R + 12 * MIN
 
 
 def _open_card(key, issue, answered=False):
@@ -152,3 +155,22 @@ def moment_8(**extra) -> dict:
     briefing = dataclasses.replace(briefed(sprint(BRIEFING), at=iso(MOMENT_8_NOW - DAY)), started_by=COLLEAGUE)
     return derive_view([state("p00", 1)], sprints={A: held, ASKING: asking, BRIEFING: briefing},
                        now_ms=MOMENT_8_NOW, issue_titles=TITLES, **extra)
+
+
+def _helper_wait(probe, **extra) -> dict:
+    """A manager whose report, sent at R, states a wait 25 minutes ahead on the delivery run of issue 4 (#2490), read 12
+    minutes in; the run is read by `probe`, so it is alive or it has ended."""
+    stated = {"wait_until": iso(R + 25 * MIN), "wait_reason": HELPER_REASON,
+              "wait_helper": {"kind": "delivery", "id": HELPER_RUN}}
+    return derive_view([state("p00", 1)], sprints={A: folded_sprint((R, ((4, "building"),), stated))}, now_ms=HELPER_NOW,
+                       issue_titles=TITLES, engine_runs=[engine_state("sprint-moving.jsonl", probe, issue=4)], **extra)
+
+
+def moment_9(**extra) -> dict:
+    """A typed wait on a delivery run that is alive: the row draws the helper still running and the wait's age."""
+    return _helper_wait(LIVE, **extra)
+
+
+def moment_10(**extra) -> dict:
+    """The same wait after the run ended: the helper reads gone, and the wait no longer holds."""
+    return _helper_wait(DEAD, **extra)
