@@ -312,6 +312,39 @@ class LowAllowanceTest(IdleCase):
         self.assertEqual(len(rows), 2)
         self.assertTrue(rows[1]["low_allowance"].endswith("@" + datetime.fromtimestamp(FAR + WEEK, timezone.utc).isoformat()))
 
+    def test_a_warning_under_an_unknown_week_reset_is_of_its_week_only(self):
+        """14 percent with no reset time, then 100, then 14 again a week later: a second warning, and the early move waits
+        for that warning's report or ten minutes (an earlier week's warning made it due at once with no warning sent)."""
+        svc, sid = self.started(home=0.40, stopper=self.stopper)
+        self.listed["s-1"] = self.observed(sid=sid)
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, 10)
+        self.assertEqual(len(self.warnings()), 1)
+        self.read(svc, 0.0, 0.40, reset=None)
+        self.poll(svc, 20)
+        later = WEEK + 100
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, later)
+        self.assertEqual(len(self.warnings()), 2)
+        self.assertEqual(self.stops, [])
+        self.append(svc, [("sprint.read", "owner/p01", {
+            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.poll(svc, later + 540)
+        self.assertEqual(self.stops, [])
+        self.poll(svc, later + 600)
+        self.assert_moved(svc)
+
+    def test_a_called_off_early_move_of_an_unknown_week_reset_is_forgotten_by_the_next_weeks_warning(self):
+        svc, sid = self.started(home=0.40)
+        key = "work@unknown"
+        self.append(svc, [("sprint.messaged", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "text": "warning", "low_allowance": key}),
+            ("manager.held", "owner/p01", {"sprint_id": sid, "goal": GOAL, "low_allowance": key})])
+        self.assertEqual(svc._sprints[sid].low_cancelled, (key,))
+        self.append(svc, [("sprint.messaged", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "text": "warning", "low_allowance": key})])
+        self.assertEqual(svc._sprints[sid].low_cancelled, ())
+
     def test_several_managers_on_one_low_account_are_each_warned_once_and_each_moves_to_the_account_with_most_room(self):
         dirs = self.profiles(work=None, home=None)
         svc = self.begin(profile_dirs=list(dirs.values()), stopper=self.stopper)

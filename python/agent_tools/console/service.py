@@ -11216,7 +11216,7 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
                 continue
             view = view or capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
             keys = self._low_keys(view, profile)
-            if keys and low_allowance.find(sprint, keys) is None:
+            if keys and low_allowance.find(sprint, keys, self._clock()) is None:
                 rows.append((SPRINT_MESSAGED, sprint.project_id, {
                     "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.WARNING_TEXT,
                     sprints.LOW_ALLOWANCE: keys[0]}))

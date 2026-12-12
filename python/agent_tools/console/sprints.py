@@ -301,7 +301,7 @@ makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messa
 `MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
 engine run stopped, which the owner's sprint block never shows. A string `low_allowance` (and no `check`) makes the same
 kind of message, the console's low-allowance warning (issue 2488, `low_allowance.warning_key`, the once-per-period mark),
-kept on `Message.low_allowance`. A stale
+kept on `Message.low_allowance` (a warning of a key clears that key from `SprintState.low_cancelled`: a new period's move is not held by the last one's). A stale
 or repeated decision, which `_folded_brief` ignores, makes none. `sprint.fetched` (#2462, ADR-console-119: what a
 manager's read was handed) with an int `through` and a list of ids `covers` sets `fetched_at` (the row's `at`) and adds one
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
@@ -3245,6 +3245,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
                     if message.lost_at is not None and message.reply is None else message
                     for message in state.messages))
             kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
+            if stopped and isinstance(low_allowance, str):  # a new warning of a key starts its period: a called-off mark of an earlier one ends
+                state = replace(state, low_cancelled=tuple(key for key in state.low_cancelled if key != low_allowance))
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
                                                 engine_stop=engine_stop if stopped else None,

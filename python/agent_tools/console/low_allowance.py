@@ -5,7 +5,8 @@ reads `WARN_LEFT` percent or less of its weekly allowance left and is not out, t
 row carrying `WARNING_TEXT` and a `low_allowance` key (`warning_keys`), and nudges the manager as it does for any message.
 A sprint that already holds a message with that key (`find`) gets no second one, so the warning goes out once per
 account and week reset period, across polls and restarts, because the event log is the record. A new week reset or
-another account is a new key. It goes whether or not another account has room.
+another account is a new key. A week with no reset time reads `unknown`, a key no one tells apart from the next week's, so a
+warning under it lasts `UNKNOWN_PERIOD_SECONDS` (one week) and no longer silences, triggers or holds a move after that. It goes whether or not another account has room.
 
 The early move (`move_due`, `room`) follows it: after the manager's next report, or `REPORT_WAIT_SECONDS` after the warning
 with none, the console moves the manager to an account that still has more than `WARN_LEFT` percent left, before its
@@ -18,6 +19,7 @@ from agent_tools.console.sprints import Message, SprintState
 
 WARN_LEFT = 15
 REPORT_WAIT_SECONDS = 600
+UNKNOWN_PERIOD_SECONDS = 7 * 86400
 
 WARNING_TEXT = (
     "Low-allowance warning: the account this session runs under is about to run out of its weekly allowance. "
@@ -44,9 +46,15 @@ def warning_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ..
     return tuple(f"{name}@{reset}" for name in names)
 
 
-def find(sprint: SprintState, keys: tuple[str, ...]) -> Message | None:
-    """The sprint's warning message carrying one of `keys`, else None."""
-    return next((message for message in sprint.messages if message.low_allowance in keys), None)
+def find(sprint: SprintState, keys: tuple[str, ...], now: float) -> Message | None:
+    """The sprint's newest warning message carrying one of `keys` that is still of its period at `now` (epoch seconds), else None.
+
+    A key with an `unknown` week reset names no period, so its warning is of the period only for `UNKNOWN_PERIOD_SECONDS`
+    after it was sent: a later week's warning is a new one, and `SprintState.low_cancelled` forgets the old one's called-off mark."""
+    live = [message for message in sprint.messages if message.low_allowance in keys and (
+        not message.low_allowance.endswith("@unknown")
+        or now < datetime.fromisoformat(message.at).timestamp() + UNKNOWN_PERIOD_SECONDS)]
+    return live[-1] if live else None
 
 
 def move_due(sprint: SprintState, keys: tuple[str, ...], now: float) -> str | None:
@@ -54,7 +62,7 @@ def move_due(sprint: SprintState, keys: tuple[str, ...], now: float) -> str | No
 
     It is due when the sprint's report is newer than the warning, or `REPORT_WAIT_SECONDS` have passed since the warning.
     """
-    warning = find(sprint, keys)
+    warning = find(sprint, keys, now)
     if warning is None:
         return None
     since = datetime.fromisoformat(warning.at)
