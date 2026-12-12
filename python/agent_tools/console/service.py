@@ -454,8 +454,9 @@ that carries a `look` and no `text` is recorded by the console on the issue itse
 `sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended). An answer that chooses the card's
 `look.fix` option (#2754) with `text` takes the same path: the `question.answered` row keeps the option and its
 `words`, the fold holds it, and `look_recorder` is called with `"fix"` and the words as two more positional
-arguments (an approval gets the same six as ever), so the `fix` marker carries the owner's words; `retry_look`
-posts the answer and words the held row keeps. The project's repository
+arguments (an approval gets the same six as ever), so the `fix` marker carries the owner's words; an answer that
+chooses the card's `look.changes` option takes the same path with or without `text` and posts the `changes` marker
+(`None` for words when it has none); `retry_look` posts the answer and words the held row keeps. The project's repository
 is `slug_of(root)`; none is `sprints.Refused(LOOK_NO_REPOSITORY)` with nothing read or appended. The slot
 `(sprint, round, index)` is reserved (a second approval or retry meanwhile is `LOOK_SENDING`), and the pull
 request is read through `look_reader` with `answer.with_retries`, outside the ingest lock and before anything
@@ -12570,7 +12571,8 @@ class ConsoleService(ActionPermit):
             if look is not None and chosen == look.approve and words is not None:
                 raise sprints.Refused(answer.LOOK_WORDS_REFUSED)
             plain = look is None or not (chosen == look.approve
-                                         or (chosen is not None and chosen == look.fix and words is not None))
+                                         or (chosen is not None and chosen == look.fix and words is not None)
+                                         or (chosen is not None and chosen == look.changes))
             if plain:
                 appended = self.log.append([self._answered_row(
                     project_id, sprint, asked, chosen, said, **extra, **_by(by))])
@@ -12599,7 +12601,8 @@ class ConsoleService(ActionPermit):
                       by: "guest.GuestActor | None" = None) -> int:
         """Read the pull request head, record the answer when it is the head shown, then post it.
 
-        `chosen` is the card's approve option or, with the owner's words in `extra`, its fix option (#2754)."""
+        `chosen` is the card's approve option, its fix option with the owner's words in `extra`, or its changes
+        option with or without them (#2754)."""
         key = f"{sprint_id} {round_id} {index}"
         try:
             state, head = answer.with_retries(
@@ -12656,7 +12659,8 @@ class ConsoleService(ActionPermit):
         takes the answer back and opens the question again; `answer.LookMoved` is raised after it."""
         key = f"{sprint_id} {round_id} {index}"
         ids = tuple((picture.pair, picture.picture) for picture in asked.pictures)
-        fix = look.fix is not None and asked.chosen == look.fix
+        named = ("fix" if look.fix is not None and asked.chosen == look.fix
+                 else "changes" if look.changes is not None and asked.chosen == look.changes else None)
 
         def on_retry(attempt: int, error: ForgeError) -> None:
             print(f"console: look_post_retry {key} {attempt} {error.code}: "
@@ -12669,8 +12673,8 @@ class ConsoleService(ActionPermit):
                 current = self._sprints.get(sprint_id)
                 if current is None or not sprints.takes_questions(current):
                     raise answer.Refused(sprints.ENDED)
-            if fix:
-                return self._look_recorder(slug, look.issue, look.pr, look.head, str(seq), ids, "fix",
+            if named is not None:
+                return self._look_recorder(slug, look.issue, look.pr, look.head, str(seq), ids, named,
                                            asked.words)
             return self._look_recorder(slug, look.issue, look.pr, look.head, str(seq), ids)
 

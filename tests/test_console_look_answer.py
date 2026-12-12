@@ -194,6 +194,36 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual((message["id"], message["words"]), (seq, words))
         self.assertEqual([i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"], [])
 
+    def test_a_changes_answer_posts_the_changes_marker_with_the_words_when_given(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        self.store_comments()
+        self.pull()
+        words = "  redo the header  "
+        for member, said in (({"choice": 2, "text": words}, words), ({"choice": 2}, None)):
+            with self.subTest(words=said):
+                card = with_pictures(svc, sid, self.secret(sid), dict(
+                    LOOK_Q, look={**LOOK_Q["look"], "changes": "Ask for changes"}))
+                status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+                self.assertEqual(status, 200, body)
+                round_id = json.loads(body)["round"]
+                before = len(self.world.stored())
+                self.assertEqual(self.reply(svc, self.answer_body(sid, round_id, 0, **member))[0], 204)
+                answered = self.rows("question.answered")[-1]
+                seq = answered["seq"]
+                self.assertEqual(answered["chosen"], "Ask for changes")
+                self.assertEqual(answered["look"], {"issue": ISSUE, "pr": PR, "head": HEAD, "repo": SLUG})
+                stored = self.world.stored()
+                self.assertEqual(len(stored), before + 1)
+                self.assertEqual(stored[-1]["body"], look_marker.approval_body(
+                    ISSUE, PR, HEAD, "changes", str(seq), said))
+                recorded = self.rows("look.recorded")[-1]
+                self.assertEqual((recorded["outcome"], recorded["message"], recorded["comment_id"]),
+                                 ("posted", seq, stored[-1]["id"]))
+                (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
+                self.assertEqual(message["id"], seq)
+
     def test_an_approval_names_the_digest_of_the_cards_pictures(self):
         svc = self.open()
         sid, round_id = self.asked(svc)

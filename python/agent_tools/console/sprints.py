@@ -555,7 +555,7 @@ trusted; the owner's own words, `chosen` null, always differ), and the sprint ga
 `words` is a string and `chosen` is not null (an option and the owner's words together; `answer` and `chosen` are
 then the option's text), else it changes nothing; the question and message then keep `words` (`Question.words`,
 `Message.words`), and `differs` is `chosen != recommended` either way. An answer on a question with a `look` whose
-`chosen` equals `look.approve` (and which has no `words`), or equals the card's `look.fix` (#2754) with `words`, and whose row's `look` equals the question's `(issue, pr, head)` and names a `repo`
+`chosen` equals `look.approve` (and which has no `words`), or equals the card's `look.fix` (#2754) with `words`, or its `look.changes` with or without them, and whose row's `look` equals the question's `(issue, pr, head)` and names a `repo`
 (`owner/name`, the repository the console read it for) sets `look_state` to `"posting"` (and `look_message` to the
 row's `seq`, `look_repo` to the `repo`, which a retry posts to) and its message is `held`: `unread` leaves a held
 message out and no `sprint.read` or `sprint.nudged` watermark marks it read or delivered, so the approval reaches
@@ -3484,12 +3484,13 @@ def _folded_question(state: SprintState, event: Event) -> SprintState:
 
 
 def _approves_look(question: Question, chosen: object, words: bool, logged: object) -> bool:
-    """Whether an answer is a look answer the console records: the approve option without words, or the fix option
-    with them (#2754), and the head the card names."""
+    """Whether an answer is a look answer the console records: the approve option without words, the fix option
+    with them, or the changes option with or without them (#2754), and the head the card names."""
     look = question.look
     return (look is not None and isinstance(logged, dict)
             and ((chosen == look.approve and not words)
-                 or (look.fix is not None and chosen == look.fix and words))
+                 or (look.fix is not None and chosen == look.fix and words)
+                 or (look.changes is not None and chosen == look.changes))
             and set(logged) == {"issue", "pr", "head", "repo"}
             and _id(logged["issue"]) and _id(logged["pr"]) and _text(logged["repo"])
             and (logged["issue"], logged["pr"], logged["head"]) == (look.issue, look.pr, look.head)
