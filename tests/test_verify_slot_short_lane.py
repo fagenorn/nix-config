@@ -486,8 +486,9 @@ class DoingTest(SlotHarness, unittest.TestCase):
         lock = Path(self.home) / "fixture.lock"
         lock.write_text("")
         waits, builds = ([sys.executable, "-c", NOTING_CHILD, mode, str(lock)] for mode in ("lock", "build"))
+        quick = [sys.executable, "-c", "import sys; open(sys.argv[1] + '/built', 'w').close()", str(self.marks)]
         self.declare(verify_short_lane={
-            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [waits, builds]}})
+            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [waits, {"argv": builds, "prepare": quick}]}})
         alpha = self.repository("alpha", "git@github.com:example/alpha.git")
         with open(lock) as held:
             fcntl.flock(held, fcntl.LOCK_EX)
@@ -501,6 +502,14 @@ class DoingTest(SlotHarness, unittest.TestCase):
         self.assertIn("fixture#build", after[0])
         self.assertEqual(report["doing"], {"member": "fixture-member", "lock": None, "build": "fixture#build"})
         self.assertEqual(list(self.slots.glob("*doing*")), [])
+        killed_waits, killed_builds = self.history()
+        self.assertTrue((self.marks / "built").exists())
+        self.assertIn("prepare_seconds", killed_builds, "the killed run's history line lacks its prepare")
+        self.assertIsInstance(killed_builds["prepare_seconds"], float)
+        self.assertLessEqual(killed_builds["prepare_started"], killed_builds["started"])
+        self.assertEqual(killed_builds["exit"], verify_slot.BOUND_EXIT)
+        self.assertNotIn("prepare_seconds", killed_waits)
+        self.assertNotIn("prepare_started", killed_waits)
 
 
 PREPARED_COMMAND = """
@@ -534,13 +543,25 @@ class PrepareTest(SlotHarness, unittest.TestCase):
     def test_a_prepare_run_time_is_not_the_commands_wait(self):
         command = [sys.executable, "-c", PREPARED_COMMAND, str(self.marks)]
         slow = [sys.executable, "-c", SLOW_PREPARE, str(self.marks)]
+        plain = [sys.executable, "-c", "pass"]
         self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [
-            {"argv": command, "prepare": slow}]}})
+            {"argv": command, "prepare": slow}, plain]}})
         alpha = self.repository("alpha", "git@github.com:example/alpha.git")
         report = self.marks / "prepare-report.json"
         code, err = self.finish(self.start("prepared", "--report", str(report), argv=command, cwd=alpha), timeout=20)
         self.assertEqual(code, 0, err)
         self.assertLess(json.loads(report.read_text())["waited_seconds"], 1.0)  # the prepare took 2 s
+        code, err = self.finish(self.start("plain", argv=plain, cwd=alpha), timeout=20)
+        self.assertEqual(code, 0, err)
+        prepared, unprepared = self.history()
+        self.assertGreaterEqual(prepared["prepare_seconds"], 2.0)
+        self.assertLessEqual(prepared["prepare_started"], prepared["started"])
+        # The entry keys before the prepare fields (verify_history's docstring): a passing run gains only these two.
+        before = {"ci", "command", "command_digest", "ended_micros", "exit", "head", "held_seconds", "kind", "lane",
+                  "owner", "place", "repository", "started", "started_micros", "tree", "tree_peak_at",
+                  "tree_peak_bytes", "tree_peak_outer", "waited_seconds"}
+        self.assertEqual(set(prepared), before | {"prepare_started", "prepare_seconds"})
+        self.assertEqual(set(unprepared), before)
 
 
 class _OffsetClock:

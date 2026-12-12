@@ -165,6 +165,10 @@ when the command never started, the run was shorter than the first read at 5 s o
 One sampler reads a tree: the run exports `AGENT_TREE_SAMPLED=<its pid>` to its command, and a run whose environment
 carries that variable naming a live pid starts no sampler, as an outer run's already reads its tree; it writes null
 peak keys and `tree_peak_outer` true (false otherwise, and in `--report` too). A dead pid is ignored and the run samples.
+A short run that had a declared prepare (see Prepare) that ended 0 also carries `prepare_started`, the UTC instant the
+prepare began (as `started`), and `prepare_seconds`, its run time to one decimal, timed on the monotonic clock around
+`_prepare`, on a run that passed and on one ended at its bound alike; a run with no prepare has neither key, nor does a
+line of an older generation, and a prepare that failed or was signalled records no line at all.
 A setup or usage error records nothing.
 A failed append prints `HISTORY_FAILED_LINE` once and leaves the exit code alone. `--report PATH`
 writes the run's history entry, the same JSON object as its `history.jsonl` line, to PATH, plus
@@ -1040,13 +1044,17 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     revision: tuple[str | None, str | None, str | None] | None = None
     build_held = contextlib.ExitStack()
     remaining = wait_limit
+    prepare_started: datetime | None = None
+    prepare_seconds: float | None = None
     try:
-        if short is not None and short[2] is not None and (prepared := _prepare(short[2], run)) is not None:
-            return prepared
         if short is not None and short[2] is not None:
+            prepare_started, prepare_begin = datetime.now(timezone.utc), time.monotonic()
+            if (prepared := _prepare(short[2], run)) is not None:
+                return prepared  # a prepare that failed or was signalled records nothing
             # The prepare is no history entry's wait or hold: the run starts when it has ended.
-            started = datetime.now(timezone.utc)
             begin = taken = time.monotonic()
+            prepare_seconds = begin - prepare_begin
+            started = datetime.now(timezone.utc)
         try:
             if (build and short is None and (pooled or not budgeted)) or pooled:
                 build_held.enter_context(build_slot.hold(
@@ -1105,6 +1113,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                                          tree_peak_outer=run.tree_outer,
                                          head=head, tree=tree, directory=subdirectory,
                                          account=account,
+                                         prepare_started=prepare_started, prepare_seconds=prepare_seconds,
                                          selection={name: os.environ[name] for name in
                                                     (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV,
                                                      *verified_tree.SELECTION_ENVIRONMENT)
