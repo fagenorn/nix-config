@@ -10550,7 +10550,7 @@ class ConsoleService(ActionPermit):
                 if step == sprints.RELAY_AGAIN:
                     self._nudging.add(sprint_id)
                     due.append(sprint_id)
-                elif step == sprints.WAKE_UNREAD and self._low_move(sprint) is None:  # a due early move (issue 2488) is not a wake in place
+                elif step == sprints.WAKE_UNREAD and not self._low_move_starts(sprint):  # a due early move (issue 2488) is not a wake in place
                     self._nudging.add(sprint_id)
                     woken.append(sprint_id)
         for sprint_id in noticed:
@@ -10576,7 +10576,7 @@ class ConsoleService(ActionPermit):
         found = self._nudgeable(sprint_id)
         return (found is not None and found[0].manager_session is not None
                 and sprints.unread_step(found[0], int(self._clock() * 1000)) == sprints.WAKE_UNREAD
-                and self._low_move(found[0]) is None)
+                and not self._low_move_starts(found[0]))
 
     def _wake_dropped(self, sprint_id: str, heard: set[int]) -> None:
         """Off the ingest lock: end a wake that sent and recorded nothing, still dispatching a message that arrived meanwhile."""
@@ -10612,7 +10612,7 @@ class ConsoleService(ActionPermit):
             project = None if sprint is None else self._states.get(sprint.project_id)
             if (sprint is None or project is None or sprint.manager_session is None
                     or sprints.unread_step(sprint, int(self._clock() * 1000)) != sprints.WAKE_UNREAD
-                    or self._low_move(sprint) is not None):
+                    or self._low_move_starts(sprint)):
                 self._nudging.discard(sprint_id)
                 self._say_held(WAKE_HELD, sprint_id)
                 again, follow = self._wake_follow(sprint_id, heard)
@@ -11187,6 +11187,11 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         keys = self._low_keys(capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins), profile)
         key = low_allowance.move_due(sprint, keys, self._clock())
         return None if key is None or (sprint.sprint_id, key) in self._low_cancelled else key
+
+    def _low_move_starts(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the sprint's early move is due and has an account to go to; with none, an unread
+        message is still woken in place."""
+        return self._low_move(sprint) is not None and self._move_target(sprint, True) is not None
 
     def _post_low_allowance(self) -> list[str]:
         """Under the ingest lock: post the low-allowance warning (issue 2488, `low_allowance`) to each open sprint whose started

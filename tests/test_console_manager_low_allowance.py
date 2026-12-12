@@ -191,3 +191,13 @@ class LowAllowanceTest(IdleCase):
         for seconds in (610, 620):  # the wake of an unread message is due at 610 too, with the move
             self.poll(svc, seconds)
         self.assert_moved(svc)
+
+    def test_a_warned_manager_with_its_warning_unread_and_no_account_to_move_to_is_still_woken_in_place(self):
+        for name, home in (("another account at 10 left", 0.90), ("another account out", None)):
+            with self.subTest(name):
+                self.setUp()
+                svc, sid = self.stoppable(home, read=False)
+                for seconds in (310, 610, 620):
+                    self.poll(svc, seconds)
+                self.assertEqual([n.route for n in self.nudges if n.route == "wake"], ["wake"])
+                self.assertEqual([c.profile for c in self.launches.calls], ["work"])
