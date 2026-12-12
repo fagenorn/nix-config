@@ -10,6 +10,7 @@ from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
 from agent_tools.console.view import InboxRecord, host_time
 from agent_tools.verification import verify_owner
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_view import item, iso
 from .test_console_view_host_time import EVENTS, IDS, NOW, NOW_AT, RECORDS, RUNS, SPRINTS, at, checks, entered, ev, run_of
 
