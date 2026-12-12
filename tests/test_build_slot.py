@@ -805,6 +805,8 @@ class BuildSlotTest(unittest.TestCase):
         admission = self.budget_admission(30)
         older = build_slot._take(directory, 12)  # an older generation's holder: it locks its file and writes no claim
         self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 12)], [8 * gib])
+        with mock.patch.object(build_slot.json, "loads", side_effect=RecursionError):  # a claim nested past the decoder's limit (version-dependent)
+            self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 12)], [8 * gib])  # unreadable too, never an abort
         too_big, fits = (build_slot.join(directory, name, False, index, charge * gib, "k")
                          for index, (name, charge) in enumerate((("big", 23), ("fits", 22))))
         for waiting in (too_big, fits):

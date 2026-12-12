@@ -5,7 +5,7 @@ heavy starts. This module is the pure part: it reads no file and starts no proce
 
 `charges(records, now)` is the charge of each job kind (`verify_history.job_kind`, the line's `kind`) over the 7 days before `now`,
 an epoch second, from the lines that carry a `tree_peak_bytes`, that a run's tree reached:
-- a kind with fewer than `MIN_RECORDS` such lines is `unmeasured_charge(kind)` (8 GiB, or 20 GiB for a suite check), whatever they hold;
+- a kind with fewer than `MIN_RECORDS` such lines is `unmeasured_charge(kind)` (8 GiB, 20 GiB for a suite check, 3 GiB for a screenshot step), whatever they hold;
 - else its nearest-rank p90 (`verify_history.nearest_rank_p90`), at least `MIN_CHARGE_BYTES` (0.5 GiB);
 - else its 7-day maximum when that is over twice the p90, so a heavy-tailed kind is charged for the run that reached it.
 
@@ -23,6 +23,9 @@ An unmeasured kind is charged `UNMEASURED_BYTES` (8 GiB), except the five engine
 so they are never measured. The figure is the 13:43 UTC reading on 12 Dec 2026 of a lite-checks session whose tree went from 1.7 to
 19.2 GiB within 60 s while free memory fell from 34.1 to 15.8 GiB. One such check runs at a time on the live budget until issue 2741
 counts a session by its peak; ADR-delivery-051 records the charge.
+The two screenshot steps of the look procedure, `SCREENSHOT_KINDS` (shoot, reshoot), write no history line either and are charged
+`SCREENSHOT_BYTES` (3 GiB), named one by one, never by default: 10 s readings of their whole tree from 10:39 to 13:45 UTC on 12 Dec
+2026 show none above 0.13 GiB, and 3 GiB is `verify_memory.default_run_gib`. Every other unmeasured kind, prove included, stays at 8 GiB.
 
 `ci_held_peak(records, start, end)` is the most memory, by tree peak, that `ci: true` lines held at once within the window
 `start`..`end` (epoch seconds). A line holds from the end of its wait (its start plus `waited_seconds`) for its `held_seconds`; a
@@ -93,6 +96,8 @@ GIB = 1 << 30
 UNMEASURED_BYTES = 8 * GIB
 SUITE_CHECK_BYTES = 20 * GIB  # what a step that runs the suite is charged until measured (ADR-delivery-051)
 SUITE_CHECK_KINDS = frozenset({"checks", "full-checks", "lite-checks", "narrowed", "rerun"})  # the engine step ids that run the suite
+SCREENSHOT_BYTES = 3 * GIB  # what a screenshot step is charged until measured (ADR-delivery-051)
+SCREENSHOT_KINDS = frozenset({"shoot", "reshoot"})  # the look procedure's heavy look-shoot step ids
 MIN_CHARGE_BYTES = GIB // 2
 MIN_RECORDS = 5
 SHORT_RUN_SECONDS = verify_tree.TREE_FIRST_SECONDS + verify_tree.TREE_SECONDS
@@ -174,8 +179,11 @@ def peakless_peaks(records: Iterable[Mapping], now: float) -> dict[str, int]:
 
 
 def unmeasured_charge(kind: str) -> int:
-    """The bytes a kind with no measure is charged: `SUITE_CHECK_BYTES` for a suite-running check step, else `UNMEASURED_BYTES`."""
-    return SUITE_CHECK_BYTES if kind in SUITE_CHECK_KINDS else UNMEASURED_BYTES
+    """The bytes a kind with no measure is charged: `SUITE_CHECK_BYTES` for a suite-running check step, `SCREENSHOT_BYTES` for a
+    screenshot step, else `UNMEASURED_BYTES`."""
+    if kind in SUITE_CHECK_KINDS:
+        return SUITE_CHECK_BYTES
+    return SCREENSHOT_BYTES if kind in SCREENSHOT_KINDS else UNMEASURED_BYTES
 
 
 def charges(records: Iterable[Mapping], now: float) -> dict[str, int]:
