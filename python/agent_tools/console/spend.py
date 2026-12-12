@@ -153,7 +153,9 @@ days as `{"tokens", "dollars", "approximate"}`, None without a view or when no d
 
 `question_sessions(events, known)` maps a session id to the profile of the latest
 `project_question.asked` row naming it; a row without a non-empty `session_id` and a `profile`
-(one written before the row carried them) is ignored, `known` is copied, never mutated.
+(one written before the row carried them) is ignored, `known` is copied, never mutated. Both folds also read the
+`asked` facts of a `project_question.deleted` record, so a deleted thread's sessions stay in `QUESTIONS` (profile
+`UNATTRIBUTED` unless the fold saw the asked row) and in their scope after a restart.
 
 The two item breakdowns cover attributed items only: a key whose `sprint` is a sprint id (not
 `UNATTRIBUTED`) is counted in `sprint_phase[sprint][p]`, and a key whose `run` is a run id in
@@ -212,7 +214,7 @@ from agent_tools.console.deliveries import (
     Chunk,
     Unreadable,
 )
-from agent_tools.console.event_log import PROJECT_QUESTION_ASKED, Event
+from agent_tools.console.event_log import PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED, Event
 from agent_tools.console.sprints import MANAGER_SESSION_NAME
 from agent_tools.delivery import engine_ledger
 from agent_tools.hosts import model_pricing
@@ -1140,11 +1142,26 @@ def session_profiles(events: Iterable[Event],
     return found
 
 
+def _deleted_sessions(event: Event) -> Iterator[str]:
+    """The session ids a `project_question.deleted` record's `asked` facts name (it outlives the asked rows)."""
+    facts = event.payload.get("asked") if event.kind == PROJECT_QUESTION_DELETED else None
+    for fact in facts if isinstance(facts, list) else ():
+        session_id = fact.get("session_id") if isinstance(fact, dict) else None
+        if isinstance(session_id, str) and session_id:
+            yield session_id
+
+
 def question_sessions(events: Iterable[Event],
                       known: Mapping[str, str] | None = None) -> dict[str, str]:
-    """Session id -> the profile of its latest `project_question.asked` row; other rows are ignored."""
+    """Session id -> the profile of its latest `project_question.asked` row; other rows are ignored.
+
+    A deleted thread's sessions, named by its deletion record, stay questions after the asked rows are gone: a session
+    the fold has no profile for reads `UNATTRIBUTED` (the record keeps no profile), one it has keeps its profile.
+    """
     found = dict(known) if known else {}
     for event in events:
+        for session_id in _deleted_sessions(event):
+            found.setdefault(session_id, UNATTRIBUTED)
         if event.kind != PROJECT_QUESTION_ASKED:
             continue
         session_id, profile = event.payload.get("session_id"), event.payload.get("profile")
@@ -1161,6 +1178,9 @@ def question_scopes(events: Iterable[Event],
     """
     found = dict(known) if known else {}
     for event in events:
+        for session_id in _deleted_sessions(event):
+            if isinstance(event.project, str) and event.project:
+                found.setdefault(session_id, event.project)  # the deletion record keeps the scope its asked rows had
         if event.kind != PROJECT_QUESTION_ASKED:
             continue
         session_id = event.payload.get("session_id")
