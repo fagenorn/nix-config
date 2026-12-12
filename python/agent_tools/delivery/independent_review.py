@@ -2,8 +2,8 @@
 
 `independent-review code --repo-root <root> --issue <n> --worktree-path <wt> --branch <b>
 --integration-branch <int> --acceptance <JSON list>` prints one compact JSON line, keys sorted,
-`{calibrated, detail, findings, held, raw_summary, verdict}`, and exits 0. `verdict` is `pass`, `findings`, `none` or
-`unavailable`; `findings` is a list of `{class, failing_input, file, rule, severity, summary}` that every reply
+`{detail, findings, held, raw_summary, verdict}` (and `calibrated: true`, see below), and exits 0. `verdict` is
+`pass`, `findings`, `none` or `unavailable`; `findings` is a list of `{class, failing_input, file, rule, severity, summary}` that every reply
 carries. `class` is `fault`, `rule` or `style`, read from the class the reviewer ends the finding with
 (`class: fault`, `class: rule <rule id or name>`, `class: style`); `rule` is the cited rule of a `rule` finding,
 else empty. A finding with no class, or one that cannot be read (a bare `class: rule`, another word), is a `fault`.
@@ -16,8 +16,9 @@ reply is split before its verdict is computed: every critical or important findi
 `findings` for `held` (`calibrate`), and the verdict (`findings` when a remaining finding is critical or important,
 else `pass`; an `unavailable` reply keeps its verdict) and the detail counts the remaining findings and names how many were held. `held` is
 a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. `calibrated` is
-true when the review's findings were split by `review-calibration` (the switch was on and a review ran), so a run that
-recorded the switch but whose review was given none (an outline-build run) is told apart. The Codex
+present, as `true`, only when the review's findings were split by `review-calibration` (the switch was on and a review
+ran); a reply without it was not split, so a run that recorded the switch but whose review was given none (an
+outline-build run) is told apart. The Codex
 reply a failed fallback returns is split as Codex's own, and a Claude fallback's reply is split the same way (the
 fallback is asked to end each finding with its class). `raw_summary` is not changed by the split.
 
@@ -216,8 +217,9 @@ class _Parser(argparse.ArgumentParser):
 
 def reply(verdict: str, detail: str, findings: Sequence[Mapping] = (), raw_summary: str = "",
           held: Sequence[Mapping] = (), calibrated: bool = False) -> dict:
-    return {"calibrated": calibrated, "detail": detail, "findings": list(findings), "held": list(held),
-            "raw_summary": raw_summary, "verdict": verdict}
+    body = {"detail": detail, "findings": list(findings), "held": list(held), "raw_summary": raw_summary,
+            "verdict": verdict}
+    return {**body, "calibrated": True} if calibrated else body
 
 
 def switched_on(trials: Mapping[str, bool]) -> bool:

@@ -461,7 +461,7 @@ class CalibrationTest(ReviewCase):
 
                 code, reply = self.run_review(*extra)
 
-                self.assertEqual((code, reply["calibrated"]), (0, expected), reply)
+                self.assertEqual((code, reply.get("calibrated", False)), (0, expected), reply)
 
     def test_a_claude_fallback_reply_says_the_switch_reached_it(self):
         self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {
@@ -476,7 +476,7 @@ class CalibrationTest(ReviewCase):
 
         code, reply = self.run_review(*ON)
 
-        self.assertEqual((code, reply["verdict"], reply["calibrated"]), (0, "none", False), reply)
+        self.assertEqual((code, reply["verdict"], reply.get("calibrated", False)), (0, "none", False), reply)
 
     def test_a_held_finding_is_named_in_the_detail_even_when_nothing_blocks(self):
         self.arrange([answer([STYLE])])
