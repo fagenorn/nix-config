@@ -147,6 +147,23 @@ class ChargeTest(unittest.TestCase):
             [record(argv, None, at(10), account=runner), {**lines[0], "held_seconds": None}], begin, end), 0)
 
 
+class AdmissionChargeTest(unittest.TestCase):
+    def test_the_five_suite_running_check_kinds_are_charged_20_gib_and_every_other_unmeasured_kind_8_gib(self) -> None:
+        admission = build_budget.Admission(30 * GIB)
+        for kind in ("checks", "full-checks", "lite-checks", "narrowed", "rerun"):
+            self.assertEqual(admission.charge(kind), 20 * GIB, kind)
+        for kind in ("prove", "lite-reprove", "shoot", "session"):
+            self.assertEqual(admission.charge(kind), 8 * GIB, kind)
+
+        measured = build_budget.Admission(30 * GIB, {"lite-checks": 3 * GIB, "prove": 5 * GIB})
+        self.assertEqual(measured.charge("lite-checks"), 3 * GIB)  # a measured kind keeps its table value
+        self.assertEqual(measured.charge("prove"), 5 * GIB)
+
+        capped = build_budget.Admission(15 * GIB)
+        for kind in ("checks", "full-checks", "lite-checks", "narrowed", "rerun"):
+            self.assertEqual(capped.charge(kind), 15 * GIB, kind)  # the budget caps the charge
+
+
 class AdmissionTest(unittest.TestCase):
     BUDGET = 30 * GIB
 
