@@ -1,4 +1,4 @@
-"""The Work list folds its paused sprints into one counted line (#2635).
+"""The Work list folds its paused sprints into one counted line, and its phone line names the lane window (#2635).
 
 Run: just test-files tests/test_console_page_paused_fold.py
 """
@@ -8,6 +8,7 @@ from agent_tools.console import turns as turns_module
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, with_sprints
+from .test_console_page_desk_rows import LANE_START, TIME
 
 TIER = "fast"
 
@@ -73,6 +74,17 @@ class PausedFoldTest(unittest.TestCase):
         hide = ".paused-fold > summary { display: none; }"
         self.assertEqual(css.count(hide), 1, "the summary is hidden by one rule")
         self.assertIn(hide, guarded, "a browser without ::details-content keeps the summary, the only way to open the rows")
+
+
+class LaneWhatTest(unittest.TestCase):
+    def test_the_phone_line_reads_its_hours_from_the_lane_window_constant(self) -> None:
+        (snap,) = render([LANE_START, {"frame": {**frame(), "time": TIME}}, {"snapshot": True}])
+        (line,) = [n for n in nodes(snap["projects"]) if has_class(n, "lane-what")]
+        self.assertEqual(full(line), "Each bar is the last 24 hours; the colours are explained below.")
+        page = PAGE.read_text(encoding="utf-8")
+        draw = page[page.index("function drawLaneWhat()"):page.index("function drawLaneTop(")]
+        self.assertIn("LANE_HOURS", draw, "the hours are the window's constant, not a second copy of 24")
+        self.assertNotIn("24", draw)
 
 
 if __name__ == "__main__":

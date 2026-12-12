@@ -1261,7 +1261,7 @@ const LANE_LEGEND_ID = "lane-legend";
 function drawLaneWhat() {
   const link = el("a", "", ownerWords("the colours are explained below"));
   link.setAttribute("href", "#" + LANE_LEGEND_ID);
-  return phrase("p", "lane-what", ownerWords("Each bar is the last 24 hours; "), link, ".");
+  return phrase("p", "lane-what", ownerWords("Each bar is the last " + LANE_HOURS + " hours; "), link, ".");
 }
 function drawLaneTop(time, now) {
   const top = el("div", "lane-top");
