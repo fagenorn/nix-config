@@ -13,6 +13,7 @@ from unittest import mock
 
 from agent_tools.console import spend, spend_record
 from agent_tools.console.spend import SESSION, Key, Tokens
+from agent_tools.hosts import model_pricing
 
 TIER = "fast"
 
@@ -451,6 +452,29 @@ class RecordTrustTest(unittest.TestCase):
                     self.assertEqual(getattr(warm, member), getattr(expected, member), member)
                 if name in ("new inode", "shrunk"):
                     self.assertNotIn("name2", second.snapshot().names.values())
+
+    def test_a_changed_price_table_reprices_every_stored_sum(self):
+        with tempfile.TemporaryDirectory() as folder:
+            projects, record = self.seed(Path(folder).resolve())
+            first = spend.SpendReader(record=record)
+            first.read([projects], DAY, self.pings)
+            first.close()
+            before = model_pricing.table_stamp()
+            dearer = model_pricing.Rates(30.0, 150.0, 37.5, 60.0, 3.0)
+            with mock.patch.dict(model_pricing._ROWS, {"claude-sonnet-4-6": dearer}):
+                self.assertNotEqual(model_pricing.table_stamp(), before)
+                opener = CountingOpener()
+                second = spend.SpendReader(opener=opener, record=record)
+                self.addCleanup(second.close)
+                second.read([projects], DAY, self.pings)
+                cold = spend.SpendReader()
+                cold.read([projects], DAY, self.pings)
+                self.assertGreater(len(opener.opened), len(self.files))
+                self.assert_equal_totals(second.snapshot().totals, cold.snapshot().totals)
+                stale = first.snapshot().totals
+                self.assertNotEqual({key: t.dollars for key, t in second.snapshot().totals.items()},
+                                    {key: t.dollars for key, t in stale.items()})
+            self.assertEqual(model_pricing.table_stamp(), before)
 
     def test_a_failure_in_a_warm_read_rebuilds_it_and_an_unwritable_record_falls_back_to_memory(self):
         with tempfile.TemporaryDirectory() as folder:

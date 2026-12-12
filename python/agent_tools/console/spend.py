@@ -950,7 +950,8 @@ def _replaced(row: spend_record.FileRow, moved: os.stat_result) -> bool:
 
 
 def _record_stamp() -> str:
-    return "unstamped"
+    """The price table's stamp: a record priced by another table is discarded and read cold."""
+    return model_pricing.table_stamp()
 
 
 def _utc_date(seconds: float) -> str:
