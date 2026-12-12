@@ -1949,6 +1949,7 @@ every listed session carrying the manager's name through `_stop_one`, off the lo
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
+An early move (issue 2488, ADR-console-133, `low_allowance`) uses the same reservation before the account is out: when the account the manager runs under still reads 15 percent or less left and not out, the sprint holds the warning of its key, a report is newer than the warning or 10 minutes have passed since it, and that key's early move was not called off (`_low_move`; a called-off one is kept in `_low_cancelled`, by sprint and key, not in `_move_cancelled`), a listed idle or limit manager is moved with no cause for it, to the account with the most room that reads more than 15 percent left (`_move_target` with `low`); with none, nothing is reserved.
 On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
 `no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
 console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
@@ -4959,16 +4960,18 @@ class _ListedMoveReservation(_TakeoverReservation):
     manager's name that it did not stop keeps the launch from starting a second manager. `mine` is the account the
     manager ran under and `session` the session that was live, both as they were when the move was reserved (issue 2539):
     the move reads that account to its end, whatever the fold says once the session has ended, and resumes that session.
+    `low` is the warning key of an early move (issue 2488, `low_allowance`), None for a move off an account that is out.
     """
 
     def __init__(self, target: str, account: tuple[str | None, str | None],
                  pinned: str | None, asked: bool = False, by: dict | None = None,
-                 mine: str | None = None, session: str | None = None) -> None:
+                 mine: str | None = None, session: str | None = None, low: str | None = None) -> None:
         super().__init__(target, account, pinned, by)
         self.stopped: set[str] = set()
         self.asked = asked
         self.mine = mine
         self.session = session
+        self.low = low
 
 
 MOVE_NOT_STARTED = "the manager could not be started again after its account was signed out or removed"
@@ -5352,6 +5355,7 @@ class ConsoleService(ActionPermit):
         self._settled: dict[str, int] = {}
         self._quota_held: set[str] = set()
         self._move_cancelled: set[str] = set()
+        self._low_cancelled: set[tuple[str, str]] = set()  # (sprint id, warning key) whose early move was called off (issue 2488)
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
         self._room: frozenset[str] = frozenset()
@@ -10877,7 +10881,8 @@ class ConsoleService(ActionPermit):
         message, an open card or a usage-limit stop, #2445), fewer than `revive.LIMIT` counted
         revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
         does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
-        is moved as an unmarked one is, and `_record_launch` records it continued. A manager whose listed session
+        is moved as an unmarked one is, and `_record_launch` records it continued. The early move (`_low_move`, issue 2488) is due
+in place of the quota wait, with no cause for the manager and no `cancelled` reading of its own mark. A manager whose listed session
         is working is not moved, offered no Move and left to the reset's row (issue 2539): only a later idle reading
         makes the move due. With the `token` of a move under way it reads the account that move pinned (`_manager_profile`).
         """
@@ -10886,10 +10891,11 @@ class ConsoleService(ActionPermit):
                 and sprint.manager is not None and sprint.manager.state == sprints.STARTED
                 and sprint.stop_at is None and sprint.stopped_at is None
                 and sprint.closing is None and sprint.stalled is None
-                and self._revive_cause(sprint) is not None
                 and revive.counted(sprint, now) < revive.LIMIT
-                and self._quota_wait(sprint, token) is not None
-                and (cancelled or sprint.sprint_id not in self._move_cancelled))
+                and ((self._revive_cause(sprint) is not None
+                      and self._quota_wait(sprint, token) is not None
+                      and (cancelled or sprint.sprint_id not in self._move_cancelled))
+                     or (not cancelled and self._low_move(sprint, token) is not None)))
 
     def _move_note(self, sprint: sprints.SprintState, now: int) -> "capacity.MoveNote | None":
         """Under the ingest lock: why a manager whose listed move would be due but for the cancel mark is not moving."""
@@ -10900,19 +10906,21 @@ class ConsoleService(ActionPermit):
 
     def _listed_move_reservation(self, sprint: sprints.SprintState,
                                  now: int) -> "_ListedMoveReservation | None":
-        """Under the ingest lock: the reservation moving a listed, idle manager off an account that is out, else None."""
+        """Under the ingest lock: the reservation moving a listed, idle manager off an account that is out or low (`_low_move`), else None."""
         if not self._listed_move_due(sprint, now):
             return None
         session = self._manager_session(sprint)
         if session is None or session.state not in idle.IDLE_STATES:
             return None
-        target = self._move_target(sprint)
+        low = self._low_move(sprint)
+        target = self._move_target(sprint, low is not None)
         if target is None:
             return None
         view = self._move_view()
         return _ListedMoveReservation(
             target, capacity.move_account(view, self._capacity, self._signins, target), self._pinned,
-            mine=self._manager_profile(sprint), session=manager.live_session(sprint, self._accounted_sessions(sprint)))
+            mine=self._manager_profile(sprint), session=manager.live_session(sprint, self._accounted_sessions(sprint)),
+            low=low)
 
     def _unstopped_manager(self, sprint: sprints.SprintState, stopped: set[str]) -> bool:
         """Under the ingest lock: whether a folded session carrying the manager's name is not one the move stopped."""
@@ -11021,9 +11029,13 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: end a quota move that no longer holds, and keep it from being decided again.
 
         The mark stays until the manager's account has room (`_quota_wait`), so the sprint waits
-        for the reset with its session kept to wake instead of being replaced by a later poll (#1279).
+        for the reset with its session kept to wake instead of being replaced by a later poll (#1279). An early move (issue 2488)
+        is marked in `_low_cancelled` by its warning key instead: `_quota_wait` clears `_move_cancelled` while the account has room.
         """
-        self._move_cancelled.add(sprint_id)
+        if isinstance(token, _ListedMoveReservation) and token.low is not None:
+            self._low_cancelled.add((sprint_id, token.low))
+        else:
+            self._move_cancelled.add(sprint_id)
         self._release(sprint_id, token)
 
     def _move_holds(self, view: Mapping, sprint: sprints.SprintState,
@@ -11031,9 +11043,14 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether the reserved quota move still stands (#1279).
 
         The manager's account is still out, the owner's pin is the one in force when it was
-        reserved, the target is still the same account, and it is still another account with room.
+        reserved, the target is still the same account, and it is still another account with room. An early move
+        (`_low_move`) stands in place of the account being out, and its target must still read more than 15 percent left.
         """
-        return (token.target is not None and self._quota_wait(sprint, token) is not None
+        return (token.target is not None
+                and (self._quota_wait(sprint, token) is not None
+                     or (isinstance(token, _ListedMoveReservation) and token.low is not None
+                         and self._low_move(sprint, token) is not None
+                         and low_allowance.room(next((e for e in view["profiles"] if e["profile"] == token.target), None))))
                 and self._pinned == token.pinned
                 and capacity.move_account(view, self._capacity, self._signins, token.target) == token.account
                 and capacity.room_for_move(view, self._capacity, self._signins,
@@ -11046,14 +11063,17 @@ class ConsoleService(ActionPermit):
         return (sprints.ended_at(sprint) is None and sprint.stop_at is None
                 and self._quota_wait(sprint) is not None)
 
-    def _move_target(self, sprint: sprints.SprintState) -> str | None:
-        """Under the ingest lock: the profile a quota move would take over on, else None."""
+    def _move_target(self, sprint: sprints.SprintState, low: bool = False) -> str | None:
+        """Under the ingest lock: the profile a quota move would take over on, else None.
+
+        With `low`, the early move's (issue 2488): the choice must also read more than 15 percent of its week left."""
         view = self._move_view()
         choice = manager.choose_profile(view, self._use.last, sprint.started_by,
                                         self._waiting_logins())
         return choice if capacity.room_for_move(view, self._capacity, self._signins,
                                                 self._waiting_logins(), sprint, self._manager_profile(sprint),
-                                                choice) else None
+                                                choice) and (not low or low_allowance.room(
+                                                    next((e for e in view["profiles"] if e["profile"] == choice), None))) else None
 
     def _continue_at_reset(self) -> None:
         """Under the ingest lock: record `sprint.continued` by the console for each open sprint whose no-progress mark the
@@ -11098,6 +11118,7 @@ class ConsoleService(ActionPermit):
             for sprint_id in [key for key in self._last_listed if key not in self._sprints]:
                 del self._last_listed[sprint_id]
             self._move_cancelled.intersection_update(self._sprints)
+            self._low_cancelled = {pair for pair in self._low_cancelled if pair[0] in self._sprints}
             self._unmatched.intersection_update(self._sprints)
             self._continue_at_reset()
             warned = self._post_low_allowance()
@@ -11139,6 +11160,26 @@ class ConsoleService(ActionPermit):
         for step, sprint_id in jobs:
             self._dispatch_revive(step, sprint_id)
 
+    def _low_key(self, view: Mapping, profile: str) -> str | None:
+        """The warning key of the account `profile` runs under in `view` (`low_allowance.warning_key`), None when it has room."""
+        entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
+        return low_allowance.warning_key(entry, capacity.move_account(view, self._capacity, self._signins, profile)[1])
+
+    def _low_move(self, sprint: sprints.SprintState, token: object = None) -> str | None:
+        """Under the ingest lock: the warning key of the sprint's early move (issue 2488) when it holds, else None.
+
+        It holds when the account the manager runs under (`_manager_profile`, the pinned one during a move) still reads 15 percent
+        or less left and is not out, `low_allowance.move_due` holds for that key, and that key's early move was not called off
+        (`_low_cancelled`)."""
+        profile = self._manager_profile(sprint, token)
+        if profile is None:
+            return None
+        key = self._low_key(capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins), profile)
+        if (key is None or (sprint.sprint_id, key) in self._low_cancelled
+                or not low_allowance.move_due(sprint, key, self._clock())):
+            return None
+        return key
+
     def _post_low_allowance(self) -> list[str]:
         """Under the ingest lock: post the low-allowance warning (issue 2488, `low_allowance`) to each open sprint whose started
         manager runs under an account that reads 15 percent or less left and holds no warning of that key yet.
@@ -11150,9 +11191,7 @@ class ConsoleService(ActionPermit):
                     or sprints.ended_at(sprint) is not None or (profile := self._manager_profile(sprint)) is None):
                 continue
             view = view or capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
-            entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
-            key = low_allowance.warning_key(
-                entry, capacity.move_account(view, self._capacity, self._signins, profile)[1])
+            key = self._low_key(view, profile)
             if key is not None and not low_allowance.warned(sprint, key):
                 rows.append((SPRINT_MESSAGED, sprint.project_id, {
                     "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.WARNING_TEXT,

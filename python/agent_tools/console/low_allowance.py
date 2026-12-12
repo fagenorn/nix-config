@@ -6,12 +6,18 @@ row carrying `WARNING_TEXT` and a `low_allowance` key (`warning_key`), and nudge
 A sprint that already holds a message with that key (`warned`) gets no second one, so the warning goes out once per
 account and week reset period, across polls and restarts, because the event log is the record. A new week reset or
 another account is a new key. It goes whether or not another account has room.
+
+The early move (`move_due`, `room`) follows it: after the manager's next report, or `REPORT_WAIT_SECONDS` after the warning
+with none, the console moves the manager to an account that still has more than `WARN_LEFT` percent left, before its
+own account is out. The service wires it in `_low_move`, with the same reservation as the page's Move.
 """
 from collections.abc import Mapping
+from datetime import datetime
 
 from agent_tools.console.sprints import SprintState
 
 WARN_LEFT = 15
+REPORT_WAIT_SECONDS = 600
 
 WARNING_TEXT = (
     "Low-allowance warning: the account this session runs under is about to run out of its weekly allowance. "
@@ -36,3 +42,23 @@ def warning_key(entry: Mapping | None, account_id: str | None) -> str | None:
 def warned(sprint: SprintState, key: str) -> bool:
     """Whether any message of the sprint carries the warning `key`."""
     return any(message.low_allowance == key for message in sprint.messages)
+
+
+def move_due(sprint: SprintState, key: str, now: float) -> bool:
+    """Whether the sprint holds the warning of `key` and its early move is due at `now` (epoch seconds).
+
+    It is due when the sprint's report is newer than the warning, or `REPORT_WAIT_SECONDS` have passed since the warning.
+    """
+    warning = next((message for message in sprint.messages if message.low_allowance == key), None)
+    if warning is None:
+        return False
+    since = datetime.fromisoformat(warning.at)
+    return ((sprint.report is not None and datetime.fromisoformat(sprint.report.at) > since)
+            or now >= since.timestamp() + REPORT_WAIT_SECONDS)
+
+
+def room(entry: Mapping | None) -> bool:
+    """Whether the capacity-view `entry` reads more than `WARN_LEFT` percent of its weekly allowance left: an account the
+    early move may take a manager to, one that would not be warned again at once."""
+    left = None if entry is None else entry.get("week_left")
+    return isinstance(left, int) and not isinstance(left, bool) and left > WARN_LEFT

@@ -6,7 +6,10 @@ Run: just agent-workflow-tests
 from datetime import datetime, timezone
 
 from .test_console_idle_service import IdleCase
-from .test_console_revive_service import FAR
+from agent_tools.console import capacity
+
+from .test_console_reports import REPORT
+from .test_console_revive_service import FAR, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 TIER = "fast"  # a local service on a free port and its sqlite log
@@ -25,10 +28,11 @@ class LowAllowanceTest(IdleCase):
     def relays(self):
         return [n for n in self.nudges if n.route == "relay"]
 
-    def started(self, home):
+    def started(self, home, **overrides):
         """A service on `work` and `home` with a listed manager on `work` and no warning yet."""
         dirs = self.profiles(work=None, home=None)
-        svc = self.begin(profile_dirs=list(dirs.values()))
+        svc = self.begin(profile_dirs=list(dirs.values()), **overrides)
+        self.svc = svc
         sid = self.arrive(svc)
         self.listed_now(sid)
         self.read(svc, 0.5, home)
@@ -72,3 +76,66 @@ class LowAllowanceTest(IdleCase):
             self.poll(svc, seconds)
         self.assertEqual(len(self.warnings()), 1)
         self.assertEqual(len(self.relays()), 1)
+
+    def stoppable(self, home):
+        """`started` with a stopper and the manager listed idle on `work`, warned at 10 seconds and having read it."""
+        svc, sid = self.started(home, stopper=self.stopper)
+        self.listed["s-1"] = self.observed(sid=sid)
+        self.read(svc, 0.86, home)
+        self.poll(svc, 10)
+        self.assertEqual(len(self.warnings()), 1)
+        self.append(svc, [("sprint.read", "owner/p01", {  # the manager reads it, so no unread wake stops it
+            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        return svc, sid
+
+    def assert_moved(self, svc):
+        self.assertEqual(self.stops, [("s-1", "work", 1)])
+        self.assertEqual([c.profile for c in self.launches.calls], ["work", "home"])
+        started = self.rows("manager.started")[-1]
+        self.assertEqual((started["profile"], started["takeover"], started["moved"]), ("home", True, True))
+        view = capacity.capacity_view(svc._profiles, svc._capacity, svc._clock(), svc._signins)
+        (work,) = [e for e in view["profiles"] if e["profile"] == "work"]
+        self.assertEqual(work["week_left"], 14)
+
+    def report(self, svc, sid, seconds):
+        self.now[0] = T0 + seconds
+        svc.send_report(sid, self.secret(sid), {**REPORT, "status": f"reported at {seconds}"})
+
+    def test_a_warned_manager_moves_after_its_report_or_ten_minutes_and_only_to_an_account_with_room(self):
+        with self.subTest("the report"):
+            svc, sid = self.stoppable(0.40)
+            self.poll(svc, 300)
+            self.assertEqual(self.stops, [])
+            self.report(svc, sid, 310)
+            self.assertEqual(self.stops, [])
+            self.poll(svc, 320)
+            self.assert_moved(svc)
+        with self.subTest("ten minutes"):
+            self.setUp()
+            svc, sid = self.stoppable(0.40)
+            self.poll(svc, 10 + 540)
+            self.assertEqual(self.stops, [])
+            self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+            self.poll(svc, 10 + 600)
+            self.assert_moved(svc)
+        with self.subTest("a working session waits for an idle reading"):
+            self.setUp()
+            svc, sid = self.stoppable(0.40)
+            self.report(svc, sid, 310)
+            self.seen_row(svc, sid, state="working")
+            self.poll(svc, 320)
+            self.assertEqual(self.stops, [])
+            self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+            self.seen_row(svc, sid, state="idle")
+            self.poll(svc, 330)
+            self.assert_moved(svc)
+        for name, home in (("another account at 10 left", 0.90), ("another account out", None)):
+            with self.subTest(name):
+                self.setUp()
+                svc, sid = self.stoppable(home)
+                self.report(svc, sid, 310)
+                for seconds in (320, 600, 10 + 1200):
+                    self.poll(svc, seconds)
+                self.assertEqual(len(self.warnings()), 1)
+                self.assertEqual(self.stops, [])
+                self.assertEqual([c.profile for c in self.launches.calls], ["work"])
