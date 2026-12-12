@@ -667,6 +667,8 @@ only. `unmanaged` is always present, possibly empty, sorted by `root`.
                       "ball": "manager" | "owner" | "nobody" | "waiting" | "paused" | null,
                       "ball_text": "<text>" | null, "held_since": "<ISO time>" | null, "now_text": "<sentence>" | null,
                       "now_until": "<time>" | null, "now_reason": "<text>" | null, "stated_until": "<time>" | null,
+                      "helper": {"kind": "delivery" | "session", "name": "<wait_reason>", "alive": true | false | null,
+                                 "since": "<ISO time>", "waited_text": "waited 12 min"} | null,
                       "stated_at", "started_by": "<login>" | null, "age_text",
                       "manager_text": <text> | null,
                       "manager_state": "none" | "started" | "missing" | "gone" | "failed" | "waiting"
@@ -873,7 +875,7 @@ that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (
 one below it, followed by `; ` and the refusal when the merge was refused; else a shown merge refusal (`sprints.merge_refused`),
 `NOW_REFUSED_TEXT` with its reason, below the quota and above every stated hold (#2303; `NOW_QUIET_TEXT` prefixes it when the ball is `nobody`); a stated pause (`sprints.stated_hold`, #1380), `NOW_PAUSED_TEXT` with its reason; a stated wait whose time is ahead
 (or with no clock), `NOW_WAIT_TEXT`, with `now_until` its time and `now_reason` its reason (null for a wait stated without one, and
-under the moving sentence; beside an open card it stands in the card's sentence only with its reason, above; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads); an unread message the console delivered
+under the moving sentence; beside an open card it stands in the card's sentence only with its reason, above; `stated_until` is the time of that wait whatever sentence shows, which `inbox.next_expected` reads; a typed wait, `Report.wait_helper`, whose helper reads gone, `helper_wait.liveness` False, #2490, holds nothing, as a wait whose time has passed, and the published `helper` is that wait's `{kind, name: wait_reason, alive, since: helper_since, waited_text}` while its time is ahead, else null); an unread message the console delivered
 (`sprints.unread`, `delivered_at` set, #1379), `NOW_UNREAD_TEXT`; a wait signal that alone moves
 the sprint (`sprint_wait`), the first of `NOW_CI_TEXT`, `NOW_COMMITTING_TEXT`, `NOW_RELEASE_TEXT` and `NOW_LOCK_TEXT` whose
 signal is inside the window (`NOW_LOCK_POSITION_TEXT`, the place in the queue, in place of `NOW_LOCK_TEXT` when the sprint's
@@ -1090,7 +1092,8 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 
 from agent_tools.console import (
-    card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks, inbox,
+    card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks,
+    helper_wait, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -2184,7 +2187,7 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
                 listed: Collection[str], waits: WaitSignals = NO_WAITS,
                 failed_start: bool = False, deaf: bool = False,
                 prompted: bool = False, account_out: bool = False,
-                signals: tuple[int | None, int | None] = NO_SIGNALS) -> str | None:
+                signals: tuple[int | None, int | None] = NO_SIGNALS, helper_gone: bool = False) -> str | None:
     """Who holds a running sprint's ball (#1086), or None once it has ended. `listed` is the
     `state` of each of the sprint's own listed sessions. The owner when anything waits on them: an
     open item (`waiting`), a brief awaiting a decision, a stall, no progress, an open permission
@@ -2198,14 +2201,15 @@ def sprint_ball(state: SprintState, now_ms: int | None, waiting: int,
     running, and the manager has said so, so the nothing-running line returns only once the stated
     time has passed with nothing running. `waits` are the sprint's wait signals. A `deaf` manager (its transcript
     shows a held, undelivered peer message, #1229) waits on the owner too. `account_out` (`waits_on_reset`, issue 2400): the
-    no-progress mark alone is not the owner's ball while the manager waits on its account's reset."""
+    no-progress mark alone is not the owner's ball while the manager waits on its account's reset. `helper_gone` (#2490)
+    releases a typed wait whose helper `helper_wait.liveness` reads gone."""
     if ended_at(state) is not None:
         return None
     if (waiting or deaf or prompted or brief_pending(state) or state.stalled is not None
             or (no_progress_shown(state, *signals) and not account_out)
             or unwakeable_since(state) is not None or failed_start):
         return BALL_OWNER
-    hold = stated_hold(state, now_ms)
+    hold = stated_hold(state, now_ms, helper_gone)
     if hold is not None:
         return BALL_PAUSED if hold[0] == PAUSED else BALL_WAITING
     quiet_for = sprint_quiet_for(state, now_ms, listed, waits)
@@ -2704,7 +2708,8 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                   lane: Mapping | None = None, held_away: Collection[tuple[str, str]] = (),
                   manager_known_working: bool = False, colleague: str | None = None, room: bool = False,
                   unmoved: bool = False, gone: bool = False, no_room: bool = False, signals: tuple[int | None, int | None] = NO_SIGNALS,
-                  steps: Mapping[str, OpenStep] | None = None) -> dict:
+                  steps: Mapping[str, OpenStep] | None = None, registry: Sequence[SessionState] = (),
+                  runs: Sequence[engine_runs_module.RunState] = ()) -> dict:
     stated_ms = _millis(state.stated_at)
     elapsed = 0 if now_ms is None else now_ms - stated_ms
     if now_ms is not None:
@@ -2739,6 +2744,9 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     if state.manager_session is not None:
         manager_ids.add(state.manager_session)
     waits = wait_signals(state, movement, manager_ids, engine=engine)
+    # The helper a typed wait names (#2490): read from every session and engine run the console holds, fresh on each derive.
+    alive = helper_wait.liveness(None if report is None else report.wait_helper, registry, runs)
+    helper_gone = alive is False
     name, text = sprint_state(state, now_ms, waiting, quota, listed=listed, waits=waits)
     ended = ended_at(state)
     failed = failed_start(state, bool(sessions), managers)
@@ -2756,7 +2764,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     if self_moved and name == QUOTA:
         text = MOVING_TO_ROOM_TEXT
     ball = sprint_ball(state, now_ms, waiting, listed, waits, failed_start=failed, deaf=deaf,
-                       prompted=prompted, account_out=reset_wait, signals=signals)
+                       prompted=prompted, account_out=reset_wait, signals=signals, helper_gone=helper_gone)
     wait = sprint_wait(state, now_ms, listed, waits)
     quiet = sprint_quiet_for(state, now_ms, [*listed, *associated], waits)
     closed = _closed_ms(state)
@@ -2768,7 +2776,16 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
     if now_ms is not None and quiet is not None and not blocked:
         clock_due.flips_at(now_ms, now_ms - quiet + card_entries.HELD_AFTER_MS)  # the sprint is held from then (#2590)
     held = card_entries.held_since(now_ms, quiet, blocked)
-    hold = stated_hold(state, now_ms)
+    standing = stated_hold(state, now_ms)  # the stated wait before its helper is read, which names the instant it ends
+    hold = stated_hold(state, now_ms, helper_gone)
+    helper = None
+    if (report is not None and report.wait_helper is not None and standing is not None and standing[0] == WAIT_UNTIL
+            and ended_at(state) is None):
+        since = None if report.helper_since is None else _millis(report.helper_since)
+        if now_ms is not None and since is not None:
+            clock_due.ago(now_ms, since)  # `waited_text` counts minutes, then hours, then days
+        helper = {"kind": report.wait_helper[0], "name": report.wait_reason, "alive": alive, "since": report.helper_since,
+                  "waited_text": None if now_ms is None or since is None else helper_wait.waited_text(now_ms - since)}
     work = (None if report is None
             else work_words.work_sentence(groups, report.finished, titles, sprint_title(state)))
     idle = (any(group in ("delivery", QUEUED) for _, group in groups) and not engine.moving_issues
@@ -2831,6 +2848,7 @@ def _sprint_entry(state: SprintState, now_ms: int | None, managers: bool, sessio
                       else engine.later_until if now_text == engine.later else None),
         "now_reason": report.wait_reason if stated else None,
         "stated_until": stated_until,
+        "helper": helper,
         "turn": turn.turn, "turn_text": turn.text, "turn_until": turn.until, "turn_to": turn.to, "sign": turn.sign,
         "faults_text": None if ended is not None else faults_text(len(open_faults(state))),
         "lane": lane,
@@ -2934,7 +2952,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                    working_managers: Collection[str] = (), room: Collection[str] = (),
                    unmoved: Collection[str] = (), gone: Collection[str] = (), no_room: Collection[str] = (), colleague_of: Mapping[str, str] | None = None,
                    progress: Mapping[str, tuple[int | None, int | None]] | None = None,
-                   steps: Mapping[str, OpenStep] | None = None) -> dict:
+                   steps: Mapping[str, OpenStep] | None = None,
+                   registry: Sequence[SessionState] = ()) -> dict:
     manager_ids: dict[str, set[str]] = {}
     for sprint in sprints:
         ids = {s.session_id for s in (sprint_sessions or {}).get(sprint.sprint_id, ())}
@@ -2965,7 +2984,8 @@ def _project_entry(state: ProjectState, sessions: Sequence[SessionState],
                               manager_known_working=s.sprint_id in working_managers,
                               colleague=(colleague_of or {}).get(s.sprint_id),
                               room=s.sprint_id in room, unmoved=s.sprint_id in unmoved, gone=s.sprint_id in gone, no_room=s.sprint_id in no_room,
-                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS), steps=steps)
+                              signals=(progress or {}).get(s.sprint_id, NO_SIGNALS), steps=steps,
+                              registry=registry, runs=engine_states)
                 for s in group]
 
     return {
@@ -3678,7 +3698,7 @@ def derive_view(
                               associated=associated, permission_held=permission_held,
                               suite_time=(suite_time or {}).get(s.project_id),
                               held_away=held_away, working_managers=working_managers, colleague_of=colleague_of,
-                              progress=progress, steps=steps)
+                              progress=progress, steps=steps, registry=sessions)
                for s in active]
     quiet_entries = [_project_entry(s, (), runs, now_ms, (), managers, in_sprint,
                                     finished=finished.get(s.project_id, ()), capacity=capacity,

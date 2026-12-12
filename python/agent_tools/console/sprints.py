@@ -186,7 +186,7 @@ owner's, never name the owner for it. It is never invalidated, the log being app
 constants are `QUOTA` (a view state; its text is `manager.account_out_text`, `its account has no allowance left until`), `NO_PROGRESS_TEXT` (`the manager has stopped making progress on {title}`) and `NOT_STUCK`
 (the service's refusal of a continue with no item open). `parse_continue(body)` reads the owner's
 continue write, exactly `parse_withdraw`'s shape and refusals, and returns `(project_id,
-sprint_id)`. `idle` (which this module does not import) reads these fields. `stated_hold(state, now_ms)` (#1380) is
+sprint_id)`. `idle` (which this module does not import) reads these fields. `stated_hold(state, now_ms, helper_gone=False)` (#1380, #2490) is
 the hold the report's own `paused` or `wait_until` puts on them: `(PAUSED, reason)` or `(WAIT_UNTIL,
 time)` while it stands, else `None`; a `wait_until` holds while `now_ms * 1000` is under its
 microseconds (`_wait_us`, exact, never the truncating `_ms`), so a fractional-millisecond deadline holds
@@ -3821,7 +3821,7 @@ def merge_refused(state: SprintState) -> str | None:
     return refused_reason(state.report.status)
 
 
-def stated_hold(state: SprintState, now_ms: int | None) -> tuple[str, str] | None:
+def stated_hold(state: SprintState, now_ms: int | None, helper_gone: bool = False) -> tuple[str, str] | None:
     """The wait or pause the sprint's report states and that still holds, else None (#1380).
 
     `(PAUSED, report.paused)` while the report carries a `paused` reason, `(WAIT_UNTIL,
@@ -3829,13 +3829,17 @@ def stated_hold(state: SprintState, now_ms: int | None) -> tuple[str, str] | Non
     None counts as not reached). The deadline is compared in microseconds (`_wait_us`), never
     through `_ms`, which truncates: a deadline with a fractional millisecond holds through the
     millisecond it falls in and releases on the next, and a whole-millisecond deadline releases at
-    `now_ms` equal to it. A sprint without a report holds nothing.
+    `now_ms` equal to it. A sprint without a report holds nothing. `helper_gone` (#2490,
+    `helper_wait.liveness` reads False) releases a typed wait (`report.wait_helper`) at once: it holds nothing,
+    as a wait whose time has passed.
     """
     report = state.report
     if report is None:
         return None
     if report.paused is not None:
         return PAUSED, report.paused
+    if helper_gone and report.wait_helper is not None:
+        return None
     if report.wait_until is not None and now_ms is not None and (until := _wait_us(report.wait_until)) is not None:
         clock_due.flips_at(now_ms, -(-until // 1000))  # released at the first whole millisecond not under the deadline
     if report.wait_until is not None and (

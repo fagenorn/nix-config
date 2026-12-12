@@ -2,12 +2,17 @@
 
 Run: just agent-workflow-tests
 """
+import dataclasses
 import json
+import unittest
 from datetime import datetime, timedelta, timezone
 
 from . import test_console_sprint_command as commands
 from .test_console_reports import REPORT
+from .test_console_engine_runs import DEAD, LIVE
 from .test_console_sprint_command import run_sprint
+from .test_console_sprint_engine import BASE, ROOT, engine_state
+from .test_console_view import MIN, R, entry, idle_session, iso, line, session
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
@@ -64,3 +69,49 @@ class HelperWaitReportTest(Case):
         self.assertEqual((got.returncode, got.stdout, got.stderr),
                          (0, "sprint: report sent\n", ""))
         self.assertNotIn("wait_helper", svc.recap(sid, token)["report"])
+
+
+def typed_wait(sprint_state, helper, until_ms=R + 25 * MIN):
+    """The sprint with its report stating a typed wait on `helper` since the report itself, ending at `until_ms`."""
+    report = dataclasses.replace(sprint_state.report, wait_until=iso(until_ms), wait_reason=REASON,
+                                 wait_helper=helper, helper_since=iso(R))
+    return dataclasses.replace(sprint_state, report=report)
+
+
+class HelperWaitStateTest(unittest.TestCase):
+    now = R + 12 * MIN
+
+    def shown(self, helper, engine_runs=(), sessions=(idle_session,), now=None, until_ms=R + 25 * MIN):
+        return entry(line(typed_wait(BASE, helper, until_ms), self.now if now is None else now,
+                          sessions=list(sessions), engine_runs=list(engine_runs)))
+
+    def test_the_published_row_carries_the_helper_its_liveness_and_the_waits_age(self):
+        run = ("delivery", ROOT)
+        live = self.shown(run, [engine_state("sprint-moving.jsonl", LIVE)])
+        self.assertEqual(live["helper"], {"kind": "delivery", "name": REASON, "alive": True, "since": iso(R),
+                                          "waited_text": "waited 12 min"})
+        with self.subTest("the run's engine dies and it is polled again"):
+            gone = self.shown(run, [engine_state("sprint-moving.jsonl", DEAD)])
+            self.assertEqual((gone["helper"]["alive"], gone["helper"]["name"]), (False, REASON))
+            self.assertNotEqual(gone["now_text"], "waiting until")
+            self.assertNotEqual(gone["ball"], "waiting")
+        with self.subTest("the same wait with no helper still reads waiting until"):
+            untyped = self.shown(None, [engine_state("sprint-moving.jsonl", DEAD)])
+            self.assertEqual((untyped["now_text"], untyped["ball"], untyped["helper"]), ("waiting until", "waiting", None))
+        with self.subTest("a run the console has not seen reads unknown, and the wait holds"):
+            unknown = self.shown(run)
+            self.assertEqual((unknown["helper"]["alive"], unknown["now_text"]), (None, "waiting until"))
+        with self.subTest("the helper is null once the wait's time has passed"):
+            self.assertIsNone(self.shown(run, now=R + 26 * MIN)["helper"])
+        with self.subTest("the helper is null for a sprint stating no wait"):
+            self.assertIsNone(entry(line(BASE, self.now, sessions=[idle_session]))["helper"])
+
+    def test_a_session_wait_reads_alive_while_the_session_works_and_gone_once_it_ends(self):
+        helper = ("session", "h1")
+        for state, alive in (("working", True), ("waiting_permission", True), ("idle", False), ("ended", False)):
+            with self.subTest(state=state):
+                got = self.shown(helper, sessions=[idle_session, session("h1", state)])
+                self.assertEqual((got["helper"]["kind"], got["helper"]["alive"]), ("session", alive))
+                self.assertEqual(got["now_text"] == "waiting until", alive)
+        with self.subTest("a session the registry does not list"):
+            self.assertIsNone(self.shown(helper)["helper"]["alive"])
