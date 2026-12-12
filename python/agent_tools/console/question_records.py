@@ -79,8 +79,8 @@ sum only the runs whose issues are exactly that one issue; the runs that named i
 for that run id under any session, `[]` when none is retained. A run id that is credential-shaped
 (`project_question.credential_shaped`, #1272) is shown as `RUN_WITHHELD` in `runs` and in an issue's
 `runs` and `shared_runs`, and in a delivery's `run_id` and `session_id`, its figures kept, because the id is the
-name of a directory in the transcript tree. `spend` is None when the view is None,
-and the rest is still written. The caller passes the view as it stands and never waits for a read
+name of a directory in the transcript tree. `spend` is None when the view is None
+or the records are a guest's (`guest=True`, #2625, ADR-console-136), and the rest is still written. The caller passes the view as it stands and never waits for a read
 (ADR-console-128, #2606), so `spend_state` (the service's word, as in the console view) is written
 beside `spend` and `SPEND_STATE_NOTE` tells the session that `reading` means spend is not read yet and
 `unreadable` that the transcripts could not be read, never that nothing was spent. The `transcripts` part holds only what the
@@ -344,8 +344,22 @@ def _spend(project_id: str, view: Mapping, run_issues: Mapping[str, list[int]],
         "sprints": _ranked(sprint_entries, "sprint_id")}
 
 
-def transcripts_part(runs: Sequence[RunDigest]) -> dict:
-    """The aggregates of `runs` by script, phase and issue (see the module docstring)."""
+def _without_dollars(part):
+    """`part` with every `dollars` member removed at any depth (a guest's file holds no spend)."""
+    if isinstance(part, dict):
+        return {key: _without_dollars(value) for key, value in part.items() if key != "dollars"}
+    if isinstance(part, list):
+        return [_without_dollars(value) for value in part]
+    return part
+
+
+def transcripts_part(runs: Sequence[RunDigest], guest: bool = False) -> dict:
+    """The aggregates of `runs` by script, phase and issue (see the module docstring); a `guest`'s hold no dollars."""
+    part = _transcripts_part(runs)
+    return _without_dollars(part) if guest else part
+
+
+def _transcripts_part(runs: Sequence[RunDigest]) -> dict:
     by_script: dict[str, list] = {}
     by_phase: dict[str, list[PhaseFigures]] = {}
     by_issue: dict[int, dict[str, list]] = {}
@@ -397,12 +411,15 @@ def _pairs(rows: Iterable[tuple[int, str]]) -> list[dict]:
     return [{"issue": issue, "status": status} for issue, status in rows]
 
 
-def _sprint_entry(state: sprints.SprintState) -> dict:
+GUEST_STOP_REASON = "could not stop the manager; trying again"  # the guest page's `STOP_FAILED_TEXT`: a stop failure's reason can name a profile
+
+
+def _sprint_entry(state: sprints.SprintState, guest: bool = False) -> dict:
     report, closing = state.report, state.closing
     return {
         "sprint_id": state.sprint_id, "title": sprints.sprint_title(state), "goal": state.goal,
         "stated_at": state.stated_at, "ended_at": sprints.ended_at(state),
-        "stop_reason": state.stop_reason,
+        "stop_reason": GUEST_STOP_REASON if guest and state.stop_reason is not None else state.stop_reason,
         "report": None if report is None else {
             "at": report.at, "status": report.status, "phase": report.phase,
             "next_step": report.next_step, "issues": _pairs(report.issues)},
@@ -490,9 +507,14 @@ def project_records(
     project_id: str, *, root: str, events: Iterable[Event], spend: Mapping | None, spend_state: str,
     live_runs: Collection[tuple[str, str]], sprint_states: Mapping[str, sprints.SprintState],
     inbox: Mapping[tuple[str, str], "InboxRecord"], written_at: str,
-    transcripts: Sequence[RunDigest] | None = None,
+    transcripts: Sequence[RunDigest] | None = None, guest: bool = False,
 ) -> dict:
-    """The records of `project_id` (see the module docstring); `root` is its checkout root."""
+    """The records of `project_id` (see the module docstring); `root` is its checkout root.
+
+    A `guest`'s records hold no spend, which stays the owner's (ADR-console-086, ADR-console-136); `spend` is None
+    whatever the view holds, and the `transcripts` part of a deep question holds no `dollars`. They hold no account or
+    profile name either: no section carries one (a sprint's `stop_reason`, which can name a profile, is `GUEST_STOP_REASON`), so a guest's file and the owner's differ only in those figures.
+    """
     rows = sorted(events, key=lambda event: event.seq)
     seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
     left = _earlier_owner_left(rows, project_id, root)
@@ -503,13 +525,13 @@ def project_records(
                   key=lambda entry: (str(entry["waiting_since"]), str(entry["key"])))
     return {
         "project_id": project_id, "written_at": written_at,
-        "spend": None if spend is None else _spend(
+        "spend": None if guest or spend is None else _spend(
             project_id, spend, {run: list(issues) for run, issues in run_issues(rows, project_id).items()},
             sprint_states, _excluded_through(rows, project_id, root)),
         "spend_state": spend_state, "spend_state_note": SPEND_STATE_NOTE,
-        "sprints": [_sprint_entry(state) for state in own_sprints],
+        "sprints": [_sprint_entry(state, guest) for state in own_sprints],
         "deliveries": _deliveries(seen_rows, live_runs),
         "activations": _activations(
             rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq)),
         "held_checks": held,
-        "transcripts": None if transcripts is None else transcripts_part(transcripts)}
+        "transcripts": None if transcripts is None else transcripts_part(transcripts, guest)}
