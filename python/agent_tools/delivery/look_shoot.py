@@ -5,9 +5,14 @@ A project that declares `bindings.workflow.screenshot` (`{command, output}`) nam
 prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `failed` and `none`,
 1 for `error`, 2 for usage.
 
-    look-shoot shoot --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path>
+    look-shoot shoot --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path> --states <a,b>
 
-1. With no screenshot binding, `shoot` prints `{"verdict": "none"}`.
+1. With no screenshot binding, or an empty or absent `--states`, `shoot` prints `{"verdict": "none"}` before any
+   checkout. `--states` (issue 2707) names the look's page states, issue order, comma-joined: one or two names
+   of the form `[a-z0-9][a-z0-9-]*`; a name that breaks the pattern, or more than two names, is a usage error
+   (exit 2). Both runs get `LOOK_STATES=<a,b>` in their environment, whether or not the entry's `env` declares
+   it. The recipe's side: it writes one `<state>-<width>.png` per state and width into `output`, exits 0, and
+   writes no picture for a state it does not know.
 2. Otherwise it runs the command twice, for `before` (the integration branch tip: `origin/<name>`
    when the remote-tracking ref exists, else the local branch) and then `after` (`--head`). Each run
    is in its own throwaway checkout, `<run-dir>/look/checkout-<sha>`, made with
@@ -56,6 +61,9 @@ MAX_BYTES = 2 * 1024 * 1024
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 HEAD = re.compile(r"[0-9a-f]{40}")
+STATE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+STATES_LIMIT = 2
+STATES_ENV = "LOOK_STATES"
 
 
 class ShootFailed(Exception):
@@ -92,9 +100,10 @@ def remove_checkout(root: Path, checkout: Path) -> None:
     shutil.rmtree(checkout, ignore_errors=True)
 
 
-def command_env(entry: dict) -> dict[str, str]:
+def command_env(entry: dict, states: str = "") -> dict[str, str]:
     names = (*KEPT_ENV, build_slot.ENV, build_slot.DIR_ENV, *entry.get("env", ()))
-    return {name: os.environ[name] for name in names if name in os.environ}
+    kept = {name: os.environ[name] for name in names if name in os.environ}
+    return {**kept, STATES_ENV: states} if states else kept
 
 
 def pictures_of(output: Path) -> list[Path]:
@@ -137,7 +146,7 @@ def confined(checkout: Path, output: str, run: str) -> Path:
 
 
 def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: str,
-                    run: str) -> list[tuple[str, bytes]]:
+                    run: str, states: str = "") -> list[tuple[str, bytes]]:
     """Shoot `sha` in `checkout`; the run's pictures as (name, bytes), sorted by name, all checked."""
     remove_checkout(root, checkout)
     git(root, "worktree", "add", "--detach", "--force", str(checkout), sha)
@@ -150,7 +159,7 @@ def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: s
         target.mkdir(parents=True)
         cwd = checkout / Path(entry["cwd"]).relative_to(root)
         try:
-            done = subprocess.run(entry["argv"], cwd=cwd, env=command_env(entry),
+            done = subprocess.run(entry["argv"], cwd=cwd, env=command_env(entry, states),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, timeout=RUN_SECONDS, check=False,
                                   pass_fds=build_slot.fds())
@@ -172,7 +181,9 @@ def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: s
         remove_checkout(root, checkout)
 
 
-def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str) -> dict:
+def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, states: str = "") -> dict:
+    if not states:
+        return {"verdict": "none"}
     snapshot = resolve_project.resolve(repo_root)
     screenshot = snapshot["bindings"]["workflow"].get("screenshot")
     if screenshot is None:
@@ -184,7 +195,7 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str) -> d
     shutil.rmtree(staging, ignore_errors=True)
     runs = (("before", tip_of(root, integration_branch)), ("after", head))
     read = {run: run_in_checkout(root, look / f"checkout-{sha}", sha, entry,
-                                 screenshot["output"], run)
+                                 screenshot["output"], run, states)
             for run, sha in runs}
     total = sum(len(found) for found in read.values())
     if total > MAX_PICTURES:
@@ -230,6 +241,14 @@ def shot_pictures(run_dir: str, head: str) -> list[dict]:
     return listed(final, names) if all(names.values()) else []
 
 
+def states_of(text: str, parser: argparse.ArgumentParser) -> str:
+    """`text` as given when it is empty or one or two comma-separated state names; a usage error otherwise."""
+    names = text.split(",") if text else []
+    if len(names) > STATES_LIMIT or not all(STATE_NAME.fullmatch(name) for name in names):
+        parser.error(f"--states must be at most {STATES_LIMIT} comma-separated names of the form [a-z0-9][a-z0-9-]*")
+    return text
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="look-shoot", description="Shoot a look's pictures with the project's screenshot command.")
@@ -239,6 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--integration-branch", required=True)
     sub.add_argument("--head", required=True, type=lambda text: text if HEAD.fullmatch(text)
                      else parser.error("--head must be 40 lowercase hex"))
+    sub.add_argument("--states", default="", type=lambda text: states_of(text, parser))
     sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     return parser
 
@@ -246,7 +266,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        result = shoot(args.repo_root, args.integration_branch, args.head, args.run_dir)
+        result = shoot(args.repo_root, args.integration_branch, args.head, args.run_dir, args.states)
     except resolve_project.ContractError as error:
         resolve_project.emit_json({"verdict": "error", "error": {
             "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})

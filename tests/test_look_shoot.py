@@ -52,12 +52,12 @@ def snapshot(root, screenshot):
 
 
 class LookShootTest(unittest.TestCase):
-    def shoot(self, root, run_dir, tip, head, resolved):
+    def shoot(self, root, run_dir, tip, head, resolved, states="desk-rows"):
         out = io.StringIO()
         with mock.patch.object(look_shoot.resolve_project, "resolve", return_value=resolved), \
                 contextlib.redirect_stdout(out):
             code = look_shoot.main(["shoot", "--repo-root", str(root), "--integration-branch", tip,
-                                    "--head", head, "--run-dir", str(run_dir)])
+                                    "--head", head, "--run-dir", str(run_dir), "--states", states])
         self.assertEqual(code, 0)
         return json.loads(out.getvalue())
 
@@ -217,6 +217,41 @@ class LookShootTest(unittest.TestCase):
             registered = git(root, "worktree", "list", "--porcelain")
             self.assertIn(str(other), registered)
             self.assertNotIn(str(leftover), registered)
+
+    def test_both_runs_receive_the_look_states_their_entry_does_not_declare(self):
+        stub = PNG_SOURCE + (
+            "import os\n"
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "value = os.environ['LOOK_STATES']\n"
+            "for name in value.split(','):\n"
+            "    (out / f'{name}-w.png').write_bytes(png(value.encode()))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, head = self.repository(tmp, {"stub.py": stub})
+            run_dir = Path(tmp).resolve() / "run"
+            resolved = snapshot(root, {"command": "shoot", "output": "shots"})
+            self.assertEqual(resolved["bindings"]["commands"]["shoot"]["env"], [])
+            result = self.shoot(root, run_dir, "main", head, resolved, "desk-rows,stopped-runs")
+            self.assertEqual(result["verdict"], "shot")
+            shot = run_dir / "look" / head
+            for run in ("before", "after"):
+                self.assertEqual(sorted(p.name for p in (shot / run).iterdir()),
+                                 ["desk-rows-w.png", "stopped-runs-w.png"])
+                for path in (shot / run).iterdir():
+                    self.assertIn(b"note\0desk-rows,stopped-runs", path.read_bytes())
+            shutil.rmtree(run_dir)
+            for states in ("", "Desk", "a,b,c", "a,,b"):
+                with self.subTest(states=states):
+                    if states:
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                            self.shoot(root, run_dir, "main", head, resolved, states)
+                        self.assertEqual(raised.exception.code, 2)
+                    else:
+                        self.assertEqual(self.shoot(root, run_dir, "main", head, resolved, states),
+                                         {"verdict": "none"})
+                    self.assertFalse((run_dir / "look").exists())
 
 
 if __name__ == "__main__":
