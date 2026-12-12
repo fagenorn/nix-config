@@ -3036,7 +3036,7 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     """
     deep_text = _deep_text(questions, spend)
     groups = project_question.threads(questions)
-    continuable = lambda group: not owner_view or group[0].by is None  # noqa: E731
+    continuable = lambda group: not owner_view or group[0].by is None  # noqa: E731 -- a one-line predicate over `owner_view`, used twice below
     lasts = {group[-1].question_id for group in groups if continuable(group)}
 
     def one(question: project_question.AskedQuestion) -> dict:

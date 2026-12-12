@@ -63,6 +63,13 @@ client trust in `~/.claude.json` as well as in every profile (`agent_tools.conso
 It is given `trust_at_start` (#1183), so every registered project is granted its folder trust in every
 profile at start.
 
+It is given `started=`, the `time.monotonic()` taken when `start_stamp` is imported, the first import of this module (#2728): the
+service writes one stderr line, `console: start two_minutes ...`, when the process is two minutes old, with the seconds to the first
+answered state read, the first published view and the first spend read, the processor seconds by named step with the rest and the
+resident memory at each mark (`agent_tools.console.start_cost`, `ConsoleService.start`). The ages miss only the interpreter's
+boot and the `agent_tools` package import before the stamp; the line's `boot` step still counts them, as process time begins with the
+process. Nothing of it is persisted.
+
 `--guest-socket PATH` (absolute, no default) makes the guest door a Unix socket at PATH inside a
 mode-0700 folder the console creates (#1299, ADR-console-077); a socket that cannot be made, or one
 another console still listens on, is `console: cannot listen on unix:<PATH>: <error>`, exit 1. Without
@@ -115,6 +122,7 @@ repository for each day with no run by 09:00 local time and each run that ended 
 
 from __future__ import annotations
 
+from agent_tools.console.start_stamp import STARTED  # first, so the start line's age counts the imports below
 import argparse
 import re
 import signal
@@ -212,7 +220,7 @@ def main(argv: list[str] | None = None) -> int:
     lock_bump_flags(parser, args)
     try:
         console = service.ConsoleService(
-            service.default_store(), service.default_registry(), port=args.port, guest_socket=args.guest_socket,
+            service.default_store(), service.default_registry(), port=args.port, guest_socket=args.guest_socket, started=STARTED,
             tracker=inbox.read_items, pull_reader=movement.read_pulls,
             title_reader=movement.read_titles, state_reader=movement.read_issue_states, suite_time_reader=suite_time.read, launcher=manager.launcher_for(sys.platform),
             nudger=nudge.nudger_for(sys.platform), stopper=manager.stopper_for(sys.platform),
