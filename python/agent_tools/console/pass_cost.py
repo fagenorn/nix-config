@@ -35,7 +35,7 @@ difference between the two runs is what the host itself adds to a pass.
 append-only triggers dropped there) and the service's clock and its log's clock stand at that time. It implies
 `--store-only`, since the host's directories hold the present, not that time.
 
-A stage is timed by wrapping the functions the pass names (the callees of `_rebuild_pass`, `_plan`, `_view_inputs`,
+A stage is timed by wrapping the functions the pass names (the callees of `_run_pass`, the body of `_rebuild_pass`, `_plan`, `_view_inputs`,
 `_next_numbers`, `_derive`, `_publish_derived` and `derive_view`, read from their code) for the length of the run and
 restoring them after. A function nested inside another has no row of its own and counts to the function that holds it.
 """
@@ -80,11 +80,11 @@ GUEST_MEMBERS = frozenset({"tracker_sprint", "scoped", "pool_view", "own_tokens"
 # The methods whose own body is a stage's row, and the name of each.
 SERVICE_STAGES = {"_plan": "_plan (rest)", "_view_inputs": "_view_inputs (rest)", "_next_numbers": "_next_numbers",
                   "_derive": "_derive (rest)", "_publish_derived": "publish", "_keep_numbers": "_keep_numbers",
-                  "_rebuild_pass": "_rebuild_pass (rest)"}
+                  "_run_pass": "_run_pass (rest)"}
 # `(owner, root)`: the callees of each root are wrapped, labelled by the group of the first root that names them.
 SERVICE_ROOTS = (("_view_inputs", "view_inputs"), ("_next_numbers", "next_numbers"), ("_plan", "plan"),
                  ("_derive", "derive step"), ("_publish_derived", "publish"), ("_keep_numbers", "keep numbers"),
-                 ("_rebuild_pass", "pass"))
+                 ("_run_pass", "pass"))
 
 
 class Meter:

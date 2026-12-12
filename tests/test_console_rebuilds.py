@@ -16,7 +16,7 @@ import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import peer, service, signin, spend, suite_time
+from agent_tools.console import card_entries, engine_runs, guest, held_checks, peer, service, signin, spend, suite_time, view
 from agent_tools.console.event_log import (
     PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
@@ -38,6 +38,19 @@ COLLEAGUE = "colleague@example.invalid"
 # or the pass's own bookkeeping that releasing `_ingest` reads.
 FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_name", "_launcher", "_nudger", "_revive_since_ms",
                    "_ingest", "_stale", "_marked", "_drawn"})
+
+
+class MovingHealth(dict):
+    """A health map whose membership test moves the processor clock `thread` by `seconds`, counting the tests in `tested`.
+
+    `derive_view` tests it for each registered project, in its `progress` section and nowhere else."""
+
+    thread, seconds, tested = [0.0], 0.0, [0]
+
+    def __contains__(self, key):
+        self.tested[0] += 1
+        self.thread[0] += self.seconds
+        return super().__contains__(key)
 
 
 def without_held(lines):
@@ -686,7 +699,7 @@ class PassCountTest(Case):
                 run()
 
         def lines():
-            return [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+            return [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
 
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -741,9 +754,268 @@ class PassCountTest(Case):
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
             svc.poll_pass_counts()
-        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r" skipped 3 run 1 .* held \d+ cpu process=7\.25 inside=5\.75 plan=2\.50 draw=1\.00 write=2\.00 rest=0\.25 reads=0 at_bound=0 read_cpu=0\.00$")
+
+    def test_the_hourly_parts_line_splits_drawing_by_named_part_summing_to_the_draw_figure(self):
+        support.write_registry(self.registry, support.entries(2))
+        self.store.parent.mkdir(parents=True, exist_ok=True)
+        log = EventLog(self.store)
+        log.append([(SHARING_TAILNET, None, {"shared": True}),  # a shared service: a run pass derives a guest's view too
+                    (SHARING_COLLEAGUE, None, {"login": COLLEAGUE, "projects": ["owner/p01"]})])
+        log.close()
+        status = {"Self": {"DNSName": "desk.invented-tailnet.ts.net.", "TailscaleIPs": ["100.64.0.1"]}}
+        now, thread = [self.START], [0.0]
+        svc = self.start(guest_socket=support.guest_socket_path(self), status_reader=lambda: status, serve_seconds=3600,
+                         session_poll_seconds=3600, prober=lambda probe: None, verify_signature=False, clock=lambda: now[0],
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: thread[0])  # every second is a pass's: nothing is left outside
+        MovingHealth.thread, MovingHealth.seconds = thread, 0.0  # in place for the set-up passes: a new health reading is an input
+        svc._health = MovingHealth({"owner/p00": view.ReadState(True, "2026-12-10T10:00:00Z")})
+        svc.poll_serve()
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc.cpu_meter.take()  # what the set-up passes charged is not the hour under test
+        MovingHealth.seconds, MovingHealth.tested = 0.03125, [0]
+        calls = {}
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first, counting its calls
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                calls[name] = calls.get(name, 0) + 1
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        def lines():
+            return [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(view, "lanes", stepped(view, "lanes", 0.5)), \
+                mock.patch.object(view, "host_time", stepped(view, "host_time", 0.25)), \
+                mock.patch.object(view, "_project_entry", stepped(view, "_project_entry", 1.0)), \
+                mock.patch.object(guest, "scrub", stepped(guest, "scrub", 2.0)), \
+                mock.patch.object(held_checks, "daily_cards", stepped(held_checks, "daily_cards", 0.125)), \
+                mock.patch.object(card_entries, "approved_pictures", stepped(card_entries, "approved_pictures", 4.0)), \
+                mock.patch.object(engine_runs, "project_lines", stepped(engine_runs, "project_lines", 8.0)), \
+                mock.patch.object(view, "count_line", stepped(view, "count_line", 16.0)), \
+                mock.patch.object(service, "derive_view", stepped(service, "derive_view", 32.0)):  # before the first section: no part's
+            svc._publish(cause="poll_sessions")  # skipped
+            svc._publish(cause="due")  # run: the owner's derive and one guest's
+            svc._publish(cause="poll_sessions")
+            svc._publish(cause="poll_sessions")
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+            svc.poll_pass_counts()
+            first = lines()
+            now[0] = self.START + 2 * self.HOUR  # an hour with no pass
+            svc.poll_pass_counts()
+        self.assertEqual(calls["scrub"], 1)
+        # Each section's amount is its own power of two, so a label on the wrong section changes its line.
+        amounts = {"guest": 2.0 * calls["scrub"], "entries": 1.0 * calls["_project_entry"], "lanes": 0.5 * calls["lanes"],
+                   "host_time": 0.25 * calls["host_time"], "held_checks": 0.125 * calls["daily_cards"],
+                   "progress": 0.03125 * MovingHealth.tested[0], "cards": 4.0 * calls["approved_pictures"],
+                   "engine_lines": 8.0 * calls["project_lines"], "statement": 16.0 * calls["count_line"]}
+        remainder = 32.0 * calls["derive_view"]  # drawing's seconds in no part
+        self.assertEqual(calls["derive_view"], 2)  # the owner's and the guest's
+        self.assertGreater(MovingHealth.tested[0], 0)
+        drawn = sum(amounts.values()) + remainder
+        expected = ",".join(f"{name}={seconds:.2f}" for name, seconds in sorted(amounts.items(), key=lambda item: (-item[1], item[0])))
+        self.assertEqual(len(first), 2, "one passes line and one passes_cpu line")
+        self.assertEqual(len([line for line in first if line.startswith("console: passes ")]), 1)
+        self.assertEqual(without_held(first[:1]), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
+        self.assertRegex(first[0], rf" draw={drawn:.2f} write=0\.00 ")
+        self.assertEqual(re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside (\S+) meter 0\.00 timings [1-9]\d*", first[1]).group(1, 2, 3),
+                         (f"{expected},rest={remainder:.2f}", "compare=0.00,copy=0.00,plan=0.00,signature=0.00,rest=0.00", "-"))  # the steps no clock moved
+        self.assertEqual(lines()[3], "console: passes_cpu 2026-12-10T11 draw - plan - outside - meter 0.00 timings 0")
+        self.assertEqual(len(lines()), 4, "each hour: its passes line and its parts line, nothing per pass")
+
+    def drawing_service(self, now, thread):
+        """A service on fake clocks (`now`, and the processor clock `thread`) past its set-up passes, its drawing meter empty."""
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc.cpu_meter.take()
+        return svc
+
+    @staticmethod
+    def stepped(thread, owner, name, seconds, then=lambda: None):
+        """`name` of `owner` as it was, moving the processor clock `thread` (a one-item list) by `seconds` and calling `then` first."""
+        original = getattr(owner, name)
+
+        def call(*args, **kwargs):
+            thread[0] += seconds
+            then()
+            return original(*args, **kwargs)
+        return call
+
+    def test_an_hour_rolling_over_during_a_derive_keeps_the_drawing_parts_with_their_total(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        err = io.StringIO()
+
+        def roll():
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()  # a poll lands between a section's lap and the end of the derive
+
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(view, "lanes", self.stepped(thread, view, "lanes", 0.5)), \
+                mock.patch.object(view, "host_time", self.stepped(thread, view, "host_time", 0.25, roll)):
+            svc._publish(cause="due")
+            now[0] = self.START + 2 * self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 4)
+        # The first hour ends mid-derive: with the lap recorded at once it would show lanes=0.50 over a draw of 0.00.
+        self.assertIn(" draw=0.00 ", lines[0])
+        self.assertRegex(lines[1], r" draw - plan \S+ outside ")
+        self.assertIn(" draw=0.75 ", lines[2])
+        group = re.fullmatch(r"console: passes_cpu 2026-12-10T11 draw (\S+) plan .*", lines[3]).group(1)
+        self.assertRegex(group, r"^lanes=0\.50,host_time=0\.25(,\w+=0\.00)*,rest=0\.00$")
+
+    def test_a_derive_that_fails_to_encode_still_counts_its_drawing_with_its_parts(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        err = io.StringIO()
+
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(view, "lanes", self.stepped(thread, view, "lanes", 0.5)), \
+                mock.patch.object(service, "encode_view", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            svc._publish(cause="due")
+        with contextlib.redirect_stderr(err):
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertIn(" draw=0.50 ", lines[0])
+        group = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan .*", lines[1]).group(1)
+        self.assertRegex(group, r"^lanes=0\.50(,\w+=0\.00)*,rest=0\.00$")  # without the draw seconds rest would read -0.50
+
+    def test_the_hourly_parts_line_splits_planning_by_step_summing_to_the_plan_figure(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread = [self.START], [0.0]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc.cpu_meter.take()  # what the set-up passes charged is not the hour under test
+        calls = {}
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first, counting its calls
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                calls[name] = calls.get(name, 0) + 1
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(svc, "_input_signature", stepped(svc, "_input_signature", 0.125)), \
+                mock.patch.object(svc, "_plan", stepped(svc, "_plan", 1.0)), \
+                mock.patch.object(svc, "_pin_signature", stepped(svc, "_pin_signature", 0.5)), \
+                mock.patch.object(service, "_same_signature", stepped(service, "_same_signature", 0.25)):
+            svc._publish(cause="poll_sessions")  # skipped: a signature and its comparison
+            svc._publish(cause="due")  # run: two signatures, one plan, one pin
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        self.assertEqual(calls, {"_input_signature": 3, "_same_signature": 1, "_plan": 1, "_pin_signature": 1})
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r" skipped 1 run 1 .* cpu process=0\.00 inside=2\.12 plan=2\.12 draw=0\.00 write=0\.00 rest=0\.00 ")
+        parts = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside \S+ meter 0\.00 timings [1-9]\d*", lines[1]).group(2)
+        self.assertEqual(parts, "plan=1.00,copy=0.50,signature=0.38,compare=0.25,rest=0.00")
+
+    def test_the_hourly_parts_line_splits_the_seconds_outside_passes_by_named_part(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread, process = [self.START], [0.0], [0.0]
+        calls = {}
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first, counting its calls
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                calls[name] = calls.get(name, 0) + 1
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        def peer_read(client, server):
+            calls["peer"] = calls.get("peer", 0) + 1
+            thread[0] += 0.25
+            return support.OWNER_PEER(client, server)
+
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False, peer_reader=peer_read,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: process[0])
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc.cpu_meter.take()  # what the set-up passes and reads charged is not the hour under test
+        calls.clear()
+        err = io.StringIO()
+        answered = threading.Event()
+        do_get = service.ConsoleHandler.do_GET
+
+        def get_then_signal(handler):
+            try:
+                do_get(handler)
+            finally:
+                answered.set()
+
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(service.ConsoleHandler, "do_GET", get_then_signal), \
+                mock.patch.object(view, "lanes", stepped(view, "lanes", 0.5)), \
+                mock.patch.object(svc, "_poll_spend", stepped(svc, "_poll_spend", 2.0)), \
+                mock.patch.object(svc, "poll_sessions", stepped(svc, "poll_sessions", 4.0)), \
+                mock.patch.object(svc, "need_view", stepped(svc, "need_view", 1.0)):
+            svc._due_ms = 0  # the round's `poll_due` is due: it runs a pass inline, which its part must not count again
+            svc._poll_round()
+            svc._spend_step()
+            connection = http.client.HTTPConnection(*svc.address, timeout=5)
+            try:
+                connection.request("GET", "/api/state")
+                response = connection.getresponse()
+                response.read()
+                self.assertEqual(response.status, 200)
+                # The answer can be read before the handler leaves its `door_get` part, so the hour waits for the handler to return.
+                self.assertTrue(answered.wait(5), "the handler returned")
+            finally:
+                connection.close()
+            now[0] = self.START + self.HOUR
+            process[0] = 40.0
+            svc.poll_pass_counts()
+        self.assertEqual((calls["peer"], calls["_poll_spend"], calls["poll_sessions"], calls["need_view"]), (1, 1, 1, 1))
+        inside = 0.5 * calls["lanes"]
+        self.assertGreater(inside, 0.0)
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], rf" cpu process=40\.00 inside={inside:.2f} ")
+        amounts = {"spend": 2.0, "session_poll": 4.0, "peer": 0.25, "door_get": 1.0,  # the door's own seconds leave out its peer's
+                   **dict.fromkeys(("delivery_poll", "engine_poll", "renudge", "stop_poll", "revive", "idle_nudge", "retry",
+                                    "due_poll", "pass_counts_poll"), 0.0)}  # due_poll: its pass is inside, counted in no part
+        expected = ",".join(f"{name}={seconds:.2f}" for name, seconds in sorted(amounts.items(), key=lambda item: (-item[1], item[0])))
+        rest = 40.0 - inside - sum(amounts.values())
+        group = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw \S+ plan \S+ outside (\S+) meter 0\.00 timings [1-9]\d*", lines[1]).group(1)
+        self.assertEqual(group, f"{expected},rest={rest:.2f}")
 
     def test_the_hourly_line_carries_the_state_reads_processor_seconds_count_and_count_at_the_bound(self):
         support.write_registry(self.registry, support.entries(2))
@@ -785,7 +1057,7 @@ class PassCountTest(Case):
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
             svc.poll_pass_counts()
-        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r" reads=2 at_bound=1 read_cpu=0\.50$")
 
@@ -834,7 +1106,7 @@ class PassCountTest(Case):
             svc._publish(cause="due")  # the floor's pass
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
-        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
         self.assertEqual(without_held(lines), ["console: passes 2026-12-10T10 skipped 6 run 2 by account_numbers=1,floor=1 "
                                                "quiet capacity=3 last_listed=2 both=1 writes 0 median - worst - "
                                                "peer unreadable=0 not_found=0 other_user=0 rescued=0"])
@@ -866,13 +1138,13 @@ class PassCountTest(Case):
                     connection.close()
             self.assertEqual((statuses, answers), ([200, 403, 403, 403], []))
             svc.poll_pass_counts()
-            self.assertEqual([line for line in err.getvalue().splitlines() if line.startswith("console: passes")], [],
+            self.assertEqual([line for line in err.getvalue().splitlines() if line.startswith("console: passes ")], [],
                              "no line within the hour")
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
             now[0] = self.START + 2 * self.HOUR
             svc.poll_pass_counts()
-        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
         self.assertEqual(len(lines), 2)
         first, second = without_held(lines)
         self.assertTrue(first.endswith(" peer unreadable=1 not_found=1 other_user=1 rescued=1"), first)
@@ -907,7 +1179,7 @@ class PassCountTest(Case):
             svc.poll_due()
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
-        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
         self.assertEqual(len(lines), 1)
         self.assertIn(" by account_numbers=3,floor=1,profiles_read=1", lines[0])
 
@@ -1022,7 +1294,7 @@ class PassCountTest(Case):
         with contextlib.redirect_stderr(err):
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
-        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes ")]
         self.assertEqual(len(lines), 1)
         self.assertIn(" writes 3 median 5.00 worst 7.50", lines[0])
 
@@ -1042,7 +1314,7 @@ class PassCountTest(Case):
             now[0] = self.START + hours * self.HOUR
             before = err.getvalue()
             svc.poll_pass_counts()
-            lines = [line for line in err.getvalue()[len(before):].splitlines() if line.startswith("console: passes")]
+            lines = [line for line in err.getvalue()[len(before):].splitlines() if line.startswith("console: passes ")]
             self.assertEqual(len(lines), 1)
             return int(re.search(r" held (\d+)(?: cpu .*)?$", lines[0]).group(1))
 
