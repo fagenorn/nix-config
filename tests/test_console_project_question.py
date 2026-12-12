@@ -2018,6 +2018,27 @@ class QuestionFoldTest(unittest.TestCase):
                 self.assertEqual(project_question.withhold(address),
                                  (project_question.WITHHELD_TEXT, 1))
 
+    def test_an_email_check_over_a_long_line_with_no_domain_is_linear_and_still_finds_an_address_after_it(self):
+        for size in (50_000, 100_000):  # a pattern retried at each character would take minutes at these sizes
+            with self.subTest(size=size):
+                started = time.monotonic()
+                self.assertEqual(project_question.withhold("a" * size + "@"), ("a" * size + "@", 0))
+                self.assertEqual(project_question.withhold("@" * size), ("@" * size, 0))
+                self.assertEqual(project_question.withhold("a" * size + "@x.io"), (project_question.WITHHELD_TEXT, 1))
+                self.assertLess(time.monotonic() - started, 5.0)
+
+    def test_an_answer_stored_before_the_lines_were_withheld_is_withheld_when_the_log_is_read(self):
+        stored = "Answer: ok\nmail someone@example.org\nkey " + "h" + "f_" + "abcd12" * 5
+        result = project_question.asked_questions([
+            _asked(2, self.P1, "q1"), _answered(3, self.P1, "q1", outcome="answered", answer=stored),
+            _asked(4, self.P1, "q2"), _answered(5, self.P1, "q2", outcome="failed", reason="no account for me@example.org")])
+        q1, q2 = result[self.P1]
+        self.assertEqual(q1.answer, "Answer: ok\n" + project_question.WITHHELD_TEXT)
+        self.assertEqual(q2.reason, project_question.WITHHELD_TEXT)
+        again = project_question.asked_questions([
+            _asked(2, self.P1, "q1"), _answered(3, self.P1, "q1", outcome="answered", answer=q1.answer)])
+        self.assertEqual(again[self.P1][0].answer, q1.answer)
+
     def rows(self):
         return [
             _asked(2, self.P1, "q1"),

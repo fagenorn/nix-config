@@ -492,7 +492,25 @@ def credential_shaped(text: str) -> bool:
 
 
 # The last label is letters, so a version pin (`actions/checkout@v4.1.1`, `react@18.2.0`) is not an address.
-_EMAIL = re.compile(r"[^\s@<>\"']+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", re.ASCII)
+_EMAIL_LOCAL_END = re.compile(r"[^\s@<>\"']", re.ASCII)
+_EMAIL_DOMAIN = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}", re.ASCII)
+
+
+def _has_email(line: str) -> bool:
+    """Whether `line` holds an address: a local part character, `@`, then a dotted domain ending in letters.
+
+    Each `@` is looked at once, by the character before it and the domain after it, so a long line with no `@` (or none
+    that opens a domain) costs one pass; a pattern that began at every character of the local part would scan the line again
+    from each one (quadratic on a tool result of one long word).
+    """
+    at = line.find("@")
+    while at != -1:
+        if at > 0 and _EMAIL_LOCAL_END.match(line, at - 1) and _EMAIL_DOMAIN.match(line, at + 1):
+            return True
+        at = line.find("@", at + 1)
+    return False
+
+
 WITHHELD_TEXT = "Some lines were withheld because they held a key, token or email address."
 
 
@@ -503,7 +521,7 @@ def withhold(text: str) -> tuple[str, int]:
     """
     kept, count = [], 0
     for line in text.split("\n"):
-        if credential_shaped(line) or _EMAIL.search(line):
+        if credential_shaped(line) or _has_email(line):
             count += 1
         else:
             kept.append(line)
@@ -519,7 +537,7 @@ def _masked(text: str) -> str:
 
     A letter of two bytes becomes two `*`, so a file's byte size, the spend reader's cursor, does not change.
     """
-    return "\n".join("*" * len(line.encode("utf-8", "surrogateescape")) if credential_shaped(line) or _EMAIL.search(line) else line
+    return "\n".join("*" * len(line.encode("utf-8", "surrogateescape")) if credential_shaped(line) or _has_email(line) else line
                      for line in text.split("\n"))
 
 
@@ -1103,6 +1121,10 @@ def _answered(question: AskedQuestion, event: Event) -> AskedQuestion:
         state, answer, reason = FAILED, None, UNREADABLE_TEXT
     else:
         state, answer = (TIMED_OUT if outcome == TIMED_OUT else FAILED), None
+    # A row stored before the lines were withheld at write time may still hold a credential or an address (#2625); the
+    # fold withholds again, which changes nothing in a row that was already withheld.
+    answer = None if answer is None else withhold(answer)[0]
+    reason = None if reason is None else withhold(reason)[0]
     return replace(question, state=state, answer=answer, reason=reason, answered_at=event.at)
 
 
