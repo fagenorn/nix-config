@@ -4246,6 +4246,25 @@ class ScreenshotStyleTest(unittest.TestCase):
         self.assertEqual(self.styled(faint, [row("4.5", selector=".f", pseudo="::placeholder")]),
                          ("c: .f::placeholder contrast is 1.94",))
 
+    def test_contrast_counts_each_columns_glass_layer_over_the_lightest_and_darkest_background(self) -> None:
+        # The column glass is a ::before layer, not an ancestor's fill, so the reading must take it as the surface under the text (#2627).
+        # Expected ratios are worked by hand from the WCAG formula: rgba(30, 32, 48, .82) over white is rgb(70, 72, 85), over black rgb(25, 26, 39).
+        glass = ('<style>.col { position: relative } .col::before { content: ""; position: absolute; inset: 0; z-index: -1;'
+                 ' background: rgba(30, 32, 48, 0.82) }</style>')
+
+        def row(value):
+            return style_row("c", **{"selector": ".t", "prop": "color", "want": "contrast", "value": value})
+
+        for column in ("main", "aside"):
+            with self.subTest(column=column):
+                def page(fg, inner="{}"):
+                    return f'{glass}<{column} class="col side">{inner.format(f"<p class=t style=color:{fg}>x</p>")}</{column}>'
+                self.assertEqual(self.styled(page("#cad3f5"), [row("99")]), ("c: .t contrast is 6.08",))
+                self.assertEqual(self.styled(page("#939ab7"), [row("4.5")]), ("c: .t contrast is 3.24",))
+                self.assertEqual(self.styled(page("#cad3f5"), [row("4.5")]), ())
+                solid = '<div style="background: #1e2030">{}</div>'  # an opaque fill under the glass layer hides it
+                self.assertEqual(self.styled(page("#939ab7", solid), [row("99")]), ("c: .t contrast is 5.79",))
+
     def page_style(self):
         """The text of the console page's own style block."""
         text = (Path(shots.__file__).resolve().parents[1]

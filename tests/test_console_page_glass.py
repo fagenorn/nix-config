@@ -285,6 +285,20 @@ class GlassContrastTest(unittest.TestCase):
                     self.assertIsNone(cascaded(self.blocks, column, prop, True, False, width), f"{column} takes room or paints its own box ({prop}) at {width}px")
             self.assertEqual(cascaded(self.blocks, f"{column}::before", "position", True, False), "absolute", f"{column}'s glass layer takes room")
 
+    def test_main_glass_reaches_past_the_lead_cards_bleed_and_the_two_layers_fit_the_gap_at_every_width(self) -> None:
+        # Between 901 and 1180 px the 32px bleed of the lead card hung outside main's layer and touched the side column's (#2627).
+        def px(value: str | None) -> int:
+            return int(re.fullmatch(r"-?(\d+)px", value.strip()).group(1))
+
+        for width in (1440, 1180, 1024, 901, 900, 480, 390):
+            bleed = px(cascaded(self.blocks, ".card.lead", "margin", True, False, width).split()[-1])
+            reach = px(cascaded(self.blocks, "main", "--px", True, False, width))
+            side = px(cascaded(self.blocks, "aside.side", "--px", True, False, width))
+            self.assertGreaterEqual(reach, bleed, f"the lead card's {bleed}px bleed leaves main's glass at {width}px")
+            if width > 900:  # two columns: the layers share the grid's column gap
+                gap = px(cascaded(self.blocks, ".desk-grid", "column-gap", True, False, width))
+                self.assertLessEqual(reach + side, gap, f"the two glass layers overlap at {width}px")
+
     def test_the_main_and_side_columns_each_take_the_glass_fill_and_blur_from_the_shared_tokens_and_go_solid_under_reduced_transparency(self) -> None:
         def rules(column: str, matches) -> list[str]:
             return [body for at, sel, body in self.blocks

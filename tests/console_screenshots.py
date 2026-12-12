@@ -757,7 +757,7 @@ class StyleCheck:
     (disabled, busy, pressed, picked, hovered, active or focused) with a bare scratch element of
     its kind on those properties, only the borders for a bare control, and wants each to be at
     least 32px tall; `contrast` wants the WCAG ratio of the colour (of `pseudo`) against the first
-    opaque background behind it (the translucent fills between composited over it) to be at least `value` (a colour the page cannot read as RGB is a
+    opaque background behind it (the translucent fills between, and the glass layer of the column it sits in, composited over it, or over white and over black when none is opaque) to be at least `value` (a colour the page cannot read as RGB is a
     named miss, `unreadable <colour>`); `declared` wants the value the CSSOM cascade gives `prop`
     of the `pseudo` rules matching the subject (for a pseudo-element no engine resolves) to be
     `value`. A width in `BETWEEN_WIDTHS` is read in the 1440 shot's page, resized to it.
@@ -2045,17 +2045,28 @@ STYLE_READING = r"""((rows) => {
     const found = parse(text);
     return found === null ? null : found.split(',').map(Number);
   };
-  // The backdrop of a node: its translucent fills (the glass of the panels) composited over the first opaque one (#2627).
-  const backdrop = (node) => {
+  // The surfaces under a node: its ancestors' translucent fills, and the glass layer (the ::before) of the column it sits in, composited over
+  // the first opaque fill; with no opaque fill and a glass layer, over the lightest and the darkest point a screenshot can be (#2627).
+  const backdrops = (node) => {
     const layers = [];
-    let below = [255, 255, 255, 1];
+    let opaque = null;
     for (let at = node; at; at = at.parentElement) {
-      const colour = rgbOf(getComputedStyle(at).backgroundColor);
-      if (colour && colour[3] === 1) { below = colour; break; }
-      if (colour && colour[3] > 0) layers.push(colour);
+      const own = rgbOf(getComputedStyle(at).backgroundColor);
+      if (own && own[3] === 1) { opaque = own; break; }
+      if (own && own[3] > 0) layers.push(own);
+      if (at.matches('main, aside.side')) {
+        const glass = getComputedStyle(at, '::before');
+        const fill = glass.content === 'none' ? null : rgbOf(glass.backgroundColor);
+        if (fill && fill[3] > 0) layers.push({glass: true, ...fill});
+      }
     }
-    for (const top of layers.reverse()) below = [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat([1]);
-    return below;
+    const glassy = layers.some((layer) => layer.glass);
+    const bases = opaque ? [opaque] : glassy ? [[255, 255, 255, 1], [0, 0, 0, 1]] : [[255, 255, 255, 1]];
+    return bases.map((base) => {
+      let below = base;
+      for (const top of [...layers].reverse()) below = [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat([1]);
+      return below;
+    });
   };
   const misses = [];
   for (const row of rows) {
@@ -2151,8 +2162,10 @@ STYLE_READING = r"""((rows) => {
         if (colour === null) {
           got = 'unreadable ' + text;
         } else {
-          const lights = [luminance(colour), luminance(backdrop(node))];
-          const ratio = (Math.max(...lights) + 0.05) / (Math.min(...lights) + 0.05);
+          const ratio = Math.min(...backdrops(node).map((behind) => {
+            const lights = [luminance(colour), luminance(behind)];
+            return (Math.max(...lights) + 0.05) / (Math.min(...lights) + 0.05);
+          }));
           got = ratio.toFixed(2);
           ok = ratio >= parseFloat(row.value);
         }

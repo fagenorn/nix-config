@@ -664,7 +664,8 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
 
 @media (max-width: 1180px) {
   .desk-grid { grid-template-columns: minmax(0, 1fr) 400px; column-gap: 56px; }
-  main, aside.side { --px: 24px; } /* the two panels reach 24px each into the 56px gap */
+  main { --px: 32px; } /* main's panel reaches the lead card's 32px bleed, the side column's 24px: the two fill the 56px gap */
+  aside.side { --px: 24px; }
 }
 @media (max-width: 900px) {
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
