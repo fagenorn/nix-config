@@ -145,17 +145,28 @@ class GlassContrastTest(unittest.TestCase):
                         failures.append(f"{name} on {surface} over the {point} reads {got:.2f}:1")
         self.assertEqual(failures, [], f"under {MIN_RATIO}:1:\n" + "\n".join(failures))
 
-    def test_the_work_summary_the_digest_times_and_the_lane_axis_sit_inside_the_glass_columns(self) -> None:
-        text = PAGE.read_text(encoding="utf-8")
-        main = text[text.index("<main>"):text.index("</main>")]
-        aside = text[text.index('<aside class="side"'):text.index("</aside>")]
-        self.assertIn('id="digest"', main)  # the digest times
-        self.assertIn('id="projects"', aside)
-        # The Work summary (.turn-count) and the lane axis are drawn into #projects, in the side column.
-        draw = text[text.index('document.getElementById("projects")'):]
-        draw = draw[:draw.index("\nfunction ")]
-        self.assertIn('"turn-count"', draw)
-        self.assertIn("drawLaneTop(", draw)
+    def test_the_main_and_side_columns_each_take_the_glass_fill_and_blur_from_the_shared_tokens_and_go_solid_under_reduced_transparency(self) -> None:
+        def rules(column: str, matches) -> list[str]:
+            return [body for at, sel, body in self.blocks
+                    if column in {s.strip() for s in sel.split(",")} and matches(at)]
+
+        def supported(at: tuple[str, ...]) -> bool:
+            return any(SUPPORTS_BLUR.match(a) for a in at)
+
+        def reduced(at: tuple[str, ...]) -> bool:
+            return any("prefers-reduced-transparency: reduce" in a for a in at)
+
+        for column in ("main", "aside.side"):
+            fills = [v for body in rules(column, lambda at: not at) for v in declared(body, "background")]
+            self.assertIn("var(--glass-fill)", fills, f"{column} lacks the shared glass fill")
+            blurs = [v.strip() for body in rules(column, supported) for p in ("backdrop-filter", "-webkit-backdrop-filter")
+                     for v in declared(body, p)]
+            self.assertEqual(blurs, ["var(--glass-blur)"] * 2, f"{column} lacks the shared glass blur where supported")
+            solid = [v.strip() for body in rules(column, reduced) for v in declared(body, "backdrop-filter")]
+            self.assertEqual(solid, ["none"], f"{column} still blurs under reduced transparency")
+        # The fill the columns take is the solid mantle under reduced transparency.
+        roots = [v.strip() for at, sel, body in self.blocks if sel == ":root" and reduced(at) for v in declared(body, "--glass-fill")]
+        self.assertEqual(roots, ["var(--mantle)"])
 
 
 if __name__ == "__main__":
