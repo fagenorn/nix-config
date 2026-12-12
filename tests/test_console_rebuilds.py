@@ -41,8 +41,10 @@ FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_nam
 
 
 def without_held(lines):
-    """The lines with the trailing ` held <digits>` removed; each must end in it (the byte count depends on the interpreter)."""
-    stripped = [re.fullmatch(r"(.*) held \d+", line) for line in lines]
+    """The lines with the trailing ` held <digits>` and the ` cpu ...` fields after it removed; each must end in them (the byte
+    count and the processor seconds depend on the interpreter and the machine)."""
+    stripped = [re.fullmatch(r"(.*) held \d+(?: cpu process=\d+\.\d\d inside=\d+\.\d\d plan=\d+\.\d\d draw=\d+\.\d\d write=\d+\.\d\d rest=\d+\.\d\d reads=\d+ at_bound=\d+ read_cpu=\d+\.\d\d)?", line)
+                for line in lines]
     assert all(stripped), lines
     return [match.group(1) for match in stripped]
 
@@ -705,6 +707,77 @@ class PassCountTest(Case):
             "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0",
             "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
 
+    def test_the_hourly_line_carries_the_processor_seconds_inside_passes_by_part_and_of_the_process(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread, process = [self.START], [0.0], [0.0]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: process[0])
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()  # the thread clock stands still here: the passes that set the service up add nothing
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(svc, "_input_signature", stepped(svc, "_input_signature", 0.5)), \
+                mock.patch.object(svc, "_publish_derived", stepped(svc, "_publish_derived", 0.25)), \
+                mock.patch.object(service, "derive_view", stepped(service, "derive_view", 1.0)), \
+                mock.patch.object(service, "encode_view", stepped(service, "encode_view", 2.0)):
+            svc._publish(cause="poll_sessions")  # skipped: one signature
+            svc._publish(cause="due")  # run: two signatures, one derive, one encode, one publish
+            svc._publish(cause="poll_sessions")
+            svc._publish(cause="poll_sessions")
+            process[0] = 7.25
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r" skipped 3 run 1 .* held \d+ cpu process=7\.25 inside=5\.75 plan=2\.50 draw=1\.00 write=2\.00 rest=0\.25 reads=0 at_bound=0 read_cpu=0\.00$")
+
+    def test_the_hourly_line_carries_the_state_reads_processor_seconds_count_and_count_at_the_bound(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread = [self.START], [0.0]
+        held = []
+        svc = self.start(standing_reader=False, rebuild_dispatch=held.append, state_wait=0.2, session_poll_seconds=3600,
+                         clock=lambda: now[0], thread_cpu_clock=lambda: thread[0])
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+        svc.send_brief(sid, secret, PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        held.clear()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        original = svc.need_view
+
+        def read_costing_a_quarter(wait=None):  # the processor seconds the handler thread spends inside one read
+            thread[0] += 0.25
+            return original(wait)
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(svc, "need_view", read_costing_a_quarter):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note the pass has not drawn"})
+            support.get_page(svc.address, "/api/state")  # the pass is held: the read reaches its bound
+            self.assertEqual(len(held), 1)
+            held[0]()  # the pass runs on the test thread, which does not move the fake clock
+            support.get_page(svc.address, "/api/state")  # drawn
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r" reads=2 at_bound=1 read_cpu=0\.50$")
+
 
     def test_the_hourly_line_counts_the_passes_capacity_and_last_listed_would_have_asked_for_alone(self):
         support.write_registry(self.registry, support.entries(2))
@@ -960,7 +1033,7 @@ class PassCountTest(Case):
             svc.poll_pass_counts()
             lines = [line for line in err.getvalue()[len(before):].splitlines() if line.startswith("console: passes")]
             self.assertEqual(len(lines), 1)
-            return int(re.search(r" held (\d+)$", lines[0]).group(1))
+            return int(re.search(r" held (\d+)(?: cpu .*)?$", lines[0]).group(1))
 
         def grow(entries, **replaced):
             """More entries of the in-place `_suite_time`, and inputs replaced; then a pass that pins the copy of them."""
