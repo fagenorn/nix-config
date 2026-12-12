@@ -558,7 +558,9 @@ class DoingTest(SlotHarness, unittest.TestCase):
         self.assertGreater(state.get("disk_write_bytes_per_second") or 0, 0, "the machine's write rate is missing")
         held_slots = state.get("held_slots") or []
         self.assertIn({"slot": "build", "kind": "example/beta just build"}, held_slots, "the held build slot is missing")
-        self.assertIn("verify-short", [entry["slot"] for entry in held_slots], "the run's own verify slot is missing")
+        self.assertIn({"slot": "verify-short", "kind": killed_builds["kind"]}, held_slots,
+                      "the run's own verify slot is missing or lacks its kind")
+        self.assertTrue(killed_builds["kind"])
         self.assertIs(state.get("switch_on"), True, "the switch-on marker is not seen")
 
 
@@ -652,6 +654,39 @@ class RelayTest(SlotHarness, unittest.TestCase):
         merged, _ = self.run_passing(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         expected = [line for number in range(1500) for line in (f"out {number}", f"err {number}")]
         self.assertEqual(merged, expected + ["out unfinishederr unfinished"])
+
+    def declared(self, argv, bound=30):
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": bound, "commands": {"example/alpha": [argv]}})
+        return self.repository("alpha", "git@github.com:example/alpha.git")
+
+    def test_a_passing_command_that_leaves_a_member_holding_its_output_is_not_waited_for_and_keeps_that_output(self):
+        go = self.marks / "go"
+        self.addCleanup(go.touch)  # the background member ends with the test
+        script = f"(while [ ! -e {shlex.quote(str(go))} ]; do sleep 0.05; done; echo late; echo late-err >&2) & echo first"
+        argv = ["sh", "-c", script]
+        alpha = self.declared(argv)
+        # The run's relay waits up to a minute for a pipe to close, so a run that waits for the member's pipe is seen at once.
+        runner = ("import sys; from agent_tools.delivery import output_tail, verify_slot; "
+                  "output_tail.JOIN_SECONDS = 60.0; sys.exit(verify_slot.main(sys.argv[1:]))")
+        proc = subprocess.Popen([sys.executable, "-c", runner, "run", "--", *argv], env=self.env(), cwd=alpha,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.stderr.close)
+        self.assertEqual(proc.stdout.readline(), "first\n")
+        self.assertEqual(proc.wait(timeout=15), 0, "the run waited for the background member's pipe")
+        go.touch()
+        self.assertEqual(proc.stdout.read(), "late\n", "the member's later stdout was cut off")
+        self.assertIn("late-err\n", proc.stderr.read(), "the member's later stderr was cut off")
+
+    def test_a_caller_whose_reader_has_gone_ends_the_command_as_a_write_to_it_would_have(self):
+        argv = ["sh", "-c", "while :; do echo line; sleep 0.05; done"]
+        alpha = self.declared(argv, bound=20)
+        proc = subprocess.Popen([sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", *argv],
+                                env=self.env(), cwd=alpha, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        proc.stdout.close()  # the reader of `verify-slot run ... | head -1` is gone
+        self.assertEqual(proc.wait(timeout=15), 128 + signal.SIGPIPE)
 
 
 class HistoryRedactionTest(unittest.TestCase):

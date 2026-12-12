@@ -1018,7 +1018,10 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
             _reap_group(child)
     finally:
         if run.relay is not None:
-            run.relay.join()  # a command that ended loses none of its output
+            if run.bound_ended is not None or interactive or run.received is not None:
+                run.relay.join()  # the group was ended, so a command that ended loses none of its output
+            else:
+                run.relay.finish()  # a passing command's background member keeps its output, and is not waited for
         if sampler is not None:
             run.tree = sampler.stop()
         if interactive:
