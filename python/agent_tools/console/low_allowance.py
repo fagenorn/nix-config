@@ -6,7 +6,7 @@ row carrying `WARNING_TEXT` and a `low_allowance` key (`warning_keys`), and nudg
 A sprint that already holds a message with that key (`find`) gets no second one, so the warning goes out once per
 account and week reset period, across polls and restarts, because the event log is the record. A new week reset or
 another account is a new key. A week with no reset time reads `unknown`, a key that does not tell one week from the next, so
-its period ends when a reading above `WARN_LEFT` percent follows (`ended_keys`, the service's `manager.held` row with `low_ended`):
+its period ends when a reading above `WARN_LEFT` percent of that account follows, whichever account the manager is on then (`ended_keys`, the service's `manager.held` row with `low_ended`):
 a warning or a called-off move from before it is no longer counted (`find`, `SprintState.low_ended`, `low_cancelled`). It goes whether or not another account has room.
 
 The early move (`move_due`, `room`) follows it: after the manager's next report, or `REPORT_WAIT_SECONDS` after the warning

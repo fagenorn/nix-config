@@ -11210,15 +11210,16 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
 
         The sprint ids returned are reserved for a nudge, which the caller dispatches after the lock. A manager that is not
         listed is not reserved: its wake or takeover (`_reserve_revive`) delivers the warning and is not skipped by a nudge."""
-        view, rows = None, []
+        view, ended, rows = None, (), []
         for sprint in self._sprints.values():
             if (sprint.manager is None or sprint.manager.state != sprints.STARTED or sprint.stop_at is not None
                     or sprints.ended_at(sprint) is not None or (profile := self._manager_profile(sprint)) is None):
                 continue
-            view = view or capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
-            entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
-            account_id = capacity.move_account(view, self._capacity, self._signins, profile)[1]
-            for key in low_allowance.ended_keys(entry, account_id):  # a reading above 15 percent ends the period of a key with no reset time
+            if view is None:
+                view = capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
+                ended = tuple(key for entry in view["profiles"] for key in low_allowance.ended_keys(
+                    entry, capacity.move_account(view, self._capacity, self._signins, entry["profile"])[1]))
+            for key in ended:  # a reading above 15 percent of any account ends the period of its key with no reset time, whichever account the manager is on
                 if low_allowance.find(sprint, (key,)) is not None or key in sprint.low_cancelled:
                     rows.append((MANAGER_HELD, sprint.project_id, {
                         "sprint_id": sprint.sprint_id, "goal": sprint.goal, "reason": LOW_PERIOD_ENDED, sprints.LOW_ENDED: key}))

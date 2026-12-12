@@ -358,6 +358,28 @@ class LowAllowanceTest(IdleCase):
         self.poll(svc, 5 * day + 600)
         self.assert_moved(svc)
 
+    def test_a_reading_above_15_percent_of_an_account_the_manager_has_left_ends_its_period_with_no_reset_time(self):
+        """W1 at 14 percent on work, the early move to home, work reads 100 percent while the manager is on home, then work reads
+        10 percent and the manager is back on work: a fresh warning W2 goes out and the move waits for W2 (W1 would make it due at once)."""
+        day = 86400
+        svc, sid = self.started(home=0.40, stopper=self.stopper)
+        self.listed["s-1"] = self.observed(sid=sid)
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, 10)
+        self.assertEqual(len(self.warnings()), 1)
+        self.append(svc, [("sprint.read", "owner/p01", {"sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.poll(svc, 10 + 600)
+        self.assert_moved(svc)
+        self.seen_row(svc, sid, profile="home")  # the manager runs on home
+        self.read(svc, 0.0, 0.40, reset=None)  # work reads 100 percent left while the manager is on home
+        self.poll(svc, day)
+        self.seen_row(svc, sid, profile="work")  # and is back on work
+        self.read(svc, 0.90, 0.40, reset=None)
+        self.poll(svc, 5 * day)
+        self.assertEqual(len(self.warnings()), 2)
+        self.assertEqual(len(self.stops), 1)  # the move waits for W2's report or ten minutes after W2
+        self.assertEqual(svc._sprints[sid].low_cancelled, ())
+
     def test_a_called_off_early_move_does_not_hold_the_next_period_of_an_account_with_no_reset_time(self):
         day = 86400
         svc, sid = self.started(home=0.40, stopper=self.stopper, listing=self.hooked_listing())
