@@ -128,6 +128,7 @@ let
     "resolve-project" = "project_contract.resolve_project";
     "router" = "delivery.router";
     "ruff-lint" = "delivery.ruff_lint";
+    "run-retire" = "delivery.run_retire";
     "size-lint" = "delivery.size_lint";
     "skill-lint" = "skill_lint";
     "skipped-test-lint" = "delivery.skipped_test_lint";
