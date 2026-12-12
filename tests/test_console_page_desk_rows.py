@@ -9,6 +9,7 @@ from agent_tools.console import turns as turns_module
 from agent_tools.console.sprints import NOW_DECISION_TEXT
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .console_screenshot_desk_moments import MOMENTS
 from .console_desk_moments import (
     CARD_QUESTION, UNWAKEABLE_NOW, WAIT_REASON, moment_1, moment_2, moment_3, moment_4, moment_5, moment_6, moment_7)
 from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, sprint_lines, utc, visible, with_sprints
@@ -267,6 +268,14 @@ class PageDeskRowsTest(unittest.TestCase):
                 (shown_label,) = [full(n) for n in outside(line) if has_class(n, "sprint-ball")]
                 (sentence,) = [full(n) for n in outside(line) if has_class(n, "sp-now")]
                 self.assertEqual((shown_label, sentence), (label, building))
+
+    def test_no_text_a_look_picture_draws_reads_undefined(self) -> None:
+        """Each moment the picture run draws (the desk moments, and the two views of the not-up-to-date pictures) has
+        every field its cards and rows print, so no drawn line reads `undefined`."""
+        for number, derive, clock_ms, _headline, _rows in MOMENTS:
+            with self.subTest(moment=number):
+                (snap,) = render([{"start": {"focused": False, "clock": clock_ms}}, {"frame": derive()}, {"snapshot": "page"}])
+                self.assertEqual([n["text"] for n in nodes(snap["page"]) if "undefined" in n["text"]], [])
 
     def test_a_closed_row_with_an_open_card_beside_a_stated_wait_shows_the_wait_and_its_reason_under_a_quiet_card_count(self) -> None:
         waiting = f"waiting until Thu 12:01: {WAIT_REASON}"
