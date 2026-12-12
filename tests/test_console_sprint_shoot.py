@@ -1,0 +1,68 @@
+"""`sprint ask` checks a look card against the shoot that took its pictures (issue 2707).
+
+Run: just agent-workflow-tests
+"""
+import tempfile
+import unittest
+from pathlib import Path
+
+from agent_tools.console import sprint
+from agent_tools.delivery import look_shoot
+
+TIER = "fast"
+
+HEAD = "a" * 40
+NEW_STATE = "This page state is new at this head and has no earlier picture."
+OPTIONS = ["Approve this version", "Ask for changes"]
+
+
+class LookCardAgainstShootTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.final = Path(scratch.name) / "look" / HEAD
+
+    def shoot(self, **names):
+        """A shoot's folder holding `names` (run -> file names), and the stop's pictures `look_shoot.listed` names."""
+        for run, found in names.items():
+            for name in found:
+                (self.final / run / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.final / run / name).write_bytes(b"png")
+        return look_shoot.listed(self.final, {"before": [], "after": [], **names})
+
+    def card(self, *members):
+        question = {"question": "Does the page look right?", "blocks": "the settings slice", "options": OPTIONS,
+                    "recommended": OPTIONS[0],
+                    "look": {"issue": 7, "pr": 12, "head": HEAD, "approve": OPTIONS[0]},
+                    "pictures": [{"file": path, "line": "what to look at", **({"pair": pair} if pair else {})}
+                                 for path, pair in members]}
+        return {"questions": [question]}
+
+    def test_a_state_the_before_run_made_no_picture_for_gets_the_shoots_line_on_its_after_picture(self):
+        stop = self.shoot(after=["settings-1280.png", "settings-390.png"])
+        after, detail = (item["path"] for item in stop if item["kind"] in ("after", "picture"))
+        checked = sprint.checked_against_shoot(self.card((after, "after"), (detail, None)))
+        lines = [(m["line"], m.get("pair")) for m in checked["questions"][0]["pictures"]]
+        self.assertEqual(lines, [(NEW_STATE, "after"), ("what to look at", None)])
+
+    def test_a_card_that_leaves_out_a_before_picture_the_shoot_made_is_refused(self):
+        stop = self.shoot(before=["settings-1280.png"], after=["settings-1280.png"])
+        after = next(item["path"] for item in stop if item["kind"] == "after")
+        with self.assertRaises(sprint.Refused) as caught:
+            sprint.checked_against_shoot(self.card((after, "after")))
+        self.assertIn("question 1 leaves out the before picture the shoot made for settings-1280.png",
+                      str(caught.exception))
+
+    def test_a_card_that_carries_the_pair_is_sent_as_given(self):
+        stop = self.shoot(before=["settings-1280.png"], after=["settings-1280.png"])
+        before, after = (next(item["path"] for item in stop if item["kind"] == kind) for kind in ("before", "after"))
+        card = self.card((before, "before"), (after, "after"))
+        self.assertEqual(sprint.checked_against_shoot(card), card)
+
+    def test_pictures_that_no_shoot_took_are_sent_as_given(self):
+        card = self.card(("/tmp/after.png", "after"))
+        self.assertEqual(sprint.checked_against_shoot(card), card)
+
+
+if __name__ == "__main__":
+    unittest.main()

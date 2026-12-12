@@ -104,6 +104,9 @@ lists a need with no `start` as missed at the start. The command sends it as giv
 checks it and records the owner's approval itself when that option is picked with no words typed beside it
 (see the manager contract). A question with a `look` must carry a picture marked `"pair": "after"`, and one marked
 `"pair": "before"` unless the stop's pictures have no `before` item (a page state new at the head), whatever its words say.
+`ask` also reads the look card against the shoot that took its files (`<run-dir>/look/<head>/{before,after}/`, issue 2707):
+an `after` file whose shoot made a `before` of the same name, with no picture marked `before`, is refused before sending;
+one whose shoot made none is sent with the line "This page state is new at this head and has no earlier picture."
 
 `needs_words` is optional and holds the exact text of each option that needs the owner's own words:
 the page refuses that option until the owner writes what to change, the console checks it
@@ -1186,6 +1189,39 @@ def round_pictures(round_: dict) -> list[dict]:
     return members
 
 
+NEW_STATE_LINE = "This page state is new at this head and has no earlier picture."
+
+
+def shoot_made_before(member: dict) -> bool | None:
+    """Whether the shoot that wrote an `after` member's file also wrote a `before` picture of that name (issue 2707), or
+    None when the file is not a shoot's. A shoot keeps `<run-dir>/look/<head>/{before,after}/<name>.png`."""
+    path = Path(os.path.abspath(member["file"]))
+    if path.parent.name != "after" or path.parent.parent.parent.name != "look":
+        return None
+    return (path.parent.parent / "before" / path.name).is_file()
+
+
+def checked_against_shoot(round_: dict) -> dict:
+    """`round_` with each shoot-made `after` picture of an after-only look card given `NEW_STATE_LINE` as its line (the
+    shoot, not the manager, says the state is new), or a `Refused` when a look card leaves out the `before` picture the
+    shoot made for its `after` one. A card with a `before` mark, or whose `after` file is no shoot's, is as given."""
+    questions = round_.get("questions")
+    if not isinstance(questions, list):
+        return round_
+    checked = []
+    for n, question in enumerate(questions, 1):
+        listed = question.get("pictures") if isinstance(question, dict) and "look" in question else None
+        pictures = [m for m in listed if isinstance(m, dict)] if isinstance(listed, list) else []
+        after = next((m for m in pictures if m.get("pair") == "after" and isinstance(m.get("file"), str)), None)
+        made = None if after is None or any(m.get("pair") == "before" for m in pictures) else shoot_made_before(after)
+        if made:
+            raise Refused(f"sprint: refused before sending: question {n} leaves out the before picture the shoot "
+                          f"made for {Path(after['file']).name}: attach it marked \"pair\": \"before\"")
+        checked.append(question if made is None else {**question, "pictures": [
+            {**m, "line": NEW_STATE_LINE} if m is after else m for m in listed]})
+    return {**round_, "questions": checked}
+
+
 def with_ids(round_: dict, ids: dict[int, str]) -> dict:
     """A copy of `round_` in which each member (by `id()`) names its picture id, not its file."""
     def named(member):
@@ -1200,7 +1236,7 @@ def with_ids(round_: dict, ids: dict[int, str]) -> dict:
 
 def send_round(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
-    round_ = read_object(args.round_file, "round")
+    round_ = checked_against_shoot(read_object(args.round_file, "round"))
     members = round_pictures(round_)
     if members:
         named = with_ids(round_, {id(m): "0" * 64 for m in members})
