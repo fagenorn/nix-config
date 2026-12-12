@@ -964,7 +964,7 @@ class PassCountTest(Case):
         self.assertRegex(lines[0], rf" cpu process=40\.00 inside={inside:.2f} ")
         amounts = {"spend": 2.0, "session_poll": 4.0, "peer": 0.25, "door_get": 1.0,  # the door's own seconds leave out its peer's
                    **dict.fromkeys(("delivery_poll", "engine_poll", "renudge", "stop_poll", "revive", "idle_nudge", "retry",
-                                    "due_poll", "pass_counts_poll", "start_poll"), 0.0)}  # due_poll: its pass is inside, counted in no part
+                                    "due_poll", "pass_counts_poll"), 0.0)}  # due_poll: its pass is inside, counted in no part
         expected = ",".join(f"{name}={seconds:.2f}" for name, seconds in sorted(amounts.items(), key=lambda item: (-item[1], item[0])))
         rest = 40.0 - inside - sum(amounts.values())
         group = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw \S+ plan \S+ outside (\S+) meter 0\.00 timings [1-9]\d*", lines[1]).group(1)
