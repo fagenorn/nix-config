@@ -8,7 +8,8 @@ directory is a shoot: the recorded stop is.
 - the card's `look` names an `issue` and a 40-hex `head`, and the shoot is the last `stop_reached` event with a `look` of
   that head, across the root run directories the engine's ledger records for that issue (`engine_run_dirs`, oldest run
   first): a later stop supersedes an earlier one, and a stop that only gives a failure `reason` is the last one too, so it
-  lists no picture. Its pictures must all lie under `<run-dir>/look/<head>/`. The card cannot name its run (it carries the
+  lists no picture; a later `awaiting-look` stop with no `look` at all (a look with no states, so no shoot, whose stop names
+  no head) supersedes every earlier shoot too. Its pictures must all lie under `<run-dir>/look/<head>/`. The card cannot name its run (it carries the
   issue, not the run id), so the console confines the check as far as it knows: to the runs recorded for the card's issue
   and, when it knows it (the console does: the asking sprint's), its project; an issue whose runs belong to several
   projects, with no project given, names no run, so a card for it is refused;
@@ -54,6 +55,7 @@ LEAVES_OUT = ("question {n} leaves out the before picture the shoot made ({befor
 ONLY_THE_AFTER_SAYS_IT = ('question {n} picture {m} carries the sentence that says the state is new: only the shoot gives it, '
                           'and only to the after picture')
 NEW_STATE_SENTENCES = (NEW_STATE_LINE, "This page state is new at this head.")  # the server's, and the one a sender once typed
+LOOK_STOP = "awaiting-look"  # the stop that asks the owner's look: it carries `look` when a shoot gave it pictures
 LONE_AFTER = sprints.LOOK_PAIR  # the one refusal of a look card that lacks its before and is no shoot's after-only card
 
 
@@ -101,6 +103,8 @@ def last_listing(run_dirs: list[Path], head: str) -> list[dict]:
             look = event.get("look") if event["event"] == "stop_reached" else None
             if isinstance(look, dict) and look.get("head") == head:
                 last = (run_dir, look)
+            elif event["event"] == "stop_reached" and event.get("stop") == LOOK_STOP and look is None:
+                last = None  # a look stop with no `look` (no states, so no shoot) names no head: no earlier shoot stands past it
     if last is None:
         return []
     run_dir, look = last

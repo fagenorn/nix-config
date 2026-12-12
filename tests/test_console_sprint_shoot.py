@@ -308,6 +308,22 @@ class LookCardAgainstShootTest(unittest.TestCase):
             self.assertEqual(look_card.run_dirs_in(home / ".agents" / "state" / "engine" / "runs", "example/mine")(7), [run])
             self.assertEqual(look_card.run_dirs_in(None, "example/mine")(7), [])
 
+    def test_a_later_look_stop_with_no_look_at_all_leaves_no_earlier_after_only_card_standing(self):
+        """The states line removed from the issue: the next look stop is pictureless, names no head, and ends the earlier shoot."""
+        stop = self.shoot(after=["settings-1280.png"])
+        card = self.card((stop[0]["path"], "after"))
+        with (self.run_dir / "events.jsonl").open("a", encoding="utf-8") as events:
+            events.write(json.dumps({"event": "stop_reached", "at": "2026-12-12T10:00:00Z", "step": "looking",
+                                     "stop": "checks-pending", "need": "retry"}) + "\n")  # another stop is no look stop
+        self.assertEqual(self.checked(card)["questions"][0]["pictures"][0]["line"], NEW_STATE)
+        with (self.run_dir / "events.jsonl").open("a", encoding="utf-8") as events:
+            events.write(json.dumps({"event": "stop_reached", "at": "2026-12-12T11:00:00Z", "step": "looking",
+                                     "stop": "awaiting-look", "need": "owner-look"}) + "\n")
+        with self.assertRaises(look_card.Refused):
+            self.checked(card)
+        self.record(stop)  # a shoot of the head after it stands again
+        self.assertEqual(self.checked(card)["questions"][0]["pictures"][0]["line"], NEW_STATE)
+
     def test_a_card_posted_without_one_of_two_pictures_of_identical_bytes_is_refused(self):
         """The ids are counted, not set: two files of the same bytes are two pictures, and the card holds both."""
         for run in ("before", "after"):
