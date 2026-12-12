@@ -61,7 +61,8 @@ against them: `build_budget.next_start`). A first waiter whose charge can never 
 waiter that reserves is then the first that can fit, jobs pass it for `build_budget.ALONE_PASS_SECONDS` of its wait, then the
 line drains, and it starts once nothing is held, writing `alone` in its claim and saying so (`BUDGET_ALONE_LINE`); while a claim says
 `alone` nothing else starts, until a reading taken after it started shows its charge free (`Admission.alone_fits`). A charge is classed
-as never fitting only on a reading taken after the last holder ended (`last_ended`: each holder stamps its slot file as it ends), so an
+as never fitting only on a reading taken after the last holder ended (`last_ended`: each holder empties its claim and stamps its slot file as it ends; the first admission pass under `queue.lock` that finds a claim
+in an unlocked file, which only a holder killed with SIGKILL leaves, empties it and stamps it at now, `_end_killed`), so a reading taken while a killed holder ran does not count as settled, and an
 ordinary session is not started alone on a reading older than the memory its predecessors freed. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
 claim raises that claim in the slot file for its block, as an entry of its own in the claim's `raises` that it removes as the block ends
 (`_raise_claim`: both under `queue.lock`, tried for up to `RAISE_LOCK_SECONDS`), so children that end out of order leave no over-charge. When the history or the floor record cannot be read
@@ -370,10 +371,30 @@ def _orphan_claims(directory: Path, count: int) -> None:
                 os.close(descriptor)
 
 
+def _end_killed(directory: Path, count: int) -> None:
+    """Empty, and stamp at now, each unlocked slot file that still holds a claim. The caller holds `queue.lock`. A holder that ends
+    normally empties its claim before it unlocks (`take`), so only a holder killed with SIGKILL leaves one, stamped at its start
+    (its admission): it is dated by the first admission pass that finds it, so `last_ended` never dates it by its admission."""
+    for index in range(count):
+        path = directory / slot_ancestry.SLOT_FILE.format(index=index)
+        with contextlib.suppress(OSError):
+            descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if os.pread(descriptor, 1, 0):
+                    os.ftruncate(descriptor, 0)
+                    os.utime(descriptor)
+            except BlockingIOError:
+                pass  # held: a live holder's claim, or a leaked one `_orphan_claims` marks
+            finally:
+                os.close(descriptor)
+
+
 def last_ended(directory: Path, count: int) -> float:
     """The epoch second the last holder of the pool ended: the latest change of a slot file nobody holds, or of one whose alone claim
     is marked `orphaned` (`_orphan_claims`: its holder is dead, though a child keeps the file locked). A holder stamps its
-    file as it ends (`take`), so a holder that was killed is dated by its last write, its claim."""
+    file as it ends (`take`), emptying its claim first; a holder that was killed ends in no such way, so the first admission pass that
+    finds its claim in an unlocked file empties it and stamps it at now (`_end_killed`), and it is dated by that pass, never by its admission."""
     ended = 0.0
     for index in range(count):
         with contextlib.suppress(OSError):
@@ -786,6 +807,7 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
     ticket = waiting.ticket
     service = verify_queue.service_order(queue)
     line = [build_budget.UNMEASURED_BYTES if waiter.charge is None else waiter.charge for waiter in service]
+    _end_killed(directory, count)  # a holder killed with SIGKILL ended now, as far as anyone can tell
     _orphan_claims(directory, count)  # an alone claim whose holder died: marked now, so that it holds nothing and its stamp counts
     held = held_claims(directory, count)  # every file of the pool: budget mode may have left holders in any of them
     charges = [claim.charge for claim in held]
@@ -1048,6 +1070,7 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
         try:
             try:
                 with contextlib.suppress(OSError):
+                    os.ftruncate(descriptor, 0)  # the claim ends with the holder: an unlocked file that still holds one was left by a kill
                     os.utime(descriptor)  # the end of this holder, which `last_ended` reads
                 fcntl.flock(descriptor, fcntl.LOCK_UN)  # the lock is the open description's: a child that kept it would hold it on
             finally:

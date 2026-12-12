@@ -551,6 +551,22 @@ class BuildSlotTest(unittest.TestCase):
         self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
         self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])
 
+        # a holder killed with SIGKILL ends with no end: the kernel only releases its lock, leaving the claim in an unlocked file
+        # stamped at the holder's start; that file is dated by the first admission pass that finds it, at now
+        directory = build_slot.slot_dir()
+        path, descriptor = build_slot._take(directory, 12, build_slot.Claim("killed", 8 << 30, time.time()))
+        time.sleep(0.05)
+        self.read_floor(12.0)  # taken while the holder runs
+        time.sleep(0.05)
+        os.close(descriptor)
+        self.assertNotEqual(path.read_bytes(), b"")
+        said = []
+        self.wait_in_vain(said)  # the reading is older than the holder's end: an ordinary head, nothing says alone
+        self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
+        self.assertNotIn("RUNS ALONE", said[0])
+        self.assertEqual(path.read_bytes(), b"")  # the claim is emptied
+        self.assertEqual(build_slot.held_claims(directory, 12), [])
+
     def test_a_holder_charged_8_gib_whose_sampler_published_2_gib_makes_a_20_gib_build_never_fit_and_small_jobs_pass_it(self) -> None:
         gib = 1 << 30
         history = self.tmp / "verify"
