@@ -200,10 +200,10 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_for_futures
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, ContextManager, Mapping
+from typing import Callable, ContextManager, Mapping, Sequence
 
 from agent_tools.delivery import (
-    brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
     procedure_terms, rule_reader, session_spend, stacked_branch,
@@ -245,6 +245,20 @@ class ProcedureRefused(Refused):
 
 class Fault(Exception):
     """The run could not continue; its events stay as recorded."""
+
+
+def standards_section(standards: Sequence[str]) -> str:
+    """The section a brief gets that hands it the project's standards paths, or an empty string for none.
+
+    The contract carries a list of standards paths and no named testing standard, so the section names the paths and
+    leaves the agent to find the testing rules in them.
+    """
+    if not standards:
+        return ""
+    paths = "\n".join(f"- {path}" for path in standards)
+    return ("The project's testing standard is in these files:\n" + paths + "\n"
+            "Read them for the test levels, the expensive level and what makes a test cost more than the fault needs, "
+            "and judge each test you write or review by them.")
 
 
 def platform_revision(environ: Mapping[str, str]) -> str:
@@ -1383,7 +1397,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         prompt, answered = engine_rounds.with_standing(
             run_dir, template, engine_session.step_prompt(template, action.args, role.name))
         if scope.standards and role.name in STANDARDS_ROLES:  # a resumed session reuses the stored text below
-            prompt += "\n\n" + brief_evidence.standards_section(scope.standards)
+            prompt += "\n\n" + standards_section(scope.standards)
         session = str(uuid.uuid4())
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md", role.body.encode("utf-8"))
         engine_ledger.store_session_file(run_dir, f"{name}.{visit}.prompt.md", prompt.encode("utf-8"))
