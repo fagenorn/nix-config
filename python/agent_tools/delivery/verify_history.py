@@ -3,7 +3,7 @@
 `verify-slot run` appends one line to `history.jsonl` in the slot directory for every run that got
 past setup: a run that held a slot, one that hit `--wait-limit` and one signalled while it waited.
 A line is `json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)` plus a
-newline, UTF-8, with exactly these keys:
+newline, UTF-8, with these keys (the optional `prepare_` and `at_bound` keys below are the only others):
 
     {"ci":false,"command":"just test","command_digest":"<64 hex>","ended_micros":1763925872423456,"exit":0,"head":"<40 hex>","held_seconds":412.3,
      "kind":"owner/repo just test","lane":"long","owner":"...","place":2,"repository":"owner/repo","started":"2026-11-23T19:24:20Z",
@@ -50,6 +50,23 @@ largest footprint, in bytes, that `agent_tools.delivery.verify_tree` read of the
 tree while it ran, and `tree_peak_at` the UTC instant of that reading; both are null when nothing was read.
 `tree_peak_outer` is true when the run started no sampler because an outer run's sampler already reads its tree
 (the run sat inside an already-sampled command), and false otherwise; the entry always writes it.
+
+The line has two more keys when, and only when, the run had a declared prepare that ended 0 (issue 2716): `prepare_started`,
+the UTC instant the prepare began (RFC 3339, in whole seconds, as `started`), and `prepare_seconds`, its run time rounded to
+one decimal. The list above is not exactly the line's keys: a run with no prepare writes neither, and both are absent in
+older lines. A reader ignores them.
+
+The line has one more key when, and only when, the run was a short command ended at its bound (issue 2716): `at_bound`,
+an object with `seconds` (the bound), `member`, `lock` and `build` (the doing log's fold, each a string or null, as
+`agent_tools.delivery.bound_doing.doing`) and `last_output`, the last non-empty line the command wrote to stdout or
+stderr, cut to 200 characters, or null when it wrote none or its output went to a terminal
+(`agent_tools.delivery.output_tail`). The file is readable by every account, so the line is stored as the watch alerts show
+a command (`agent_tools.system.shown_words`): the value of a `NAME=value` word, a credential option, an
+`Authorization:` header or a bearer scheme and the password of a `://user:password@` address are `<redacted>`. It holds the machine at the bound too (`agent_tools.delivery.bound_state`): `load_1min`,
+the 1-minute load; `disk_read_bytes_per_second` and `disk_write_bytes_per_second`, the disk rates over the last seconds of
+the run; `held_slots`, a list of `{"slot": "verify-long" | "verify-short" | "build", "kind"}` for the slots held then (the
+run's own included); and `switch_on`, whether the build slots' activation marker was held. Each is null when it could not
+be read (the test seam is `VERIFY_SLOT_MACHINE`). A run that passed, and a line of an older generation, has no `at_bound`.
 
 The file is created with mode 0666, so every account of the host appends to it; it is opened
 without following a symlink or blocking, and a path that is not a regular file with a single link
@@ -112,6 +129,7 @@ import stat
 import statistics
 
 from agent_tools import canonical
+from agent_tools.system import shown_words
 
 HISTORY_FILE = "history.jsonl"
 COMMAND_WORDS = 3
@@ -137,6 +155,14 @@ def _redacted(word: str) -> str:
     """`word` with the value of a leading `NAME=value` assignment replaced, whatever the value holds."""
     found = ASSIGNMENT.match(word)
     return word if found is None else f"{found.group(1)}=<redacted>"
+
+
+def _shown_output(at_bound: Mapping[str, object]) -> dict:
+    """`at_bound` with its `last_output` line redacted as the watch alerts show a command: the file is world-readable."""
+    shown = dict(at_bound)
+    if isinstance(shown.get("last_output"), str):
+        shown["last_output"] = " ".join(shown_words.shown_words(shown["last_output"].split()))
+    return shown
 
 
 def is_ci_account(account: str | None) -> bool:
@@ -205,17 +231,28 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
           lane: str = "long", tree_peak_bytes: int | None = None,
           tree_peak_at: str | None = None, tree_peak_outer: bool = False, head: str | None = None,
           tree: str | None = None, directory: str | None = None,
-          selection: Mapping[str, str] | None = None, account: str | None = None) -> dict:
+          selection: Mapping[str, str] | None = None, account: str | None = None,
+          prepare_started: datetime | None = None, prepare_seconds: float | None = None,
+          at_bound: Mapping[str, object] | None = None) -> dict:
     """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole.
 
     `kind` is worked out from the whole argv and `ci` from `account`, the account the run ran under.
 
     `selection` is the environment that changes which tests the same argv runs; a non-empty one is part of
-    the digest, so a narrowed run and a full run of one argv are not the same work."""
+    the digest, so a narrowed run and a full run of one argv are not the same work.
+
+    `prepare_started` and `prepare_seconds` are the start and the run time of the prepare the run ran; both keys are
+    written only when both are given. `at_bound` is the object of a run ended at its bound; the key is written only
+    when it is given."""
     redacted = [_redacted(word) for word in argv]
     identity = {"argv": redacted, "directory": directory or "", **({"selection": dict(selection)} if selection else {})}
     started_micros = (started - EPOCH) // timedelta(microseconds=1)
+    prepared = ({"prepare_started": prepare_started.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "prepare_seconds": round(prepare_seconds, 1)}
+                if prepare_started is not None and prepare_seconds is not None else {})
     return {
+        **prepared,
+        **({"at_bound": _shown_output(at_bound)} if at_bound is not None else {}),
         "ci": is_ci_account(account),
         "kind": job_kind(repository, redacted),
         "command": " ".join(" ".join(redacted).split()[:COMMAND_WORDS]),
