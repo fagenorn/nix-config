@@ -207,7 +207,7 @@ class DeskMomentsJudgeTest(unittest.TestCase):
         self.assertTrue(count[0].endswith("1 rows are drawn, not 0"))
 
     def test_a_typed_wait_s_helper_line_must_be_drawn_whole_inside_the_page_or_the_moment_misses(self):
-        line = {"text": "the check: gone, waited 12 min", "left": 16, "right": 370, "height": 18}
+        line = {"text": "the check: it has ended, and the manager has still waited 12 min", "left": 16, "right": 370, "height": 18}
         reading = {"headline": ["h"], "rows": [["waits on you", "B"]], "helpers": [line], "scroll_width": 390}
         rows = [("waits on you", "B")]
         self.assertEqual(moments.moment_misses("m", reading, "h", rows, line["text"], 390), [])

@@ -62,7 +62,7 @@ MOMENTS = (
 )
 
 # The helper line (#2490) the page draws under the row of a typed wait, by moment; the other moments draw none.
-HELPER_LINES = {9: f"{HELPER_REASON}: still running, waited 12 min", 10: f"{HELPER_REASON}: gone, waited 12 min"}
+HELPER_LINES = {9: f"{HELPER_REASON}: still running, waited 12 min", 10: f"{HELPER_REASON}: it has ended, and the manager has still waited 12 min"}
 
 # The drawn headline and each running row's label and sentence, as the page holds them.
 READING = """() => ({

@@ -295,14 +295,16 @@ class PageDeskRowsTest(unittest.TestCase):
 
     def test_a_row_waiting_on_a_helper_draws_its_name_alive_or_gone_and_its_age(self) -> None:
         name = "waiting on the check of the importer change"
-        for alive, drawn in ((True, "still running"), (False, "gone"), (None, "not seen yet")):
+        for alive, drawn in ((True, "still running, waited 12 min"),
+                             (False, "it has ended, and the manager has still waited 12 min"),
+                             (None, "not seen yet, waited 12 min")):
             with self.subTest(alive=alive):
                 helper = {"kind": "delivery", "name": name, "alive": alive, "since": utc(0), "waited_text": "waited 12 min"}
                 sprint = row("a", "moving", "moving on its own", "waiting until", helper=helper)
                 (snap,) = render([START, {"frame": with_sprints([sprint])}, {"snapshot": True}])
                 (line,) = sprint_lines(snap)
                 (shown,) = [n for n in outside(line) if has_class(n, "sp-helper")]
-                self.assertEqual(full(shown), f"{name}: {drawn}, waited 12 min")
+                self.assertEqual(full(shown), f"{name}: {drawn}")
                 classes = {c for n in outside(line) for c in n["cls"].split()}
                 self.assertLessEqual(classes, CLOSED_ROW)
         with self.subTest("a row with no helper"):

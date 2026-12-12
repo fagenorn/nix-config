@@ -1449,8 +1449,10 @@ function drawSprint(item, entry, sprint) {
   // The helper a typed wait names (#2490): its name, whether it still runs (null is not seen yet, never gone), and the wait's age.
   const helper = sprint.helper;
   if (helper !== null && typeof helper === "object") {
-    const running = helper.alive === true ? "still running" : helper.alive === false ? "gone" : "not seen yet";
-    const aged = typeof helper.waited_text === "string" ? ", " + helper.waited_text : "";
+    const running = helper.alive === true ? "still running" : helper.alive === false ? "it has ended" : "not seen yet";
+    const waited = typeof helper.waited_text === "string" ? helper.waited_text : null;
+    // An ended helper says what the manager is still doing, waiting, so "gone" is never left to be read as the manager's.
+    const aged = waited === null ? "" : helper.alive === false ? ", and the manager has still " + waited : ", " + waited;
     head.appendChild(el("p", "sp-helper", helper.name + ": " + running + aged));
   }
   if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
