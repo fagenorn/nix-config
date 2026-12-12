@@ -322,6 +322,7 @@ class DirectProcedureTest(unittest.TestCase):
             "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
             "ineligible": {"need": "owner-decision", "reenter": "preflight", "answerable": False},
+            "gone": {"need": "owner-decision", "reenter": "implement", "again": ["implement"]},
             "task": {"need": "owner-decision", "reenter": "implement"},
             "test-passes": {"need": "owner-decision", "reenter": "prove-answer"},
             "prove-unresolved": {"need": "owner-decision", "reenter": "preflight"},
