@@ -120,7 +120,7 @@ ADD_PROJECT_WAITS = """(() => {
   }
 })()"""
 OPEN_CLOSED_FOLDS = """(() => {
-  const closed = Array.from(document.querySelectorAll("#projects li.sprint details:not([open])"));
+  const closed = Array.from(document.querySelectorAll("#projects details.paused-fold:not([open]), #projects li.sprint details:not([open])"));
   closed.forEach((detail) => { detail.open = true; });
   return closed.length;
 })()"""

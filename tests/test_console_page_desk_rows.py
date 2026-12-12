@@ -167,9 +167,9 @@ class PageDeskRowsTest(unittest.TestCase):
         self.assertEqual([has_class(n, "needs") for line in sprint_lines(snap) for n in nodes(line)
                           if has_class(n, "sprint-ball")], [True] + [False] * 6)
         _, titles = drawn({**frame, "turns": {**turns, "order": [ids["a"]]}})
-        self.assertEqual(titles, list("afcdebg"), "a sprint missing from the order comes last, in view order")
+        self.assertEqual(titles, list("acdebgf"), "a sprint missing from the order comes last, in view order, and a paused one is folded after the rest")
         snap, titles = drawn(with_sprints([by[n] for n in "fcdaebg"]))
-        self.assertEqual(titles, list("fcdaebg"))
+        self.assertEqual(titles, list("cdaebgf"), "with no order the rows keep view order, the paused one folded after the rest")
         self.assertEqual([n for n in nodes(snap["projects"]) if has_class(n, "turn-count")], [])
 
     def test_a_sprint_that_may_be_stuck_is_counted_apart_from_the_moving_ones_in_the_drawn_count_line(self) -> None:
