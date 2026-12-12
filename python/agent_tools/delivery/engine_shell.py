@@ -43,8 +43,9 @@ reply's finding whose `rule` names no id of the platform or project standards la
 step's schema admits the blank, and the outcome is unchanged. Every shipped reply schema carries an optional `problems` member
 (a list of `{kind, what, evidence}` of the problems the step met around its work, #2489), stored with the rest of the reply;
 right after a fresh `store` of a reply with no schema problem, `step_problems.post` runs `sprint problem` once per entry
-when the environment holds `CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET`, never for an adopted or resumed stored result,
-and a refused or failed post is one stderr line, never a `Fault`. That member is not the verify round's `round.problems`.
+when the environment holds `CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET`, and `step_problems.recover` posts, when a run continues, what an earlier stop or kill left unposted (each post carries a
+key of the run, visit and entry index, which the console counts once); a refused or failed post is one stderr line, never a
+`Fault`, and an entry the console would refuse (a multi-line `what`, evidence past 2000 characters) breaks the schema. That member is not the verify round's `round.problems`.
 A reading with no usable reply (none, or one that breaks
 the schema, the step's `nonblank` rule or its `refuse` rule, so a blank or a refused answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
 (`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
@@ -669,6 +670,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     ledger = engine_resume.adopt_staged(
         run_dir, ledger, engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed)).action)
+    step_problems.recover(run_dir, ledger, os.environ)  # a stop or a kill after a store left its reports unposted
     since = next((i + 1 for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "procedure_reentered"), 0)
     # the visits before a re-entry were made under another copy of the procedure: none is graded again
     for entry in [e for e in ledger[since:] if e["event"] == "step_entered" and e["step"] not in computed]:
@@ -1442,7 +1444,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     outcome = reply.get(step["outcome_from"])
     store(reply, outcome if problem is None and isinstance(outcome, str) else None)
     if problem is None:  # only a fresh store posts: an adopted result is stored by `engine_resume`, never here
-        step_problems.post(reply.get("problems"), os.environ)
+        step_problems.post(run_dir, name, visit, reply.get("problems"), os.environ)
     if problem is not None:
         raise Fault(f"step {name} gave a reply that breaks its schema or rule: {problem}")
     if not isinstance(outcome, str):

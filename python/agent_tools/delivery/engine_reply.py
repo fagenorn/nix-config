@@ -21,11 +21,15 @@ subset. `reply_problem` fails closed on such a node: it returns a problem, never
 
 The engine blanks a finding's rule id that no standards layer defines when it stores the reply:
 `cites_rules` says whether a reply cites any rule and `without_unknown_rules` is the
-reply with each unknown id set to `""`. This module imports nothing from the engine."""
+reply with each unknown id set to `""`. A `problems` member is also held to the console's own limits
+(`step_problems.entry_problem`): the schema subset has no length or line keyword, and the console refuses a multi-line
+`what`, a `what` past 200 characters and evidence past 2000 (#2489). This module imports nothing from the engine."""
 
 from __future__ import annotations
 
 from typing import Collection, Mapping
+
+from agent_tools.delivery import step_problems
 
 _SCALARS = {
     "string": lambda v: isinstance(v, str),
@@ -50,6 +54,7 @@ def reply_problem(schema: Mapping, value: object, where: str = "reply", nonblank
     if problem := schema_problem(schema, where):
         return f"the schema uses {problem}"
     return (_value_problem(schema, value, where)
+            or (step_problems.entry_problem(value.get("problems"), where) if isinstance(value, dict) else None)
             or next((f"{where}.{outcome_from} {value[outcome_from]!r} is refused: {p} is set"
                      for p in (refuse or {}).get(value.get(outcome_from), ()) if (args or {}).get(p) not in (None, "")), None)
             or next((f"{where}.{m} is blank for the outcome {value[outcome_from]!r}"
