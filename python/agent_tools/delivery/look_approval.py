@@ -174,7 +174,9 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    of a merged pull request.
 10. `keep` is the look procedure's step before a shoot (issue 2546): it takes no picture and writes nothing
    (issue 2673). It is one `status` read. Output keys, in order: `command`, `action`, `repo`, `issue`, `pr`, `head`,
-   `verdict`, `reason`, `rule`, `comment_id`. `verdict` is `approved` (status reads approved: the approval is exact
+   `verdict`, `reason`, `rule`, `comment_id`, `states` (issue 2707: `look_marker.read_look(body).states` of the
+   body that `status` read, comma-joined in issue order, or "" when the issue has no look states line; present on
+   every verdict). `verdict` is `approved` (status reads approved: the approval is exact
    or kept by a digest line; `comment_id` its marker), `needed` (`reason` `a shoot and rematch decide`; `rule` and
    `comment_id` null) or `unmarked`. Exit 0; a forge failure is the `status` forge error. A `needed` keep leads
    the procedure to shoot and rematch by digest; a host that cannot shoot gets `failed` or `none` from look-shoot,
@@ -384,6 +386,12 @@ def status(args: argparse.Namespace) -> int:
 
 def read_status(repo: str, issue: int, pr: int, head: str, merge_commit: str | None = None) -> dict[str, Any]:
     """The object `status` prints, computed and not printed; a forge failure is a `forge_api.ForgeError`."""
+    return _read_status_and_look(repo, issue, pr, head, merge_commit)[0]
+
+
+def _read_status_and_look(repo: str, issue: int, pr: int, head: str,
+                          merge_commit: str | None = None) -> tuple[dict[str, Any], lm.Look]:
+    """`read_status` with the `lm.Look` of the one issue body it read."""
     args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, merge_commit=merge_commit)
     body = _issue_body(args)
     comments = forge_markers.list_comments(args.repo, args.issue)
@@ -408,7 +416,7 @@ def read_status(repo: str, issue: int, pr: int, head: str, merge_commit: str | N
             verdict, answer, comment_id, kept_from = "approved", candidate.answer, candidate.comment_id, candidate.head
     return {"command": COMMAND, "action": "status", "repo": args.repo, "issue": args.issue, "pr": args.pr,
             "head": args.head, "verdict": verdict, "covers": list(look.covers), "answer": answer,
-            "words": words, "comment_id": comment_id, "kept_from": kept_from}
+            "words": words, "comment_id": comment_id, "kept_from": kept_from}, look
 
 
 def tick(args: argparse.Namespace) -> int:
@@ -586,11 +594,14 @@ def keep_result(repo: str, issue: int, pr: int, head: str) -> dict[str, Any]:
 
     `verdict` is `approved` (status reads approved: the approval is exact, a pictured one kept by a digest or
     picture-match line, or a pictureless one kept by the issue 1211 and 1597 file rules), `needed` (`reason` says a
-    shoot and rematch decide) or `unmarked`. A forge failure is a `forge_api.ForgeError`.
+    shoot and rematch decide) or `unmarked`. `states` is the issue's look states, comma-joined, or "". A forge
+    failure is a `forge_api.ForgeError`.
     """
     out: dict[str, Any] = {"command": COMMAND, "action": "keep", "repo": repo, "issue": issue, "pr": pr,
-                           "head": head, "verdict": None, "reason": None, "rule": None, "comment_id": None}
-    read = read_status(repo, issue, pr, head)
+                           "head": head, "verdict": None, "reason": None, "rule": None, "comment_id": None,
+                           "states": ""}
+    read, look = _read_status_and_look(repo, issue, pr, head)
+    out["states"] = ",".join(look.states)
     if read["verdict"] != "needed":
         return {**out, "verdict": read["verdict"], "comment_id": read["comment_id"]}
     return {**out, "verdict": "needed", "reason": "a shoot and rematch decide"}

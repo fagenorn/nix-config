@@ -1137,6 +1137,23 @@ class CarryVerbTest(unittest.TestCase):
                 self.assertEqual((kept["verdict"], kept["comment_id"]), expected)
                 self.assertEqual(self.posted(), [])
 
+    def test_keep_names_the_issues_look_states(self):
+        marker = BODY.rstrip("\n")
+        cases = (("two states", marker + "\n  look states: desk-rows, stopped-runs\n", [self.pics(5, head=HEAD)],
+                  "approved", "desk-rows,stopped-runs"),
+                 ("needed with two states", marker + "\n  look states: desk-rows, stopped-runs\n", [],
+                  "needed", "desk-rows,stopped-runs"),
+                 ("one state", marker + "\n  look states: desk-rows\n", [], "needed", "desk-rows"),
+                 ("no line", BODY, [], "needed", ""),
+                 ("no marker", "no marker here", [], "unmarked", ""))
+        for name, body, comments, verdict, states in cases:
+            with self.subTest(name):
+                self.world = ForgeWorld(self)
+                self.seed(comments, body=body)
+                kept = look_approval.keep_result(SLUG, ISSUE, PR, HEAD)
+                self.assertEqual((kept["verdict"], kept["states"]), (verdict, states))
+                self.assertEqual(self.posted(), [])
+
     def test_a_merge_changing_a_page_import_outside_the_look_globs_is_carried_only_by_a_rematch_of_the_shot_pictures(self):
         host = "python/agent_tools/hosts/host_alerts_panel.py"  # the page imports it; no look glob names it
         for name, merged in (("no own file touched", (host,)), ("an own file touched", (PAGE, host))):
