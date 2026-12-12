@@ -204,6 +204,30 @@ class LookCardAgainstShootTest(unittest.TestCase):
         with self.assertRaises(look_card.Refused):
             self.checked(self.card((str(self.final / "after" / "settings-1280.png"), "after")))
 
+    def test_the_console_reads_ids_only_from_the_last_recorded_stop_of_the_head_and_an_id_less_stop_takes_no_after_only_card(self):
+        """Issue 2707: a stop written before ids existed is never read by hashing its files, and a re-shoot's stop supersedes."""
+        (self.final / "before").mkdir(parents=True)
+        (self.final / "after").mkdir()
+        picture = self.final / "after" / "settings-390.png"
+        picture.write_bytes(b"the first shoot")
+        first = hashlib.sha256(b"the first shoot").hexdigest()
+
+        def card(ident):
+            return {"look": {"issue": 7, "pr": 12, "head": HEAD, "approve": OPTIONS[0]},
+                    "pictures": [{"picture": ident, "pair": "after", "line": "what to look at"}]}
+
+        def refusal(ident):
+            return look_card.shoot_refusal(1, card(ident), lambda issue: [self.run_dir] if issue == 7 else [])
+
+        self.record([{"kind": "after", "path": str(picture)}])  # the shape written before ids: no `id`
+        self.assertEqual(refusal(first), look_card.LONE_AFTER.format(n=1))  # its files hash to `first`, which names no stop's picture
+        picture.write_bytes(b"the re-shoot")  # a re-shoot replaces the folder whole
+        second = hashlib.sha256(b"the re-shoot").hexdigest()
+        self.assertEqual(refusal(second), look_card.LONE_AFTER.format(n=1))  # until its stop is written
+        self.record([{"kind": "after", "path": str(picture), "id": second}])
+        self.assertEqual(refusal(first), look_card.LONE_AFTER.format(n=1))  # the superseded bytes
+        self.assertIsNone(refusal(second))
+
     def test_the_engine_ledger_names_the_run_directories_of_the_cards_issue(self):
         home = self.scratch / "home"
         home.mkdir()
