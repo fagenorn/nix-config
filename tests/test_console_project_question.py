@@ -517,6 +517,31 @@ class HookConfinementTest(unittest.TestCase):
         with mock.patch.object(hook.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 5)):
             self.assertEqual(decide("git log -p"), ("deny", hook.PATCH_UNCHECKED))
 
+    def test_a_git_read_naming_a_blob_by_its_hash_is_unchecked_because_no_listing_names_its_file(self):
+        repo = self.t / "blobs"
+        repo.mkdir()
+
+        def git(*arguments):
+            return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.invalid",
+                                   "-c", "commit.gpgsign=false", *arguments], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+        git("init", "-q")
+        (repo / ".env").write_text("KEY=secret\n")
+        (repo / "a.txt").write_text("a\n")
+        git("add", ".")
+        git("commit", "-q", "-m", "one")
+        old_env = git("rev-parse", "HEAD:.env")  # the hash of a blob whose file is deleted below
+        a_text = git("rev-parse", "HEAD:a.txt")
+        git("rm", "-q", ".env")
+        git("commit", "-q", "-m", "two")
+        decide = lambda text: hook.decide(self.command(text, cwd=repo), DECLARED, None, self.c)  # noqa: E731
+        for text in (f"git show {old_env}", f"git diff {old_env} {a_text}", f"git diff {a_text}..{old_env}"):
+            with self.subTest(denied=text):
+                self.assertEqual(decide(text), ("deny", hook.PATCH_UNCHECKED))
+        for text in ("git show HEAD:a.txt", "git show HEAD --stat", "git log --oneline"):
+            with self.subTest(allowed=text):
+                self.assertEqual(decide(text), self.allowed)
+
     def test_a_file_named_as_an_attached_option_value_is_denied(self):
         for text in (
             "git blame --contents=" + str(self.P / "page-token") + " flake.nix",

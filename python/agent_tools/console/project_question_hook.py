@@ -855,6 +855,32 @@ def _patch_reaches(words: Sequence[str], base: str, c: Confinement) -> str | Non
     return _patch_history_reaches(words, base)
 
 
+def _names_a_pathless_blob(words: Sequence[str], base: str, environment: dict[str, str]) -> bool:
+    """Whether a revision word of the git read names a blob object directly (a hash, not `<rev>:<path>`).
+
+    Git prints such a blob's content for `show` and `diff` and lists no file name for it, so no names-only listing can say
+    which file it was: a `.env` deleted long ago is as unlisted as any other. A `<rev>:<path>` word has its path judged by
+    the path rule, so it is not asked about. A check that cannot be made (git cannot start, takes too long) counts as a
+    blob: the patch stays unchecked.
+    """
+    seen: list[str] = []
+    for word in words[2:]:
+        if word == "--":
+            break
+        if word.startswith("-") or ":" in word:
+            continue
+        seen.extend(part for part in re.split(r"\.\.\.?", word) if part)
+    if not seen:
+        return False
+    try:
+        asked = subprocess.run(["git", "--no-pager", "cat-file", "--batch-check"], cwd=base, env=environment,
+                               input="".join(f"{word}\n" for word in seen).encode("utf-8", "surrogateescape"),
+                               capture_output=True, timeout=WALK_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return any(line.split(" ")[1:2] == ["blob"] for line in asked.stdout.decode("utf-8", "surrogateescape").splitlines())
+
+
 def _patch_history_reaches(words: Sequence[str], base: str) -> str | None:
     """The deny sentence when a patch printed from the revisions the command names could carry a `.env` or the secret
     store that the checkout no longer holds (a deleted or moved file), else None.
@@ -867,8 +893,10 @@ def _patch_history_reaches(words: Sequence[str], base: str) -> str | None:
     """
     if any(word.startswith("-L") for word in words[2:]):
         return None
-    extra = ["--name-only", "--no-renames", "-z"] + (["--pretty=format:"] if words[1] != "diff" else [])
     environment = {**os.environ, "GIT_PAGER": "cat", "GIT_OPTIONAL_LOCKS": "0"}
+    if _names_a_pathless_blob(words, base, environment):
+        return PATCH_UNCHECKED
+    extra = ["--name-only", "--no-renames", "-z"] + (["--pretty=format:"] if words[1] != "diff" else [])
     try:
         listed = subprocess.run(["git", "--no-pager", words[1], *words[2:], *extra], cwd=base, env=environment,
                                 capture_output=True, timeout=WALK_SECONDS, check=False)
