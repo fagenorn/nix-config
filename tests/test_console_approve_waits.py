@@ -292,7 +292,9 @@ class ReconciledCopyTest(ApproveCase):
         with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True):
             root = reconciled(self.parent / "fresh", contract=True)
         for repository in (root, self.parent / "fresh" / "origin.git"):
-            self.assertEqual(git(repository, "config", "--get", "maintenance.auto").strip(), "false")
+            # --local: the suite runner exports maintenance.auto=false in GIT_CONFIG_PARAMETERS, which a plain
+            # `--get` would answer from, so only the repository's own configuration shows what the template holds
+            self.assertEqual(git(repository, "config", "--local", "--get", "maintenance.auto").strip(), "false")
 
     def test_a_lock_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
         reconciled(self.parent / "warm", contract=True)
