@@ -22,6 +22,7 @@
 | Activation unit | Release |
 | Adapter | Release |
 | Adoption | Project contract |
+| All projects | Console |
 | Alone catch | Delivery |
 | Approved release path | Guard |
 | Answered item | Console |
