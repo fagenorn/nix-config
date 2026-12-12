@@ -92,6 +92,14 @@ cannot be pickled and the copy fails), `draw` (each `derive_view`, with the gues
 The state reads follow `rest` (#2712): `reads` counts the `/api/state` answers of the owner and guest doors, `at_bound` those whose wait for the
 pass (`need_view`) reached `state_wait`, and `read_cpu` is their processor time on the handler thread's `thread_cpu_clock`, from the start of
 the request (the owner's peer check included) to the end of its answer, noted by `note_state_read`.
+A second line follows the first at the same moment (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan - outside - meter <s> timings <n>`,
+and covers the same hour: `cpu_meter` (`cpu_parts.Meter`, on `thread_cpu_clock`) keeps the seconds each named part spent, and `poll_pass_counts`
+takes and clears it with the counts, under `_pass_counts_lock`. `_rebuild_pass` runs as an `inside` frame, so what a pass run inline spends is
+counted in no part of the thread that ran it. `draw` names the parts of drawing, largest first and ties by name, each `<name>=<s>`: the sections
+`derive_view` laps (`held_checks`, `progress`, `cards`, `engine_lines`, `entries`, `lanes`, `host_time`, `statement`) and `guest`, the guest `scrub`,
+`mark_steer` and `picture_ids`; its `rest` is the first line's `draw` less them. A group with no parts reads `-`. `meter` is the processor
+seconds the measuring itself cost and `timings` the parts and laps it timed, so the cost per pass is `meter` over `skipped` plus `run`.
+The first line is unchanged and nothing is written per pass. The meter's state is in memory, so a restart starts it empty.
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -2229,7 +2237,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -5587,6 +5595,7 @@ class ConsoleService(ActionPermit):
         self._state_reads = self._state_reads_at_bound = 0  # the hour's state reads, and those that reached `state_wait` (#2712)
         self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
+        self.cpu_meter = cpu_parts.Meter(thread_cpu_clock)  # the hour's seconds by named part; `poll_pass_counts` takes and clears it (#2723)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -6143,6 +6152,12 @@ class ConsoleService(ActionPermit):
             raise
 
     def _rebuild_pass(self) -> None:
+        """One pass, run as an `inside` frame of `cpu_meter` (#2723): a part it runs inline in (a poll step, a door's request) leaves
+        its seconds out of its own, and they are counted in no part. See `_run_pass`."""
+        with self.cpu_meter.part("inside", cpu_parts.INSIDE):
+            self._run_pass()
+
+    def _run_pass(self) -> None:
         """One pass: plan under `_ingest`, derive and encode outside it, publish under `_published`.
 
         The plan clears the stale mark and records the writes it covers. A pass that is not forced is skipped
@@ -6326,6 +6341,11 @@ class ConsoleService(ActionPermit):
         and `picture_ids`), `write` (`encode_view`) and `rest`, the unattributed remainder. The totals and the process baseline reset
         with the other counts. The state reads follow (#2712): `reads` answered, `at_bound` of them at the `state_wait` bound, and
         `read_cpu`, the handler threads' processor seconds in them (`note_state_read`), reset too.
+
+        A second line follows it from the same values (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan - outside - meter <s>
+        timings <n>`: `cpu_meter.take()` is called once, in the same block, so its parts cover the hour the counts do. Each group lists its
+        parts largest first and ties by name, then its `rest`, the first line's figure less the parts, and reads `-` with none; `meter` and
+        `timings` are the measuring's own cost and count (`request_timing.pass_parts_line`).
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6337,11 +6357,16 @@ class ConsoleService(ActionPermit):
             if hour == self._passes_hour:
                 return
             process = self.process_cpu_clock()
+            spent = process - self._process_cpu_base
             line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
                                                      self._quiet_reasons, self._write_seconds, self._peer_counts, held,
-                                                     process - self._process_cpu_base, self._cpu_inside, self._cpu_plan,
+                                                     spent, self._cpu_inside, self._cpu_plan,
                                                      self._cpu_draw, self._cpu_write, self._state_reads,
                                                      self._state_reads_at_bound, self._state_read_cpu)
+            taken = self.cpu_meter.take()  # the same hour as the counts above: both are cleared under this lock
+            parts_line = request_timing.pass_parts_line(
+                self._passes_hour, taken.totals.get("draw", {}), self._cpu_draw, taken.totals.get("plan", {}), self._cpu_plan,
+                taken.totals.get("outside", {}), spent - self._cpu_inside, taken.cost, taken.count)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._cpu_inside = self._cpu_plan = self._cpu_draw = self._cpu_write = 0.0
             self._process_cpu_base = process
@@ -6352,6 +6377,7 @@ class ConsoleService(ActionPermit):
             self._write_seconds = []
             self._peer_counts.clear()
         print(line, file=sys.stderr)
+        print(parts_line, file=sys.stderr)
 
     def _held_bytes(self) -> int:
         """The bytes the last pass's pinned signature holds of its own (#2667): the deep size of each member that is not the live
@@ -6490,8 +6516,9 @@ class ConsoleService(ActionPermit):
         draw = write = 0.0  # the processor seconds of this thread spent in the derives and in the encodes (#2712)
         views: dict[str, bytes] = {}
         seen_pictures: dict[str, frozenset[str]] = {}
+        meter = self.cpu_meter
         try:
-            with clock_due.collecting() as due:
+            with clock_due.collecting() as due, cpu_parts.active(meter):  # `derive_view` laps its sections to the meter (#2723)
                 began = clock()
                 derived = derive_view(**owner)
                 drawn = clock()
@@ -6501,12 +6528,14 @@ class ConsoleService(ActionPermit):
                 if guests:
                     for login, kwargs, pool, running, own, started, steered in members:
                         began = clock()
-                        derived = guest.mark_steer(
-                            guest.scrub(derive_view(**kwargs), pool, running, own_signin=own), login, started, steered)
+                        derived = derive_view(**kwargs)
+                        with meter.part("draw", "guest"):
+                            derived = guest.mark_steer(guest.scrub(derived, pool, running, own_signin=own), login, started, steered)
                         drawn = clock()
                         views[login] = encode_view(derived)
                         written = clock()
-                        seen_pictures[login] = guest.picture_ids(derived)
+                        with meter.part("draw", "guest"):
+                            seen_pictures[login] = guest.picture_ids(derived)
                         draw += (drawn - began) + (clock() - written)
                         write += written - drawn
         finally:

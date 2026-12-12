@@ -111,3 +111,24 @@ def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, in
     return (f"console: passes {stamp} skipped {skipped} run {run} by {by} quiet {quieted} writes {len(writes)} median {median} worst {worst} peer {door} held {held}"
             f" cpu process={process:.2f} inside={inside:.2f} plan={plan:.2f} draw={draw:.2f} write={write:.2f} rest={inside - plan - draw - write:.2f}"
             f" reads={reads} at_bound={at_bound} read_cpu={read_cpu:.2f}")
+
+
+def pass_parts_line(hour: int, draw_parts: Mapping[str, float], draw: float, plan_parts: Mapping[str, float], plan: float,
+                    outside_parts: Mapping[str, float], outside: float, meter: float, timings: int) -> str:
+    """The second stderr line for one UTC hour (#2723), beside `pass_counts_line`'s: `console: passes_cpu <hour> draw <parts> plan <parts>
+    outside <parts> meter <s> timings <n>`, `hour` as there.
+
+    Each group is the seconds of its named parts, `<name>=<s>` largest first and ties by name, then `rest=<s>`: the group's figure
+    (`draw`, `plan` and `outside`, the processor seconds the first line carries or derives) less its parts. A group with no parts is `-`.
+    Two decimals each; the rest is taken from the unrounded parts. `meter` is the processor seconds the measuring itself cost
+    (`cpu_parts.Meter.take`) and `timings` the parts and laps it timed, so the cost per pass is `meter` over the passes."""
+    stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
+
+    def group(parts: Mapping[str, float], figure: float) -> str:
+        if not parts:
+            return "-"
+        named = [f"{name}={seconds:.2f}" for name, seconds in sorted(parts.items(), key=lambda item: (-item[1], item[0]))]
+        return ",".join([*named, f"rest={figure - sum(parts.values()):.2f}"])
+
+    return (f"console: passes_cpu {stamp} draw {group(draw_parts, draw)} plan {group(plan_parts, plan)}"
+            f" outside {group(outside_parts, outside)} meter {meter:.2f} timings {timings}")
