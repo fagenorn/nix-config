@@ -424,12 +424,13 @@ def _readable(line: bytes) -> dict | None:
     return record
 
 
-def _pieces(path: Path) -> list[bytes]:
-    """The lines of `path`, without their newlines; absent is no lines."""
-    try:
-        descriptor = regular_descriptor(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), path)
-    except FileNotFoundError:
-        return []
+def _pieces(path: Path, descriptor: int | None = None) -> list[bytes]:
+    """The lines of `path`, without their newlines; absent is no lines. A `descriptor` already opened on it is read, and closed."""
+    if descriptor is None:
+        try:
+            descriptor = regular_descriptor(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+        except FileNotFoundError:
+            return []
     with os.fdopen(descriptor, "rb") as handle:
         data = handle.read()
     pieces = data.split(b"\n")
@@ -438,9 +439,10 @@ def _pieces(path: Path) -> list[bytes]:
     return pieces
 
 
-def read(path: Path) -> tuple[list[dict], int]:
-    """The readable records of `path` and the count of unreadable lines; absent is `([], 0)`."""
-    records = [_readable(piece) for piece in _pieces(path)]
+def read(path: Path, descriptor: int | None = None) -> tuple[list[dict], int]:
+    """The readable records of `path` and the count of unreadable lines; absent is `([], 0)`. With a `descriptor` opened on it (as
+    `regular_descriptor` answers), that file is read and the descriptor closed, whatever `path` names by then."""
+    records = [_readable(piece) for piece in _pieces(path, descriptor)]
     return [record for record in records if record is not None], records.count(None)
 
 

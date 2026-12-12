@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -321,8 +323,8 @@ class FallbackTest(unittest.TestCase):
         self.clock = lambda: now[0]
         read = verify_history.read
 
-        def read_slowly(path: Path) -> tuple[list[dict], int]:
-            result = read(path)
+        def read_slowly(path: Path, *opened: int) -> tuple[list[dict], int]:
+            result = read(path, *opened)
             now[0] += 10  # the read takes 10 s, and the watcher rewrites the record at the new time
             self.write_floor(available_at=datetime.fromtimestamp(now[0], timezone.utc).isoformat())
             return result
@@ -368,10 +370,15 @@ class FallbackTest(unittest.TestCase):
 
     def test_a_history_that_is_unreadable_or_a_link_falls_back_whatever_the_cache_holds(self) -> None:
         build_budget.inputs(self.declaration, self.history.parent, self.clock)  # cached
-        self.history.chmod(0)
-        with contextlib.redirect_stderr(io.StringIO()):
+        real_open = os.open
+
+        def refuse(path: object, *args: object, **options: object) -> int:  # a mode-zero file reads under root: refuse the open itself
+            if Path(os.fsdecode(path)) == self.history:
+                raise PermissionError(13, "Permission denied")
+            return real_open(path, *args, **options)
+
+        with mock.patch.object(os, "open", refuse), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
-        self.history.chmod(0o644)
         self.assertIsNone(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread)
 
         original = self.directory / "original.jsonl"
@@ -426,6 +433,56 @@ class FallbackTest(unittest.TestCase):
                 self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
                 self.history.unlink()
                 self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
+
+    def append_ci_hold(self, started: datetime, peak_gib: float = 10.0) -> None:
+        line = verify_history.entry(REPOSITORY, ["just", "ci"], started, 0.0, 60.0, 0, None, account="_github-runner-1",
+                                    tree_peak_bytes=round(peak_gib * GIB))
+        verify_history.append(self.history, {**line, "tree_peak_at": line["started"]})
+
+    def test_a_decision_made_while_another_derives_the_table_and_peak_never_sees_a_partial_one(self) -> None:
+        self.append_ci_hold(ago(hours=1))  # a CI hold of 10 GiB: the budget is 20 of the declared 30
+        seen: list[build_budget.Admission] = []
+        began = []
+        held_peak = build_budget.ci_held_peak
+
+        def peak_with_a_second_reader(*args: object) -> int:
+            if not began:  # the second reader's own derivation passes straight through
+                began.append(True)
+                reader = threading.Thread(target=lambda: seen.append(build_budget.inputs(
+                    self.declaration, self.history.parent, self.clock)))
+                reader.start()
+                reader.join()
+            return held_peak(*args)
+
+        with mock.patch.object(build_budget, "ci_held_peak", peak_with_a_second_reader):
+            first = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+        self.assertEqual((first.budget, seen[0].budget), (20 * GIB, 20 * GIB))
+
+    def test_a_peak_cached_at_the_start_of_a_hold_is_not_kept_for_the_rest_of_its_span(self) -> None:
+        self.append_ci_hold(NOW)  # holds from exactly now to a minute on: no overlap with the window at now, 10 GiB after it
+        at = lambda seconds: self.set_clock(NOW.timestamp() + seconds)  # noqa: E731
+        at(0)
+        self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).budget, 30 * GIB)
+        at(10)
+        self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).budget, 20 * GIB)
+
+    def set_clock(self, now: float) -> None:
+        self.clock = lambda: now
+        self.write_floor(available_at=datetime.fromtimestamp(now - 5, timezone.utc).isoformat())
+
+    def test_a_history_unlinked_between_the_key_and_the_read_is_read_from_the_file_the_key_was_taken_from(self) -> None:
+        read = verify_history.read
+
+        def unlink_then_read(path: Path, *opened: int) -> tuple[list[dict], int]:
+            path.unlink()  # the file goes after it was opened, as the key was taken from it
+            return read(path, *opened)
+
+        with mock.patch.object(verify_history, "read", unlink_then_read):
+            admission = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+        self.assertIsNone(admission.unread)
+        self.assertEqual(admission.table[verify_history.job_kind(REPOSITORY, ["just", "test"])], 2 * GIB)  # its six lines, not none
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
 
     def test_a_held_alone_claim_admits_nothing_when_the_floor_reading_is_stale_or_unreadable(self) -> None:
         self.floor.unlink()  # the count fallback decides: with no alone claim a small job waits behind 1 holder and starts
