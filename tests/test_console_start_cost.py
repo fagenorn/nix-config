@@ -3,10 +3,12 @@
 Run: just agent-workflow-tests
 """
 import ast
+import contextlib
+import io
 import unittest
 from pathlib import Path
 
-from agent_tools.console import console, start_cost, start_stamp
+from agent_tools.console import console, cpu_parts, start_cost, start_stamp
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -57,6 +59,29 @@ class StartTest(unittest.TestCase):
         self.assertIsNone(start.close("closed", 12.0, steps, 0.5, 7))
         start.mark("spend")  # after the line is written a mark does nothing and reads no memory
         self.assertEqual(reader.calls, 3)
+
+
+class WriteTest(unittest.TestCase):
+    def test_a_second_writer_arriving_while_the_first_takes_the_tally_leaves_the_one_line_whole(self):
+        start = start_cost.Start(0.0, Clock(5.0), None, Clock())
+        taken = cpu_parts.Taken({"start": {"store": 3.0}, "outside": {"spend": 2.0}}, 0.5, 4)
+        meter_calls = []
+
+        def first():  # the meter's one tally: the close path arrives while the timer's writer holds it
+            meter_calls.append(1)
+            if len(meter_calls) == 1:
+                start.write("closed", lambda: 9.0, first)
+                return taken
+            return cpu_parts.Taken({}, 0.0, 0)  # what a second `first()` gives
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            start.write("two_minutes", lambda: 9.0, first)
+        [line] = err.getvalue().splitlines()
+        self.assertEqual(len(meter_calls), 1)
+        self.assertIn("console: start two_minutes at=5.00 ", line)
+        self.assertIn("cpu process=9.00 store=3.00,spend=2.00,boot=0.00,first_view=0.00,rest=4.00 ", line)
+        self.assertTrue(line.endswith("timings 4"))
 
 
 class StampTest(unittest.TestCase):

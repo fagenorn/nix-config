@@ -33,6 +33,7 @@ measuring cost (the thread seconds of its memory reads) and the once-only writte
 construction, until the line is written; after that the record is inert, marks are ignored and read no memory, until the
 process ends. It is lost on restart and nothing is persisted. A mark is set by its first hit and never overwritten. The
 written flag is set once, under the record's lock, by the first `close`, and is never reset: every later `close` returns None.
+The claimed flag is set once too, by the first `write`, before it takes the meter's tally: a later `write` returns at once.
 Nothing clears or rebuilds the record.
 """
 from __future__ import annotations
@@ -89,6 +90,7 @@ class Start:
         self._marks: dict[str, tuple[float, int | None]] = {}
         self._cost = 0.0
         self._written = False
+        self._claimed = False  # the writer that will consume the meter's tally, once (#2728)
         self._boot, self._first_view, self._passes = boot, 0.0, 0.0
         self._thread: threading.Thread | None = None
 
@@ -143,9 +145,15 @@ class Start:
             self._thread.join()
 
     def write(self, end: str, process_clock: Callable[[], float], first: Callable[[], object]) -> None:
-        """Write the line once to stderr: `first` is the meter's `first()` (its `start` and `outside` parts are the steps), never raising."""
+        """Write the line once to stderr: `first` is the meter's `first()` (its `start` and `outside` parts are the steps), never raising.
+
+        The writer claims the line before it consumes the meter's one tally, so a second writer arriving meanwhile returns at once
+        and never takes an empty tally to the line."""
         try:
             with self._lock:
+                if self._claimed:
+                    return
+                self._claimed = True
                 steps = {"boot": self._boot, "first_view": self._first_view, "passes": self._passes}
             taken = first()
             for group in ("start", "outside"):
