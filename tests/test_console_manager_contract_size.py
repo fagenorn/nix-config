@@ -10,6 +10,30 @@ from .test_console_sprint_command import run_sprint
 
 TIER = "fast"
 
+# The word bound of part 5 (#2481) and the measured words the lead's eight standing rules added (issue 2694).
+BASE_WORD_BOUND = 6750
+LEAD_RULE_WORDS = 197
+WORD_BOUND = BASE_WORD_BOUND + LEAD_RULE_WORDS
+
+# The lead's eight standing rules (issue 2694) and the clauses a needle must also pin: each is stated once, so each needle matches once.
+LEAD_RULES = (
+    ("filing", r"only for planned work or for a fault that stops, corrupts or hides work"),
+    ("tests and bounds", r"Never loosen, skip or edit a test or a bound to make a check pass"),
+    ("look mark", r"check that the issue carries the look criterion"),
+    ("status lines", r"says green only with the result"),
+    ("plan cards", r"A plan card says plainly what will be built, one line each"),
+    ("unanswered cards", r"unanswered for 15 minutes"),
+    ("host declarations", r"a host declaration member never lands in the same change as the code that first accepts it"),
+    ("look approvals", r"only from a look card carrying `look`"),
+    ("filing: closed on merge", r"An issue is closed when its change merges"),
+    ("tests and bounds: edited assertion named", r"name any edited existing assertion in the proof"),
+    ("status lines: says what failed", r"It says what failed"),
+    ("look mark: the slices it marks",
+     r"Mark each slice that changes the look, a grant, the guard, a run's lifecycle or what the owner is asked, with one acceptance criterion"),
+    ("look mark: a missing mark is added", r"when step 3 calls for it, adding it if missing"),
+    ("asking: taste is named in the context", r"each answer that is a matter of taste named in `context`"),
+)
+
 # Each rule: a name and a regex matched against the text `sprint contract` prints, whitespace flattened.
 CHECKLIST = (
     ("merge only at the matched head", r"pull request merge at its matched head"),
@@ -33,7 +57,7 @@ CHECKLIST = (
     ("never enter or create a worktree", r"Never enter or create a worktree yourself"),
     ("at most three deliveries at once", r"Run at most three at once per sprint"),
     ("no engine run for a live fault", r"never start `engine deliver` for an issue listed under `live_faults`"),
-)
+) + LEAD_RULES
 
 
 class ManagerContractSizeTest(unittest.TestCase):
@@ -94,10 +118,13 @@ class ManagerContractSizeTest(unittest.TestCase):
         ):
             with self.subTest(rule=name):
                 self.assertEqual(text.count(needle), 1, f"{name} must be stated once")
+        for name, pattern in LEAD_RULES:
+            with self.subTest(rule=name):
+                self.assertEqual(len(re.findall(pattern, text)), 1, f"{name} must be stated once")
 
-    def test_the_rule_book_is_at_most_6750_words(self) -> None:
+    def test_the_rule_book_is_at_most_6947_words(self) -> None:
         words = len(run_sprint("contract").stdout.split())
-        self.assertLessEqual(words, 6750, f"the rule book is {words} words")
+        self.assertLessEqual(words, WORD_BOUND, f"the rule book is {words} words")
 
 
 if __name__ == "__main__":
