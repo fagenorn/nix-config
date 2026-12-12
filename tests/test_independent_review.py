@@ -516,6 +516,18 @@ class CalibrationTest(ReviewCase):
         self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
         self.assertEqual(reply["findings"], [finding(FAULT, "fault")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
+        self.assertEqual(reply["detail"], "runtime: boom; 1 held as not a fault")
+
+    def test_a_review_no_reviewer_answered_says_the_switch_did_not_reach_it_and_a_clean_answer_says_it_did(self):
+        broken = {"stdout": "not json", "exit": 0}
+        for answers, claude, calibrated in (([broken, broken], None, False), ([LIMIT, LIMIT], {}, False),
+                                            ([CLEAN_ANSWER], None, True)):
+            with self.subTest(answers=len(answers), claude=claude):
+                self.arrange(answers, claude=claude)
+
+                code, reply = self.run_review(*ON)
+
+                self.assertEqual((code, reply.get("calibrated", False)), (0, calibrated), reply)
 
     def test_a_failed_fallback_returns_the_codex_reply_split(self):
         self.arrange([answer([STYLE, FAULT]), LIMIT], files=[f"src/f{n:02d}.py" for n in range(1, 22)])

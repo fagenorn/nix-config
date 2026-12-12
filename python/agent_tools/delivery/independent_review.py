@@ -16,8 +16,8 @@ reply is split before its verdict is computed: every critical or important findi
 `findings` for `held` (`calibrate`), and the verdict (`findings` when a remaining finding is critical or important,
 else `pass`; an `unavailable` reply keeps its verdict) and the detail counts the remaining findings and names how many were held. `held` is
 a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. `calibrated` is
-present, as `true`, only when the review's findings were split by `review-calibration` (the switch was on and a review
-ran); a reply without it was not split, so a run that recorded the switch but whose review was given none (an
+present, as `true`, only when the review's findings were split by `review-calibration` (the switch was on and at least one
+reviewer answered, a clean answer included; a review whose every slice failed and whose fallback failed has none); a reply without it was not split, so a run that recorded the switch but whose review was given none (an
 outline-build run) is told apart. The Codex
 reply a failed fallback returns is split as Codex's own, and a Claude fallback's reply is split the same way (the
 fallback is asked to end each finding with its class). `raw_summary` is not changed by the split.
@@ -68,8 +68,8 @@ a section whose text is `None.` has none; a section with text before its first b
 first token shaped `path:line`, else empty.
 
 `findings` is every completed slice's findings in slice order, after the split above. The verdict is
-`unavailable` when any slice fails its retry (the first failed slice's detail, the completed
-slices' findings kept), else `findings` when a critical or important finding exists, else `pass`.
+`unavailable` when any slice fails its retry (the first failed slice's detail, followed by `; <n> held as not a fault`
+when the split held any, the completed slices' findings kept), else `findings` when a critical or important finding exists, else `pass`.
 `raw_summary` is `scope: full`, `scope: unmeasured` or `scope: <K> slices over <M> product files`;
 `base <base> head <head>`; for a sliced review one `slice <i>: scoped to <N> of <M> product files;
 <assessment>` line per slice; and `failed slices: <i>[, <j>]` when any failed.
@@ -645,8 +645,10 @@ def disposition(base: str, head: str, files: list[dict] | None, slices: list, ou
         lines.append("failed slices: " + ", ".join(str(index) for index, _ in failed))
     summary = "\n".join(lines)
     findings, held = calibrate(findings, trials)
+    reached = switched_on(trials) and len(failed) < len(out)   # a reviewer answered, so the split had findings to read
     if failed:
-        return reply("unavailable", str(failed[0][1]), findings, summary, held, switched_on(trials))
+        return reply("unavailable", str(failed[0][1]) + (f"; {len(held)} held as not a fault" if held else ""),
+                     findings, summary, held, reached)
     blocking = any(finding["severity"] != "minor" for finding in findings)
     return reply("findings" if blocking else "pass", counted(findings, held), findings, summary, held,
                  switched_on(trials))
