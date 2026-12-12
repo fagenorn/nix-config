@@ -30,6 +30,7 @@ from agent_tools.delivery.engine_session import (
     NOT_STARTED, ROLE_BOUNDS, Answer, Bounds, Reading, Role, RoleError, diagnostic, launch,
     launch_argv, read_answer, read_result, read_role, render_prompt,
 )
+from agent_tools.verification import verified_tree
 from tests.engine_fixture import narrowed_subprocess
 from tests.test_engine_deliver_on_dotnet import EngineProject, shape
 
@@ -798,7 +799,7 @@ class DeliverSessionTest(unittest.TestCase):
             self.assertEqual(line["host_settings"], "required")
             self.assertIn("--strict-mcp-config", argv)
             self.assertEqual(line["cwd"], os.path.realpath(project.root))
-            self.assertEqual(line["stdin"], "Draft issue 1514.\n\n" + engine_session.limits_line(role) + standards_suffix(project))
+            self.assertEqual(line["stdin"], "Draft issue 1514.\n\n" + verified_tree.limits_line(engine_session.bounds(role)) + standards_suffix(project))
             self.assertEqual(after(argv, "--model"), frontmatter(text, "model"))
             self.assertEqual(after(argv, "--effort"), frontmatter(text, "effort"))
             tools = frontmatter(text, "tools")
