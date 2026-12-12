@@ -1140,12 +1140,35 @@ class OutlineCommandsTest(unittest.TestCase):
                          (str(self.worktree), OUTLINE_BRANCH, "d"))
         self.assertIn("fixture/one.txt", report["diff"])
         self.assertEqual(report["fail_proof"], "builder")
-        build = {"status": "done", "start_head": "s", "commit": "c", "holds": "h", "notes": "", "tests": [],
-                 "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
+        build = {"status": "done", "start_head": "s", "commit": self.world.git(self.worktree, "rev-parse", "HEAD").strip(),
+                 "holds": "h", "notes": "", "tests": [], "acceptance": [{"id": "AC1"}], "sensitive": False,
+                 "ineligible": False}
         self.build_slice(1, build)
         code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
         self.assertEqual([s["n"] for s in report["slices"]], [2])
         self.build_slice(2, build)
+        self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
+                         (0, {"verdict": "built"}))
+
+    def test_outline_together_reads_a_slice_again_while_its_recorded_commit_is_not_on_the_issue_branch(self):
+        """A lane build of an earlier run is not in the issue branch until `outline-merge` takes it in."""
+        git = self.world.git
+        self.built_parents = []
+        self.store_note()
+        lane = self.world.tmp / "lane-worktree"
+        git(self.root, "worktree", "add", "--no-track", "-b", f"{OUTLINE_BRANCH}-lane-d-1", str(lane), OUTLINE_BRANCH)
+        (lane / "fixture" / "lane.txt").write_text("lane\n", encoding="utf-8")
+        git(lane, "add", "fixture/lane.txt")
+        git(lane, "commit", "--quiet", "-m", "lane")
+        built = {"status": "done", "start_head": "s", "commit": git(lane, "rev-parse", "HEAD").strip(), "holds": "h",
+                 "notes": "", "tests": [], "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
+        self.build_slice(1, built)
+        self.build_slice(2, {**built, "commit": git(self.worktree, "rev-parse", "HEAD").strip()})
+
+        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [1]), report)
+        git(self.worktree, "merge", "--no-ff", "--quiet", "-m", "merge", built["commit"])
         self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
                          (0, {"verdict": "built"}))
 

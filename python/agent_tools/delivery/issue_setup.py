@@ -185,7 +185,7 @@ of the lane's own non-merge commits.
 
 `outline-together --holder <h> --issue <n> [--repo-root <path>]` is the read of the one session the `one-builder` switch
 gives the build: `{verdict: "built"}` when every approved slice is in `outline_record.built` under the approved digest
-(and has an entry for each criterion assigned to it, as for `outline-slice`), else `{verdict: "read", digest,
+(with an entry for each criterion assigned to it, as for `outline-slice`) and its commit is in the issue branch, else `{verdict: "read", digest,
 worktree_path, branch, integration_branch, slices, outline, merged_refs, routed, route_detail, reads, diff, commits,
 fail_proof}`: `slices` the unbuilt approved slices in outline order, the rest as `outline-slice`'s single-lane read of the
 issue worktree.
@@ -264,7 +264,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_builds, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -889,13 +889,6 @@ def _post_plan(repo: str, issue: int, holder: str, digest: str, text: str) -> di
     return _own_plan(repo, issue, holder, body) or _post(repo, issue, body)
 
 
-def _approved_slice(record: Mapping, item: int) -> dict:
-    found = next((s for s in record["outline"]["slices"] if s["n"] == item), None)
-    if found is None:
-        raise Failure("slice_unknown", f"the approved outline has no slice {item}")
-    return found
-
-
 def outline_read(args: argparse.Namespace) -> dict:
     """The outline as the run's store holds it now, rendered, with its digest: the one text the review reads."""
     text = outline_record.render(args.issue, outline_record.outline(outline_record.root_run(args.holder, args.issue)))
@@ -999,40 +992,9 @@ def outline_preflight(args: argparse.Namespace) -> dict:
             "slices": [s["n"] for s in record["outline"]["slices"]], "digest": record["digest"]}
 
 
-def _slice_acceptance(record: Mapping, item: int, result: Mapping) -> tuple[list, list]:
-    """(entries, absent ids) of the criteria the approved outline assigns to slice `item`, from that slice's build."""
-    entries = result.get("acceptance")
-    entries = entries if isinstance(entries, list) else []
-    found, absent = [], []
-    for criterion in record["outline"]["criteria"]:
-        if criterion["slice"] != item:
-            continue
-        match = [e for e in entries if isinstance(e, Mapping) and str(e.get("id")).upper() == criterion["id"].upper()]
-        if match:
-            found.append(match[0])
-        else:
-            absent.append(criterion["id"])
-    return found, absent
-
-
-def _is_built(record: Mapping, built: Mapping[int, Mapping], item: int) -> bool:
-    """Whether slice `item` has a done build that left no assigned criterion without an acceptance entry."""
-    return item in built and not _slice_acceptance(record, item, built[item])[1]
-
-
-def _lane_names(record: Mapping, k: int) -> tuple[str, str]:
-    """(worktree path, branch) of lane `k` of the approved outline: those of the issue, suffixed by its digest and `k`."""
-    suffix = f"-lane-{record['digest'][:8]}-{k}"
-    return record["worktree_path"] + suffix, record["branch"] + suffix
-
-
-def _lane_of(lanes: Sequence[Sequence[Mapping]], item: int) -> int:
-    return next(k for k, lane in enumerate(lanes, 1) if any(s["n"] == item for s in lane))
-
-
 def _lane_worktree(record: Mapping, k: int) -> None:
     """Make lane `k`'s worktree and branch from the issue branch head, or find them as a stop left them."""
-    path, branch = _lane_names(record, k)
+    path, branch = outline_builds.lane_names(record, k)
     issue_path = record["worktree_path"]
     registered = {entry["real"]: entry for entry in _worktrees(issue_path)}
     found = registered.get(os.path.realpath(path))
@@ -1049,7 +1011,7 @@ def _lane_worktree(record: Mapping, k: int) -> None:
 
 def _lane_present(record: Mapping, k: int) -> bool:
     """Whether lane `k` already has a worktree, a branch or a path: `_lane_worktree` reuses (or refuses) it, never makes it."""
-    path, branch = _lane_names(record, k)
+    path, branch = outline_builds.lane_names(record, k)
     issue_path = record["worktree_path"]
     return (os.path.realpath(path) in {entry["real"] for entry in _worktrees(issue_path)} or Path(path).exists()
             or _rev(issue_path, f"refs/heads/{branch}") is not None)
@@ -1101,7 +1063,7 @@ def outline_lane_worktrees(args: argparse.Namespace) -> dict:
     if len(lanes) < 2:
         return {"verdict": "one"}
     built = outline_record.built(run, record["digest"])
-    unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(_is_built(record, built, s["n"]) for s in lane)]
+    unbuilt = [k for k, lane in enumerate(lanes, 1) if not all(outline_builds.is_built(record, built, s["n"]) for s in lane)]
     # a lane that already exists is reused at its own head, so main is taken in only for a lane still to be made
     if any(not _lane_present(record, k) for k in unbuilt) and (conflict := _sync_issue_branch(record)):
         return conflict
@@ -1164,17 +1126,20 @@ def outline_slice(args: argparse.Namespace) -> dict:
     record = outline_record.approved(run)
     # a built slice whose reply left out an assigned criterion is built again: keeping it would fail every build
     built = outline_record.built(run, record["digest"])
-    if _is_built(record, built, args.item):
+    if outline_builds.is_built(record, built, args.item):
         return {"verdict": "built"}
-    chosen = _approved_slice(record, args.item)
+    chosen = next((s for s in record["outline"]["slices"] if s["n"] == args.item), None)
+    if chosen is None:
+        raise Failure("slice_unknown", f"the approved outline has no slice {args.item}")
     path, branch, integration = record["worktree_path"], record["branch"], record["integration_branch"]
     lanes = outline_lanes.lanes(record["outline"]["slices"])
     if len(lanes) > 1:  # the lane's own worktree, and only the slices built there before this one
-        path, branch = _lane_names(record, _lane_of(lanes, args.item))
+        path, branch = outline_builds.lane_names(record, outline_builds.lane_of(lanes, args.item))
         diff, commits = _lane_view(path, record["branch"], f"origin/{integration}")
     else:
         diff, commits = _issue_view(args, path, integration)
-    return {**_setup_facts(args, record, path, branch, diff, commits), "slice": chosen}
+    proof = fail_proof(_resolve(args.repo_root or str(Path.cwd())))
+    return {**outline_builds.facts(record, path, branch, diff, commits, proof), "slice": chosen}
 
 
 def _issue_view(args: argparse.Namespace, path: str, integration: str) -> tuple[str, list[dict]]:
@@ -1184,27 +1149,22 @@ def _issue_view(args: argparse.Namespace, path: str, integration: str) -> tuple[
     return diff, _branch_commits(path, integration, base if run_stack(args.holder) else None)[1]
 
 
-def _setup_facts(args: argparse.Namespace, record: Mapping, path: str, branch: str, diff: str, commits: list) -> dict:
-    """The members a build step reads from the approved record, whichever slice or slices it builds."""
-    return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": branch,
-            "integration_branch": record["integration_branch"], "outline": record["text"],
-            "details": record.get("details", ""),  # only for procedure copies stored before #2478; drop once none is in flight
-            "merged_refs": record["merged_refs"], "routed": record["routed"],
-            "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
-            "commits": commits, "fail_proof": fail_proof(_resolve(args.repo_root or str(Path.cwd())))}
-
-
 def outline_together(args: argparse.Namespace) -> dict:
-    """The unbuilt approved slices, in outline order, for the one session of the one-builder switch to build."""
+    """The approved slices not yet on the issue branch, in outline order, for the one session of the one-builder switch.
+
+    A slice built on a lane branch by a run that recorded no switch counts only once its commit is in the issue branch
+    (`outline-merge` takes it in): the session builds it again rather than the run skipping the merge."""
     run = outline_record.root_run(args.holder, args.issue)
     record = outline_record.approved(run)
-    built = outline_record.built(run, record["digest"])
-    unbuilt = [s for s in record["outline"]["slices"] if not _is_built(record, built, s["n"])]
+    path, integration = record["worktree_path"], record["integration_branch"]
+    built = {n: result for n, result in outline_record.built(run, record["digest"]).items()
+             if _contains(path, result["commit"])}
+    unbuilt = outline_builds.unbuilt(record, built)
     if not unbuilt:
         return {"verdict": "built"}
-    path, integration = record["worktree_path"], record["integration_branch"]
     diff, commits = _issue_view(args, path, integration)
-    return {**_setup_facts(args, record, path, record["branch"], diff, commits), "slices": unbuilt}
+    proof = fail_proof(_resolve(args.repo_root or str(Path.cwd())))
+    return {**outline_builds.facts(record, path, record["branch"], diff, commits, proof), "slices": unbuilt}
 
 
 def _contains(path: str, commit: str) -> bool:
@@ -1220,7 +1180,7 @@ def _remove_lanes(record: Mapping, lanes: Sequence[Sequence[Mapping]]) -> None:
     issue_path = record["worktree_path"]
     registered = {entry["real"] for entry in _worktrees(issue_path)}
     for k in range(1, len(lanes) + 1):
-        path, branch = _lane_names(record, k)
+        path, branch = outline_builds.lane_names(record, k)
         if os.path.realpath(path) in registered:
             _git(issue_path, "worktree", "remove", path)
         if _rev(issue_path, f"refs/heads/{branch}"):
@@ -1283,10 +1243,7 @@ def outline_built(args: argparse.Namespace) -> dict:
     if not numbers or missing:
         raise Failure("slice_unbuilt", f"no built slice {missing or 'in an outline with no slice'}")
     results = [done[n] for n in numbers]
-    by_slice = {n: _slice_acceptance(record, n, done[n]) for n in numbers}
-    absent = [i for n in numbers for i in by_slice[n][1]]
-    entries = {str(e["id"]).upper(): e for n in numbers for e in by_slice[n][0]}
-    acceptance = [entries[c["id"].upper()] for c in record["outline"]["criteria"] if not absent]
+    acceptance, absent = outline_builds.criteria(record, done)
     if absent:
         raise Failure("acceptance_missing", f"the build of the slice assigned to {absent} returned no acceptance for it")
     return {"verdict": "built", "status": "done", "start_head": results[0]["start_head"],
