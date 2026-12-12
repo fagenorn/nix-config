@@ -17,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import verify_history, verify_queue, verify_slot
-from agent_tools.hosts import build_slot
+from agent_tools.hosts import build_slot, slot_ancestry
 from agent_tools.delivery.verify_slot import (
     MEMORY_LINE, MEMORY_UNREAD_LINE, NO_SLOT_EXIT, NO_SLOT_LINE, WAITING_LINE, MemoryRule)
 from .test_verify_slot import CHILD, SLOT_DIR_ENV, SlotHarness, is_place, read_until, wait_for
@@ -200,6 +200,18 @@ class MemoryAdmissionTest(SlotHarness, unittest.TestCase):
                     verify_slot._close_all(held[1], held[0])
 
 
+# The lint's prepare (`just lint-tools` → dotnet_format_lint --prepare) holds a build slot of its kind around its work.
+PREPARE = """
+import os, sys
+from agent_tools.delivery import verify_history
+from agent_tools.hosts import build_slot
+with build_slot.hold(build_slot.declared(), kind=verify_history.job_kind("example/r", [sys.executable]),
+                     on_wait=lambda: None, on_waited=lambda: None,
+                     say=lambda text: print("build-slot: " + text, file=sys.stderr, flush=True)):
+    open(os.path.join(sys.argv[1], "prepare.held"), "w").close()
+"""
+BUDGET_WAIT = "waiting for the memory budget of this host"
+
 ACCOUNT_RUN = ("import os, sys; from agent_tools.delivery import verify_history, verify_slot; "
                "verify_history.running_account = lambda: os.environ['TEST_ACCOUNT']; sys.exit(verify_slot.main(sys.argv[1:]))")
 
@@ -213,7 +225,10 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.record = Path(self.home) / "floor.json"
+        lint = {"argv": [sys.executable, "-c", CHILD, str(self.marks), "lint"],
+                "prepare": [sys.executable, "-c", PREPARE, str(self.marks)]}
         self.declare(verify_slots=1, memory_budget_gib=30, verify_repository_slots={"example/r": 1},
+                     verify_short_lane={"slots": 1, "bound_seconds": 60, "commands": {"example/r": [lint]}},
                      verify_memory={"floor_record": str(self.record), "default_run_gib": 4, "repository_run_gib": {}})
         self.repo = self.repository("r", self.URL)
         self.slots.mkdir()
@@ -237,12 +252,15 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         self.record.write_text(json.dumps({"at": now, "floor_bytes": FLOOR_GIB * GIB, "available_bytes": 43 * GIB,
                                            "available_at": now}))
 
-    def launch(self, name, account, *limit):
-        """A `verify-slot run` of this repository whose account reader answers `account`, with `limit` as its options."""
+    def launch(self, name, account, *limit, slot=None):
+        """A `verify-slot run` of this repository whose account reader answers `account`, with `limit` as its options;
+        `slot` is the build slot its caller holds, passed down as an engine's check passes its own."""
         proc = subprocess.Popen(
             [sys.executable, "-c", ACCOUNT_RUN, "run", *limit, "--", sys.executable, "-c", CHILD, str(self.marks), name],
             # the test process holds the blocker, so without the mark the run would read it as an ancestor's slot and take none
-            env={**self.env(), "TEST_ACCOUNT": account, build_slot.HANDED_ENV: "1"}, cwd=self.repo, stderr=subprocess.PIPE, text=True)
+            env={**self.env(), "TEST_ACCOUNT": account, build_slot.HANDED_ENV: "1",
+                 **({} if slot is None else {build_slot.ENV: f"{slot.path}:{slot.descriptor}"})},
+            pass_fds=() if slot is None else (slot.descriptor,), cwd=self.repo, stderr=subprocess.PIPE, text=True)
         self.procs.append(proc)
         return proc
 
@@ -290,6 +308,37 @@ class BudgetLaneTest(SlotHarness, unittest.TestCase):
         self.assertIn(verify_slot.NO_ROOM_LINE.format(limit=1), err.splitlines())
         self.assertNotIn("no verify slot", err)
         self.assertFalse(self.mark("session", "start").exists())
+
+    def locked_pool_files(self):
+        return sorted(path.name for path in (Path(self.home) / "build-slots").glob("slot-*") if slot_ancestry.locked(path))
+
+    def test_a_checks_lint_prepare_and_test_file_job_start_at_once_in_its_held_slot_and_a_job_not_its_waits(self):
+        with self.blocker() as held:  # the check's slot: its charge leaves nothing of the 30 GiB for a claim of any other kind
+            # a job that is not the check's: no descriptor, so its prepare joins the line behind the budget
+            outside = self.launch("lint", "anis")
+            read_until(outside, lambda line: BUDGET_WAIT in line)
+            self.assertFalse(self.mark("lint", "start").exists())
+            outside.terminate()
+            self.assertEqual(self.finish(outside)[0], 128 + 15)
+            outside_job = self.launch("test-files", "anis")
+            read_until(outside_job, lambda line: BUDGET_WAIT in line)
+            self.assertFalse(self.mark("test-files", "start").exists())
+            outside_job.terminate()
+            self.finish(outside_job)
+            # the check's own jobs, started with its descriptor, run in its slot and take no claim of their own
+            lint = self.launch("lint", "anis", slot=held)
+            job = self.launch("test-files", "anis", slot=held)
+            self.assertTrue(wait_for(self.mark("lint", "start")))
+            self.assertTrue(wait_for(self.mark("test-files", "start")))
+            self.assertTrue(self.mark("prepare", "held").exists())
+            self.assertEqual(self.locked_pool_files(), ["slot-0.lock"])
+            self.release("lint")
+            self.release("test-files")
+            for proc in (lint, job):
+                code, err = self.finish(proc)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn(BUDGET_WAIT, err)
+            self.assertEqual(self.locked_pool_files(), ["slot-0.lock"])
 
 
 if __name__ == "__main__":
