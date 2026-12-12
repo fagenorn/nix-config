@@ -12,6 +12,8 @@ keeps, per group, the seconds each named part spent. Two ways to time code:
   meter is active on the thread, so code carrying laps behaves the same without a meter. `active(meter)` is the
   context that makes `meter` the thread's active one.
 
+`meter.checkpoint()` charges the open part's seconds so far on the calling thread, so a part still open (a long scan) is in the first tally.
+
 `meter.take()` returns the totals (`{group: {name: seconds}}`), the meter's own cost (the seconds a frame spends
 opening, from one clock read before its bookkeeping to the read that starts it, and closing, from the read that ends
 it to one more after its bookkeeping) and the count of timings (each recorded part and each lap), and clears all
@@ -70,9 +72,10 @@ class Batch:
 
 
 class _Frame:
-    __slots__ = ("start", "children")
+    __slots__ = ("group", "name", "keep", "start", "children")
 
-    def __init__(self):
+    def __init__(self, group: str, name: str):
+        self.group, self.name, self.keep = group, name, name != INSIDE
         self.start = 0.0
         self.children = 0.0  # the seconds of the frames and laps closed inside this one
 
@@ -97,7 +100,7 @@ class Meter:
     def part(self, group: str, name: str) -> Iterator[None]:
         stack = _stack()
         opened = self._clock()
-        frame = _Frame()
+        frame = _Frame(group, name)
         stack.append(frame)
         frame.start = self._clock()
         setup = frame.start - opened
@@ -110,6 +113,24 @@ class Meter:
             if stack:
                 stack[-1].children += elapsed
             self._record(group, name, elapsed - frame.children, end, name != INSIDE, setup)
+
+    def checkpoint(self) -> None:
+        """Charge the seconds the thread's innermost open part has spent so far, and go on timing it from now.
+
+        A part is charged when its context exits; a long one still open when the first tally is read would be missing from it.
+        Called from inside such a part (a scan checking its stop), it charges the part's own seconds up to now and leaves
+        the open frame's parent the whole of them, so the part's total over its whole life is what it would have been
+        without a checkpoint. A thread with no open part does nothing."""
+        stack = _stack()
+        if not stack:
+            return
+        frame, now = stack[-1], self._clock()
+        elapsed = now - frame.start
+        if len(stack) > 1:
+            stack[-2].children += elapsed
+        own = elapsed - frame.children
+        frame.start, frame.children = now, 0.0
+        self._record(frame.group, frame.name, own, now, frame.keep)
 
     def lap(self, group: str, name: str, seconds: float, now: float) -> None:
         """Charge `seconds` (read at `now`) to `name`, and leave them out of the open frame's own seconds."""

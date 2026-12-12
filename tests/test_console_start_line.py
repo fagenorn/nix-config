@@ -147,6 +147,25 @@ class StartLineTest(Case):
         [line] = lines_of(err)
         self.assertRegex(line, r"^console: start two_minutes at=120\.\d\d ")
 
+    def test_a_spend_scan_open_at_the_sample_is_in_the_spend_step(self):
+        support.write_registry(self.registry, support.entries(2))
+        thread = [0.0]
+        svc = self.start(thread_cpu_clock=lambda: thread[0], session_poll_seconds=3600, verify_signature=False)
+        seen = []
+        read = svc._spend.read
+
+        def scan(*args, **kwargs):  # a scan that has run three seconds when it checks its stop, and is still running
+            thread[0] += 3.0
+            kwargs["stop"]()
+            seen.append(svc.cpu_meter.first().totals.get("outside", {}).get("spend"))
+            thread[0] += 2.0
+            return read(*args, **kwargs)
+
+        with mock.patch.object(svc._spend, "read", scan):
+            svc._spend_step()
+        self.assertEqual(seen, [3.0])
+        self.assertEqual(svc.cpu_meter.take().totals["outside"]["spend"], 5.0)
+
     def test_a_stderr_that_cannot_be_written_does_not_stop_the_close(self):
         support.write_registry(self.registry, support.entries(2))
 

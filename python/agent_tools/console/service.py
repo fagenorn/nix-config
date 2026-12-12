@@ -13190,7 +13190,7 @@ class ConsoleService(ActionPermit):
         today = datetime.fromtimestamp(self._clock(), timezone.utc).date()
         since = (today - timedelta(days=spend.WINDOW_DAYS - 1)).isoformat()
         self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root,
-                         stop=self._stop.is_set)
+                         stop=self._spend_stop)
         if self._spend.stopped or self._spend.rebuilding:
             return  # a stopped read publishes nothing, nor does one that found its record damaged: the next read is cold (#2619)
         if self._spend.roots_unreadable and self._spend_view is None:
@@ -13213,6 +13213,11 @@ class ConsoleService(ActionPermit):
             readable = self._monotonic()  # the spend mark's moment; its memory is read after the lock is let go (#2728)
             self._publish(cause="poll_spend")
         self._start.mark("spend", at=readable)
+
+    def _spend_stop(self) -> bool:
+        """The spend read's stop check, before each file: it first charges the scan's seconds so far to its part, so a scan open at the start line's sample is in it (#2728)."""
+        self.cpu_meter.checkpoint()
+        return self._stop.is_set()
 
     def _spend_step(self, *, wait: bool = True) -> None:
         """One spend read under the spend lock; with `wait` false it is skipped when a read already holds the lock."""

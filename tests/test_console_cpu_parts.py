@@ -72,6 +72,28 @@ class MeterTest(unittest.TestCase):
         self.assertEqual(meter.take().totals, {"start": {"later": 1.0, "after": 1.0}})
 
 
+class CheckpointTest(unittest.TestCase):
+    def test_a_part_still_open_is_in_the_first_tally_and_its_total_is_the_same_whole(self):
+        clock = FakeClock()
+        meter = cpu_parts.Meter(clock)
+        with meter.part("outside", "outer"):
+            clock.advance(1.0)
+            with meter.part("outside", "spend"):
+                clock.advance(3.0)
+                meter.checkpoint()
+                # The scan is open: without the checkpoint its three seconds are missing from the first tally.
+                self.assertEqual(meter.first().totals, {"outside": {"spend": 3.0}})
+                clock.advance(2.0)
+            clock.advance(1.0)
+        # The checkpoint moved seconds between charges, none out of the total: the parent leaves out all five of the child's.
+        self.assertEqual(meter.take().totals, {"outside": {"spend": 5.0, "outer": 2.0}})
+
+    def test_a_checkpoint_with_no_open_part_does_nothing(self):
+        meter = cpu_parts.Meter(FakeClock())
+        meter.checkpoint()
+        self.assertEqual((meter.take().totals, meter.first().totals), ({}, {}))
+
+
 class TickClock:
     """A clock that moves one second on every read, so each read between two points is a second of cost."""
 
