@@ -124,8 +124,8 @@ FALLBACK_FORMAT = (
     "\n\nReply format, which replaces any other reply shape you were given: the `review` string is plain text "
     "with exactly these three lines as section headings, each alone on its line and in this order: `Critical`, "
     "`Important`, `Minor`. Under each, one `- ` bullet per finding, or the single line `None.` when it has none. "
-    "End each finding with its class (`class: fault` for a fault in the code, `class: rule <rule id or name>` for a "
-    "test or process rule, `class: style` for style or docs).")
+    "End each finding with its class (`class: fault` for a fault in the code, `class: rule <rule id>` with the id or "
+    "name as one word for a test or process rule, `class: style` for style or docs).")
 FALLBACK_SCHEMA = {"type": "object", "properties": {"review": {"type": "string"}}, "required": ["review"],
                    "additionalProperties": False}
 USAGE_LIMIT = re.compile(r"hit your usage limit|exceeded your (?:current )?quota|(?<!disk )quota exceeded|"
@@ -150,7 +150,7 @@ EXPECTED_SHAPE = f"expected {COMPANION} task [--fresh] --reviewer {OPERATION}"
 HEADINGS = ("Critical", "Important", "Minor")
 FILE_TOKEN = re.compile(r"[A-Za-z0-9_./-]+:[0-9]+")
 TOKEN_EDGES = "()[]{}<>`'\",.;"
-CLASS_TOKEN = re.compile(r"(?:^|[;\s])class:\s*(fault|style|rule\b(?:(?!\bclass:)[^;])*)[\s.]*$", re.I)   # ends the finding
+CLASS_TOKEN = re.compile(r"(?:^|[;\s])class:\s*(fault|style|rule(?:\s+[^\s;]+)?)[\s.]*$", re.I)   # ends the finding
 RULE_EDGES = " .,`*_'\""
 STANDARDS = ("~/.agents/standards/the-bar.md", "~/.agents/standards/stacks/")
 
@@ -184,9 +184,10 @@ OUTPUT_CONTRACT = (
     "Reply with exactly three sections headed `Critical`, `Important` and `Minor` "
     "(must-fix-before-merge, should-fix, nice-to-have), at most 400 words. Give each finding a "
     "stable ID, live `path:line` evidence, a confidence (`high`, `medium` or `low`) and its "
-    "unknowns (`none` when empty). End each finding with its class: `class: fault` (a fault in the "
-    "code), `class: rule <rule id or name>` (a test or process rule) or `class: style` (style or "
-    "docs). Write `None.` under an empty section, and report unreadable artifacts.")
+    "unknowns (`none` when empty), as one `- ` bullet per finding. End each finding with its class: "
+    "`class: fault` (a fault in the code), `class: rule <rule id>` (a test or process rule, the id or name as "
+    "one word) or `class: style` (style or docs). Write `None.` under an empty section, and report unreadable "
+    "artifacts.")
 
 
 class Failure(Exception):
@@ -380,6 +381,20 @@ def parse_findings(raw: str) -> list[dict]:
     return findings
 
 
+def unread_sections(raw: str) -> list[str]:
+    """The headings, in order, of the sections that hold text other than `None.` but no `- ` bullet finding."""
+    found = {finding["severity"] for finding in parse_findings(raw)}
+    texts: dict[str, bool] = {}
+    heading = None
+    for line in raw.splitlines():
+        named = next((name for name in HEADINGS if _is_heading(line.strip(), name)), None)
+        if named:
+            heading = named
+        elif heading and line.strip() and line.strip().rstrip(".").lower() != "none":
+            texts[heading] = True
+    return [name for name in HEADINGS if texts.get(name) and name.lower() not in found]
+
+
 def validate(done: subprocess.CompletedProcess) -> str:
     """The `rawOutput` of a valid companion reply, else the `Failure` it earns."""
     document = _object(done.stdout)
@@ -403,6 +418,9 @@ def validate(done: subprocess.CompletedProcess) -> str:
     missing = [name for name in HEADINGS if not any(_is_heading(line.strip(), name) for line in raw.splitlines())]
     if missing:
         raise Failure("schema", message or f"missing heading {', '.join(missing)}")
+    unread = unread_sections(raw)
+    if unread:
+        raise Failure("schema", message or f"section {', '.join(unread)} has text but no `- ` bullet finding")
     return raw
 
 
@@ -563,6 +581,9 @@ def _fallback_review(args: argparse.Namespace, text: str, seconds: float) -> str
     if missing:
         start = " ".join(review.split())[:160]
         raise OSError(f"the review misses the heading {', '.join(missing)}; it begins: {start}")
+    unread = unread_sections(review)
+    if unread:
+        raise OSError(f"the review's section {', '.join(unread)} has text but no `- ` bullet finding")
     return review
 
 

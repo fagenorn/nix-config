@@ -566,6 +566,46 @@ class ParseFindingsTest(unittest.TestCase):
             ("src/d.py:6", "style", ""), ("src/e.py:7", "fault", "")])
 
 
+    def test_a_class_field_must_be_one_word_after_rule_so_a_sentence_after_it_holds_no_fault(self):
+        raw = ("## Critical\nNone.\n## Important\n"
+               "- I1 src/a.py:3 The parser accepts class: rule P17 in the middle of a sentence. "
+               "Confidence high. Unknowns none.\n"
+               "- I2 src/b.py:4 drops the carry. Confidence high. Unknowns none. class: rule P17.\n## Minor\nNone.\n")
+
+        findings = independent_review.parse_findings(raw)
+
+        self.assertEqual([(f["file"], f["class"], f["rule"]) for f in findings], [
+            ("src/a.py:3", "fault", ""), ("src/b.py:4", "rule", "P17")])
+
+
+class UnreadSectionTest(unittest.TestCase):
+    """A section with text but no `- ` bullet finding must fail validation, not read as a clean review."""
+
+    def done(self, raw):
+        return subprocess.CompletedProcess([], 0, payload(raw), "")
+
+    def test_a_numbered_finding_is_a_schema_failure_not_a_clean_review(self):
+        raw = ("## Critical\nNone.\n## Important\n1. I1 src/a.py:3 add() drops the carry. class: fault\n"
+               "## Minor\nNone.\n")
+
+        with self.assertRaises(independent_review.Failure) as caught:
+            independent_review.validate(self.done(raw))
+
+        self.assertEqual(caught.exception.kind, "schema")
+        self.assertIn("Important", caught.exception.message)
+
+    def test_none_with_or_without_its_full_stop_and_a_bulleted_finding_are_read(self):
+        for raw in (CLEAN, "## Critical\nNone\n## Important\n- " + FINDING + "\n## Minor\nNone.\n"):
+            with self.subTest(raw=raw):
+                self.assertEqual(independent_review.validate(self.done(raw)), raw)
+
+    def test_the_sections_with_text_and_no_finding_are_named(self):
+        raw = "## Critical\nNone.\n## Important\n1. I1 src/a.py:3 drops the carry.\n## Minor\nNone.\n"
+
+        self.assertEqual(independent_review.unread_sections(raw), ["Important"])
+        self.assertEqual(independent_review.unread_sections(CLEAN), [])
+
+
 class ContractTest(unittest.TestCase):
     def test_the_tail_matches_the_codex_collaboration_skill(self):
         found = re.search(r"--model (\S+) --effort (\S+)", SKILL.read_text(encoding="utf-8"))
