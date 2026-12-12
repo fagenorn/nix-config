@@ -159,7 +159,7 @@ def askable(state: SprintState, waiting: int) -> bool:
 
 
 def counted(state: SprintState, now_ms: int) -> int:
-    return sum(sprints._ms(r.at) > now_ms - WINDOW_MS
+    return sum(sprints._ms(r.at) > now_ms - WINDOW_MS and not r.early
                and (r.how == sprints.TAKEOVER or (r.how == sprints.WAKE and r.ok and r.back))
                for r in state.revivals)
 
