@@ -22,7 +22,9 @@ did not list, loses its cursor; but a directory whose listing fails with an `OSE
 `FileNotFoundError` or `NotADirectoryError` confirms nothing, so every cursor known under it is
 kept and only bytes appended since are read once it lists again. `roots_unreadable` is True after a `read` whose every
 `projects` directory failed to list that way (an absent one is empty, not a failure): the empty totals then say nothing
-about spend, and a caller with no view yet must not publish them as zero. `read` never raises for a missing
+about spend, and a caller with no view yet must not publish them as zero. `some_root_unreadable` is True when at least one
+`projects` directory, or any directory listed below one, failed so, or a transcript under one could not be opened or read: the totals may
+lack the sessions under it, so a caller must not take them as current. `read` never raises for a missing
 or unreadable directory or file.
 
 A `read` takes an optional `stop` callable, checked before each transcript, journal and agent file it
@@ -135,6 +137,11 @@ per message key:
   checked before `MANAGERS`, which is for a session that is a sprint's, `OUTSIDE` otherwise, and
   `UNATTRIBUTED` when the session is unknown.
 
+`QUESTIONS_BUDGET` (`questions_budget`) is a member the console adds to the view it serves, not one of
+`spend_view`'s own (#2625, ADR-console-136): `{"mine", "mine_limit", "all", "all_limit"}`, today's dollars
+(this computer's date) of the owner's questions and of every asker's, against the $3 and $10 day ceilings
+(`question_limits.budget_figures`). The Spend page draws it under Questions.
+
 `run_figure(view, run)` is the desk's figure of one run: the sum of `run[<run id>]` over the view's
 days as `{"tokens", "dollars", "approximate"}`, None without a view or when no day holds the run.
 
@@ -224,6 +231,7 @@ DELIVERIES = "deliveries"
 OUTSIDE = "outside_sprint"
 KEEPALIVE = "keepalive"
 QUESTIONS = "questions"
+QUESTIONS_BUDGET = "questions_budget"
 DIMENSIONS = ("session", "project", "sprint", "run", "phase", "account", "aspect")
 
 BATCH = "deliver-batch"
@@ -408,6 +416,7 @@ class _Walk:
     def __init__(self, stop: Callable[[], bool] | None = None) -> None:
         self.listed: set[Path] = set()
         self.failed: list[Path] = []
+        self.unread = False  # a transcript or journal could not be opened or read
         self.stop = stop
         self.stopped = False
 
@@ -453,6 +462,7 @@ class SpendReader:
         self._named: dict[str, dict[str, tuple[str, str]]] = {}
         self._events_seen: dict[str, str] = {}
         self.roots_unreadable = False
+        self.some_root_unreadable = False
         self.stopped = False
         self.rebuilding = False
 
@@ -570,6 +580,7 @@ class SpendReader:
             walked.add(real)
             self._walk_projects(Path(real), since, walk)
         self.roots_unreadable = bool(walked) and all(Path(real) in walk.failed for real in walked)
+        self.some_root_unreadable = bool(walk.failed) or walk.unread  # the engine's directories are listed after this line
         if walk.halted():
             self.stopped = True
             return
@@ -603,17 +614,19 @@ class SpendReader:
             return []
 
     @staticmethod
-    def _kind(entry: os.DirEntry) -> tuple[bool, bool]:
-        """(is a regular file, is a directory) of an entry; neither when it cannot be told."""
+    def _kind(entry: os.DirEntry, walk: _Walk) -> tuple[bool, bool]:
+        """(is a regular file, is a directory) of an entry; neither when it cannot be told, which leaves the read incomplete
+        (the entry may hold a transcript, so the totals may lack its spend)."""
         try:
             return entry.is_file(), entry.is_dir()
         except OSError:
+            walk.failed.append(Path(entry.path))
             return False, False
 
     def _walk_projects(self, projects: Path, since: str, walk: _Walk) -> None:
         for slug in self._children(projects, walk):
             for entry in self._children(Path(slug.path), walk):
-                is_file, is_dir = self._kind(entry)
+                is_file, is_dir = self._kind(entry, walk)
                 if is_file and entry.name.endswith(".jsonl"):
                     self._read_file(Path(entry.path), since, walk, SESSION, None, None)
                 elif is_dir:
@@ -622,18 +635,18 @@ class SpendReader:
     def _walk_session(self, session_dir: Path, sid: str, since: str, walk: _Walk) -> None:
         subagents = session_dir / "subagents"
         for entry in self._children(subagents, walk):
-            is_file, is_dir = self._kind(entry)
+            is_file, is_dir = self._kind(entry, walk)
             if is_file and entry.name.startswith("agent-") and entry.name.endswith(".jsonl"):
                 self._read_file(Path(entry.path), since, walk, SESSION, None, None)
             elif is_dir and entry.name == "workflows":
                 for run in self._children(Path(entry.path), walk):
-                    if self._kind(run)[1]:
+                    if self._kind(run, walk)[1]:
                         self._walk_run(Path(run.path), sid, run.name, since, walk)
 
     def _walk_run(self, run_dir: Path, sid: str, run: str, since: str, walk: _Walk) -> None:
         key = (sid, run)
         entries = self._children(run_dir, walk)
-        files = {entry.name: entry for entry in entries if self._kind(entry)[0]}
+        files = {entry.name: entry for entry in entries if self._kind(entry, walk)[0]}
         if JOURNAL_NAME in files:
             self._read_file(Path(files[JOURNAL_NAME].path), since, walk, None, key, None)
         for name, entry in files.items():
@@ -653,6 +666,7 @@ class SpendReader:
             return
         except OSError:
             walk.listed.add(path)
+            walk.unread = True
             return
         if not S_ISREG(moved.st_mode):
             return
@@ -671,6 +685,7 @@ class SpendReader:
             return
         self._known.add(path)
         if not isinstance(chunk, Chunk):
+            walk.unread = True
             return
         file_id = self._put_row(path)
         if source is None:
@@ -743,7 +758,7 @@ class SpendReader:
             return
         present: set[str] = set()
         for entry in entries:
-            if engine_ledger.RUN_ID_RE.match(entry.name) and self._kind(entry)[1]:
+            if engine_ledger.RUN_ID_RE.match(entry.name) and self._kind(entry, walk)[1]:
                 present.add(entry.name)
                 self._read_engine_run(Path(entry.path), entry.name, since, walk)
         for name in sorted(set(self._runs) - present):

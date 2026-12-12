@@ -596,13 +596,21 @@ def colleague_account(capacity: Mapping, profile: str) -> bool:
 
 
 def session_profile(capacity: Mapping, last_use: Mapping[str, str], starter: str | None = None,
-                    waiting: Collection[str] = frozenset()) -> str | None:
+                    waiting: Collection[str] = frozenset(), own_first: bool = False) -> str | None:
+    """The profile a new session starts under: the pinned one with room, else the `starter`'s own account with room, else the best with room.
+
+    With `own_first` the `starter`'s own account with room is chosen ahead of the pin (a guest's question is asked
+    on their own account whenever it has room, ADR-console-136); the pin, then the pool, serve one with none.
+    """
     live = [entry for entry in capacity["profiles"]
             if not (entry.get("excluded") or entry.get("duplicate_of"))]
-    for entry in live:
-        if entry.get("pinned") and has_room(entry):
-            return entry["profile"]
     entries, owners = _eligible(capacity, starter, waiting)
+    own_room = own_first and starter is not None and any(
+        has_room(entry) and starter in owners[entry["profile"]] for entry in entries)
+    if not own_room:
+        for entry in live:
+            if entry.get("pinned") and has_room(entry):
+                return entry["profile"]
     room = [entry for entry in entries if has_room(entry)]
     if room:
         own = [entry for entry in room
