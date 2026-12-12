@@ -2,11 +2,24 @@
 
 `independent-review code --repo-root <root> --issue <n> --worktree-path <wt> --branch <b>
 --integration-branch <int> --acceptance <JSON list>` prints one compact JSON line, keys sorted,
-`{detail, findings, raw_summary, verdict}`, and exits 0. `verdict` is `pass`, `findings`, `none` or
-`unavailable`; `findings` is a list of `{failing_input, file, severity, summary}` that every reply
-carries. A usage error is exit 2 and a resolver refusal exit 1, each with `verdict` `error` and an
-empty `findings`. The contract is `codex-collaboration`'s SKILL.md ("Direct configured review") and
-DIFF-REVIEW.md; the tail model and effort are the skill's, and a test pins them.
+`{detail, findings, held, raw_summary, verdict}`, and exits 0. `verdict` is `pass`, `findings`, `none` or
+`unavailable`; `findings` is a list of `{class, failing_input, file, rule, severity, summary}` that every reply
+carries. `class` is `fault`, `rule` or `style`, read from the class the reviewer ends the finding with
+(`class: fault`, `class: rule <rule id or name>`, `class: style`); `rule` is the cited rule of a `rule` finding,
+else empty. A finding with no class, or one that cannot be read (a bare `class: rule`, another word), is a `fault`.
+A usage error is exit 2 and a resolver refusal exit 1, each with `verdict` `error` and an
+empty `findings`.
+
+`--trials <JSON map>` (optional) is the run's trial switches, a JSON object of switch name to bool; absent, every
+switch reads off, and anything that is not such an object is a usage error. With `review-calibration` on, a Codex
+reply is split before its verdict is computed: every critical or important finding whose class is not `fault` leaves
+`findings` for `held` (`calibrate`), and the verdict (`findings` when a remaining finding is critical or important,
+else `pass`; an `unavailable` reply keeps its verdict) and the detail counts the remaining findings and names how many were held. `held` is
+a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. The Codex
+reply a failed fallback returns is split as Codex's own, and a Claude fallback's reply is split the same way (the
+fallback is asked to end each finding with its class). `raw_summary` is not changed by the split.
+
+The contract is `codex-collaboration`'s SKILL.md ("Direct configured review") and DIFF-REVIEW.md; the tail model and effort are the skill's, and a test pins them.
 
 Routing reads `capabilities["review.code"]["state"]` of the resolved project: `unsupported` is
 `none` and starts no process; `blocked` is `unavailable`, its detail naming the `reason_code`;
@@ -51,7 +64,7 @@ A finding is a bullet (`- ` or `* `) under a heading, continued by the non-bulle
 a section whose text is `None.` has none; the severity is the heading in lower case; `file` is the
 first token shaped `path:line`, else empty.
 
-`findings` is every completed slice's findings in slice order, unmodified. The verdict is
+`findings` is every completed slice's findings in slice order, after the split above. The verdict is
 `unavailable` when any slice fails its retry (the first failed slice's detail, the completed
 slices' findings kept), else `findings` when a critical or important finding exists, else `pass`.
 `raw_summary` is `scope: full`, `scope: unmeasured` or `scope: <K> slices over <M> product files`;
@@ -110,7 +123,9 @@ FALLBACK_LINE = "fallback: Claude reviewer; Codex unavailable: "
 FALLBACK_FORMAT = (
     "\n\nReply format, which replaces any other reply shape you were given: the `review` string is plain text "
     "with exactly these three lines as section headings, each alone on its line and in this order: `Critical`, "
-    "`Important`, `Minor`. Under each, one `- ` bullet per finding, or the single line `None.` when it has none.")
+    "`Important`, `Minor`. Under each, one `- ` bullet per finding, or the single line `None.` when it has none. "
+    "End each finding with its class (`class: fault` for a fault in the code, `class: rule <rule id or name>` for a "
+    "test or process rule, `class: style` for style or docs).")
 FALLBACK_SCHEMA = {"type": "object", "properties": {"review": {"type": "string"}}, "required": ["review"],
                    "additionalProperties": False}
 USAGE_LIMIT = re.compile(r"hit your usage limit|exceeded your (?:current )?quota|(?<!disk )quota exceeded|"
@@ -135,6 +150,8 @@ EXPECTED_SHAPE = f"expected {COMPANION} task [--fresh] --reviewer {OPERATION}"
 HEADINGS = ("Critical", "Important", "Minor")
 FILE_TOKEN = re.compile(r"[A-Za-z0-9_./-]+:[0-9]+")
 TOKEN_EDGES = "()[]{}<>`'\",.;"
+CLASS_TOKEN = re.compile(r"(?:^|[;\s])class:\s*(fault|style|rule\b(?:(?!\bclass:)[^;])*)[\s.]*$", re.I)   # ends the finding
+RULE_EDGES = " .,`*_'\""
 STANDARDS = ("~/.agents/standards/the-bar.md", "~/.agents/standards/stacks/")
 
 READ_ONLY_RULES = (
@@ -167,8 +184,9 @@ OUTPUT_CONTRACT = (
     "Reply with exactly three sections headed `Critical`, `Important` and `Minor` "
     "(must-fix-before-merge, should-fix, nice-to-have), at most 400 words. Give each finding a "
     "stable ID, live `path:line` evidence, a confidence (`high`, `medium` or `low`) and its "
-    "unknowns (`none` when empty). Write `None.` under an empty section, and report unreadable "
-    "artifacts.")
+    "unknowns (`none` when empty). End each finding with its class: `class: fault` (a fault in the "
+    "code), `class: rule <rule id or name>` (a test or process rule) or `class: style` (style or "
+    "docs). Write `None.` under an empty section, and report unreadable artifacts.")
 
 
 class Failure(Exception):
@@ -193,8 +211,25 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
-def reply(verdict: str, detail: str, findings: Sequence[Mapping] = (), raw_summary: str = "") -> dict:
-    return {"detail": detail, "findings": list(findings), "raw_summary": raw_summary, "verdict": verdict}
+def reply(verdict: str, detail: str, findings: Sequence[Mapping] = (), raw_summary: str = "",
+          held: Sequence[Mapping] = ()) -> dict:
+    return {"detail": detail, "findings": list(findings), "held": list(held), "raw_summary": raw_summary,
+            "verdict": verdict}
+
+
+def calibrate(findings: Sequence[Mapping], trials: Mapping[str, bool]) -> tuple[list, list]:
+    """`(findings, held)`: with `review-calibration` on, a critical or important finding of a class other than
+    `fault` is held; with it off or absent, every finding is kept."""
+    if not trials.get("review-calibration"):
+        return list(findings), []
+    holds = [f["severity"] != "minor" and f["class"] != "fault" for f in findings]
+    return ([f for f, hold in zip(findings, holds) if not hold], [f for f, hold in zip(findings, holds) if hold])
+
+
+def counted(findings: Sequence[Mapping], held: Sequence[Mapping]) -> str:
+    """The detail of a reply: the findings that block, and how many were held, so a held finding is never unseen."""
+    text = f"{len(findings)} findings" if findings else "no findings"
+    return f"{text}, {len(held)} held as not a fault" if held else text
 
 
 def emit(value: Mapping) -> None:
@@ -328,8 +363,8 @@ def parse_findings(raw: str) -> list[dict]:
         if heading is None or not text:
             continue
         if line.startswith(("- ", "* ")):
-            findings.append({"failing_input": "", "file": "", "severity": heading.lower(),
-                             "summary": text[2:].strip()})
+            findings.append({"class": "fault", "failing_input": "", "file": "", "rule": "",
+                             "severity": heading.lower(), "summary": text[2:].strip()})
         elif findings and findings[-1]["severity"] == heading.lower() and text != "None.":
             findings[-1]["summary"] += " " + text
     for finding in findings:
@@ -337,6 +372,11 @@ def parse_findings(raw: str) -> list[dict]:
             if FILE_TOKEN.fullmatch(token.strip(TOKEN_EDGES)):
                 finding["file"] = token.strip(TOKEN_EDGES)
                 break
+        ending = CLASS_TOKEN.search(finding["summary"])
+        word, _, cited = ending.group(1).partition(" ") if ending else ("fault", "", "")
+        word, cited = word.lower(), cited.strip(RULE_EDGES)
+        if word == "style" or (word == "rule" and cited):
+            finding["class"], finding["rule"] = word, cited if word == "rule" else ""
     return findings
 
 
@@ -422,7 +462,7 @@ def run_review(args: argparse.Namespace) -> dict:
         thread.start()
     for thread in threads:
         thread.join()
-    answer = disposition(base, head, files, slices, out)
+    answer = disposition(base, head, files, slices, out, args.trials)
     failure = next((result for result in out if isinstance(result, Failure)), None)
     if failure is not None and fallback_cause(failure.message) is not None:
         return fall_back(args, snapshot, base, head, answer, str(failure), started)
@@ -537,15 +577,15 @@ def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str,
                                   fallback_seconds(time.monotonic() - started))
     except (engine_session.RoleError, OSError) as error:
         return _fallback_failed(codex, str(error))
-    findings = parse_findings(review)
+    findings, held = calibrate(parse_findings(review), args.trials)
     blocking = any(finding["severity"] != "minor" for finding in findings)
     lines = ["scope: full", f"base {base} head {head}", FALLBACK_LINE + reason]
-    return {**reply("findings" if blocking else "pass",
-                    f"{len(findings)} findings" if findings else "no findings", findings, "\n".join(lines)),
+    return {**reply("findings" if blocking else "pass", counted(findings, held), findings, "\n".join(lines), held),
             "fallback": {"reason": reason, "reviewer": "claude", "role": FALLBACK_ROLE}}
 
 
-def disposition(base: str, head: str, files: list[dict] | None, slices: list, out: list) -> dict:
+def disposition(base: str, head: str, files: list[dict] | None, slices: list, out: list,
+                trials: Mapping[str, bool]) -> dict:
     findings = [finding for result in out if not isinstance(result, Failure) for finding in result]
     failed = [(index, result) for index, result in enumerate(out, 1) if isinstance(result, Failure)]
     if files is None:
@@ -563,11 +603,18 @@ def disposition(base: str, head: str, files: list[dict] | None, slices: list, ou
     if failed:
         lines.append("failed slices: " + ", ".join(str(index) for index, _ in failed))
     summary = "\n".join(lines)
+    findings, held = calibrate(findings, trials)
     if failed:
-        return reply("unavailable", str(failed[0][1]), findings, summary)
+        return reply("unavailable", str(failed[0][1]), findings, summary, held)
     blocking = any(finding["severity"] != "minor" for finding in findings)
-    return reply("findings" if blocking else "pass",
-                 f"{len(findings)} findings" if findings else "no findings", findings, summary)
+    return reply("findings" if blocking else "pass", counted(findings, held), findings, summary, held)
+
+
+def _trials(text: str) -> dict:
+    value = json.loads(text)
+    if not isinstance(value, dict) or not all(isinstance(on, bool) for on in value.values()):
+        raise ValueError("not a JSON object of switch name to bool")
+    return value
 
 
 def _acceptance(text: str) -> list:
@@ -586,6 +633,8 @@ def _parser() -> argparse.ArgumentParser:
     code.add_argument("--issue", type=int, required=True)
     code.add_argument("--base", help="the revision the range starts from, in place of origin/<integration>")
     code.add_argument("--acceptance", type=_acceptance, required=True, help="the criteria, a JSON list")
+    code.add_argument("--trials", type=_trials, default={},
+                      help="the run's trial switches, a JSON object of switch name to bool")
     watch = commands.add_parser("guard", help=argparse.SUPPRESS)   # the fallback session's guardian
     watch.add_argument("pgid", type=int)
     return parser
