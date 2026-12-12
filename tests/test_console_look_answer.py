@@ -377,6 +377,36 @@ class LookAnswerTest(QuestionRoutes):
         (comment,) = world.stored()
         self.assertEqual(comment["body"], look_marker.approval_body(ISSUE, PR, HEAD, "approved", "41"))
 
+    def test_record_look_posts_a_fix_or_changes_marker_once_with_the_owners_words(self):
+        stamp = {"author_association": "OWNER", "created_at": "2026-11-06T10:00:00Z",
+                 "updated_at": "2026-11-06T10:00:00Z"}
+        table = (("fix", "  Make the title bigger.  "), ("changes", "Redo the header"), ("changes", None))
+        for answer_name, words in table:
+            with self.subTest(answer=answer_name, words=words):
+                world = ForgeWorld(self)
+                world.respond_json("gh", PULL, {"number": PR, "state": "open", "merged": False,
+                                                "head": {"sha": HEAD}})
+                world.comment_store(SLUG, ISSUE, [], labels=[])
+                first = answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer=answer_name, words=words)
+                (comment,) = world.stored()
+                self.assertEqual(comment["body"], look_marker.approval_body(
+                    ISSUE, PR, HEAD, answer_name, "41", words))
+                self.assertEqual(answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer=answer_name,
+                                                    words=words), first)
+                self.assertEqual(len(world.stored()), 1)
+                hand = ForgeWorld(self)
+                hand.comment_store(SLUG, ISSUE, [{"id": 900, "body": look_marker.approval_body(
+                    ISSUE, PR, HEAD, answer_name, "41", words), **stamp}], labels=[])
+                self.assertEqual(answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer=answer_name,
+                                                    words=words), 900)
+                self.assertEqual(len(hand.stored()), 1)
+        ended = ForgeWorld(self)
+        ended.comment_store(SLUG, ISSUE, [
+            {"id": 900, "body": look_marker.approval_body(ISSUE, PR, HEAD, "fix", "41", "Fix it"), **stamp},
+            {"id": 901, "body": forge_markers.end_body(900, "withdrawn"), **stamp}], labels=[])
+        self.assertEqual(answer.record_look(SLUG, ISSUE, PR, HEAD, "41", answer="fix", words="Fix it"), 900)
+        self.assertEqual(len(ended.stored()), 2)
+
     def test_a_retry_finds_the_answers_marker_whatever_its_digest(self):
         ids = ["c" * 64, "d" * 64]
         digest = look_marker.picture_digest(ids)

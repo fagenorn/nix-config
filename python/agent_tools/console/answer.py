@@ -52,8 +52,12 @@ No sentence carries raw tracker text.
 `look_head(slug, pr)` (#1260) reads pull request `pr` once (`forge_api.api_get("repos/<slug>/pulls/<pr>")`) and
 returns `("merged", sha)` when `merged` is true, else `("open", sha)` or `("closed", sha)` from `state`; `sha` is
 `head.sha` and must be 40 lowercase hex, and any other shape is `ForgeError("payload_invalid", ...)`.
-`record_look(slug, issue, pr, head, message)` writes the owner's look approval of `head` on issue `issue` and
-returns its comment id. It lists the issue's trusted markers (`look_marker.TRUSTED`); a live `look` marker whose
+`record_look(slug, issue, pr, head, message, pictures=(), answer="approved", words=None)` writes the owner's look approval of `head` on issue `issue` and
+returns its comment id. `answer` `fix` (approved with one fix) or `changes` (asked for changes) posts that marker
+instead (#2754) through `look_marker.approval_body` with the owner's `words` passed through (it strips them, as a
+hand posting does; `fix` needs them, `changes` takes them or none) and no picture digest; a retry finds such a marker
+by issue, pr, head, answer, message and the same stripped words (`look_marker.answer_words`, None for a wordless
+`changes`), live or ended, and posts nothing. The head read, `LookMoved` and `LOOK_UNTRUSTED` steps are those of an approval. It lists the issue's trusted markers (`look_marker.TRUSTED`); a live `look` marker whose
 `issue`, `pr`, `head`, `answer=approved` and `message` all equal the given ones is returned and nothing is posted,
 so a retry after a lost reply posts no second marker, and one a trusted end marker withdrew is settled too: the
 retry never undoes a withdrawal. `pictures` are the `(pair, id)` of every picture on the card the owner answered
@@ -343,22 +347,25 @@ def look_head(slug: str, pr: int) -> tuple[str, str | None]:
 
 
 def record_look(slug: str, issue: int, pr: int, head: str, message: str,
-                pictures: Sequence[tuple[str | None, str]] = ()) -> int:
-    wanted = {"issue": str(issue), "pr": str(pr), "head": head, "answer": "approved",
+                pictures: Sequence[tuple[str | None, str]] = (), answer: str = "approved",
+                words: str | None = None) -> int:
+    wanted = {"issue": str(issue), "pr": str(pr), "head": head, "answer": answer,
               "message": message}
-    digest = look_marker.picture_digest(pictures) if pictures else None
+    kept = None if words is None else words.strip()
+    digest = look_marker.picture_digest(pictures) if pictures and answer == "approved" else None
+    body = look_marker.approval_body(issue, pr, head, answer, message, words, pictures=digest)
     markers = fm.list_markers(slug, issue, look_marker.TRUSTED)
     for marker in markers:
         if (marker.kind == look_marker.KIND
-                and all(marker.fields.get(key) == value for key, value in wanted.items())):
+                and all(marker.fields.get(key) == value for key, value in wanted.items())
+                and (answer == "approved" or look_marker.answer_words(marker) == kept)):
             if digest is not None and marker.fields.get("pictures", digest) != digest:
                 raise Refused(LOOK_PICTURES_DIFFER)
             return marker.comment_id
     state, found = look_head(slug, pr)
     if state != "open" or found != head:
         raise LookMoved(state, found, head)
-    posted = fm.post(slug, issue, look_marker.approval_body(
-        issue, pr, head, "approved", message, pictures=digest))
+    posted = fm.post(slug, issue, body)
     if not any(marker.comment_id == posted for marker in fm.list_markers(slug, issue, look_marker.TRUSTED)):
         raise Refused(LOOK_UNTRUSTED)
     return posted
