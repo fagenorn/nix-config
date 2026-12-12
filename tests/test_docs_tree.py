@@ -830,7 +830,7 @@ class DocsTreeTest(unittest.TestCase):
         context = (REPO_ROOT / "docs/areas/console/CONTEXT.md").read_text(encoding="utf-8")
         entry = re.search(r"^\*\*All projects\*\*:\n(.+)$", context, re.M)
         self.assertIsNotNone(entry)
-        self.assertIn("ADR-console-137", entry.group(1))
+        self.assertIn("ADR-console-138", entry.group(1))
         self.assertIn("| All projects | Console |", self.doc("docs/CONTEXT-MAP.md"))
 
     def test_the_timings_decision_record_keeps_its_form_and_its_terms_are_defined_and_cited(self):

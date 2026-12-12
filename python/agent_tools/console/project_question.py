@@ -125,7 +125,7 @@ else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when no rout
 `asker_for(platform)` is `run_question` on Linux and macOS (what `manager.supported` admits), else None
 (ADR-console-058: a project question runs wherever a manager does).
 
-Whole console (#2626, ADR-console-137). `ALL_PROJECTS` ("*") is the reserved scope id of a question about
+Whole console (#2626, ADR-console-138). `ALL_PROJECTS` ("*") is the reserved scope id of a question about
 every listed project, and `new_ask(..., console=True)` is its `Ask`: no routes, no repo, and records it must
 carry (`ValueError(CONSOLE_NEEDS_RECORDS)` otherwise, because only records give the hook its confinement). Its
 `--tools` are `CONSOLE_TOOLS` (`Read,Grep,Glob`, no Bash), its settings allow `READ_RULES` only and deny
@@ -1317,7 +1317,7 @@ def thread_question_ids(questions: Sequence[AskedQuestion], thread_id: str) -> t
 
 
 def covered_by(thread: Sequence[AskedQuestion], listed: Collection[str]) -> bool:
-    """Whether every question of an All projects `thread` was answered from records of `listed` projects only (ADR-console-137).
+    """Whether every question of an All projects `thread` was answered from records of `listed` projects only (ADR-console-138).
 
     The asked row of a whole-console question names the projects its records held (`covers`); a guest whose access has
     narrowed since sees and continues no thread that covered a project they no longer have. A question with no `covers`

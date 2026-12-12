@@ -1042,7 +1042,7 @@ sprints' ones: an owner entry is `{"id", "sprint_id": null, "poster": NOTICE_YOU
 "at", "owner": true}` (#1120). Every project entry also carries `notice_post`: true when one of its
 open (not finished) sprints `takes_notices`, so the page offers the owner's post, and false for a
 quiet project, one whose only sprints are finished or stopping, and every entry in a quiet group.
-The view's top level carries `console_questions` (#2626, ADR-console-137): the threads of the questions asked under
+The view's top level carries `console_questions` (#2626, ADR-console-138): the threads of the questions asked under
 `project_question.ALL_PROJECTS` ("*"), shaped like a project entry's `questions` below (null when none), with no goal,
 sprint message or delivery beside it.
 Every project entry, quiet ones and those inside a quiet group too, carries `questions`

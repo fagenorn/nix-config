@@ -78,7 +78,7 @@ What the owner, or a guest about a project listed for them, asks about one regis
 _Avoid_: query, ask
 
 **All projects**:
-The chat box choice for a question about the whole console, chosen when the words name no single project: it is asked under the reserved scope id "*", which no project may be listed as, and its session reads only a records file of every listed project's sprints, cards, notices, deliveries, held checks and activations, with no checkout, no command and no spend; a guest's file holds only their listed projects, and cards and notices are unknown, never empty, while no view is built (ADR-console-137, ADR-console-089).
+The chat box choice for a question about the whole console, chosen when the words name no single project: it is asked under the reserved scope id "*", which no project may be listed as, and its session reads only a records file of every listed project's sprints, cards, notices, deliveries, held checks and activations, with no checkout, no command and no spend; a guest's file holds only their listed projects, and cards and notices are unknown, never empty, while no view is built (ADR-console-138, ADR-console-089).
 _Avoid_: global question, everything
 
 **Chat box**:

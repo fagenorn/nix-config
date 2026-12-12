@@ -237,7 +237,7 @@ function budgetLine(dimension) {
     usd(budget.mine_limit).replace("~", "") + " for you, " + usd(budget.all) + " of " +
     usd(budget.all_limit).replace("~", "") + " for everyone.");
 }
-// The questions aspect by the scope each question was asked under (#2626, ADR-console-137): "*" is All projects, any other key a project id; a day without the member adds nothing.
+// The questions aspect by the scope each question was asked under (#2626, ADR-console-138): "*" is All projects, any other key a project id; a day without the member adds nothing.
 function questionScopes(days) {
   const sums = new Map();
   for (const day of days) {

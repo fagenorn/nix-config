@@ -118,7 +118,7 @@ ADR-console-089), always present; a day with nothing
 has a zero `total` and empty maps, and a key dated outside the days is ignored. Each message has
 one key in `session`, `project`, `account` and `aspect`, so the sums over each equal `total`.
 `approximate` is true when any message counted is, per day in `total` and for the view. A day also
-carries `"question_scope": {<scope>: <tokens>}` (#2626, ADR-console-137): the keys counted under the
+carries `"question_scope": {<scope>: <tokens>}` (#2626, ADR-console-138): the keys counted under the
 `QUESTIONS` aspect, by `scopes[session]` (the project column of the session's latest asked row, a
 project id or `"*"` for All projects; `question_scopes` folds it). A questions key whose session has no
 scope (an asked row written before #2625 has no project column) is in `QUESTIONS` and in no scope. It is

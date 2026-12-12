@@ -440,7 +440,7 @@ MILESTONES = {"Add resumable uploads": "the upload form",
               "Try a new cache": "the cache layer", **DESK_MILESTONES}
 OPEN_TELL = (True, "Send", TELL_MINUTE_TEXT, True)
 ASK_ANSWERED_QUESTION = "What does the build check?"
-# The All projects question the look card's console also holds (#2626, ADR-console-137): asked under the reserved scope id "*", which a base console folds as no project's.
+# The All projects question the look card's console also holds (#2626, ADR-console-138): asked under the reserved scope id "*", which a base console folds as no project's.
 ALL_PROJECTS_QUESTION = "What are the sprints doing right now?"
 ALL_PROJECTS_ANSWER = ("Answer: One sprint is running, Fix the settings page, and it waits on your look at its pictures.\n"
                        "Read: the console's records (sprints, cards)\nRan: none\nCould not find out: none\nQuestion for you: none")

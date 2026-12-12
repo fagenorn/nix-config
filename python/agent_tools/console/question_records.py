@@ -111,7 +111,7 @@ next top-level member or the closing brace. Lines are counted by `text.split("\n
 `splitlines()`: `encode` keeps U+2028, U+2029 and U+0085 raw inside a string and Read counts only LF.
 It reads no JSON, never raises for any `str`, and gives a name that is not present no key.
 
-Whole console (ADR-console-137). `console_records` writes one document for the All projects choice: the
+Whole console (ADR-console-138). `console_records` writes one document for the All projects choice: the
 top-level `written_at`, `view_at` and `CONSOLE_SECTIONS`, each section a flat list whose entries carry
 `project_id`, with no spend and no transcripts member. See its docstring.
 """
@@ -571,7 +571,7 @@ def console_records(
     cards: Mapping[str, Sequence[Mapping]] | None, notices: Mapping[str, Sequence[Mapping]] | None,
     view_at: str | None, written_at: str, guest: bool = False,
 ) -> dict:
-    """The records of a whole-console question (ADR-console-137): every listed project's sections in one document.
+    """The records of a whole-console question (ADR-console-138): every listed project's sections in one document.
 
     `projects` are the listed `(project_id, root)` pairs; a project not among them has no entry in any
     section. The top level is `written_at`, `view_at` and `CONSOLE_SECTIONS`, each section a flat list

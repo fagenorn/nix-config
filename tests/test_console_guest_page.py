@@ -466,7 +466,7 @@ class GuestPageTest(unittest.TestCase):
             (select,) = [n for n in nodes(snap["page"]) if n["cls"] and role(n["cls"]) == "chat-project"]
             return [full(n) for n in nodes(select) if n["tag"] == "option"]
 
-        # All projects (#2626, ADR-console-137) follows the placeholder in both pickers; the projects after it are the listed ones
+        # All projects (#2626, ADR-console-138) follows the placeholder in both pickers; the projects after it are the listed ones
         self.assertEqual(picker(GUEST, SCOPED), ["Choose a project", "All projects", "owner/p01"])
         owner = picker(PAGE.read_bytes(), OWNER_FRAME)  # the view's own order
         self.assertEqual((owner[:2], sorted(owner[2:])), (["Choose a project", "All projects"], ["owner/p00", "owner/p01"]))

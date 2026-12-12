@@ -2292,7 +2292,7 @@ def _waits_on(item: Mapping) -> str:
 
 
 def _view_cards_and_notices(shown: bytes, listed: Collection[str]) -> tuple[dict | None, dict | None]:
-    """The open cards and notices of a published view, by listed project id, for a whole-console question (ADR-console-137).
+    """The open cards and notices of a published view, by listed project id, for a whole-console question (ADR-console-138).
 
     A card is an open `inbox.open` entry naming a listed project (`reason`, `headline`, `waiting_since`, and `waits_on`:
     the colleague it is with, for a held-checks card the people its checks are with, else the owner); a notice is one of a project entry's open notices (the poster as `title`,
@@ -7408,7 +7408,7 @@ class ConsoleService(ActionPermit):
         (#2625, ADR-console-136), so a refused question appends nothing and starts no session. A follow-up continues
         only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
         refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`; `ALL_PROJECTS` is admitted
-        when they have a listed project, and its records are `_console_records(login)`, ADR-console-137), takes
+        when they have a listed project, and its records are `_console_records(login)`, ADR-console-138), takes
         the profile of `_session_choice` with their login as `starter` (their own account with room first, ahead of the owner's pin,
         ADR-console-087 and -135; with none, the pin or the pool's best), and
         its session's roots are their listed projects' checkouts (`_question_roots`) and its records file is the
@@ -7630,7 +7630,7 @@ class ConsoleService(ActionPermit):
         return tuple(root for root in dict.fromkeys(held) if root not in roots)
 
     def _every_checkout(self) -> tuple[str, ...]:
-        """The checkout of every registered project: a whole-console session may read none of them (ADR-console-137)."""
+        """The checkout of every registered project: a whole-console session may read none of them (ADR-console-138)."""
         with self._ingest:
             return tuple(dict.fromkeys(
                 [state.root for state in self._states.values()] + list(self._reserved_roots)))
@@ -7642,7 +7642,7 @@ class ConsoleService(ActionPermit):
         return frozenset(pid for pid in self._states if pid in listed)
 
     def _console_records(self, guest_login: str | None = None) -> str:
-        """The encoded records of a whole-console question: every listed project's sections in one document (ADR-console-137).
+        """The encoded records of a whole-console question: every listed project's sections in one document (ADR-console-138).
 
         Under the ingest lock it reads the listed projects' roots, the events, the live runs, the sprints and the inbox
         (the owner's every registered project, a guest's the projects listed for them now). Cards, notices and the build

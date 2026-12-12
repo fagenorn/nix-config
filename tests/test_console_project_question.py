@@ -1467,7 +1467,7 @@ class DeepLaunchTest(RecordsLaunchTest):
 
 
 class ConsoleLaunchTest(RecordsLaunchTest):
-    """The whole-console session (#2626, ADR-console-137): its records only, no command, no checkout."""
+    """The whole-console session (#2626, ADR-console-138): its records only, no command, no checkout."""
 
     def setUp(self):
         super().setUp()
@@ -3260,7 +3260,7 @@ def question_threads():
 
 
 class QuestionScopeSpendServiceTest(QuestionCase):
-    """The questions spend breaks down by the asked row's project column, derived at every view (#2626, ADR-console-137)."""
+    """The questions spend breaks down by the asked row's project column, derived at every view (#2626, ADR-console-138)."""
 
     NOW = 1_800_000_000.0
     ALL_SESSION = "11111111-1111-4111-8111-111111111111"
