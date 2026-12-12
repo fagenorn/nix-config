@@ -3,10 +3,11 @@ fixtures are those of `test_console_idle_service`.
 
 Run: just agent-workflow-tests
 """
+from dataclasses import replace
 from datetime import datetime, timezone
 
 from .test_console_idle_service import IdleCase
-from agent_tools.console import capacity
+from agent_tools.console import capacity, signin
 
 from .test_console_reports import REPORT
 from .test_console_revive_service import FAR, T0
@@ -77,13 +78,15 @@ class LowAllowanceTest(IdleCase):
         self.assertEqual(len(self.warnings()), 1)
         self.assertEqual(len(self.relays()), 1)
 
-    def stoppable(self, home):
-        """`started` with a stopper and the manager listed idle on `work`, warned at 10 seconds and having read it."""
+    def stoppable(self, home, read=True):
+        """`started` with a stopper and the manager listed idle on `work`, warned at 10 seconds and, with `read`, having read it."""
         svc, sid = self.started(home, stopper=self.stopper)
         self.listed["s-1"] = self.observed(sid=sid)
         self.read(svc, 0.86, home)
         self.poll(svc, 10)
         self.assertEqual(len(self.warnings()), 1)
+        if not read:
+            return svc, sid
         self.append(svc, [("sprint.read", "owner/p01", {  # the manager reads it, so no unread wake stops it
             "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
         return svc, sid
@@ -139,3 +142,52 @@ class LowAllowanceTest(IdleCase):
                 self.assertEqual(len(self.warnings()), 1)
                 self.assertEqual(self.stops, [])
                 self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+
+    def test_a_reading_with_no_week_reset_is_warned_once(self):
+        svc, sid = self.started(home=0.40)
+        self.read(svc, 0.86, 0.40, reset=None)
+        for seconds in (10, 20, 30):
+            self.poll(svc, seconds)
+        (row,) = self.warnings()
+        self.assertEqual(row["sprint_id"], sid)
+
+    def test_a_sign_in_email_learned_after_the_warning_sends_no_second_one(self):
+        svc, sid = self.started(home=0.40)
+        self.read(svc, 0.86, 0.40)
+        self.poll(svc, 10)
+        self.assertEqual(len(self.warnings()), 1)
+        self.append(svc, [(signin.READING, None, {"profile": "work", "state": "signed_in", "ends_at": None,
+                                                  "account": "a@example.invalid", "account_seq": 0})])
+        for seconds in (20, 30):
+            self.poll(svc, seconds)
+        self.assertEqual(len(self.warnings()), 1)
+
+    def test_a_repeated_report_after_the_warning_makes_the_move_due(self):
+        svc, sid = self.started(home=0.40, stopper=self.stopper)
+        self.listed["s-1"] = self.observed(sid=sid)
+        self.now[0] = T0 + 5
+        svc.send_report(sid, self.secret(sid), REPORT)
+        self.read(svc, 0.86, 0.40)
+        self.poll(svc, 10)
+        self.assertEqual(len(self.warnings()), 1)
+        self.append(svc, [("sprint.read", "owner/p01", {
+            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.now[0] = T0 + 20
+        svc.send_report(sid, self.secret(sid), REPORT)  # the same report, within five minutes of the one before the warning
+        self.poll(svc, 30)
+        self.assert_moved(svc)
+
+    def test_a_warned_manager_whose_starter_owns_its_low_account_moves_to_the_account_with_room(self):
+        svc, sid = self.stoppable(0.60)
+        with svc._ingest:
+            svc._account_owners = {"work": "colleague"}
+            svc._sprints[sid] = replace(svc._sprints[sid], started_by="colleague")
+        self.poll(svc, 10 + 600)
+        self.assert_moved(svc)
+
+    def test_a_warned_manager_with_its_warning_unread_moves_at_ten_minutes_and_is_not_woken_in_place(self):
+        svc, sid = self.stoppable(0.40, read=False)
+        self.poll(svc, 310)  # the second relay of the unread warning
+        for seconds in (610, 620):  # the wake of an unread message is due at 610 too, with the move
+            self.poll(svc, seconds)
+        self.assert_moved(svc)

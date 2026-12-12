@@ -9893,7 +9893,7 @@ class ConsoleService(ActionPermit):
         with request_timing.timed(self._ingest):
             sprint, checked = self._checked_report(sprint_id, secret, report)
             repeated = sprints.repeated_report(sprint, checked, self._clock())
-            if repeated is not None:
+            if repeated is not None and not low_allowance.unanswered(sprint):  # a repeat answers a low-allowance warning (issue 2488)
                 return repeated, True
             payload = {"sprint_id": sprint_id, "goal": sprint.goal, "report": checked}
             if "pictures" in checked:
@@ -10550,7 +10550,7 @@ class ConsoleService(ActionPermit):
                 if step == sprints.RELAY_AGAIN:
                     self._nudging.add(sprint_id)
                     due.append(sprint_id)
-                elif step == sprints.WAKE_UNREAD:
+                elif step == sprints.WAKE_UNREAD and self._low_move(sprint) is None:  # a due early move (issue 2488) is not a wake in place
                     self._nudging.add(sprint_id)
                     woken.append(sprint_id)
         for sprint_id in noticed:
@@ -10575,7 +10575,8 @@ class ConsoleService(ActionPermit):
         """Under the ingest lock: whether the sprint still needs the wake for an unread message."""
         found = self._nudgeable(sprint_id)
         return (found is not None and found[0].manager_session is not None
-                and sprints.unread_step(found[0], int(self._clock() * 1000)) == sprints.WAKE_UNREAD)
+                and sprints.unread_step(found[0], int(self._clock() * 1000)) == sprints.WAKE_UNREAD
+                and self._low_move(found[0]) is None)
 
     def _wake_dropped(self, sprint_id: str, heard: set[int]) -> None:
         """Off the ingest lock: end a wake that sent and recorded nothing, still dispatching a message that arrived meanwhile."""
@@ -10610,7 +10611,8 @@ class ConsoleService(ActionPermit):
             sprint = None if found is None else found[0]
             project = None if sprint is None else self._states.get(sprint.project_id)
             if (sprint is None or project is None or sprint.manager_session is None
-                    or sprints.unread_step(sprint, int(self._clock() * 1000)) != sprints.WAKE_UNREAD):
+                    or sprints.unread_step(sprint, int(self._clock() * 1000)) != sprints.WAKE_UNREAD
+                    or self._low_move(sprint) is not None):
                 self._nudging.discard(sprint_id)
                 self._say_held(WAKE_HELD, sprint_id)
                 again, follow = self._wake_follow(sprint_id, heard)
@@ -11072,10 +11074,14 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
 
         With `low`, the early move's (issue 2488): the choice must also read more than 15 percent of its week left."""
         view = self._move_view()
-        choice = manager.choose_profile(view, self._use.last, sprint.started_by,
-                                        self._waiting_logins())
-        return choice if capacity.room_for_move(view, self._capacity, self._signins,
-                                                self._waiting_logins(), sprint, self._manager_profile(sprint),
+        waiting, mine = self._waiting_logins(), self._manager_profile(sprint)
+        if low:  # rank only the accounts the move may take (not the manager's own, even one its starter owns); a pin stays in force
+            view = {**view, "profiles": [
+                e if e.get("pinned") or (low_allowance.room(e) and capacity.room_for_move(
+                    view, self._capacity, self._signins, waiting, sprint, mine, e["profile"]))
+                else {**e, "excluded": True} for e in view["profiles"]]}
+        choice = manager.choose_profile(view, self._use.last, sprint.started_by, waiting)
+        return choice if capacity.room_for_move(view, self._capacity, self._signins, waiting, sprint, mine,
                                                 choice) and (not low or low_allowance.room(
                                                     next((e for e in view["profiles"] if e["profile"] == choice), None))) else None
 
@@ -11164,10 +11170,10 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         for step, sprint_id in jobs:
             self._dispatch_revive(step, sprint_id)
 
-    def _low_key(self, view: Mapping, profile: str) -> str | None:
-        """The warning key of the account `profile` runs under in `view` (`low_allowance.warning_key`), None when it has room."""
+    def _low_keys(self, view: Mapping, profile: str) -> tuple[str, ...]:
+        """The warning keys of the account `profile` runs under in `view` (`low_allowance.warning_keys`), `()` when it has room."""
         entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
-        return low_allowance.warning_key(entry, capacity.move_account(view, self._capacity, self._signins, profile)[1])
+        return low_allowance.warning_keys(entry, capacity.move_account(view, self._capacity, self._signins, profile)[1])
 
     def _low_move(self, sprint: sprints.SprintState, token: object = None) -> str | None:
         """Under the ingest lock: the warning key of the sprint's early move (issue 2488) when it holds, else None.
@@ -11178,11 +11184,9 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         profile = self._manager_profile(sprint, token)
         if profile is None:
             return None
-        key = self._low_key(capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins), profile)
-        if (key is None or (sprint.sprint_id, key) in self._low_cancelled
-                or not low_allowance.move_due(sprint, key, self._clock())):
-            return None
-        return key
+        keys = self._low_keys(capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins), profile)
+        key = low_allowance.move_due(sprint, keys, self._clock())
+        return None if key is None or (sprint.sprint_id, key) in self._low_cancelled else key
 
     def _post_low_allowance(self) -> list[str]:
         """Under the ingest lock: post the low-allowance warning (issue 2488, `low_allowance`) to each open sprint whose started
@@ -11195,11 +11199,11 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
                     or sprints.ended_at(sprint) is not None or (profile := self._manager_profile(sprint)) is None):
                 continue
             view = view or capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
-            key = self._low_key(view, profile)
-            if key is not None and not low_allowance.warned(sprint, key):
+            keys = self._low_keys(view, profile)
+            if keys and low_allowance.find(sprint, keys) is None:
                 rows.append((SPRINT_MESSAGED, sprint.project_id, {
                     "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.WARNING_TEXT,
-                    sprints.LOW_ALLOWANCE: key}))
+                    sprints.LOW_ALLOWANCE: keys[0]}))
         if not rows:
             return []
         self._apply(self.log.append(rows))

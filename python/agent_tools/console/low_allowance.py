@@ -2,8 +2,8 @@
 
 The decisions are here and the service only wires them in (`service.revive`): when the account the manager runs under
 reads `WARN_LEFT` percent or less of its weekly allowance left and is not out, the console appends one `sprint.messaged`
-row carrying `WARNING_TEXT` and a `low_allowance` key (`warning_key`), and nudges the manager as it does for any message.
-A sprint that already holds a message with that key (`warned`) gets no second one, so the warning goes out once per
+row carrying `WARNING_TEXT` and a `low_allowance` key (`warning_keys`), and nudges the manager as it does for any message.
+A sprint that already holds a message with that key (`find`) gets no second one, so the warning goes out once per
 account and week reset period, across polls and restarts, because the event log is the record. A new week reset or
 another account is a new key. It goes whether or not another account has room.
 
@@ -14,7 +14,7 @@ own account is out. The service wires it in `_low_move`, with the same reservati
 from collections.abc import Mapping
 from datetime import datetime
 
-from agent_tools.console.sprints import SprintState
+from agent_tools.console.sprints import Message, SprintState
 
 WARN_LEFT = 15
 REPORT_WAIT_SECONDS = 600
@@ -25,36 +25,51 @@ WARNING_TEXT = (
     "account and resumes it there.")
 
 
-def warning_key(entry: Mapping | None, account_id: str | None) -> str | None:
-    """`<account identity>@<week reset>` when the manager profile's capacity-view `entry` reads `WARN_LEFT` or less of its
-    week left and is not out, else None.
+def warning_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ...]:
+    """The keys `<account identity>@<week reset>` of the manager profile's capacity-view `entry` when it reads `WARN_LEFT` or
+    less of its week left and is not out, else `()`; the first is the key a new warning carries.
 
-    The identity is the entry's sign-in account, else `account_id` (the counted reading's), else the profile.
+    The identities are the entry's sign-in account, else `account_id` (the counted reading's), else the profile, each one
+    that is known: a warning sent under one of them still counts once the account is known by another (`find`). A week with
+    no reset time reads `unknown`.
     """
     if entry is None or entry.get("state") == "out":
-        return None
-    left, reset = entry.get("week_left"), entry.get("week_reset")
-    if not isinstance(left, int) or isinstance(left, bool) or left > WARN_LEFT or reset is None:
-        return None
-    return f"{entry.get('account') or account_id or entry['profile']}@{reset}"
+        return ()
+    left = entry.get("week_left")
+    if not isinstance(left, int) or isinstance(left, bool) or left > WARN_LEFT:
+        return ()
+    reset = entry.get("week_reset") or "unknown"
+    names = dict.fromkeys(name for name in (entry.get("account"), account_id, entry["profile"]) if name)
+    return tuple(f"{name}@{reset}" for name in names)
 
 
-def warned(sprint: SprintState, key: str) -> bool:
-    """Whether any message of the sprint carries the warning `key`."""
-    return any(message.low_allowance == key for message in sprint.messages)
+def find(sprint: SprintState, keys: tuple[str, ...]) -> Message | None:
+    """The sprint's warning message carrying one of `keys`, else None."""
+    return next((message for message in sprint.messages if message.low_allowance in keys), None)
 
 
-def move_due(sprint: SprintState, key: str, now: float) -> bool:
-    """Whether the sprint holds the warning of `key` and its early move is due at `now` (epoch seconds).
+def move_due(sprint: SprintState, keys: tuple[str, ...], now: float) -> str | None:
+    """The key of the sprint's warning among `keys` when its early move is due at `now` (epoch seconds), else None.
 
     It is due when the sprint's report is newer than the warning, or `REPORT_WAIT_SECONDS` have passed since the warning.
     """
-    warning = next((message for message in sprint.messages if message.low_allowance == key), None)
+    warning = find(sprint, keys)
     if warning is None:
-        return False
+        return None
     since = datetime.fromisoformat(warning.at)
-    return ((sprint.report is not None and datetime.fromisoformat(sprint.report.at) > since)
-            or now >= since.timestamp() + REPORT_WAIT_SECONDS)
+    due = ((sprint.report is not None and datetime.fromisoformat(sprint.report.at) > since)
+           or now >= since.timestamp() + REPORT_WAIT_SECONDS)
+    return warning.low_allowance if due else None
+
+
+def unanswered(sprint: SprintState) -> bool:
+    """Whether the sprint holds a warning that its latest report does not follow: a repeat of that report is stored
+    again (`service.report_sent`), so that it answers the warning."""
+    if sprint.report is None:
+        return False
+    reported = datetime.fromisoformat(sprint.report.at)
+    return any(message.low_allowance is not None and datetime.fromisoformat(message.at) >= reported
+               for message in sprint.messages)
 
 
 def room(entry: Mapping | None) -> bool:
