@@ -31,9 +31,11 @@ The first rule that matches wins:
 2. `has_work(state, waiting)` is false: `None`.
 3. `session` is None or its state is not in `IDLE_STATES` (`idle`, `limit`): `None`.
 4. `out`: `None`, forced or not.
-5. `sprints.stated_hold(state, now_ms)` is not None (the report states a `paused` reason, or a
-   `wait_until` that `now_ms` has not reached; #1380): `None`, forced or not, so neither the nudge
-   nor the no-progress card comes while the manager has said it is waiting or paused.
+5. `sprints.stated_hold(state, now_ms, helper_gone)` is not None (the report states a `paused` reason, or a
+   `wait_until` that `now_ms` has not reached; #1380, and not a typed wait on a helper that is gone, `helper_gone`,
+   the caller's `helper_wait.liveness` reading False, #2490: a gone helper ends the wait): `None`, forced or not, so
+   neither the nudge nor the no-progress card comes while the manager has said it is waiting or paused. Rules 6 to 10
+   still apply once the wait ends, so the nudge comes at the first check they allow.
 6. Unless `forced`: `now_ms - max(session.last_at, active_ms or 0)` is under `IDLE_AFTER_MS`:
    `None`.
 7. Unless `forced`: `run_ms` is set and either under `RUN_STILL_MS` old or `run_wait` is true:
@@ -77,7 +79,8 @@ def has_work(state: SprintState, waiting: int) -> bool:
 def next_step(state: SprintState, waiting: int, session: SessionState | None,
               active_ms: int | None, out: bool, now_ms: int, forced: bool = False,
               run_ms: int | None = None, run_wait: bool = False,
-              answered_ms: int | None = None, moved_ms: int | None = None) -> str | None:
+              answered_ms: int | None = None, moved_ms: int | None = None,
+              helper_gone: bool = False) -> str | None:
     manager = state.manager
     if manager is None or manager.state != sprints.STARTED or state.stalled is not None:
         return None
@@ -87,7 +90,7 @@ def next_step(state: SprintState, waiting: int, session: SessionState | None,
         return None
     if out:
         return None
-    if sprints.stated_hold(state, now_ms) is not None:
+    if sprints.stated_hold(state, now_ms, helper_gone) is not None:
         return None
     if not forced:
         if not clock_due.reaches(now_ms, max(sprints._ms(session.last_at), active_ms or 0), IDLE_AFTER_MS):
