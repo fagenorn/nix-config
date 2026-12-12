@@ -484,6 +484,39 @@ class HookConfinementTest(unittest.TestCase):
                          ("deny", hook.SECRET_IN_SEARCH))
         self.assertEqual(hook.decide(self.command("git diff -- flake.nix"), DECLARED, None, self.c)[0], "allow")
 
+    def test_a_git_patch_naming_a_deleted_env_file_in_another_revision_is_denied_though_the_checkout_holds_none(self):
+        repo = self.t / "repo"
+        repo.mkdir()
+
+        def git(*arguments):
+            subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t.invalid",
+                            "-c", "commit.gpgsign=false", *arguments], check=True, capture_output=True)
+        git("init", "-q")
+        (repo / ".env").write_text("KEY=secret\n")
+        (repo / "a.txt").write_text("a\n")
+        git("add", ".")
+        git("commit", "-q", "-m", "one")  # HEAD~2: the commit that added .env
+        git("rm", "-q", ".env")
+        git("commit", "-q", "-m", "two")  # HEAD~1: the commit that deleted it
+        (repo / ".env.example").write_text("KEY=\n")
+        git("add", ".")
+        git("commit", "-q", "-m", "three")  # HEAD: a template only
+        self.assertFalse((repo / ".env").exists())
+        one, two, three = reversed(subprocess.run(["git", "-C", str(repo), "rev-list", "HEAD"], check=True, capture_output=True,
+                                                  text=True).stdout.split())
+        decide = lambda text: hook.decide(self.command(text, cwd=repo), DECLARED, None, self.c)  # noqa: E731
+        for text in ("git log -p", f"git show {two}", f"git show {one}", f"git diff {one} {two}", f"git diff {one} {three}",
+                     "git log --cc -n3"):
+            with self.subTest(denied=text):
+                self.assertEqual(decide(text), ("deny", hook.ENV_IN_SEARCH))
+        for text in (f"git show {three}", f"git diff {two} {three}", "git log -p -- a.txt", "git log -p -n1", f"git show {two} --stat",
+                     "git log --oneline"):
+            with self.subTest(allowed=text):
+                self.assertEqual(decide(text), self.allowed)
+        self.assertEqual(decide("git show nosuchrev"), self.allowed)  # git prints no patch for a revision it does not know
+        with mock.patch.object(hook.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 5)):
+            self.assertEqual(decide("git log -p"), ("deny", hook.PATCH_UNCHECKED))
+
     def test_a_file_named_as_an_attached_option_value_is_denied(self):
         for text in (
             "git blame --contents=" + str(self.P / "page-token") + " flake.nix",

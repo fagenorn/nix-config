@@ -165,6 +165,7 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -260,6 +261,10 @@ BRACES_UNCHECKED = (
 SECRET_IN_SEARCH = (
     "A secrets.yaml file of a secrets folder lies under this search path and this session never reads one, so "
     "the search was refused: search a narrower path that holds none, such as a source folder."
+)
+PATCH_UNCHECKED = (
+    "A git patch of this range could not be checked for a .env file or the secret store in its history (git "
+    "did not list its files in time), so it was refused: ask for --stat or --name-only, or name a narrower path."
 )
 STORE = "/nix/store"
 WALK_LIMIT = 100_000
@@ -847,6 +852,34 @@ def _patch_reaches(words: Sequence[str], base: str, c: Confinement) -> str | Non
             found = _tree_reaches(scope, c, env_files=True)
             if found:
                 return found
+    return _patch_history_reaches(words, base)
+
+
+def _patch_history_reaches(words: Sequence[str], base: str) -> str | None:
+    """The deny sentence when a patch printed from the revisions the command names could carry a `.env` or the secret
+    store that the checkout no longer holds (a deleted or moved file), else None.
+
+    The checkout says nothing of a file `git show`, `git log -p` or `git diff A B` print from another revision, so git
+    is asked which files the same command would print: the same words with a names-only output. A names-only listing
+    that git refuses (a directory that is not a work tree, a revision that does not exist) prints no patch either, and
+    `-L` (which has no names-only form) names the file its own argument gives, which the path rule has judged. A
+    listing that takes longer than `WALK_SECONDS`, or cannot start, is `PATCH_UNCHECKED`.
+    """
+    if any(word.startswith("-L") for word in words[2:]):
+        return None
+    extra = ["--name-only", "--no-renames", "-z"] + (["--pretty=format:"] if words[1] != "diff" else [])
+    environment = {**os.environ, "GIT_PAGER": "cat", "GIT_OPTIONAL_LOCKS": "0"}
+    try:
+        listed = subprocess.run(["git", "--no-pager", words[1], *words[2:], *extra], cwd=base, env=environment,
+                                capture_output=True, timeout=WALK_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return PATCH_UNCHECKED
+    for name in listed.stdout.decode("utf-8", "surrogateescape").replace("\n", "\0").split("\0"):  # what a failed listing printed counts too
+        base_name = os.path.basename(name)
+        if ENV_FILE.fullmatch(base_name) and not ENV_TEMPLATE.fullmatch(base_name):
+            return ENV_IN_SEARCH
+        if _secret_store_name(name):
+            return SECRET_IN_SEARCH
     return None
 
 
