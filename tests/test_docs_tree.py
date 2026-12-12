@@ -820,6 +820,19 @@ class DocsTreeTest(unittest.TestCase):
         self.assertIsNotNone(entry)
         self.assertIn("ADR-console-136", entry.group(1))
 
+    def test_the_all_projects_record_keeps_the_record_form_and_the_context_cites_it(self):
+        directory = REPO_ROOT / "docs/areas/console/adr"
+        found = sorted(directory.glob("138-*.md"))
+        self.assertEqual(len(found), 1)
+        record = found[0]
+        self.assertEqual(
+            [violation.text() for violation in record_violations(record.relative_to(REPO_ROOT).as_posix(), record.read_bytes())], [])
+        context = (REPO_ROOT / "docs/areas/console/CONTEXT.md").read_text(encoding="utf-8")
+        entry = re.search(r"^\*\*All projects\*\*:\n(.+)$", context, re.M)
+        self.assertIsNotNone(entry)
+        self.assertIn("ADR-console-138", entry.group(1))
+        self.assertIn("| All projects | Console |", self.doc("docs/CONTEXT-MAP.md"))
+
     def test_the_timings_decision_record_keeps_its_form_and_its_terms_are_defined_and_cited(self):
         directory = REPO_ROOT / "docs/areas/delivery/adr"
         found = sorted(directory.glob("038-*.md"))
