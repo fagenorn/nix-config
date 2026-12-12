@@ -83,6 +83,22 @@ class ReportRouteTest(Case):
             "sprint_id": sid, "goal": GOAL_TEXT, "report": CHECKED})
         self.assertEqual(svc._sprints[sid].report.status, "two steps are building")
 
+    def test_a_report_of_206_issues_190_landed_is_accepted_and_its_status_shows(self):
+        svc = self.open()
+        sid = self.started(svc)
+        before = len(support.log_rows(self.store))
+        issues = [{"issue": n, "stage": "landed" if n <= 190 else "building"}
+                  for n in range(1, 207)]
+        got = self.report(svc, sid, self.secret(sid),
+                          {**REPORT, "status": "sixteen steps are building", "issues": issues})
+        self.assertEqual(got[0], 200)
+        rows = support.log_rows(self.store)
+        self.assertEqual(len(rows), before + 1)
+        self.assertEqual(rows[-1][2], "sprint.reported")
+        report = svc._sprints[sid].report
+        self.assertEqual(report.status, "sixteen steps are building")
+        self.assertEqual(report.issues, tuple((row["issue"], row["stage"]) for row in issues))
+
     def test_a_malformed_or_unauthorised_report_is_refused_and_appends_nothing(self):
         svc = self.open()
         sid = self.started(svc)

@@ -221,9 +221,11 @@ invalid; right after a valid `status` it refuses `STATUS_NUMBER` when the stripp
 that judges the report; the fold calls it without one. `status`, `milestone` and `next` are a one-line text (a string, non-empty after stripping,
 no line break, at most `MAX_LINE_CHARS` code points after stripping); `phase` is one of
 `REPORT_PHASES`; `tracker_url` is a string of at most `MAX_LINE_CHARS` code points starting with
-`https://` whose every character is printable and not whitespace; `issues` is a list of at most
-`MAX_REPORT_ISSUES` objects of exactly `issue` (an int, not a bool, at least 1) and `stage` (one of
-`REPORT_STAGES`), no issue twice, possibly empty; `inbox` is a list of at most `MAX_REPORT_ISSUES`
+`https://` whose every character is printable and not whitespace; `issues` is a list of
+objects of exactly `issue` (an int, not a bool, at least 1) and `stage` (one of
+`REPORT_STAGES`), no issue twice, possibly empty, of which at most `MAX_REPORT_ISSUES` are in a stage
+outside `LANDED_STAGES` (landed issues do not count against the bound; the refusal is the
+`issues` member's, right after the list is valid); `inbox` is a list of at most `MAX_REPORT_ISSUES`
 ints (not bools) of at least 1, possibly empty. It returns a new dict of the seven members: texts
 stripped, `issues` sorted by issue, `inbox` sorted without duplicates, `tracker_url` and `phase` as
 given, plus `"pictures"` on the same rule as a brief's: after the seven members and `STATUS_NUMBER`,
@@ -876,6 +878,7 @@ HELD = "held"
 DROPPED = "dropped"
 REPORT_STAGES = ("queued", "planning", "plan review", "building", "final review", "verifying",
                  "landing", "working", LANDED, HELD)
+LANDED_STAGES = (LANDED, HELD)
 CLOSING_STAGES = (LANDED, HELD, DROPPED)
 CLOSING_MEMBERS = ("summary", "issues", "differently")
 MAX_CLOSING_CHARS = 4000
@@ -1863,6 +1866,11 @@ def _issue_row(row: object) -> bool:
             and row["stage"] in REPORT_STAGES)
 
 
+def _not_landed(rows: list) -> int:
+    """How many of a report's issue rows are in a stage outside `LANDED_STAGES`."""
+    return sum(1 for row in rows if row["stage"] not in LANDED_STAGES)
+
+
 def _valid_report_member(member: str, value: object) -> bool:
     if member in ("status", "milestone", "next"):
         return _line(value)
@@ -1873,7 +1881,7 @@ def _valid_report_member(member: str, value: object) -> bool:
                 and len(value) <= MAX_LINE_CHARS
                 and all(char.isprintable() and not char.isspace() for char in value))
     if member == "issues":
-        return (isinstance(value, list) and len(value) <= MAX_REPORT_ISSUES
+        return (isinstance(value, list)
                 and all(_issue_row(row) for row in value)
                 and len({row["issue"] for row in value}) == len(value))
     return isinstance(value, list) and len(value) <= MAX_REPORT_ISSUES and all(
@@ -1923,6 +1931,8 @@ def _wait_text(us: Fraction) -> str:
 def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
     for member in REPORT_MEMBERS:
         if not _valid_report_member(member, report.get(member)):
+            raise Refused(REPORT_MEMBER.format(member=member))
+        if member == "issues" and _not_landed(report["issues"]) > MAX_REPORT_ISSUES:
             raise Refused(REPORT_MEMBER.format(member=member))
         if member == "status" and re.search(r"#\d", report["status"].strip()):
             raise Refused(STATUS_NUMBER)
@@ -3200,7 +3210,7 @@ def _landed_claims(state: SprintState, at: str) -> SprintState:
     """Marks every open claim ended whose slice the sprint's report lists as landed or held."""
     if state.report is None:
         return state
-    done = {issue for issue, stage in state.report.issues if stage in (LANDED, HELD)}
+    done = {issue for issue, stage in state.report.issues if stage in LANDED_STAGES}
     if not any(notice.kind == "claim" and notice.issue in done and notice.withdrawn_at is None
                and notice.ended_at is None for notice in state.notices):
         return state
