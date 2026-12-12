@@ -8,11 +8,13 @@ The tests replay the thirteen-row frame (1 waits on the owner, 7 move, 5 are pau
 
 Run: just test-files tests/test_console_page_phone_lanes.py
 """
+import json
 import re
 import unittest
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
+from .console_screenshot_desk_rows import PAUSED_FOLD_SUMMARY
 from .test_console_controls import CONSOLE_URL, PAGE_STUBS, SETTLE, served
 from .test_console_page_desk_rows import TIME
 from .test_console_page_paused_fold import PAUSED_ROWS, frame
@@ -24,7 +26,7 @@ PHONE = 390
 
 READ = """(() => {
   const drawn = (n) => n.checkVisibility({ visibilityProperty: true }); // false in a closed details' hidden content too
-  const summary = document.querySelector("#projects details.paused-fold > summary");
+  const summary = document.querySelector(__FOLD_SUMMARY__);
   const count = document.querySelector("#projects .turn-count");
   const rows = Array.from(document.querySelectorAll("#projects details.paused-fold li.sprint"));
   return {
@@ -34,7 +36,7 @@ READ = """(() => {
     rows: rows.length,
     rowsShown: rows.filter(drawn).length,
   };
-})()"""
+})()""".replace("__FOLD_SUMMARY__", json.dumps(PAUSED_FOLD_SUMMARY))
 
 
 WHAT = """(() => {
@@ -76,7 +78,7 @@ class PhoneLanesTest(unittest.TestCase):
             page.evaluate(SETTLE)
             found["after"] = page.evaluate(script)
         if tap:
-            page.click("#projects details.paused-fold > summary")
+            page.click(PAUSED_FOLD_SUMMARY)
             page.evaluate(SETTLE)
             found["after"] = page.evaluate(script)
         self.assertEqual(errors, [], f"the page threw at {width}")

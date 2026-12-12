@@ -54,7 +54,7 @@ at 1440 and 390 px with the row closed, as its icon is on the row's head.
 `desk-many-rows` (#2635) is thirteen running sprints in `owner/web`, the seed for any change to the Work list: one with an open question card (it waits on
 the owner), seven moving (a report minutes old, a building issue each) and five whose report states a pause (`PAUSED_ROWS`), which the phone page folds into one
 "5 paused" line (ADR-console-133). `desk-many-rows-open` is the same rows with that fold tapped (`PAUSED_FOLD_SUMMARY`) at 390 px before the picture. A base
-console draws the same thirteen rows with no fold: the before picture. Every row is one a base console also understands.
+console draws the same thirteen rows with no fold: the before picture. One run (`MANY_ROWS_RUNS`, issue 102, a moving row) gives the view its `time`, so the lanes and the phone's lane line are drawn. Every row is one a base console also understands.
 
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
@@ -356,6 +356,8 @@ BUSY_IDLE_RUNS = {31: [(10, _BUILD), (8, _STOP)], 32: [(9, _BUILD), (7, _STOP)],
 
 # The `desk-paused-delivery` run, by issue, in hours before now: issue 31's build is under way (no stop, no wait), so it moves.
 PAUSED_DELIVERY_RUNS = {31: [(0.2, _BUILD)]}
+# The `desk-many-rows` run: issue 102's build, under way for three hours, so the view carries `time` and the phone page draws the lane line (#2635).
+MANY_ROWS_RUNS = {102: [(3, _BUILD)]}
 
 
 _WAIT = {"event": "wait_started", "wait": "usage-limit"}

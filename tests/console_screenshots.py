@@ -317,7 +317,7 @@ from .console_screenshot_repeat_look import STATES as REPEAT_LOOK_STATES, WIDTHS
 from .console_screenshot_coming_up import COMING_UP_MOVED, COMING_UP_CLOSED_ROW, COMING_UP_ROW, COMING_UP_STATE, coming_up_focus, coming_up_style_checks, seed_coming_up
 from .console_land_queue import land_queue_reader
 from .console_screenshot_desk_rows import (
-    BUSY_IDLE_RUNS, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_LANES_STATE, DESK_MANY_ROWS_OPEN_STATE, DESK_MANY_ROWS_STATE, DESK_PAUSED_DELIVERY_STATE, PAUSE_LANE_RUNS, PAUSED_FOLD_SUMMARY, PAUSED_DELIVERY_RUNS, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, SPEND_PAGE_STATE, SPEND_RUNS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
+    BUSY_IDLE_RUNS, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_LANES_STATE, DESK_MANY_ROWS_OPEN_STATE, DESK_MANY_ROWS_STATE, DESK_PAUSED_DELIVERY_STATE, MANY_ROWS_RUNS, PAUSE_LANE_RUNS, PAUSED_FOLD_SUMMARY, PAUSED_DELIVERY_RUNS, DESK_MILESTONES, DESK_ROWS_STATE, DESK_ROW_OPEN_STATE, REPORT_TASKS, SPEND_PAGE_STATE, SPEND_RUNS, ROW_HEAD, ROW_OPEN_CANCEL, ROW_OPEN_FOLD, ROW_OPEN_LINKS, ROW_OPEN_PARTS, ROW_OPEN_STOP, read_row_open, row_open_misses,
     seed_desk_busy_idle, seed_desk_lane_pauses, seed_desk_lanes, seed_desk_many_rows, seed_desk_paused_delivery, seed_desk_row_open, seed_desk_rows, seed_spend_page_sprint, write_lane_runs)
 from .console_screenshot_controls import ACTS_ROW, CONTROL_SELECTOR, PHONE_WIDTH, SHORT_CONTROLS, SMALL_TARGETS, SPRINT_FOLD, control_report, open_end_fold, open_sprint_folds
 from .console_screenshot_permissions import HELD_PROMPTS, PERMISSION_MANAGER, hold_permission, keep_permission
@@ -2943,7 +2943,7 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         adopting=state in ADOPTION_STATES, refusing=state == "adoption-failed", titled=state in ("live-several", DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, DESK_MANY_ROWS_STATE, DESK_MANY_ROWS_OPEN_STATE),
         stopping=state in (STOPPED_RUNS_STATE, RUN_LINES_STATE), faulting=state == FAULTS_STATE, reading=state == ACCOUNTS_READS_STATE,
         spend_unread=state in (SPEND_READING_STATE, SPEND_READING_PAGE_STATE), stepping=state in STEP_STATES,
-        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE, RUN_LINES_STATE) else None)
+        engine_runs=root / "engine-runs" if state in (DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE, DESK_PAUSED_DELIVERY_STATE, DESK_MANY_ROWS_STATE, DESK_MANY_ROWS_OPEN_STATE, SPEND_PAGE_STATE, STOPPED_RUNS_STATE, RUN_LINES_STATE) else None)
     write_registry(fixture.registry, [
         {"project_id": name, "root": str(path)} for name, path in zip(PROJECTS, projects)])
     at = [_iso(now_s)]
@@ -2974,6 +2974,8 @@ def build_fixture(root: Path, state: str, now_s: float, *,
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, PAUSE_LANE_RUNS)
     elif state == DESK_PAUSED_DELIVERY_STATE:
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, PAUSED_DELIVERY_RUNS)
+    elif state in (DESK_MANY_ROWS_STATE, DESK_MANY_ROWS_OPEN_STATE):
+        write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, MANY_ROWS_RUNS)
     elif state == SPEND_PAGE_STATE:
         write_lane_runs(fixture.engine_runs, PROJECTS[0], now_s, SPEND_RUNS, MINUTE)
     elif state == STOPPED_RUNS_STATE:
@@ -3574,8 +3576,9 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                 page.evaluate(OPEN_THREAD_FOLDS)
         elif (state == "live-fault" and declares_live_faults()) or state in ("tell-box-open", *STEP_STATES, DESK_ROW_OPEN_STATE, DESK_LANES_STATE, DESK_BUSY_IDLE_STATE, DESK_LANE_PAUSES_STATE):
             page.click(SPRINT_FOLD)
-        if state == DESK_MANY_ROWS_OPEN_STATE:
+        if state == DESK_MANY_ROWS_OPEN_STATE and page.query_selector(PAUSED_FOLD_SUMMARY) is not None:
             # The paused fold is phone-only (ADR-console-133): tap it at 390, then go back to the shot's width, where its rows stay drawn.
+            # A base console draws no fold: nothing to tap, the before picture.
             page.set_viewport_size({"width": PHONE_WIDTH, "height": HEIGHT})
             page.click(PAUSED_FOLD_SUMMARY)
             page.set_viewport_size({"width": width, "height": HEIGHT})

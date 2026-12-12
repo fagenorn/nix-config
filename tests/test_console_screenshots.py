@@ -1506,11 +1506,14 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 svc.close()
         running = [s for s in all_sprints(view) if s["ended_at"] is None]
         self.assertEqual(len(running), 13)
+        self.assertIsNotNone(view["time"], "the lanes and the phone's lane line are drawn")
         self.assertEqual(sorted(collections.Counter(s["turn"] for s in running).items()),
                          [("moving", 7), ("owner", 1), ("paused", 5)])
-        for state, taps in ((DESK_MANY_ROWS_STATE, []), (DESK_MANY_ROWS_OPEN_STATE, [PAUSED_FOLD_SUMMARY])):
-            with self.subTest(state=state), tempfile.TemporaryDirectory() as tmp:
-                browser, page = fake_browser(set())
+        for state, present, taps in ((DESK_MANY_ROWS_STATE, set(), []),
+                                     (DESK_MANY_ROWS_OPEN_STATE, {PAUSED_FOLD_SUMMARY}, [PAUSED_FOLD_SUMMARY]),
+                                     (DESK_MANY_ROWS_OPEN_STATE, set(), [])):  # a base console draws no fold: nothing to tap
+            with self.subTest(state=state, present=present), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(present)
                 shots._shoot(browser, "http://console.test/", state, 1440, Path(tmp))
             self.assertEqual(page.clicks, taps)
             self.assertEqual([size["width"] for size in page.viewports][:1], [390] if taps else [])
