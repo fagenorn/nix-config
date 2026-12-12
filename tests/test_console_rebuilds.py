@@ -759,9 +759,49 @@ class PassCountTest(Case):
         self.assertEqual(without_held(first[:1]), ["console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
         self.assertRegex(first[0], rf" draw={drawn:.2f} write=0\.00 ")
         self.assertEqual(re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside (\S+) meter 0\.00 timings [1-9]\d*", first[1]).group(1, 2, 3),
-                         (f"{expected},rest=0.00", "-", "-"))
+                         (f"{expected},rest=0.00", "compare=0.00,copy=0.00,plan=0.00,signature=0.00,rest=0.00", "-"))  # the steps no clock moved
         self.assertEqual(lines()[3], "console: passes_cpu 2026-12-10T11 draw - plan - outside - meter 0.00 timings 0")
         self.assertEqual(len(lines()), 4, "each hour: its passes line and its parts line, nothing per pass")
+
+    def test_the_hourly_parts_line_splits_planning_by_step_summing_to_the_plan_figure(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread = [self.START], [0.0]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc.cpu_meter.take()  # what the set-up passes charged is not the hour under test
+        calls = {}
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first, counting its calls
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                calls[name] = calls.get(name, 0) + 1
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(svc, "_input_signature", stepped(svc, "_input_signature", 0.125)), \
+                mock.patch.object(svc, "_plan", stepped(svc, "_plan", 1.0)), \
+                mock.patch.object(svc, "_pin_signature", stepped(svc, "_pin_signature", 0.5)), \
+                mock.patch.object(service, "_same_signature", stepped(service, "_same_signature", 0.25)):
+            svc._publish(cause="poll_sessions")  # skipped: a signature and its comparison
+            svc._publish(cause="due")  # run: two signatures, one plan, one pin
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        self.assertEqual(calls, {"_input_signature": 3, "_same_signature": 1, "_plan": 1, "_pin_signature": 1})
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r" skipped 1 run 1 .* cpu process=0\.00 inside=2\.12 plan=2\.12 draw=0\.00 write=0\.00 rest=0\.00 ")
+        parts = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside \S+ meter 0\.00 timings [1-9]\d*", lines[1]).group(2)
+        self.assertEqual(parts, "plan=1.00,copy=0.50,signature=0.38,compare=0.25,rest=0.00")
 
     def test_the_hourly_line_carries_the_state_reads_processor_seconds_count_and_count_at_the_bound(self):
         support.write_registry(self.registry, support.entries(2))

@@ -92,12 +92,15 @@ cannot be pickled and the copy fails), `draw` (each `derive_view`, with the gues
 The state reads follow `rest` (#2712): `reads` counts the `/api/state` answers of the owner and guest doors, `at_bound` those whose wait for the
 pass (`need_view`) reached `state_wait`, and `read_cpu` is their processor time on the handler thread's `thread_cpu_clock`, from the start of
 the request (the owner's peer check included) to the end of its answer, noted by `note_state_read`.
-A second line follows the first at the same moment (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan - outside - meter <s> timings <n>`,
+A second line follows the first at the same moment (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan <step>=<s>,...,rest=<s> outside - meter <s> timings <n>`,
 and covers the same hour: `cpu_meter` (`cpu_parts.Meter`, on `thread_cpu_clock`) keeps the seconds each named part spent, and `poll_pass_counts`
 takes and clears it with the counts, under `_pass_counts_lock`. `_rebuild_pass` runs as an `inside` frame, so what a pass run inline spends is
 counted in no part of the thread that ran it. `draw` names the parts of drawing, largest first and ties by name, each `<name>=<s>`: the sections
 `derive_view` laps (`held_checks`, `progress`, `cards`, `engine_lines`, `entries`, `lanes`, `host_time`, `statement`) and `guest`, the guest `scrub`,
-`mark_steer` and `picture_ids`; its `rest` is the first line's `draw` less them. A group with no parts reads `-`. `meter` is the processor
+`mark_steer` and `picture_ids`; its `rest` is the first line's `draw` less them. `plan` names the steps of planning, each timed by `_planned`:
+`signature` (`_input_signature`), `compare` (`_same_signature`, `_check_signature`, `_same_member` and the digest compare), `plan` (each `_plan`,
+its pickled key included, the one `_check_signature` makes too) and `copy` (`_pin_signature`, `_repin_quiet` and the deep copy snapshot); its
+`rest` is the first line's `plan` less them, and a derive run under the lock is in neither. A group with no parts reads `-`. `meter` is the processor
 seconds the measuring itself cost and `timings` the parts and laps it timed, so the cost per pass is `meter` over `skipped` plus `run`.
 The first line is unchanged and nothing is written per pass. The meter's state is in memory, so a restart starts it empty.
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
@@ -6177,24 +6180,34 @@ class ConsoleService(ActionPermit):
                 covered = self._marked
                 cause = "due" if forced else first
                 last = self._last_rebuild
-                signature = self._input_signature(guests)
+                with self._planned("signature"):
+                    signature = self._input_signature(guests)
                 if not forced and last is not None:
-                    if self._last_signature is not None and _same_signature(self._last_signature, signature):
+                    with self._planned("compare"):
+                        unchanged = self._last_signature is not None and _same_signature(self._last_signature, signature)
+                    if unchanged:
                         if self._verify_signature:
-                            self._check_signature(guests, last)
-                        by_capacity, by_last_listed = (not _same_member(self._last_signature[at], signature[at]) for at in (CAPACITY_AT, LAST_LISTED_AT))
+                            with self._planned("compare"):
+                                self._check_signature(guests, last)
+                        with self._planned("compare"):
+                            by_capacity, by_last_listed = (not _same_member(self._last_signature[at], signature[at]) for at in (CAPACITY_AT, LAST_LISTED_AT))
                         if by_capacity or by_last_listed:
                             self._count_quiet(by_capacity, by_last_listed)
-                            self._last_signature = self._repin_quiet(signature)  # the next reading is compared with this one (#2701)
+                            with self._planned("copy"):
+                                self._last_signature = self._repin_quiet(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
                         self._resolve_writes(covered)
                         return
-                    key = self._plan(guests, last[1]).key
-                    if key is not None and hashlib.sha256(key).digest() == last[0]:
-                        self._last_signature = self._pin_signature(signature)
+                    with self._planned("plan"):
+                        key = self._plan(guests, last[1]).key
+                    with self._planned("compare"):
+                        same = key is not None and hashlib.sha256(key).digest() == last[0]
+                    if same:
+                        with self._planned("copy"):
+                            self._last_signature = self._pin_signature(signature)
                         self._count_skipped()
                         with self._published:
                             self._drawn = covered
@@ -6203,14 +6216,19 @@ class ConsoleService(ActionPermit):
                         return
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
-                plan = self._plan(guests, self._real_clock())
+                with self._planned("plan"):
+                    plan = self._plan(guests, self._real_clock())
                 self._keep_numbers(plan)
-                pinned = self._pin_signature(self._input_signature(guests))  # after the numbers the plan kept, which are inputs too
+                with self._planned("signature"):
+                    current = self._input_signature(guests)  # after the numbers the plan kept, which are inputs too
+                with self._planned("copy"):
+                    pinned = self._pin_signature(current)
                 tailnet, epoch = self._tailnet_addresses, self._guest_epoch
                 derived = snapshot = None
                 if plan.key is None:  # unpicklable: a deep copy under the lock stands in for the key's snapshot
                     try:
-                        snapshot = copy.deepcopy((plan.owner, plan.guests))
+                        with self._planned("copy"):
+                            snapshot = copy.deepcopy((plan.owner, plan.guests))
                     except Exception as error:
                         self._warn_once("rebuild_copy", f"console: rebuild_copy_unavailable {type(error).__name__}: {error}")
                         before = self.thread_cpu_clock()
@@ -6244,6 +6262,11 @@ class ConsoleService(ActionPermit):
                 tally[1] += seconds
                 if seconds > request_timing.SLOW_REBUILD_SECONDS:
                     print(request_timing.slow_rebuild_line(cause, seconds), file=sys.stderr)
+
+    def _planned(self, step: str):
+        """The part of `step` (`signature`, `compare`, `plan` or `copy`) in the hourly parts line's plan group (#2723): a context timing the
+        planning step it wraps on `cpu_meter`, its seconds taken from the part it runs inside."""
+        return self.cpu_meter.part("plan", step)
 
     @contextlib.contextmanager
     def _planning(self):
@@ -6342,8 +6365,8 @@ class ConsoleService(ActionPermit):
         with the other counts. The state reads follow (#2712): `reads` answered, `at_bound` of them at the `state_wait` bound, and
         `read_cpu`, the handler threads' processor seconds in them (`note_state_read`), reset too.
 
-        A second line follows it from the same values (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan - outside - meter <s>
-        timings <n>`: `cpu_meter.take()` is called once, in the same block, so its parts cover the hour the counts do. Each group lists its
+        A second line follows it from the same values (#2723), `console: passes_cpu <hour> draw <part>=<s>,...,rest=<s> plan <step>=<s>,...,rest=<s> outside -
+        meter <s> timings <n>`: `cpu_meter.take()` is called once, in the same block, so its parts cover the hour the counts do. Each group lists its
         parts largest first and ties by name, then its `rest`, the first line's figure less the parts, and reads `-` with none; `meter` and
         `timings` are the measuring's own cost and count (`request_timing.pass_parts_line`).
         """
@@ -6427,7 +6450,8 @@ class ConsoleService(ActionPermit):
         live = self._capacity, self._last_listed
         self._capacity, self._last_listed = self._drawn_capacity, self._drawn_last_listed  # the quiet members are the drawn pass's: the key holds them (#2701)
         try:
-            key = self._plan(guests, last[1]).key
+            with self._planned("plan"):
+                key = self._plan(guests, last[1]).key
         finally:
             self._capacity, self._last_listed = live
         if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
