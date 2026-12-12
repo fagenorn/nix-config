@@ -2,9 +2,11 @@
 
 Run: just agent-workflow-tests
 """
+import ast
 import unittest
+from pathlib import Path
 
-from agent_tools.console import start_cost
+from agent_tools.console import console, start_cost, start_stamp
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -55,3 +57,12 @@ class StartTest(unittest.TestCase):
         self.assertIsNone(start.close("closed", 12.0, steps, 0.5, 7))
         start.mark("spend")  # after the line is written a mark does nothing and reads no memory
         self.assertEqual(reader.calls, 3)
+
+
+class StampTest(unittest.TestCase):
+    def test_the_console_takes_its_stamp_from_the_first_import_of_its_module(self):
+        tree = ast.parse(Path(console.__file__).read_text(encoding="utf-8"))
+        imports = [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))]
+        first = next(node for node in imports if not (isinstance(node, ast.ImportFrom) and node.module == "__future__"))
+        self.assertEqual((first.module, [alias.name for alias in first.names]), ("agent_tools.console.start_stamp", ["STARTED"]))
+        self.assertIs(console.STARTED, start_stamp.STARTED)

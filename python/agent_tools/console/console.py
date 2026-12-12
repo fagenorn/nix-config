@@ -63,10 +63,10 @@ client trust in `~/.claude.json` as well as in every profile (`agent_tools.conso
 It is given `trust_at_start` (#1183), so every registered project is granted its folder trust in every
 profile at start.
 
-It is given `started=`, the `time.monotonic()` this module reads as its first act, before it imports `agent_tools` (#2728): the
+It is given `started=`, the `time.monotonic()` taken when `start_stamp` is imported, the first import of this module (#2728): the
 service writes one stderr line, `console: start two_minutes ...`, when the process is two minutes old, with the seconds to the first
 answered state read, the first published view and the first spend read, the processor seconds by named step with the rest and the
-resident memory at each mark (`agent_tools.console.start_cost`, `ConsoleService.poll_start_line`). The ages miss only the interpreter's
+resident memory at each mark (`agent_tools.console.start_cost`, `ConsoleService.start`). The ages miss only the interpreter's
 boot and the `agent_tools` package import before the stamp; the line's `boot` step still counts them, as process time begins with the
 process. Nothing of it is persisted.
 
@@ -122,16 +122,14 @@ repository for each day with no run by 09:00 local time and each run that ended 
 
 from __future__ import annotations
 
+from agent_tools.console.start_stamp import STARTED  # first, so the start line's age counts the imports below
 import argparse
 import re
 import signal
 import sqlite3
 import sys
 import threading
-import time
 from pathlib import Path
-
-STARTED = time.monotonic()  # before the `agent_tools` imports below: the start line's age begins here (#2728)
 
 import agent_tools
 from agent_tools.console import (
