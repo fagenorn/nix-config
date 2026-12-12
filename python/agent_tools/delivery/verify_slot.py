@@ -114,7 +114,8 @@ takes the long lane as before.
 
 Prepare (issue 2642). A short command's entry in the declaration may carry a `prepare` argv, which builds what the
 command needs before the command's bound starts. Before the run joins the short queue, `run` runs the prepare in the
-working directory with this process's stdin, stdout and stderr, no bound, no verify slot and no history entry. A
+working directory with this process's stdin, stdout and stderr, no bound, no verify slot and no history entry, in the
+build slot this run holds or inherited (the command's own rule: its build_slot.hold starts at once and takes no claim). A
 signal during it is forwarded to it and ends the run with `128 + signal`; a prepare that cannot start ends the run
 with 127 and the cannot-start line; a prepare that exits non-zero makes the run print `PREPARE_FAILED_LINE` (its argv
 and its code) and exit with that code, and the command never starts. A bounded child's environment has
@@ -946,10 +947,12 @@ def _prepare(argv: list[str], run: _Run) -> int | None:
     """Run a short command's declared prepare to its end; `None` when it exited 0, else the code the run exits with."""
     if run.received is not None:
         return 128 + run.received
-    # The prepare builds what the bounded command needs, so it sees neither the bound nor a doing log.
-    env = {name: value for name, value in os.environ.items() if name not in (BOUND_ENV, bound_doing.ENV)}
+    # The prepare builds what the bounded command needs, so it sees neither the bound nor a doing log. It runs in the
+    # build slot this run holds or inherited, as the command does (`_run_child`): its own build_slot.hold then finds the
+    # slot inherited and takes no claim, where a prepare without the descriptor would queue behind the check's own charge.
+    env = {name: value for name, value in build_slot.dotnet_off(os.environ).items() if name not in (BOUND_ENV, bound_doing.ENV)}
     try:
-        child = subprocess.Popen(argv, env=env)
+        child = subprocess.Popen(argv, env=env, pass_fds=build_slot.fds())
     except OSError as error:
         _say(f"verify-slot: cannot start {argv[0]}: {error}")
         return CANNOT_START_EXIT
