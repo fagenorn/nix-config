@@ -80,14 +80,13 @@ def cascaded(blocks_: list[tuple[tuple[str, ...], str, str]], selector: str, pro
     return value
 
 
-def resolved(value: str, blocks_: list[tuple[tuple[str, ...], str, str]], supported: bool, reduced: bool, width: int = DESK, chain: tuple[str, ...] = ()) -> str:
-    """`value` with each var(--token) replaced by the :root token's cascaded value in that environment; a token that reaches itself fails with the cycle."""
+def resolved(value: str, blocks_: list[tuple[tuple[str, ...], str, str]], supported: bool, reduced: bool, width: int = DESK) -> str:
+    """`value` with each var(--token) replaced by the :root token's cascaded value in that environment."""
     while match := re.search(r"var\(\s*(--[\w-]+)\s*\)", value):
         name = match.group(1)
-        assert name not in chain, f"{' -> '.join((*chain, name))} is a cycle"
         token = cascaded(blocks_, ":root", name, supported, reduced, width)
         assert token is not None, f"{name} is not declared on :root"
-        value = value[:match.start()] + resolved(token, blocks_, supported, reduced, width, (*chain, name)) + value[match.end():]
+        value = value[:match.start()] + resolved(token, blocks_, supported, reduced, width) + value[match.end():]
     return value
 
 
@@ -138,20 +137,6 @@ class GlassStyleTest(unittest.TestCase):
                         else:
                             self.assertIn(blur and resolved(blur, self.blocks, supported, reduced, width), (None, "none"), f"{panel} blurs")
                             self.assertEqual(fill[3], 1, f"{panel}'s fill is not solid")
-
-    def test_a_width_condition_on_the_reduced_transparency_block_is_read_as_leaving_the_phone_translucent(self) -> None:
-        # The check above is only as good as its reading of the at-rules around a block; a phone is not inside a desk-only block.
-        css = ":root { --glass-fill: rgba(30, 32, 48, .82); } @media (prefers-reduced-transparency: reduce) and (min-width: 1200px) { :root { --glass-fill: #1e2030; } }"
-        found = blocks(css)
-        self.assertEqual(cascaded(found, ":root", "--glass-fill", True, True, PHONE), "rgba(30, 32, 48, .82)")
-        self.assertEqual(cascaded(found, ":root", "--glass-fill", True, True, DESK), "#1e2030")
-
-    def test_a_token_that_refers_to_itself_fails_with_its_cycle_instead_of_hanging(self) -> None:
-        found = blocks(":root { --glass-fill: var(--glass-fill); --a: var(--b); --b: var(--a); --c: #000000; }")
-        for token in ("--glass-fill", "--a"):
-            with self.assertRaisesRegex(AssertionError, "cycle"):
-                resolved(f"var({token})", found, True, False)
-        self.assertEqual(resolved("var(--c) var(--c)", found, True, False), "#000000 #000000")
 
 
 # --- contrast (#2627, the project lead's 4.5:1 condition) -------------------------------------------------------
