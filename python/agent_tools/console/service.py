@@ -17,7 +17,7 @@ and the one stderr line name the last try's kind. There is one lookup (at most t
 inherited parser refuses as malformed is answered `400` before this check; it is not a route of the port and carries nothing of the console.
 
 Slow calls (#2473, `request_timing`): a manager route (`MANAGER_WRITES`: brief, report, close, inbox, inbox-confirm, message-reply,
-ask, withdraw-question, notice, notices, withdraw-notice, live-fault, permit, permission-prompt, picture and recap) records, for the one request, the
+ask, withdraw-question, notice, notices, withdraw-notice, live-fault, problem, permit, permission-prompt, picture and recap) records, for the one request, the
 seconds its endpoint method waited for `_ingest`, the seconds it held it, and the seconds the caller check (`_owner_peer`) took.
 When the whole request took over 2 s it writes one stderr line `console: slow_request <path> wait=<s> held=<s> peer=<s>`.
 The seconds are read from the service's `request_clock` (default `time.monotonic`, injected like `clock` and `monotonic`),
@@ -171,6 +171,7 @@ stream `Content-Length`):
     POST /api/withdraw-notice 200 application/json, a manager takes back one of its notices (below)
     POST /api/live-fault 200 application/json, a manager declares an issue a fault live in production (below)
     POST /api/live-fault-withdraw 204, a JSON body, the page withdraws a live fault (below)
+    POST /api/problem 200 application/json, a manager reports or closes one problem (below)
     POST /api/permit 200 application/json, the console judges a manager's merge, rerun or approved action (below)
     POST /api/permission-prompt 200 application/json, a manager's hook holds one Bash prompt on the console (below)
     POST /api/permission-answer 204, a JSON body, the page allows or refuses a manager's held prompt (below)
@@ -188,7 +189,7 @@ stream `Content-Length`):
     other methods   405 with `Allow: GET` (`Allow: POST` on `/api/hooks`, `/api/readings`,
                     `/api/looked`, `/api/answer`, `/api/check-answer`, `/api/goal`, `/api/withdraw`,
                     `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/stop-copy`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
-                    `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/permit`,
+                    `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/problem`, `/api/permit`,
                     `/api/picture`, `/api/release-card`, `/api/release-answer`, `/api/permission-prompt`,
                     `/api/permission-answer`, `/api/host-alerts-save`, `/api/host-alerts-switch`, `/api/host-alerts-chats`, `/api/host-alerts-test` and `/api/round-answer`;
                     `Allow: GET` on `/api/picture/<id>`)
@@ -1147,6 +1148,22 @@ then `sprints.withdrawable_notice` (first against one `_reads` snapshot without 
 <id>}` and returns the id. `list_notices` is `_manager_sprint` then `sprints.project_notices` over every folded sprint
 of the project, and appends and publishes nothing. None of the three nudges anybody, and none calls `tick`,
 `owner_path` or any other tracker writer; a refusal appends and publishes nothing.
+
+Problems (#2489, ADR-console-135): `POST /api/problem` is a manager write dispatched like `/api/live-fault`, before
+`PAGE_WRITES`, through `_checked_length(MAX_PROBLEM_BYTES)` (16384: any `Origin` 403 `origin refused`, 415, 411, 413
+`too large`). A body `problems.parse_request` does not accept (`{"sprint_id", "secret", "problem": {kind, what,
+evidence}}` or `{"sprint_id", "secret", "closed": <id>}`, a kind outside `problems.KINDS`, a bad `what` or `evidence`) is
+400 `bad problem`; a `sprints.SecretRefused` is `console: problem_refused <sprint_id> secret refused` and 403; a
+`sprints.Refused` (the sprint is not open, or the id is unknown, one the sprint cannot see, or already closed) is
+`console: problem_refused <sprint_id> <reason>` and 409 with the reason; any other exception is `console:
+problem_failed <Type>: <message>` and 500 `problem failed`. No stderr line carries the secret or the evidence. Success
+is 200 `application/json` (sorted keys, compact): `{"count":<n>,"problem":<id>}` for a report and `{"problem":<id>}`
+for a close. `report_problem(sprint_id, secret, problem)`, under the ingest lock, is `_manager_sprint`, then
+`problems.checked`, then exactly one `problem.reported` row (project the sprint's project) `{"sprint_id", "goal",
+"problem": {kind, what, evidence}}`, folded into `_problems` by `problems.fold` (at start and in `_fold`); it answers the
+key's open entry's id and count. `close_problem(sprint_id, secret, id)` is `_manager_sprint`, then `problems.closable`,
+then exactly one `problem.closed` row `{"sprint_id", "goal", "problem": <id>}`. No view, card or sprint fold reads the
+rows, so a report leaves every published card as it was.
 
 Live faults (#1432): `POST /api/live-fault` is a manager write dispatched like `/api/notice`, before `PAGE_WRITES`,
 through `_checked_length(MAX_LIVE_FAULT_BYTES)` (16384: any `Origin` 403 `origin refused`, 415, 411, 413 `too large`),
@@ -2253,7 +2270,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -2263,6 +2280,7 @@ from agent_tools.console.event_log import (
     BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED, INBOX_ACTIVATED, FAULT_WITHDRAWN, GOAL_STATED, GOAL_WITHDRAWN, MANAGER_FAILED,
     MANAGER_HELD, MANAGER_NO_PROGRESS, MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED, MANAGER_STOP_FAILED,
     MANAGER_STOPPED, MANAGER_WAITING, MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED, NOTICE_WITHDRAWN,
+    PROBLEM_CLOSED, PROBLEM_REPORTED,
     LOOK_RECORDED, PERMIT_JUDGED, PERMIT_LANDED, PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_KEYED,
     QUESTION_ANSWERED, QUESTION_WITHDRAWN, QUESTIONS_ASKED,
     SHARING_COLLEAGUE, SHARING_REMOVED, SHARING_TAILNET,
@@ -2348,6 +2366,7 @@ ASK_PATH = "/api/ask"
 WITHDRAW_QUESTION_PATH = "/api/withdraw-question"
 NOTICE_PATH = "/api/notice"
 LIVE_FAULT_PATH = "/api/live-fault"
+PROBLEM_PATH = "/api/problem"
 LIVE_FAULT_WITHDRAW_PATH = "/api/live-fault-withdraw"
 NOTICES_PATH = "/api/notices"
 PERMIT_PATH = "/api/permit"
@@ -2443,12 +2462,13 @@ MAX_PICTURE_BYTES = pictures.MAX_BYTES
 MANAGER_WRITES: frozenset[str] = frozenset({BRIEF_PATH, REPORT_PATH, CLOSE_PATH, INBOX_PATH,
                                             INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, RECAP_PATH, ASK_PATH, WITHDRAW_QUESTION_PATH,
                                             NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH,
-                                            LIVE_FAULT_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
+                                            LIVE_FAULT_PATH, PROBLEM_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
 MAX_RECAP_BYTES = 4096
 MAX_ASK_BYTES = card_parts.MAX_ASK_BYTES
 MAX_WITHDRAW_QUESTION_BYTES = 4096
 MAX_NOTICE_BYTES = 16384
 MAX_LIVE_FAULT_BYTES = 16384
+MAX_PROBLEM_BYTES = 16384
 MAX_LIVE_FAULT_WITHDRAW_BYTES = 4096
 MAX_NOTICES_BYTES = 4096
 MAX_PERMIT_BYTES = 16384
@@ -2498,7 +2518,7 @@ OWNER_ONLY: frozenset[str] = ((PAGE_WRITES - GUEST_WRITES - GUEST_ACCOUNT_WRITES
                               | frozenset(POST_LIMITS) | OWNER_READS)
 MANAGER_ROUTES: frozenset[str] = frozenset({
     REPORT_PATH, CLOSE_PATH, INBOX_PATH, INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, ASK_PATH,
-    WITHDRAW_QUESTION_PATH, NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH, LIVE_FAULT_PATH,
+    WITHDRAW_QUESTION_PATH, NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH, LIVE_FAULT_PATH, PROBLEM_PATH,
     PICTURE_PATH, RECAP_PATH})  # the routes that keep their connection open (`_keepable`)
 ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
                           | {PICTURE_PREFIX})
@@ -2758,6 +2778,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return self._notices_request()
         if route == LIVE_FAULT_PATH:
             return self._live_fault_request()
+        if route == PROBLEM_PATH:
+            return self._problem_request()
         if route == PERMIT_PATH:
             return self._permit_request()
         if route == PROMPT_PATH:
@@ -3664,6 +3686,33 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self._send(200, "application/json", json.dumps(
             {"notice": notice_id, **({"repeat": True} if repeat else {})},
             sort_keys=True, separators=(",", ":")).encode())
+
+    def _problem_request(self):
+        """The manager's route: one problem reported or closed, with the sprint's secret (ADR-console-135)."""
+        length = self._checked_length(MAX_PROBLEM_BYTES)
+        if length is None:
+            return
+        self.close_connection = True
+        try:
+            sprint_id, secret, problem, closed = problems.parse_request(self.rfile.read(length))
+        except ValueError:
+            return self._refuse(400, "bad problem")
+        try:
+            if closed is None:
+                problem_id, count = self.server.console.report_problem(sprint_id, secret, problem)
+                answer = {"problem": problem_id, "count": count}
+            else:
+                answer = {"problem": self.server.console.close_problem(sprint_id, secret, closed)}
+        except sprints.SecretRefused:
+            print(f"console: problem_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
+            return self._refuse(403, sprints.SECRET_REFUSED)
+        except sprints.Refused as error:
+            print(f"console: problem_refused {sprint_id} {error}", file=sys.stderr)
+            return self._refuse(409, str(error))
+        except Exception as error:
+            print(f"console: problem_failed {type(error).__name__}: {error}", file=sys.stderr)
+            return self._refuse(500, "problem failed")
+        self._send(200, "application/json", json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
 
     def _live_fault_request(self):
         """The manager's route: one live fault declared for its sprint, with the sprint's secret."""
@@ -5608,6 +5657,7 @@ class ConsoleService(ActionPermit):
         self._watcher: threading.Thread | None = None
         self._signature = None
         self.log: EventLog | None = None
+        self._problems = problems.EMPTY  # the counted problem entries (`problems.fold`); no view reads them (ADR-console-135)
         # What a write marks and a pass clears, all set under `_ingest` and lost on restart (ADR-console-125).
         self._stale: list | None = None  # [first cause, guests, forced] since the last plan
         self._rebuilding = False  # a pass is pending or running
@@ -5728,6 +5778,7 @@ class ConsoleService(ActionPermit):
                 self._sprints = sprints.sprint_states(events)
                 self._withdrawn = sprints.withdrawn_ids(events)
                 self._owner_notices = sprints.owner_notices(events)
+                self._problems = problems.fold(events)
                 self._reads = _Reads(self._sprints, self._owner_notices)
                 self._project_questions = project_question.asked_questions(events)
                 self._question_keys = project_question.question_keys(events)
@@ -11917,6 +11968,27 @@ class ConsoleService(ActionPermit):
             self._apply(appended)
             return appended[-1].seq
 
+    def report_problem(self, sprint_id: str, secret: str, problem: dict) -> tuple[int, int]:
+        """Append one `problem.reported` event; the id of the key's open entry and its count (ADR-console-135)."""
+        with request_timing.timed(self._ingest):
+            sprint = self._manager_sprint(sprint_id, secret)
+            checked = problems.checked(problem)
+            appended = self.log.append([(PROBLEM_REPORTED, sprint.project_id, {
+                "sprint_id": sprint_id, "goal": sprint.goal, "problem": checked})])
+            self._apply(appended)
+            entry = problems.open_for(self._problems, checked["kind"], checked["what"])
+            return entry.problem_id, entry.count
+
+    def close_problem(self, sprint_id: str, secret: str, problem_id: int) -> int:
+        """Append one `problem.closed` event for an open problem the sprint may see; its id (ADR-console-135)."""
+        with request_timing.timed(self._ingest):
+            sprint = self._manager_sprint(sprint_id, secret)
+            problems.closable(self._problems, problem_id, sprint_id)
+            appended = self.log.append([(PROBLEM_CLOSED, sprint.project_id, {
+                "sprint_id": sprint_id, "goal": sprint.goal, "problem": problem_id})])
+            self._apply(appended)
+            return problem_id
+
     def withdraw_live_fault(self, project_id: str, sprint_id: str, fault_id: int) -> int:
         """Append one `fault.withdrawn` event for a standing live fault; the fault's id."""
         with self._ingest:
@@ -13098,6 +13170,7 @@ class ConsoleService(ActionPermit):
         self._copy_faults = {key: fault for key, fault in self._copy_faults.items() if key in self._sprints}  # the sprint is still open (#2528)
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
+        self._problems = problems.fold(appended, self._problems)
         self._reads = _Reads(self._sprints, self._owner_notices)
         self._project_questions = project_question.asked_questions(appended, self._project_questions)
         self._question_keys = project_question.question_keys(appended, self._question_keys)

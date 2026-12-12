@@ -11,6 +11,8 @@
     sprint notices [--sprint <id>] [--secret-file <path>] [--port N]
     sprint withdraw-notice [--sprint <id>] [--secret-file <path>] --notice <id> [--port N]
     sprint live-fault [--sprint <id>] [--secret-file <path>] --fault-file <path | -> [--port N]
+    sprint problem [--sprint <id>] [--secret-file <path>] --kind <kind> --what <line> --evidence <text> [--port N]
+    sprint problem [--sprint <id>] [--secret-file <path>] --closed <id> [--port N]
     sprint reply [--sprint <id>] [--secret-file <path>] --message <id> --reply-file <path | -> [--port N]
     sprint picture [--sprint <id>] [--secret-file <path>] --file <path> [--port N]
     sprint status [--sprint <id>] [--secret-file <path>] [--port N]
@@ -24,7 +26,7 @@ the manager session it starts; without `--secret-file` the secret is `$CONSOLE_S
 (one trailing newline is removed, as from the file). A flag always wins over the environment. No id is stderr
 `sprint: no sprint id: pass --sprint or set CONSOLE_SPRINT_ID`, an id from the environment that
 is not a sprint id is stderr `sprint: CONSOLE_SPRINT_ID is not a sprint id (16 lowercase hex
-characters)`, and, for `brief`, `report`, `ask`, `withdraw-question`, `notice`, `notices`, `withdraw-notice`, `live-fault`, `close`, `inbox`, `recap`, `reply` and `picture`, no secret is stderr `sprint: no secret: pass --secret-file or set
+characters)`, and, for `brief`, `report`, `ask`, `withdraw-question`, `notice`, `notices`, `withdraw-notice`, `live-fault`, `problem`, `close`, `inbox`, `recap`, `reply` and `picture`, no secret is stderr `sprint: no secret: pass --secret-file or set
 CONSOLE_SPRINT_SECRET`; each is exit 2 with no request sent. `--port` is the console's loopback
 port (0-65535; default 27184); the command only ever talks to 127.0.0.1.
 
@@ -180,6 +182,19 @@ object is exit 2 with no request sent; a 200 answer without an integer `notice` 
 one line `sprint: warning: rewrite "<sentence>" without "<word>"; write instead: <write instead>` per
 listed word (`WORD_ROWS`) that the notice's text, area or end time uses, once each and in list order;
 the text is sent and stored as before and the exit stays 0.
+
+`sprint problem` (#2489, ADR-console-135) reads the secret the same way and sends `POST /api/problem`, no `Origin`:
+with `--kind`, `--what` and `--evidence` the body is `{"sprint_id", "secret", "problem": {"kind", "what",
+"evidence"}}`, which records one problem (`kind` one of environment, tool, task or credential; `what` one line of at
+most 200 characters; evidence at most 2000 characters, never a secret); with `--closed <id>` (an integer of at least 1,
+the id a report printed) the body is `{"sprint_id", "secret", "closed": <id>}`. `--closed` and `--kind` are mutually
+exclusive, and neither given, or `--kind` without `--what` and `--evidence` (or either with `--closed`), is exit 2
+with no request sent. The command validates no member: the console decides. On success it prints `sprint: problem
+<id> reported, count <n>` or `sprint: problem <id> closed` and exit 0; a refusal (a kind outside the four, a bad
+`what` or evidence, an unknown or already closed id, a wrong secret) is `sprint: refused <status>: <text>` and exit 1,
+and a 200 answer without an integer `problem` (and `count` for a report) is `sprint: refused 200: unreadable answer:
+<error>` and exit 1. A report is never a card and never reaches the owner. A repeat of a report counts again, so a
+timeout is not a reason to send it twice.
 
 `sprint notices` reads the secret the same way and sends `POST /api/notices` with `{"sprint_id",
 "secret"}`, no `Origin`. It prints the console's answer as returned, one JSON line `{"notices":
@@ -482,6 +497,16 @@ def notice_id(text: str) -> int:
     return value
 
 
+def problem_id(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a problem id (an integer of at least 1)")
+    return value
+
+
 def question_index(text: str) -> int:
     try:
         value = int(text)
@@ -504,6 +529,7 @@ def build_parser() -> argparse.ArgumentParser:
                        ("notices", "print the project's open notices"),
                        ("withdraw-notice", "take back one of the sprint's notices"),
                        ("live-fault", "declare an issue of the sprint a fault live in production"),
+                       ("problem", "report a problem the work met, or close one"),
                        ("close", "send the sprint's closing report"),
                        ("inbox", "print the unread messages to the sprint, the owner's and a colleague's"),
                        ("recap", "print what a manager needs to pick the sprint up"),
@@ -540,6 +566,15 @@ def build_parser() -> argparse.ArgumentParser:
             if name == "close":
                 each.add_argument("--closing-file", required=True,
                                   help="the closing report as a JSON object; - reads stdin")
+        if name == "problem":
+            mode = each.add_mutually_exclusive_group(required=True)
+            mode.add_argument("--kind", default=None,
+                              help="what the problem is: environment, tool, task or credential")
+            mode.add_argument("--closed", type=problem_id, default=None,
+                              help="the id of the problem being closed")
+            each.add_argument("--what", default=None, help="one line that names the problem")
+            each.add_argument("--evidence", default=None,
+                              help="what shows it (never a secret)")
         if name == "permit":
             mode = each.add_mutually_exclusive_group()
             mode.add_argument("--landed", action="store_true",
@@ -1297,6 +1332,36 @@ def send_live_fault(args: argparse.Namespace, sprint: str) -> str:
     return f"sprint: live fault {declared} declared"
 
 
+CHECK_PROBLEM = "a repeat of a report counts again, so look at `sprint inbox` before sending it twice"
+
+
+def send_problem(args: argparse.Namespace, sprint: str) -> str:
+    """Report one problem, or close one with `--closed` (ADR-console-135); the console checks every member."""
+    given = [args.what, args.evidence]
+    if args.closed is not None:
+        if any(value is not None for value in given):
+            raise Unreadable("sprint: problem: --closed takes no --what or --evidence")
+        member = {"closed": args.closed}
+    else:
+        if any(value is None for value in given):
+            raise Unreadable("sprint: problem: --kind needs --what and --evidence")
+        member = {"problem": {"kind": args.kind, "what": args.what, "evidence": args.evidence}}
+    secret = resolve_secret(args)
+    body = json.dumps({"sprint_id": sprint, "secret": secret, **member}).encode()
+    text = ask(args.port, "POST", service.PROBLEM_PATH, body, check=CHECK_PROBLEM)
+    try:
+        answer = json.loads(text)
+        problem = answer["problem"]
+        count = answer["count"] if args.closed is None else 0
+        if type(problem) is not int or type(count) is not int:
+            raise TypeError("problem and count are not integers")
+    except (ValueError, KeyError, TypeError) as error:
+        raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
+    if args.closed is not None:
+        return f"sprint: problem {problem} closed"
+    return f"sprint: problem {problem} reported, count {count}"
+
+
 def read_notices(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
     body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
@@ -1519,6 +1584,8 @@ def run(argv: list[str] | None) -> int:
             line = send_notice_withdrawal(args, sprint)
         elif args.command == "live-fault":
             line = send_live_fault(args, sprint)
+        elif args.command == "problem":
+            line = send_problem(args, sprint)
         elif args.command == "close":
             line = send_closing(args, sprint)
         elif args.command == "inbox":

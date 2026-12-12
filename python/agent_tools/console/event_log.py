@@ -61,6 +61,13 @@ Two kinds record a manager's live faults (#1432): `FAULT_DECLARED` (`fault.decla
 `FAULT_WITHDRAWN` (`fault.withdrawn`), both in `KEPT_KINDS` like the notice rows, so the retention
 pass never drops an open declaration and a withdrawal is never lost (ADR-console-099).
 
+Two kinds record a problem a manager or a step agent met (#2489, ADR-console-135): `PROBLEM_REPORTED`
+(`problem.reported`, `{sprint_id, goal, problem: {kind, what, evidence}}`, one row per report) and `PROBLEM_CLOSED`
+(`problem.closed`, `{sprint_id, goal, problem: <id>}`), both in `KEPT_KINDS`, so the retention pass never drops an
+open problem and a close is never lost. No card, view or sprint fold reads them; `problems.fold` counts them per key.
+The delete trigger of a store created before them does not name them (the schema stays 13); retention still keeps
+them, as it reads `KEPT_KINDS`.
+
 Three more kinds are kept (#892): `SPRINT_CLOSED` (`sprint.closed`), `SPRINT_STOP_REQUESTED`
 (`sprint.stop_requested`) and `MANAGER_STOPPED` (`manager.stopped`). `manager.stopped` is kept
 because it alone ends a stop and a withdrawal's pending stop, and retention runs before the fold at
@@ -303,6 +310,8 @@ NOTICE_WITHDRAWN = "notice.withdrawn"
 NOTICE_NUDGED = "notice.nudged"
 FAULT_DECLARED = "fault.declared"
 FAULT_WITHDRAWN = "fault.withdrawn"
+PROBLEM_REPORTED = "problem.reported"
+PROBLEM_CLOSED = "problem.closed"
 PROJECT_QUESTION_ASKED = "project_question.asked"
 PROJECT_QUESTION_KEYED = "project_question.keyed"
 PROJECT_QUESTION_ANSWERED = "project_question.answered"
@@ -352,7 +361,7 @@ SHARING_REMOVED = "sharing.removed"
 # Rows of these kinds (the two goal kinds, the three brief kinds, the report
 # kind, the three message kinds, the three question kinds, the look record, the two notice kinds,
 # the closing kind, the stop request and the stop's completion, and the record of a deleted
-# question thread, and the two live-fault kinds) are never removed: not by the retention pass, not
+# question thread, the two live-fault kinds and the two problem kinds) are never removed: not by the retention pass, not
 # by a raw connection (the delete trigger of schema 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and 13).
 # `SPRINT_NUDGED` and `MANAGER_STOP_FAILED` are not among them, nor is any manager kind other
 # than `MANAGER_STOPPED` (`MANAGER_STARTED`, `MANAGER_FAILED`, `MANAGER_WAITING`,
@@ -368,7 +377,8 @@ KEPT_KINDS = frozenset({GOAL_STATED, GOAL_WITHDRAWN,
                         NOTICE_POSTED, NOTICE_WITHDRAWN,
                         SPRINT_CLOSED, SPRINT_STOP_REQUESTED, MANAGER_STOPPED,
                         PROJECT_QUESTION_DELETED,
-                        FAULT_DECLARED, FAULT_WITHDRAWN})
+                        FAULT_DECLARED, FAULT_WITHDRAWN,
+                        PROBLEM_REPORTED, PROBLEM_CLOSED})
 
 _APPEND_ONLY = "the console event log is append-only"
 
