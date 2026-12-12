@@ -40,8 +40,10 @@ FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_nam
 
 
 def without_held(lines):
-    """The lines with the trailing ` held <digits>` removed; each must end in it (the byte count depends on the interpreter)."""
-    stripped = [re.fullmatch(r"(.*) held \d+", line) for line in lines]
+    """The lines with the trailing ` held <digits>` and the ` cpu ...` fields after it removed; each must end in them (the byte
+    count and the processor seconds depend on the interpreter and the machine)."""
+    stripped = [re.fullmatch(r"(.*) held \d+(?: cpu process=\d+\.\d\d inside=\d+\.\d\d plan=\d+\.\d\d draw=\d+\.\d\d write=\d+\.\d\d rest=\d+\.\d\d)?", line)
+                for line in lines]
     assert all(stripped), lines
     return [match.group(1) for match in stripped]
 
@@ -658,6 +660,44 @@ class PassCountTest(Case):
             "console: passes 2026-12-10T10 skipped 3 run 1 by floor=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0",
             "console: passes 2026-12-10T11 skipped 2 run 2 by floor=1,retry=1 quiet capacity=0 last_listed=0 both=0 writes 0 median - worst - peer unreadable=0 not_found=0 other_user=0 rescued=0"])
 
+    def test_the_hourly_line_carries_the_processor_seconds_inside_passes_by_part_and_of_the_process(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread, process = [self.START], [0.0], [0.0]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: process[0])
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()  # the thread clock stands still here: the passes that set the service up add nothing
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(svc, "_input_signature", stepped(svc, "_input_signature", 0.5)), \
+                mock.patch.object(svc, "_publish_derived", stepped(svc, "_publish_derived", 0.25)), \
+                mock.patch.object(service, "derive_view", stepped(service, "derive_view", 1.0)), \
+                mock.patch.object(service, "encode_view", stepped(service, "encode_view", 2.0)):
+            svc._publish(cause="poll_sessions")  # skipped: one signature
+            svc._publish(cause="due")  # run: two signatures, one derive, one encode, one publish
+            svc._publish(cause="poll_sessions")
+            svc._publish(cause="poll_sessions")
+            process[0] = 7.25
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r" skipped 3 run 1 .* held \d+ cpu process=7\.25 inside=5\.75 plan=2\.50 draw=1\.00 write=2\.00 rest=0\.25$")
+
 
     def test_the_hourly_line_counts_the_passes_capacity_and_last_listed_would_have_asked_for_alone(self):
         support.write_registry(self.registry, support.entries(2))
@@ -913,7 +953,7 @@ class PassCountTest(Case):
             svc.poll_pass_counts()
             lines = [line for line in err.getvalue()[len(before):].splitlines() if line.startswith("console: passes")]
             self.assertEqual(len(lines), 1)
-            return int(re.search(r" held (\d+)$", lines[0]).group(1))
+            return int(re.search(r" held (\d+)(?: cpu .*)?$", lines[0]).group(1))
 
         def grow(entries, **replaced):
             """More entries of the in-place `_suite_time`, and inputs replaced; then a pass that pins the copy of them."""
