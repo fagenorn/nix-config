@@ -565,7 +565,7 @@ function node(n) {
     value: n.value === undefined ? null : n.value,
     disabled: n.disabled === true || "disabled" in n.attributes,
     text: n.kids.filter((c) => c.isText).map((c) => c.text).join(""),
-    value: n.tagName === "INPUT" || n.tagName === "TEXTAREA" ? n.value : null,
+    value: ["INPUT", "TEXTAREA", "SELECT", "OPTION"].includes(n.tagName) ? n.value : null,
     selection: n.tagName === "INPUT" || n.tagName === "TEXTAREA" ? [n.selectionStart, n.selectionEnd] : null,
     disabled: n.disabled === true,
     focused: n === document.activeElement,

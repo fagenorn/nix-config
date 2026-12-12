@@ -81,6 +81,9 @@ main.spend h1 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 .row-name { overflow-wrap: anywhere; min-width: 0; }
 .row .usd, .row .approx { grid-column: 2; text-align: right; }
 .row .tokens { grid-column: 1 / -1; }
+.scope-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; padding: 4px 0 4px 16px; font-size: .875rem; color: var(--sub0); }
+.scope-row .usd, .scope-row .approx { grid-column: 2; text-align: right; }
+.scope-row .tokens { grid-column: 1 / -1; }
 .time { margin-top: 64px; padding-top: 32px; border-top: 1px solid var(--hair); scroll-margin-top: 57px; }
 .time h2 { font: 600 1.375rem/1.3 var(--display); color: var(--text); }
 .time-lead { margin-top: 8px; color: var(--text); overflow-wrap: anywhere; }
@@ -234,6 +237,28 @@ function budgetLine(dimension) {
     usd(budget.mine_limit).replace("~", "") + " for you, " + usd(budget.all) + " of " +
     usd(budget.all_limit).replace("~", "") + " for everyone.");
 }
+// The questions aspect by the scope each question was asked under (#2626, ADR-console-137): "*" is All projects, any other key a project id; a day without the member adds nothing.
+function questionScopes(days) {
+  const sums = new Map();
+  for (const day of days) {
+    const keyed = day.question_scope || {};
+    for (const key of Object.keys(keyed)) {
+      if (!sums.has(key)) sums.set(key, zero());
+      add(sums.get(key), keyed[key]);
+    }
+  }
+  const scopes = [...sums].map(([key, total]) => ({name: key === "*" ? "All projects" : key, total}));
+  scopes.sort((a, b) => (b.total.dollars - a.total.dollars) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return scopes;
+}
+function scopeItem(scope) {
+  const item = el("li", "scope-row");
+  item.appendChild(el("span", "row-name", scope.name));
+  item.appendChild(usdNode(scope.total.dollars));
+  if (scope.total.approximate) item.appendChild(el("span", "approx", "approximate"));
+  item.appendChild(el("span", "tokens", tokensText(scope.total)));
+  return item;
+}
 function breakdown(heading, dimension, days, titles) {
   const section = el("section", "breakdown");
   section.appendChild(el("h2", "", heading));
@@ -245,7 +270,8 @@ function breakdown(heading, dimension, days, titles) {
       add(sums.get(key), keyed[key]);
     }
   }
-  const rows = [...sums].map(([key, total]) => ({name: rowName(dimension, key, titles), total}));
+  const rows = [...sums].map(([key, total]) => ({key, name: rowName(dimension, key, titles), total}));
+  const scopes = dimension === "aspect" ? questionScopes(days) : [];
   rows.sort((a, b) => (b.total.dollars - a.total.dollars) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const line = budgetLine(dimension);
   if (rows.length === 0) {
@@ -261,6 +287,9 @@ function breakdown(heading, dimension, days, titles) {
     if (row.total.approximate) item.appendChild(el("span", "approx", "approximate"));
     item.appendChild(el("span", "tokens", tokensText(row.total)));
     list.appendChild(item);
+    if (dimension === "aspect" && row.key === "questions") {
+      for (const scope of scopes) list.appendChild(scopeItem(scope));
+    }
   }
   section.appendChild(list);
   if (line) {
