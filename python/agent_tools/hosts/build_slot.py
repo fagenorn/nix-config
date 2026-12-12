@@ -68,7 +68,9 @@ the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every
 one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins.
 A holder whose runner samples its process tree (`build-slot run`, `verify-slot run`, through `verify_tree.TreePeak`) rewrites the
 claim it took with `used`/`used_at` at each reading (`publish_use`: one try under `queue.lock`, skipped when that lock is busy);
-a use older than 60 s, or stamped ahead of now, is stale, and it is gone when the next taker writes its claim.
+a use older than 60 s, or stamped ahead of now, is stale, and it is gone when the next taker writes its claim. The never-fits judgement
+counts what each holder frees when it ends (`Claim.freeing`): its use while fresh, else its charge, so a holder that samples nothing
+counts at its charge; the budget sum and the `admitted`/`passed` figures stay on charges.
 A waiter that is refused says what blocks it (`_blocker`) in its waiting words, which show the effective budget and what cut it
 below the declared one; an engine heavy step or session says them on stderr."""
 
@@ -236,6 +238,13 @@ class Claim:
     used: int | None = None
     used_at: float | None = None
 
+    def freeing(self, now: float) -> int:
+        """The bytes this holder frees when it ends, for the never-fits judgement: its `used` while that is fresh (`used_at` within
+        `build_budget.FLOOR_STALE_SECONDS` of `now` and not ahead of it), else its `charge`, as for a holder that samples nothing."""
+        if self.used is not None and self.used_at is not None and 0 <= now - self.used_at <= build_budget.FLOOR_STALE_SECONDS:
+            return self.used
+        return self.charge
+
 
 def _claim_bytes(claim: Claim) -> bytes:
     return json.dumps({"admitted_at": claim.admitted_at, "alone": claim.alone, "arrived": claim.arrived,
@@ -353,11 +362,11 @@ def budget_gib() -> float | None:
 
 
 def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, ahead: int | None, free: int,
-             alone_held: bool = False, alone_ahead: int | None = None) -> str:
+             alone_held: bool = False, alone_ahead: int | None = None, freeing: Sequence[int] | None = None) -> str:
     """In words, what keeps a job charged `mine` from starting: the count, the budget, the floor, or the reservation of the
     waiter that reserves, whose charge is `ahead` (None when this job reserves or none does); `free` is the memory above the
     floor now. `alone_held` is true while a holder runs alone, and `alone_ahead` is the charge of a first waiter that runs
-    alone and that nothing may pass now (None otherwise)."""
+    alone and that nothing may pass now (None otherwise). `freeing` is what each holder frees when it ends (`Claim.freeing`)."""
     gib = build_budget.GIB
     if alone_held:
         return BUDGET_ALONE_HELD_TEXT
@@ -365,8 +374,8 @@ def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, 
         return f"{build_budget.FALLBACK_COUNT} jobs at a time while the history or the floor record cannot be read"
     if alone_ahead is not None:
         return BUDGET_ALONE_AHEAD_TEXT.format(ahead=alone_ahead / gib)
-    ever = build_budget.most_free(held, admission.floor)
-    if build_budget.never_fits(mine, held, admission.floor):
+    ever = build_budget.most_free(held, admission.floor, freeing)
+    if build_budget.never_fits(mine, held, admission.floor, freeing):
         return BUDGET_ALONE_TEXT.format(ever=ever / gib, minutes=build_budget.ALONE_PASS_SECONDS / 60)
     if len(held) >= build_budget.MAX_HOLDERS:
         return f"{build_budget.MAX_HOLDERS} jobs already run"
@@ -665,17 +674,18 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
     line = [build_budget.UNMEASURED_BYTES if waiter.charge is None else waiter.charge for waiter in service]
     held = held_claims(directory, count)  # every file of the pool: budget mode may have left holders in any of them
     charges = [claim.charge for claim in held]
+    freeing = [claim.freeing(now) for claim in held]  # measured use while fresh: only the never-fits judgement counts it
     if admission.floor is not None:  # a reading taken before the last holder ended shows memory that holder has freed since
         admission = dataclasses.replace(admission, floor=admission.floor._replace(
             settled=admission.floor.available_at > last_ended(directory, count)))
     since = None if admission.floor is None else admission.floor.available_at
     admitted = [claim.charge for claim in held if since is not None and claim.admitted_at is not None and claim.admitted_at >= since]
-    reserving = admission.reserver(charges, line)
+    reserving = admission.reserver(charges, line, freeing)
     first = None if reserving is None else service[reserving].arrived
     passed = [claim.charge for claim in held if first is not None and claim.arrived is not None and claim.arrived > first]
     alone_held = any(claim.alone and not admission.alone_fits(claim.charge, claim.admitted_at) for claim in held)
     waited = 0.0 if service[0].arrived is None else max(0.0, (arrival_stamp() - service[0].arrived) / 1e9)
-    chosen = admission.next_start(charges, line, admitted, passed, alone_held, waited)
+    chosen = admission.next_start(charges, line, admitted, passed, alone_held, waited, freeing)
     if chosen is None or service[chosen].seq != ticket.seq:
         seqs = [waiter.seq for waiter in service]
         if ticket.seq in seqs:
@@ -683,15 +693,15 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
             free = 0 if admission.floor is None else admission.floor.available_bytes - admission.floor.floor_bytes - sum(admitted)
             head = min(line[0], cap)
             # a first waiter that runs alone, and that nothing passes now: it starts when nothing is held, else the line drains
-            draining = (seqs[0] != ticket.seq and admission.floor is not None and build_budget.never_fits(head, charges, admission.floor)
-                        and (admission.runs_alone(charges, line[0]) or waited >= build_budget.ALONE_PASS_SECONDS))
+            draining = (seqs[0] != ticket.seq and admission.floor is not None and build_budget.never_fits(head, charges, admission.floor, freeing)
+                        and (admission.runs_alone(charges, line[0], freeing) or waited >= build_budget.ALONE_PASS_SECONDS))
             waiting.blocked = _blocker(admission, charges, min(line[seqs.index(ticket.seq)], cap),
                                        None if reserving is None or seqs[reserving] == ticket.seq else min(line[reserving], cap), free,
-                                       alone_held, head if draining else None)
+                                       alone_held, head if draining else None, freeing)
         return None
     waiting.blocked = ""
     pool = count if admission.budget is not None else min(count, build_budget.FALLBACK_COUNT)  # a fallback start takes one of the first four
-    alone = chosen == 0 and admission.runs_alone(charges, line[0])
+    alone = chosen == 0 and admission.runs_alone(charges, line[0], freeing)
     taken = _take(directory, pool, Claim(waiting.kind, line[chosen], now, ticket.arrived, alone))
     if taken is not None and alone:
         free = admission.floor.available_bytes - admission.floor.floor_bytes

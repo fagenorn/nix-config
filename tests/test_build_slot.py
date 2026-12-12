@@ -550,6 +550,71 @@ class BuildSlotTest(unittest.TestCase):
         self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
         self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])
 
+    def test_a_holder_charged_8_gib_whose_sampler_published_2_gib_makes_a_20_gib_build_never_fit_and_small_jobs_pass_it(self) -> None:
+        gib = 1 << 30
+        history = self.tmp / "verify"
+        history.mkdir()
+        now = datetime.now(timezone.utc)
+        for step in range(6):
+            for name, peak in (("build", 20.4), ("test", 0.1)):
+                line = verify_history.entry("o/r", ["just", name], now - timedelta(hours=step + 1), 0.0, 60.0, 0, None,
+                                            tree_peak_bytes=round(peak * gib))
+                verify_history.append(history / verify_history.HISTORY_FILE, {**line, "tree_peak_at": line["started"]})
+        floor = self.tmp / "floor.json"
+        floor.write_text(json.dumps({"available_bytes": 24 * gib, "floor_bytes": 10 * gib,  # 14 GiB above the floor
+                                     "available_at": datetime.now(timezone.utc).isoformat()}))
+        declaration = host_admission.validate_declaration({
+            "schema_version": 1, "routes": {"engine": {"support": "supported", "agent_slots": 3}}, "memory_budget_gib": 30,
+            "verify_memory": {"floor_record": str(floor), "default_run_gib": 2, "repository_run_gib": {}}})
+        for patched in (mock.patch.multiple(host_admission, load_optional_declaration=lambda: declaration),
+                        mock.patch.dict(os.environ, {"VERIFY_SLOT_DIR": str(history)})):
+            patched.start()
+            self.addCleanup(patched.stop)
+        directory = build_slot.slot_dir()
+        path, descriptor = build_slot._take(directory, 12, build_slot.Claim("held", 8 * gib, time.time() - 1000))  # an 8 GiB claim, admitted before the reading
+        self.addCleanup(os.close, descriptor)
+        build, small = (verify_history.job_kind("o/r", ["just", name]) for name in ("build", "test"))
+        head_charge = round(20.4 * gib)
+
+        def publish(age: float) -> None:  # the sampler of the holder wrote 2 GiB `age` seconds ago
+            real = time.time()
+            with mock.patch.object(build_slot.time, "time", lambda: real - age):
+                build_slot.publish_use(build_slot.Slot(path, descriptor, False), 2 * gib)
+            self.assertAlmostEqual(json.loads(path.read_text(encoding="utf-8"))["used_at"], real - age, places=3)
+
+        def head_says() -> str:
+            said: list[str] = []
+            with self.assertRaises(build_slot.NoBuildSlot):
+                with build_slot.take(12, kind=build, on_wait=lambda: None, on_waited=lambda: None, wait_limit=0.5, say=said.append):
+                    self.fail("a build that does not fit took a slot")
+            return said[0]
+
+        def small_job() -> tuple[list[str], list[str]]:
+            """What a 0.5 GiB job behind the 20.4 GiB head says as it waits, and the waits it reported; it takes its slot when it can."""
+            head = build_slot.join(directory, "head", False, None, head_charge, build)
+            self.addCleanup(build_slot.leave, head)
+            said, waits = [], []
+            try:
+                with build_slot.take(12, kind=small, on_wait=lambda: waits.append("wait"), on_waited=lambda: None, wait_limit=0.5,
+                                     say=said.append):
+                    said.append("started")
+            except build_slot.NoBuildSlot:
+                pass
+            build_slot.leave(head)
+            return said, waits
+
+        publish(61.0)  # a reading older than the 60 s a use counts: the holder counts at its 8 GiB charge
+        self.assertTrue(head_says().endswith("only 14.0 GiB is free above the floor"))  # an ordinary head: 14 + 8 holds the 20.4
+        said, waits = small_job()
+        self.assertEqual(waits, ["wait"])
+        self.assertTrue(said[0].endswith("the first waiter's 20.4 GiB is reserved ahead of this job"), said[0])
+        self.assertNotIn("started", said)
+
+        publish(0.0)  # a fresh reading: 14 GiB free and 2 GiB freed by the holder is 16 GiB, under the 20.4 the head is charged
+        self.assertIn("THIS JOB RUNS ALONE: its charge is more than the 16.0 GiB that can be free above the floor", head_says())
+        said, waits = small_job()
+        self.assertEqual((waits, said), ([], ["started"]))  # the small job starts past the head, which no ending can make room for
+
     def test_an_alone_claim_whose_job_fits_on_a_fresh_reading_releases_the_pool_to_others(self) -> None:
         self.budget_host(available_gib=25.0)  # 15 GiB above the floor, under the 20 GiB the alone job is charged
         alone = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 20 << 30, time.time() - 1000, None, True))
