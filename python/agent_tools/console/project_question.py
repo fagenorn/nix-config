@@ -573,6 +573,70 @@ def withhold(text: str) -> tuple[str, int]:
         kept.append(WITHHELD_TEXT)
     return "\n".join(kept), count
 
+def _shape_in(text: str) -> bool:
+    return credential_shaped(text) or _has_email(text)
+
+
+def _split_pair(first: str, second: str) -> bool:
+    """Whether two neighbouring lines, neither holding a shape alone, hold one joined by nothing or by a space."""
+    if not first.strip() or not second.strip():
+        return False
+    return _shape_in(first + second) or _shape_in(first + " " + second)
+
+
+def _pair_drops(kept: Sequence[str]) -> list[bool]:
+    """For each kept line, whether it is half of a neighbouring pair that holds a shape only when joined (one pass)."""
+    dropped = [False] * len(kept)
+    for index in range(len(kept) - 1):
+        if _split_pair(kept[index], kept[index + 1]):
+            dropped[index] = dropped[index + 1] = True
+    return dropped
+
+
+def _shown_lines(text: str) -> tuple[list[str], bool, bool]:
+    """The lines `shown_text` keeps, whether the last kept line is still waiting for a neighbour, and whether any went.
+
+    The check is `withhold`, then the pair rule over the kept lines. A `WITHHELD_TEXT` line ending the text is the note
+    `withhold` wrote, not a line of the answer, so it never pairs and is written again once, at the end.
+    """
+    kept = withhold(text)[0].split("\n")
+    noted = kept[-1] == WITHHELD_TEXT
+    if noted:
+        kept.pop()
+    dropped = _pair_drops(kept)
+    shown = [line for line, gone in zip(kept, dropped) if not gone]
+    waiting = bool(kept) and not dropped[-1]
+    return shown, waiting, noted or any(dropped)
+
+
+def _with_note(shown: Sequence[str], noted: bool) -> str:
+    return "\n".join([*shown, WITHHELD_TEXT] if noted else shown)
+
+
+def shown_text(text: str) -> str:
+    """`text` as the page draws it: `withhold`, then no line that is half of a secret or address split over two lines.
+
+    Two neighbouring kept lines whose join, with nothing between or a space, is credential-shaped or holds an address, while
+    neither is alone, are both dropped, and `WITHHELD_TEXT` ends the text once. This is the draw-time check only: the store
+    keeps `withhold`'s text, so a split secret is stored as it is today and shown on neither half (ADR-console-140). It reads
+    each line in at most two pairs, so it takes time linear in the text.
+    """
+    shown, _, noted = _shown_lines(text)
+    return _with_note(shown, noted)
+
+
+def released_text(lines: Sequence[str]) -> str:
+    """`shown_text` of the complete `lines`, up to the last kept line but one.
+
+    The last kept line waits for the next line, which may be its other half, so each line released here has already been
+    judged together with the line after it and a later line never takes it back.
+    """
+    if not lines:
+        return ""
+    shown, waiting, noted = _shown_lines("\n".join(lines))
+    return _with_note(shown[:-1] if waiting else shown, noted)
+
+
 _JSON_STRING = re.compile(rb'"(?:[^"\\\x00-\x1f]|\\.)*"')
 
 
