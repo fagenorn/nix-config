@@ -20,11 +20,13 @@ One `SpendRecord` is either `:memory:` (`path` None) or a file created 0600, in 
   phases of a run, `pings` each ping (ts, conversation) with its day, model and usage. Each but `repos`
   (the repository of a session, found once per session ever) is tagged with its file and goes with it.
 
-Opening checks `PRAGMA user_version`, the caller's stamp (the price table's) and `PRAGMA quick_check`.
-Any refusal, or a `sqlite3.DatabaseError` while checking, closes the file, deletes it and its
-`-wal`/`-shm` and opens an empty record with `fresh` True. A lock held by another process
-(`SQLITE_BUSY`/`SQLITE_LOCKED`, once `busy_ms` has passed) is not damage: it is raised and the file
-kept. An `OSError` (an unwritable folder) is raised for the caller to handle.
+Opening checks `PRAGMA user_version`, the caller's stamp (the price table's), `PRAGMA quick_check` and
+that every key row decodes. Any refusal, or damage found while checking (`is_damage`: `SQLITE_CORRUPT`,
+`SQLITE_NOTADB`, a missing table, or a `RecordDamaged` for rows that disagree with each other), closes the
+file, deletes it and its `-wal`/`-shm` and opens an empty record with `fresh` True. Any other error is
+not damage and the file is kept: a lock held by another process (`SQLITE_BUSY`/`SQLITE_LOCKED`, once
+`busy_ms` has passed), a passing `SQLITE_CANTOPEN`, `SQLITE_IOERR` or `SQLITE_FULL`, or a programming
+error are raised for the caller to handle, as an `OSError` (an unwritable folder) is.
 
 Size: about 400,000 parts at about 80 bytes each is about 32 MB (the ids about 11 MB of it), and
 33,000 file rows add about 3 MB. Lookup per line: `lookup_parts` runs one `SELECT ... WHERE id IN (...)`
@@ -49,6 +51,7 @@ SCHEMA_VERSION = 2
 BATCH = 500
 BUSY_MS = 5000
 _BUSY_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+_DAMAGE_CODES = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 _SCHEMA = """
 CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -111,9 +114,25 @@ def discard(path: Path) -> None:
         Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
+class RecordDamaged(sqlite3.DatabaseError):
+    """Rows of the record that disagree with each other (a key row that does not decode, a part or total
+    naming a key row that is absent): damage SQLite itself does not report."""
+
+
+def _code(error: Exception) -> int:
+    return getattr(error, "sqlite_errorcode", 0) & 0xFF
+
+
 def is_lock(error: Exception) -> bool:
     """True when `error` is another process holding the record locked, which is not damage."""
-    return getattr(error, "sqlite_errorcode", 0) & 0xFF in _BUSY_CODES
+    return _code(error) in _BUSY_CODES
+
+
+def is_damage(error: Exception) -> bool:
+    """True when `error` says the record file is damaged, so deleting it and reading cold is the repair.
+    A passing error (no file handle, an I/O error, a full disk) or a bug is not damage."""
+    return isinstance(error, RecordDamaged) or (
+        isinstance(error, sqlite3.DatabaseError) and _code(error) in _DAMAGE_CODES)
 
 
 class SpendRecord:
@@ -133,8 +152,6 @@ class SpendRecord:
             discard(path)
             os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
             self._db = self._create(path)
-        else:
-            self._load_keys()
         self._closer = weakref.finalize(self, self._db.close)
 
     def _connect(self, target: Path | str) -> sqlite3.Connection:
@@ -168,12 +185,17 @@ class SpendRecord:
             if (db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
                     and stamp == (self._stamp,)
                     and db.execute("PRAGMA quick_check").fetchall() == [("ok",)]):
+                self._db = db
+                self._load_keys()
                 return db
         except sqlite3.DatabaseError as error:
-            if is_lock(error):
+            # A file with no `meta` table is not a record (SQLITE_ERROR): refused like damage.
+            if not (is_damage(error) or _code(error) == sqlite3.SQLITE_ERROR):
                 if db is not None:
                     db.close()
                 raise
+        self._key_ids.clear()
+        self._keys.clear()
         if db is not None:
             db.close()
         return None
@@ -182,6 +204,12 @@ class SpendRecord:
         for key_id, text in self._db.execute("SELECT key_id, key FROM keys"):
             key = _decode_key(text)
             self._key_ids[key], self._keys[key_id] = key_id, key
+
+    def _key(self, key_id: int) -> spend.Key:
+        try:
+            return self._keys[key_id]
+        except KeyError:
+            raise RecordDamaged(f"no key row {key_id}") from None
 
     def _intern(self, key: spend.Key) -> int:
         key_id = self._key_ids.get(key)
@@ -213,9 +241,14 @@ class SpendRecord:
         return self._db.execute("SELECT file_id FROM files WHERE path = ?", (path,)).fetchone()[0]
 
     def forget_file(self, path: str) -> None:
-        """Drop the row of a file that is no longer listed, as the reader drops its cursor. Its parts stay
-        (they count until their day leaves the window), under a `file_id` no other file gets."""
-        self._db.execute("DELETE FROM files WHERE path = ?", (path,))
+        """Drop the row of a file that is no longer listed, as the reader drops its cursor, with the names,
+        journal labels and phases it gave: a cold read would not know them. Its parts and pings stay (they
+        count until their day leaves the window), under a `file_id` no other file gets."""
+        row = self._db.execute("SELECT file_id FROM files WHERE path = ?", (path,)).fetchone()
+        if row is None:
+            return
+        for table in ("names", "labels", "phases", "files"):
+            self._db.execute(f"DELETE FROM {table} WHERE file_id = ?", (row[0],))
 
     def lookup_parts(self, ids: Iterable[str]) -> dict[str, list[Part]]:
         """The stored parts of each message id among `ids` (an id with none is absent)."""
@@ -227,7 +260,7 @@ class SpendRecord:
             for row in self._db.execute(
                     f"SELECT {_PART_COLUMNS} FROM parts WHERE id IN ({marks})", batch):
                 found.setdefault(row[0], []).append(Part(
-                    row[0], row[1], row[2], row[3], self._keys[row[4]], row[5], tuple(row[6:])))
+                    row[0], row[1], row[2], row[3], self._key(row[4]), row[5], tuple(row[6:])))
         return found
 
     def upsert_parts(self, parts: Iterable[Part]) -> None:
@@ -292,7 +325,7 @@ class SpendRecord:
     def load_totals(self) -> dict[spend.Key, spend.Tokens]:
         rows = self._db.execute(
             "SELECT key_id, input, cache_write, cache_read, output, dollars, approximate FROM totals")
-        return {self._keys[row[0]]: spend.Tokens(*row[1:6], bool(row[6])) for row in rows}
+        return {self._key(row[0]): spend.Tokens(*row[1:6], bool(row[6])) for row in rows}
 
     def save_totals(self, totals: Mapping[spend.Key, spend.Tokens]) -> None:
         rows = [(self._intern(key), t.input, t.cache_write, t.cache_read, t.output, t.dollars,
@@ -305,8 +338,7 @@ class SpendRecord:
         row = self._db.execute("SELECT file_id FROM files WHERE path = ?", (path,)).fetchone()
         if row is None:
             return []
-        keys = self._keys
-        return [Part(r[0], r[1], r[2], r[3], keys[r[4]], r[5], tuple(r[6:])) for r in self._db.execute(
+        return [Part(r[0], r[1], r[2], r[3], self._key(r[4]), r[5], tuple(r[6:])) for r in self._db.execute(
             f"SELECT {_PART_COLUMNS} FROM parts WHERE file_id = ?", (row[0],))]
 
     def file_pings(self, path: str) -> list[tuple[str, str, str, str | None, tuple[int, ...]]]:
@@ -361,5 +393,8 @@ class SpendRecord:
 
 
 def _decode_key(text: str) -> spend.Key:
-    day, session, run, agent, source = json.loads(text)
-    return spend.Key(day, session, tuple(run) if run is not None else None, agent, source)
+    try:
+        day, session, run, agent, source = json.loads(text)
+        return spend.Key(day, session, tuple(run) if run is not None else None, agent, source)
+    except (ValueError, TypeError) as error:
+        raise RecordDamaged(f"a key row that does not decode: {error}") from None

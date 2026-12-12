@@ -3311,6 +3311,27 @@ class SpendServiceTest(Case):
         self.assertEqual(self.spend_of(second), expected)
         self.assertEqual(opened, [])
 
+    def test_a_read_that_finds_the_record_damaged_midway_publishes_nothing_and_the_next_read_is_cold(self):
+        self.write_transcript()
+        svc = support.service(self, self.store, self.registry, session_dirs=[self.sessions],
+                              clock=lambda: self.NOW, session_poll_seconds=3600)
+        svc.poll_spend()
+        expected, shown = self.spend_of(svc), svc._spend_view
+        self.assertEqual(expected["days"][-1]["total"]["input"], 42)
+
+        damaged = sqlite3.DatabaseError("database disk image is malformed")
+        damaged.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+        with mock.patch.object(spend.SpendReader, "_read", autospec=True, side_effect=damaged):
+            svc.poll_spend()
+        self.assertTrue(svc._spend.rebuilding)
+        self.assertIs(svc._spend_view, shown)  # not the reset reader's empty totals
+        self.assertEqual(self.spend_of(svc), expected)
+        self.assertEqual(json.loads(svc.view_bytes)["spend_state"], "read")
+
+        svc.poll_spend()
+        self.assertFalse(svc._spend.rebuilding)
+        self.assertEqual(self.spend_of(svc), expected)
+
     def test_a_held_first_spend_read_holds_no_view_and_hides_no_stored_write(self):
         entered, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)

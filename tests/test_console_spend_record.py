@@ -487,6 +487,7 @@ class RecordTrustTest(unittest.TestCase):
             warm = spend.SpendReader(record=record)
             self.addCleanup(warm.close)
             damaged = sqlite3.DatabaseError("database disk image is malformed")
+            damaged.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
             with mock.patch.object(spend_record.SpendRecord, "lookup_parts", side_effect=damaged):
                 warm.read([projects], DAY, self.pings)
             self.assertIs(warm.rebuilding, True)
@@ -508,6 +509,88 @@ class RecordTrustTest(unittest.TestCase):
             self.assertEqual(stderr.getvalue().count("console: spend_record_unwritable"), 1)
             self.assertIs(unwritable.rebuilding, False)
             self.assert_equal_totals(unwritable.snapshot().totals, cold.snapshot().totals)
+
+    def warm_reader(self, folder):
+        """A reader over a seeded record whose first file has grown, so its read looks parts up."""
+        projects, record = self.seed(Path(folder).resolve())
+        first = spend.SpendReader(record=record)
+        first.read([projects], DAY, self.pings)
+        first.close()
+        with open(self.files[0], "ab") as handle:
+            handle.write(assistant("NEW", "s1", 5))
+        warm = spend.SpendReader(record=record)
+        self.addCleanup(warm.close)
+        return warm, projects, record
+
+    def test_a_passing_error_in_a_warm_read_is_raised_and_the_record_kept(self):
+        for name, error in (
+                ("disk full", sqlite3.OperationalError("database or disk is full")),
+                ("cannot open", sqlite3.OperationalError("unable to open database file")),
+                ("programming", sqlite3.ProgrammingError("a bug"))):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                warm, projects, record = self.warm_reader(folder)
+                error.sqlite_errorcode = {"disk full": sqlite3.SQLITE_FULL,
+                                          "cannot open": sqlite3.SQLITE_CANTOPEN}.get(name, 0)
+                with mock.patch.object(spend_record.SpendRecord, "lookup_parts", side_effect=error):
+                    with self.assertRaises(sqlite3.DatabaseError):
+                        warm.read([projects], DAY, self.pings)
+                self.assertIs(warm.rebuilding, False)
+                self.assertTrue(record.exists())
+                self.assertGreater(record.stat().st_size, 0)
+
+    def test_rows_that_disagree_are_damage_that_a_cold_read_repairs(self):
+        edits = {
+            "a key row that does not decode": "UPDATE keys SET key = 'not json' WHERE key_id = "
+                                              "(SELECT MIN(key_id) FROM keys)",
+            "a part naming an absent key row": "DELETE FROM keys WHERE key_id = (SELECT MIN(key_id) FROM keys)",
+        }
+        for name, statement in edits.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                projects, record = self.seed(Path(folder).resolve())
+                first = spend.SpendReader(record=record)
+                first.read([projects], DAY, self.pings)
+                first.close()
+                raw = sqlite3.connect(record)
+                raw.execute(statement)
+                raw.commit()
+                raw.close()
+                second = spend.SpendReader(record=record)
+                self.addCleanup(second.close)
+                second.read([projects], DAY, self.pings)
+                if second.rebuilding:  # the damage showed after the open, in a load
+                    second.read([projects], DAY, self.pings)
+                cold = spend.SpendReader()
+                cold.read([projects], DAY, self.pings)
+                self.assertIs(second.rebuilding, False)
+                self.assert_equal_totals(second.snapshot().totals, cold.snapshot().totals)
+                third = spend.SpendReader(record=record)
+                self.addCleanup(third.close)
+                third.read([projects], DAY, self.pings)
+                self.assert_equal_totals(third.snapshot().totals, cold.snapshot().totals)
+
+    def test_a_file_that_is_no_longer_listed_takes_its_names_and_labels_with_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            projects, record = self.seed(Path(folder).resolve())
+            first = spend.SpendReader(record=record)
+            first.read([projects], DAY, self.pings)
+            first.close()
+            self.assertEqual(first.snapshot().names, {"s2": "name2"})
+            self.assertIn(("s1", "r1"), first.snapshot().journals)
+            self.files[1].unlink()
+            self.journal.unlink()
+
+            second = spend.SpendReader(record=record)
+            self.addCleanup(second.close)
+            second.read([projects], DAY, self.pings)
+            cold = spend.SpendReader()
+            cold.read([projects], DAY, self.pings)
+            self.assertEqual(cold.snapshot().names, {})
+            for reader in (second, spend.SpendReader(record=record)):
+                self.addCleanup(reader.close)
+                reader.read([projects], DAY, self.pings)
+                for member in ("names", "journals", "programs"):
+                    self.assertEqual(getattr(reader.snapshot(), member),
+                                     getattr(cold.snapshot(), member), member)
 
 
 if __name__ == "__main__":

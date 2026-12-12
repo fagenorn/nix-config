@@ -50,10 +50,12 @@ whose empty run entry only a cold read creates.
 
 The record is not trusted blindly (#2619). A row whose file has another inode, is shorter than the row, or
 has the same size with a new mtime has its parts, pings, names and labels deleted; the totals of the messages
-and pings it held are counted again from the parts that remain, and the file is read from byte 0. A
-`sqlite3.DatabaseError` or `OSError` during a read (a lock held by another process aside) deletes the record
+and pings it held are counted again from the parts that remain, and the file is read from byte 0. A file that
+is no longer listed (or left the window) takes its names, labels and phases with it. Damage during a read
+(`spend_record.is_damage`: a corrupt or not-a-database file, or rows that disagree) deletes the record
 file, resets the reader and sets `rebuilding`: the read publishes nothing, like `stopped`, and the next read is
-cold on a new record. A record that cannot be created falls back to `:memory:` for the life of the process
+cold on a new record; any other error (a lock, a passing I/O error, a full disk, a bug) is raised and the record
+kept. A record that cannot be created falls back to `:memory:` for the life of the process
 with a `console: spend_record_unwritable` stderr line.
 
 The key: `Key(day, session, run, agent, source)`, `day` the UTC date of the message `timestamp`,
@@ -537,9 +539,9 @@ class SpendReader:
                 self._read(projects_dirs, since, ping_log, engine_root, stop)
             finally:
                 self._commit()
-        except (sqlite3.DatabaseError, OSError) as error:
-            if spend_record.is_lock(error):
-                raise  # another process holds the record: not damage, so nothing is deleted
+        except sqlite3.DatabaseError as error:
+            if not spend_record.is_damage(error):
+                raise  # a lock, a passing I/O error, a full disk or a bug: not damage, so nothing is deleted
             self._rebuild()
 
     def _rebuild(self) -> None:
@@ -580,10 +582,13 @@ class SpendReader:
                 self._lines.forget(path)
                 self._known.discard(path)
         listed = {str(path) for path in walk.listed} | ({str(ping_log)} if ping_log is not None else set())
-        for name in sorted(set(self._rows) - listed):
-            if not any(Path(name).is_relative_to(directory) for directory in walk.failed):
-                self._record.forget_file(name)
-                del self._rows[name]
+        gone = [name for name in sorted(set(self._rows) - listed)
+                if not any(Path(name).is_relative_to(directory) for directory in walk.failed)]
+        for name in gone:
+            self._record.forget_file(name)
+            del self._rows[name]
+        if gone:
+            self._load_derived()  # the names and labels of a file that left go with it, as in a cold read
         self._prune(since)
 
     def _children(self, directory: Path, walk: _Walk) -> list[os.DirEntry]:
