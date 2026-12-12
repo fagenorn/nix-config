@@ -11197,7 +11197,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         """Under the ingest lock: post the low-allowance warning (issue 2488, `low_allowance`) to each open sprint whose started
         manager runs under an account that reads 15 percent or less left and holds no warning of that key yet.
 
-        The sprint ids returned are reserved for a nudge, which the caller dispatches after the lock."""
+        The sprint ids returned are reserved for a nudge, which the caller dispatches after the lock. A manager that is not
+        listed is not reserved: its wake or takeover (`_reserve_revive`) delivers the warning and is not skipped by a nudge."""
         view, rows = None, []
         for sprint in self._sprints.values():
             if (sprint.manager is None or sprint.manager.state != sprints.STARTED or sprint.stop_at is not None
@@ -11212,7 +11213,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         if not rows:
             return []
         self._apply(self.log.append(rows))
-        return [row[2]["sprint_id"] for row in rows if self._reserve_nudge(row[2]["sprint_id"])]
+        return [row[2]["sprint_id"] for row in rows
+                if self._manager_listed(self._sprints[row[2]["sprint_id"]]) and self._reserve_nudge(row[2]["sprint_id"])]
 
     def _dispatch_wake(self, sprint_id: str) -> None:
         """Hand a reserved sprint's wake to the dispatcher; one that cannot start is a failed wake."""
