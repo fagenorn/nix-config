@@ -87,7 +87,9 @@ Rules, each with the program line it ports:
 - `review_held(holder)`: every finding the `held` list of a graded `INDEPENDENT_STEPS` visit's stored result holds (issue
   2484, `review-calibration`), over the delivery's runs in `delivery_runs` order and each run's visits in graded order; a
   finding repeated across rounds (same severity, class, rule and summary) is listed once, and a result with no `held`
-  adds nothing. A `held` that is not a list of findings is `ledger_unreadable`.
+  adds nothing. A `held` that is not a list of findings (`held_findings.read`) is `ledger_unreadable`.
+- `review_calibrated(holder)`: whether a graded `INDEPENDENT_STEPS` result of the delivery's runs has `calibrated` true,
+  that is, the switch reached a review (an outline-build run records the switch but is given none).
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
   was entered in a look run or a land attempt.
 """
@@ -99,7 +101,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import engine_ledger
+from agent_tools.delivery import engine_ledger, held_findings
 
 ATTEMPT = "land-attempt"
 LOOK = "look"
@@ -650,22 +652,31 @@ def review_fallback(holder: str, root: Path | None = None) -> dict | None:
     return None
 
 
+def _independent_results(holder: str, root: Path | None):
+    """`(step, visit, run, result)` of every graded `INDEPENDENT_STEPS` visit of the delivery, in order."""
+    for run in delivery_runs(holder, root):
+        for step, visit, _ in _graded(run):
+            if step in INDEPENDENT_STEPS:
+                yield step, visit, run, stored(run, step, visit)
+
+
 def review_held(holder: str, root: Path | None = None) -> list[dict]:
     """The distinct findings the delivery's independent review results held, in order; see the module docstring."""
     found: dict[tuple, dict] = {}
-    for run in delivery_runs(holder, root):
-        for step, visit, _ in _graded(run):
-            if step not in INDEPENDENT_STEPS:
-                continue
-            held = stored(run, step, visit).get("held", [])
-            try:
-                for finding in held:
-                    key = tuple(finding[name] for name in ("severity", "class", "rule", "summary"))
-                    found.setdefault(key, finding)
-            except (KeyError, TypeError):
-                raise TallyError("ledger_unreadable",
-                                 f"the held findings of {step}.{visit} of {run.name} are not findings") from None
+    for step, visit, run, result in _independent_results(holder, root):
+        try:
+            held = held_findings.read(result)
+        except ValueError as error:
+            raise TallyError("ledger_unreadable", f"the held findings of {step}.{visit} of {run.name} are not "
+                                                  f"findings: {error}") from None
+        for finding in held:
+            found.setdefault(tuple(finding[name] for name in ("severity", "class", "rule", "summary")), finding)
     return list(found.values())
+
+
+def review_calibrated(holder: str, root: Path | None = None) -> bool:
+    """Whether any independent review result of the delivery says `review-calibration` reached its review."""
+    return any(held_findings.calibrated(result) for *_, result in _independent_results(holder, root))
 
 
 def recorded(holder: str, steps: Sequence[str], root: Path | None = None,

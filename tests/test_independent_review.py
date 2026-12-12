@@ -454,6 +454,30 @@ class CalibrationTest(ReviewCase):
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
         self.assertEqual(reply["detail"], "1 findings, 1 held as not a fault")
 
+    def test_a_reply_says_whether_the_switch_reached_the_review_even_when_it_held_nothing(self):
+        for extra, expected in ((ON, True), (["--trials", '{"review-calibration": false}'], False), ([], False)):
+            with self.subTest(extra=extra):
+                self.arrange([answer([FAULT])])
+
+                code, reply = self.run_review(*extra)
+
+                self.assertEqual((code, reply["calibrated"]), (0, expected), reply)
+
+    def test_a_claude_fallback_reply_says_the_switch_reached_it(self):
+        self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {
+            "review": f"## Critical\nNone.\n## Important\nNone.\n## Minor\nNone.\n"}})
+
+        code, reply = self.run_review(*ON)
+
+        self.assertEqual((code, reply["calibrated"]), (0, True), reply)
+
+    def test_a_review_that_ran_no_process_says_the_switch_did_not_reach_it(self):
+        self.arrange([], supported=False)
+
+        code, reply = self.run_review(*ON)
+
+        self.assertEqual((code, reply["verdict"], reply["calibrated"]), (0, "none", False), reply)
+
     def test_a_held_finding_is_named_in_the_detail_even_when_nothing_blocks(self):
         self.arrange([answer([STYLE])])
 

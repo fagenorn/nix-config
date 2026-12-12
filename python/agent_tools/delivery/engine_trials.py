@@ -10,7 +10,8 @@ refused (`TrialError`), never read as every switch off, because a typo would oth
 (`run_started`) and in its history line (`trials`). A child run records its root run's answer. This module changes no
 delivery behaviour itself. `review-calibration` decides what blocks: with it on, the direct lane's independent review holds
 back its non-fault critical and important findings (`independent_review.calibrate`, `held` in its reply), so only a fault
-starts a fix round. It is off unless the host names it, and only the direct procedure is wired to it."""
+starts a fix round. It is off unless the host names it, and only the direct procedure is wired to it: a run of another
+procedure records the switch but its review stores `calibrated` false, and the landing body and the trial report read that."""
 
 from __future__ import annotations
 

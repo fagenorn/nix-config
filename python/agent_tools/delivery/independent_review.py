@@ -2,7 +2,7 @@
 
 `independent-review code --repo-root <root> --issue <n> --worktree-path <wt> --branch <b>
 --integration-branch <int> --acceptance <JSON list>` prints one compact JSON line, keys sorted,
-`{detail, findings, held, raw_summary, verdict}`, and exits 0. `verdict` is `pass`, `findings`, `none` or
+`{calibrated, detail, findings, held, raw_summary, verdict}`, and exits 0. `verdict` is `pass`, `findings`, `none` or
 `unavailable`; `findings` is a list of `{class, failing_input, file, rule, severity, summary}` that every reply
 carries. `class` is `fault`, `rule` or `style`, read from the class the reviewer ends the finding with
 (`class: fault`, `class: rule <rule id or name>`, `class: style`); `rule` is the cited rule of a `rule` finding,
@@ -15,7 +15,9 @@ switch reads off, and anything that is not such an object is a usage error. With
 reply is split before its verdict is computed: every critical or important finding whose class is not `fault` leaves
 `findings` for `held` (`calibrate`), and the verdict (`findings` when a remaining finding is critical or important,
 else `pass`; an `unavailable` reply keeps its verdict) and the detail counts the remaining findings and names how many were held. `held` is
-a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. The Codex
+a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. `calibrated` is
+true when the review's findings were split by `review-calibration` (the switch was on and a review ran), so a run that
+recorded the switch but whose review was given none (an outline-build run) is told apart. The Codex
 reply a failed fallback returns is split as Codex's own, and a Claude fallback's reply is split the same way (the
 fallback is asked to end each finding with its class). `raw_summary` is not changed by the split.
 
@@ -213,15 +215,19 @@ class _Parser(argparse.ArgumentParser):
 
 
 def reply(verdict: str, detail: str, findings: Sequence[Mapping] = (), raw_summary: str = "",
-          held: Sequence[Mapping] = ()) -> dict:
-    return {"detail": detail, "findings": list(findings), "held": list(held), "raw_summary": raw_summary,
-            "verdict": verdict}
+          held: Sequence[Mapping] = (), calibrated: bool = False) -> dict:
+    return {"calibrated": calibrated, "detail": detail, "findings": list(findings), "held": list(held),
+            "raw_summary": raw_summary, "verdict": verdict}
+
+
+def switched_on(trials: Mapping[str, bool]) -> bool:
+    return trials.get("review-calibration") is True
 
 
 def calibrate(findings: Sequence[Mapping], trials: Mapping[str, bool]) -> tuple[list, list]:
     """`(findings, held)`: with `review-calibration` on, a critical or important finding of a class other than
     `fault` is held; with it off or absent, every finding is kept."""
-    if not trials.get("review-calibration"):
+    if not switched_on(trials):
         return list(findings), []
     holds = [f["severity"] != "minor" and f["class"] != "fault" for f in findings]
     return ([f for f, hold in zip(findings, holds) if not hold], [f for f, hold in zip(findings, holds) if hold])
@@ -607,7 +613,8 @@ def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str,
     findings, held = calibrate(parse_findings(review), args.trials)
     blocking = any(finding["severity"] != "minor" for finding in findings)
     lines = ["scope: full", f"base {base} head {head}", FALLBACK_LINE + reason]
-    return {**reply("findings" if blocking else "pass", counted(findings, held), findings, "\n".join(lines), held),
+    return {**reply("findings" if blocking else "pass", counted(findings, held), findings, "\n".join(lines), held,
+                    switched_on(args.trials)),
             "fallback": {"reason": reason, "reviewer": "claude", "role": FALLBACK_ROLE}}
 
 
@@ -632,9 +639,10 @@ def disposition(base: str, head: str, files: list[dict] | None, slices: list, ou
     summary = "\n".join(lines)
     findings, held = calibrate(findings, trials)
     if failed:
-        return reply("unavailable", str(failed[0][1]), findings, summary, held)
+        return reply("unavailable", str(failed[0][1]), findings, summary, held, switched_on(trials))
     blocking = any(finding["severity"] != "minor" for finding in findings)
-    return reply("findings" if blocking else "pass", counted(findings, held), findings, summary, held)
+    return reply("findings" if blocking else "pass", counted(findings, held), findings, summary, held,
+                 switched_on(trials))
 
 
 def _trials(text: str) -> dict:

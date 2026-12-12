@@ -36,16 +36,8 @@ at the merge base with `refs/remotes/origin/<integration>`, read by `git show`, 
 those of `git diff` between them, made guard-safe; `Suite time unavailable: <reason>` when it cannot be read). The body ends in ` Accepted head: <head>`, the worktree's `HEAD`. Findings and the
 suite line inform and never gate: the verdict is that of the worktree and the tree alone.
 
-When the delivery's root run recorded the `review-calibration` trial switch on (`engine_trials.recorded` of its
-`run_started`), the body also carries, after the independent-review fallback sentence, `Review calibration: on; ...` (issue
-2484, `calibration_text`): the second-model reviewer sets each finding's class at its end, under the diff review contract;
-a finding with no class, or an unknown class, is a fault and blocks; with the switch on a critical or important finding
-that is not a fault is held, so it never reaches the tally, the fix brief or the re-review, and it stays in the step's
-stored result. The sentence names `the independent review held no finding` or, as `<severity> <class>[ <rule>]: <summary>`
-joined by `; `, every distinct held finding of the delivery's stored independent results (`land_tally.review_held`), cut
-at `FINDINGS_BYTES` and then ending `and <K> more; the run's stored independent results list every one`. It is
-recomputed on every `prepare` and stores nothing; with the switch off or not recorded, or a ledger that cannot be read,
-nothing is added.
+The body also carries `Review calibration: on; ...` after the fallback sentence when a review of the delivery used the
+`review-calibration` trial switch (issue 2484; `calibration_body.sentence` holds the rules).
 
 `body --repo <o/n> --pr <n> --body <text> [--head <sha>]` refreshes the findings and the head of a pull request already
 open for a pushed head: with `--head`, `<text>` is first made to end in `Accepted head: <sha>` (an earlier such closing
@@ -301,7 +293,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (calibration_body, dotnet_format_lint, engine_ledger, engine_trials, issue_branch, land_tally, lock_child,
+from agent_tools.delivery import (calibration_body, dotnet_format_lint, issue_branch, land_tally, lock_child,
                                   look_approval, stdin_args, touched_tests, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
 from agent_tools.delivery.rereview_brief import abbreviates
@@ -519,23 +511,6 @@ def fallback_text(holder: str | None) -> str:
             + guard_safe(found["reason"]) + ".")
 
 
-def calibration_text(holder: str | None) -> str:
-    """The body sentence naming the `review-calibration` switch and the findings the independent review held (issue
-    2484); empty with no holder, with the switch recorded off or not recorded, or when the ledger cannot be read."""
-    if not holder:
-        return ""
-    try:
-        root = land_tally.delivery_runs(holder)[0]
-        if not engine_trials.recorded(engine_ledger.replay(root / "events.jsonl")).get("review-calibration"):
-            return ""
-        found = land_tally.review_held(holder)
-    except (land_tally.TallyError, engine_ledger.LedgerError):
-        return ""
-    if not found:
-        return "Review calibration: on; the independent review held no finding."
-    return calibration_body.held_sentence(found, FINDINGS_BYTES, guard_safe)
-
-
 def prepare(args: argparse.Namespace) -> dict:
     place = placement(args.repo_root, args.issue)
     issue = _forge(["api", f"repos/{args.repo}/issues/{args.issue}"])
@@ -574,7 +549,7 @@ def prepare(args: argparse.Namespace) -> dict:
             "body": with_head(" ".join(filter(None, (
                 f"{keyword} #{args.issue}. Delivered by the engine.",
                 fallback_text(getattr(args, "holder", None)),
-                calibration_text(getattr(args, "holder", None)),
+                calibration_body.sentence(getattr(args, "holder", None), FINDINGS_BYTES, guard_safe),
                 findings_text(args.repo_root, path),
                 suite_text(args.repo_root, path)))), head),
             "detail": detail}

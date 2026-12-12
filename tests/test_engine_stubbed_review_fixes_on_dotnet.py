@@ -143,6 +143,7 @@ class ReviewRouteTest(Scenario):
         self.assertEqual([found["summary"] for found in stored["findings"]], [fault])
         self.assertEqual([(found["class"], found["summary"]) for found in stored["held"]], [("style", style)])
         self.assertEqual((stored["verdict"], stored["detail"]), ("findings", "1 findings, 1 held as not a fault"))
+        self.assertIs(stored["calibrated"], True)
         self.assertIn(("lite-tally", "findings"), run.transitions(child))
         self.assertEqual(self.keys(run).count("lite-fix"), 1)
         brief = self.launch(run, "lite-fix")["prompt"]

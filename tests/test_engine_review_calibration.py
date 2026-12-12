@@ -13,8 +13,8 @@ from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import (calibration_body, engine_ledger, engine_rounds, engine_trials, independent_review,
-                                  land_tally, landing, trial_report)
+from agent_tools.delivery import (calibration_body, engine_ledger, engine_rounds, engine_trials, held_findings,
+                                  independent_review, land_tally, landing, trial_report)
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_procedure_copies import PROCEDURES
@@ -134,6 +134,10 @@ SWITCH = "review-calibration"
 RUN_ON, RUN_ON_2, RUN_OFF = "301-20261201T000000Z-aaaa", "302-20261201T010000Z-bbbb", "303-20261201T020000Z-cccc"
 
 
+def calibration_sentence(holder):
+    return calibration_body.sentence(holder, landing.FINDINGS_BYTES, landing.guard_safe)
+
+
 def held(klass, rule=""):
     return {"class": klass, "failing_input": "", "file": "src/a.py:1", "rule": rule, "severity": "important",
             "summary": f"a {klass} finding"}
@@ -167,8 +171,10 @@ class CalibrationReportTest(unittest.TestCase):
 
     def test_the_trial_report_counts_held_findings_by_class_and_lists_the_rules_they_cite_by_frequency(self):
         self.runs.mkdir()
-        self.store(RUN_ON, "lite-independent.1.json", {"findings": [], "held": [held("rule", "P17"), held("style")]})
-        self.store(RUN_ON, "full-independent.2.json", {"findings": [], "held": [held("rule", "B3"), held("rule", "P17")]})
+        self.store(RUN_ON, "lite-independent.1.json", {"findings": [], "held": [held("rule", "P17"), held("style")],
+                                                       "calibrated": True})
+        self.store(RUN_ON, "full-independent.2.json", {"findings": [], "held": [held("rule", "B3"), held("rule", "P17")],
+                                                       "calibrated": True})
         self.store(RUN_ON, "lite-independent.2.json", {"findings": [held("rule", "P9")], "verdict": "findings"})  # no held
         self.store(RUN_ON_2, "implement.1.json", {"held": [held("style")]})  # not an independent result
         self.store(RUN_OFF, "lite-independent.1.json", {"findings": [], "held": []})
@@ -194,6 +200,33 @@ class CalibrationReportTest(unittest.TestCase):
         with mock.patch.object(Path, "iterdir", autospec=True, side_effect=failing(FileNotFoundError(2, "gone"))):
             self.assertEqual(self.arms()["on"]["held_findings"], {"by_class": {}, "rules": []})
 
+    def test_a_held_finding_that_is_not_one_is_a_report_error_not_a_count_or_a_type_error(self):
+        self.runs.mkdir()
+        for bad in ([{}], [dict(held("rule", "P17"), rule=17)], "style", [None]):
+            with self.subTest(bad=bad):
+                self.store(RUN_ON, "lite-independent.1.json", {"findings": [], "held": bad, "calibrated": True})
+
+                with self.assertRaises(trial_report.ReportError) as raised:
+                    self.arms()
+
+                self.assertIn(RUN_ON, str(raised.exception))
+
+    def test_an_issue_whose_review_did_not_apply_the_switch_is_a_control_issue_not_a_calibrated_one(self):
+        self.runs.mkdir()
+        self.store(RUN_ON, "lite-independent.1.json", {"findings": [], "held": [], "calibrated": False})
+        self.store(RUN_ON_2, "lite-independent.1.json", {"findings": [], "held": [], "calibrated": True})
+
+        found = self.arms()
+
+        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 2))
+
+    def test_an_issue_with_no_stored_independent_result_keeps_the_arm_its_record_names(self):
+        self.runs.mkdir()
+
+        found = self.arms()
+
+        self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (2, 1))
+
     def test_an_unreadable_independent_result_is_a_report_error_naming_the_run(self):
         self.runs.mkdir()
         self.store(RUN_ON, "lite-independent.1.json", "{not json")
@@ -202,6 +235,22 @@ class CalibrationReportTest(unittest.TestCase):
             self.arms()
 
         self.assertIn(RUN_ON, str(raised.exception))
+
+
+class HeldFindingsTest(unittest.TestCase):
+    def test_a_result_with_no_held_holds_none_and_a_list_of_findings_is_returned(self):
+        self.assertEqual(held_findings.read({"verdict": "pass"}), [])
+        self.assertEqual(held_findings.read({"held": [STYLE, RULE]}), [STYLE, RULE])
+
+    def test_a_result_or_a_held_that_is_not_findings_is_a_value_error(self):
+        for bad in ([], {"held": {}}, {"held": [{}]}, {"held": [dict(RULE, rule=17)]}, {"held": [dict(STYLE, **{"class": "nit"})]},
+                    {"held": ["style"]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                held_findings.read(bad)
+
+    def test_calibrated_is_true_only_for_a_stored_true(self):
+        self.assertEqual([held_findings.calibrated(each) for each in ({"calibrated": True}, {"calibrated": False}, {}, {"calibrated": 1}, [])],
+                         [True, False, False, False, False])
 
 
 class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
@@ -215,7 +264,7 @@ class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
         self.addCleanup(patch.stop)
         self.use_home(Path(tmp.name))
 
-    def delivery_with(self, trials):
+    def delivery_with(self, trials, applied=True):
         """A deliver run recorded with `trials` and its direct child: the light result holds the style finding, the full
         one a `rule P17` finding and the style finding again."""
         root = engine_ledger.create_run(
@@ -225,8 +274,8 @@ class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
         direct = self.run_of("direct", parent=root)
         self.call(root, direct)
         clean = {"verdict": "pass", "findings": [], "detail": "", "raw_summary": ""}
-        self.visit(direct, "lite-independent", 1, "pass", dict(clean, held=[STYLE]))
-        self.visit(direct, "full-independent", 1, "pass", dict(clean, held=[RULE, STYLE]))
+        self.visit(direct, "lite-independent", 1, "pass", dict(clean, held=[STYLE], calibrated=applied))
+        self.visit(direct, "full-independent", 1, "pass", dict(clean, held=[RULE, STYLE], calibrated=applied))
         return "host-a/" + root.name
 
     def test_the_body_names_the_switch_and_every_finding_the_independent_review_held(self):
@@ -235,12 +284,31 @@ class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
 
         self.assertEqual(land_tally.review_held(holder), [STYLE, RULE])
         self.assertEqual(
-            landing.calibration_text(holder),
+            calibration_sentence(holder),
             "Review calibration: on; the independent review held 2 findings as not a fault, which started no fix round "
             "and stay stored with the run: important style: I1 src/b.py:4 the name is vague. class: style; "
             "important rule P17: I3 src/d.py:6 no test pins it. class: rule P17")
-        self.assertEqual(landing.calibration_text(self.delivery_with(engine_trials.read({}))), "")
-        self.assertEqual(landing.calibration_text(None), "")
+        self.assertEqual(calibration_sentence(self.delivery_with(engine_trials.read({}))), "")
+        self.assertEqual(calibration_sentence(None), "")
+
+    def test_a_switch_the_review_did_not_apply_is_not_named_on_the_pull_request(self):
+        on = engine_trials.read({engine_trials.ENV: SWITCH})
+
+        self.assertEqual(calibration_sentence(self.delivery_with(on, applied=False)), "")
+
+    def test_a_held_list_that_is_not_findings_is_a_ledger_unreadable_tally_error(self):
+        on = engine_trials.read({engine_trials.ENV: SWITCH})
+        for bad in ([{}], [dict(RULE, rule=17)], "style"):
+            with self.subTest(bad=bad):
+                holder = self.delivery_with(on)
+                direct = land_tally.delivery_runs(holder)[1]
+                self.visit(direct, "lite-independent", 2, "pass", {"verdict": "pass", "findings": [], "detail": "",
+                                                                   "raw_summary": "", "held": bad, "calibrated": True})
+
+                with self.assertRaises(land_tally.TallyError) as raised:
+                    land_tally.review_held(holder)
+
+                self.assertEqual(raised.exception.code, "ledger_unreadable")
 
 
 GUARD_SOURCE = Path(__file__).resolve().parents[1] / "home/common/claude-code/lifecycle_guard.py"

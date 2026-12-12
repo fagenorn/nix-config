@@ -11,6 +11,9 @@ delivery's end: its latest history line (the root run's end, the instant the rep
 A switch arm holds the issue by that line's `trials` reading of the switch, a window arm by whether that line's date is in
 the window; then every line of the issue counts in that arm, so an issue is in exactly one of any set of windows that do not
 overlap, and in exactly one of a switch's on and off arms.
+For `review-calibration` the line's reading is off when the issue's runs store independent results and none says the switch
+reached its review (`calibrated`: an outline-build review is given no switches), so such an issue is a control issue, not a
+calibrated one; an issue with no stored independent result keeps the line's reading.
 
 Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES name>, "arm": "trial" or "control"}`
 (the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
@@ -76,7 +79,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.delivery import engine_housekeeping, engine_ledger, engine_trials, owner_stops
+from agent_tools.delivery import engine_housekeeping, engine_ledger, engine_trials, held_findings, owner_stops
 from agent_tools.delivery.procedure_terms import OUT_OF_BOUNDS
 
 FAULT_DAYS = 7
@@ -278,35 +281,53 @@ def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict
     return totals
 
 
+def _independent_results(line: Mapping, runs: Path) -> list[tuple[str, dict]]:
+    """`(file name, parsed result)` of every stored independent result of the run of a history `line`; none when the run
+    has no results or is gone, a `ReportError` naming the run when one cannot be listed or parsed."""
+    if not engine_ledger.RUN_ID_RE.fullmatch(line["run"]):
+        return []
+    try:
+        names = sorted((runs / line["run"] / "results").iterdir())
+    except (FileNotFoundError, NotADirectoryError):   # no results, or housekeeping removed the run
+        return []
+    except OSError as error:
+        raise ReportError(f"the results of run {line['run']} are not listable: {error.strerror or error}") from None
+    found = []
+    for path in names:
+        if not _INDEPENDENT.fullmatch(path.name):
+            continue
+        try:
+            found.append((path.name, json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError) as error:
+            raise ReportError(f"the independent result {path.name} of run {line['run']} is not readable: "
+                              f"{error}") from None
+    return found
+
+
 def _held_findings(held: list[dict], runs: Path) -> dict:
     """The findings the independent results of the runs `held` stored in `held`, counted by class and by cited rule."""
     classes: Counter = Counter()
     rules: Counter = Counter()
     for line in held:
-        results = runs / line["run"] / "results"
-        if not engine_ledger.RUN_ID_RE.fullmatch(line["run"]):
-            continue
-        try:
-            names = sorted(results.iterdir())
-        except (FileNotFoundError, NotADirectoryError):   # no results, or housekeeping removed the run
-            continue
-        except OSError as error:
-            raise ReportError(f"the results of run {line['run']} are not listable: "
-                              f"{error.strerror or error}") from None
-        for path in names:
-            if not _INDEPENDENT.fullmatch(path.name):
-                continue
+        for name, result in _independent_results(line, runs):
             try:
-                found = json.loads(path.read_text(encoding="utf-8")).get("held", [])
-                for each in found:
-                    classes[each["class"]] += 1
-                    if each["class"] == "rule":
-                        rules[each["rule"]] += 1
-            except (OSError, ValueError, AttributeError, KeyError, TypeError) as error:
-                raise ReportError(f"the independent result {path.name} of run {line['run']} is not readable: "
+                found = held_findings.read(result)
+            except ValueError as error:
+                raise ReportError(f"the independent result {name} of run {line['run']} is not readable: "
                                   f"{error}") from None
+            for each in found:
+                classes[each["class"]] += 1
+                if each["class"] == "rule":
+                    rules[each["rule"]] += 1
     return {"by_class": dict(sorted(classes.items())),
             "rules": [[rule, count] for rule, count in sorted(rules.items(), key=lambda item: (-item[1], item[0]))]}
+
+
+def _applied(group: list[dict], runs: Path) -> bool:
+    """Whether the `review-calibration` switch reached a review of an issue's runs (`held_findings.calibrated`): true when
+    one stored independent result says so, and also when none is stored (a swept run says nothing, and the record stands)."""
+    results = [result for line in group for _, result in _independent_results(line, runs)]
+    return not results or any(held_findings.calibrated(result) for result in results)
 
 
 def _statistics(values: list[float]) -> dict:
@@ -322,6 +343,14 @@ def _loosened(path: Path) -> bool:
         return loosens(path.read_text(encoding="utf-8", errors="replace"))
     except OSError as error:
         raise ReportError(f"the diff {path} is not readable: {error.strerror or error}") from None
+
+
+def _read_as_applied(arm: Arm, line: dict, group: list[dict], runs: Path) -> dict:
+    """`line`, with the arm's `review-calibration` switch read off when the issue's reviews were given none, so the issue
+    counts as a control issue, not as a calibrated one."""
+    if arm.switch != "review-calibration" or _applied(group, runs):
+        return line
+    return {**line, "trials": {**(line.get("trials") if isinstance(line.get("trials"), dict) else {}), arm.switch: False}}
 
 
 def _recorded_arm(group: list[dict]) -> tuple[str, str] | None:
@@ -344,7 +373,7 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
         if recorded is not None and recorded[0] == arm.switch:  # placed by the record, never re-placed
             if (recorded[1] == "trial") == arm.on:
                 held += group
-        elif arm.holds(_last_line(group)):  # the last run
+        elif arm.holds(_read_as_applied(arm, _last_line(group), group, runs)):  # the last run
             held += group
             placed += any(not arm.holds(line) for line in group)
     totals = _issue_totals(held, stops)
