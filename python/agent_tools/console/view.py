@@ -1042,6 +1042,9 @@ sprints' ones: an owner entry is `{"id", "sprint_id": null, "poster": NOTICE_YOU
 "at", "owner": true}` (#1120). Every project entry also carries `notice_post`: true when one of its
 open (not finished) sprints `takes_notices`, so the page offers the owner's post, and false for a
 quiet project, one whose only sprints are finished or stopping, and every entry in a quiet group.
+The view's top level carries `console_questions` (#2626, ADR-console-137): the threads of the questions asked under
+`project_question.ALL_PROJECTS` ("*"), shaped like a project entry's `questions` below (null when none), with no goal,
+sprint message or delivery beside it.
 Every project entry, quiet ones and those inside a quiet group too, carries `questions`
 (`project_questions`, a map from project id to its folded `AskedQuestion`s, default none): null
 when the project has no question, else `{"label": QUESTIONS_LABEL, "count", "threads"}` with one
@@ -3581,6 +3584,8 @@ def derive_view(
                 for pid in registered}
     notice_post = {pid: any(takes_notices(s) for s in drafted.get(pid, ())) for pid in registered}
     asks = {pid: _question_threads((project_questions or {}).get(pid, ()), spend, owner_view) for pid in registered}
+    console_asks = _question_threads(
+        (project_questions or {}).get(project_question.ALL_PROJECTS, ()), spend, owner_view)
 
     sprint_waits: dict[str, list[dict]] = {}
     project_waits: dict[str, list[dict]] = {}
@@ -3873,6 +3878,7 @@ def derive_view(
              "outside_sprints": _line(unmanaged[root], runs, now_ms)}
             for root in sorted(unmanaged)],
         "recent_projects": [s.project_id for s in _order(states)],
+        "console_questions": console_asks,
         "digest": dict(digest) if digest is not None else None,
         "managers": managers,
         "unstopped": [

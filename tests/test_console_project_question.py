@@ -3271,6 +3271,7 @@ class QuestionRecordsServiceTest(QuestionCase):
                  "issues": [{"issue": 9, "stage": "queued", "task": None, "tasks": None,
                              "locking": False}]}
         entries = [("project.registered", "owner/p01", {"root": "/srv/p01"}),
+                   ("project.registered", "owner/p00", {"root": "/srv/p00"}),
                    (deliveries.DELIVERY_SEEN, "owner/p01", run),
                    (deliveries.DELIVERY_SEEN, "owner/p00", other)]
         for root, commit in (("/srv/p01", "c" * 40), ("/srv/p00", "d" * 40)):
@@ -3332,6 +3333,43 @@ class QuestionRecordsServiceTest(QuestionCase):
             self.assertNotIn(other, ask.records)
         self.assertEqual([r[0] for r in self.question_rows()][rows_before:], [ASKED, ANSWERED_KIND])
         self.assertEqual(len(self.question_rows()), rows_before + 2)
+
+    def test_an_all_projects_question_reads_every_projects_records_and_stores_no_work(self):
+        svc = self.arrange()
+        other = "owner/p00"
+        svc._owner_notices = {
+            WHY: (sprints.Notice(1, "2026-11-17T08:00:03+00:00", "heads-up", "p01 is paused"),),
+            other: (sprints.Notice(2, "2026-11-17T08:00:04+00:00", "heads-up", "p00 note"),)}
+        for project, issue in ((WHY, 5), (other, 6)):
+            svc._inbox[(project, f"{project}#{issue}/1")] = view.InboxRecord(
+                {"key": f"{project}#{issue}/1", "project_id": project, "repo": project, "issue": issue,
+                 "comment_id": 11, "url": "https://example.test/x", "reason": "question", "question": "Which one?",
+                 "questions": [], "items": [], "answered": False, "held_work": 1},
+                "2026-11-17T08:00:00+00:00", "2026-11-17T08:00:00+00:00")
+        svc._publish()
+        before = support.log_rows(self.store)
+        svc.ask_project_question(project_question.ALL_PROJECTS, "what are the sprints doing right now?")
+        ask, _cancel = self.asked[-1]
+        records = json.loads(ask.records)
+        sections = question_records.CONSOLE_SECTIONS
+        self.assertEqual((ask.console, ask.project_id, ask.roots), (True, "*", ()))
+        self.assertEqual(sorted(ask.unlisted), ["/srv/p00", "/srv/p01"])
+        self.assertEqual(set(records), {"written_at", "view_at", *sections})
+        self.assertIsNotNone(records["view_at"])
+        for name in sections:
+            with self.subTest(name):
+                self.assertEqual({e["project_id"] for e in records[name]}, {WHY, other})
+        self.assertEqual({e["text"] for e in records["notices"]}, {"p01 is paused", "p00 note"})
+        self.assertEqual({e["goal"] for e in records["sprints"]}, {"g1. More.", "g0. More."})
+        self.assertEqual({e["commit"] for e in records["activations"]}, {"c" * 40, "d" * 40})
+        self.assertEqual({e["run_id"] for e in records["deliveries"]}, {"wf_a", "wf_b"})
+        self.assertEqual({e["issue"] for e in records["held_checks"]}, {7, 9})
+        added = support.log_rows(self.store)[len(before):]
+        self.assertEqual([(row[2], row[3]) for row in added], [(ASKED, "*"), (ANSWERED_KIND, "*")])
+        shown = json.loads(svc.view_bytes)["console_questions"]
+        self.assertEqual(shown["count"], 1)
+        self.assertEqual([q["question"] for t in shown["threads"] for q in t["questions"]],
+                         ["what are the sprints doing right now?"])
 
     def test_the_events_are_read_under_the_lock_that_guards_the_folded_state(self):
         svc = self.arrange()
