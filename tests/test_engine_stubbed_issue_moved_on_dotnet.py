@@ -44,11 +44,11 @@ OVER_THE_RULE = lane_cases.LaneTest.OVER_THE_RULE
 
 
 class IssueMovedTest(Scenario):
-    def stopped_at_lane_gone(self) -> StubbedRun:
+    def stopped_at_gone(self) -> StubbedRun:
         """A run of the direct-lane body whose implementer answered `GONE` and stopped it for the owner, its issue then
         answering `IMPLEMENTED`."""
         run = self.stubbed(replies={**REFUSED_REPLIES, "implement": GONE})
-        self.stopped(run, run.deliver(), "lane-gone", "owner-decision")
+        self.stopped(run, run.deliver(), "gone", "owner-decision")
         run.answer("implement", IMPLEMENTED)
         return run
 
@@ -57,8 +57,26 @@ class IssueMovedTest(Scenario):
         self.assertEqual([e for e in old if e["event"] == "stop_reached"][-1]["stop"], "superseded")
         self.assertEqual([e for e in old if e["event"] == "stop_reached"][-1]["need"], "nothing")
 
+    def test_an_it_does_apply_answer_at_the_gone_stop_of_a_direct_run_runs_implement_again_with_it_and_goes_on(self):
+        run = self.stubbed(replies={**REFUSED_REPLIES, "implement": GONE})
+        self.stopped(run, run.deliver(), "gone", "owner-decision")
+        run.answer("implement", IMPLEMENTED)
+        run.answer("answer-apply", {"reply": {"status": "done", "notes": "already in the worktree", "tests": [],
+                                              "declines": []}, "same_head": {}})
+        answer = run.tmp / "answer.txt"
+        answer.write_text("it does apply", encoding="utf-8")
+
+        done = run.deliver(answer=answer)
+
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.keys(run)[:3], ["implement", "answer-apply", "implement"])  # and on to the review
+        first, applied, second = (launch["prompt"] for launch in run.launches()[:3])
+        self.assertNotIn("BEGIN OWNER ANSWER", first)
+        self.assertIn("it does apply", applied)
+        self.assertIn("it does apply", second)
+
     def test_an_edited_issue_body_supersedes_the_open_run_and_the_new_run_reads_the_lane_again(self):
-        run = self.stopped_at_lane_gone()
+        run = self.stopped_at_gone()
         run.edit_issue(body=OVER_THE_RULE)
 
         self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
@@ -71,7 +89,7 @@ class IssueMovedTest(Scenario):
         self.assertNotEqual(first["digest"], second["digest"])
 
     def test_a_closed_issue_supersedes_the_open_run(self):
-        run = self.stopped_at_lane_gone()
+        run = self.stopped_at_gone()
         run.edit_issue(state="closed")
 
         self.stopped(run, run.deliver(), "setup", "owner-decision")
