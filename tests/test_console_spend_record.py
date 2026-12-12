@@ -216,5 +216,84 @@ class RecordReaderTest(unittest.TestCase):
             db.close()
 
 
+class CountingOpener:
+    """An opener that records each file it opens and the bytes read from it."""
+
+    def __init__(self):
+        self.opened, self.bytes = [], 0
+
+    def __call__(self, path):
+        self.opened.append(Path(path))
+        return _CountingFile(self, open(path, "rb"))
+
+
+class _CountingFile:
+    def __init__(self, owner, handle):
+        self._owner, self._handle = owner, handle
+
+    def seek(self, *args):
+        return self._handle.seek(*args)
+
+    def read(self, count=-1):
+        data = self._handle.read(count)
+        self._owner.bytes += len(data)
+        return data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self._handle.close()
+
+
+class RecordResumeTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name).resolve()
+        self.projects = self.tmp / "projects"
+        slug = self.projects / "-srv-p00"
+        run = slug / "s1" / "subagents" / "workflows" / "r1"
+        run.mkdir(parents=True)
+        self.files = [slug / f"s{k}.jsonl" for k in range(1, 5)]
+        for k, path in enumerate(self.files, 1):
+            path.write_bytes(assistant(f"M{k}", f"s{k}", k) + assistant("SHARED", f"s{k}", 10 * k))
+        self.journal = run / "journal.jsonl"
+        self.journal.write_bytes(json.dumps(
+            {"type": "started", "agentId": "a1", "label": "work", "phase": "implement"}).encode() + b"\n")
+        self.record = self.tmp / "spend-record.sqlite3"
+
+    def start(self, opener=None):
+        reader = spend.SpendReader(opener=opener, record=self.record)
+        self.addCleanup(reader.close)
+        reader.read([self.projects], DAY)
+        return reader
+
+    def test_a_second_start_opens_no_unchanged_file_and_reads_only_new_bytes(self):
+        self.start().close()
+        appended = assistant("NEW", "s2", 77)
+        with open(self.files[1], "ab") as handle:
+            handle.write(appended)
+
+        opener = CountingOpener()
+        resumed = self.start(opener)
+        self.assertEqual(opener.opened, [self.files[1]])
+        self.assertEqual(opener.bytes, len(appended))
+
+        cold = spend.SpendReader()
+        cold.read([self.projects], DAY)
+        warm, expected = resumed.snapshot().totals, cold.snapshot().totals
+        self.assertEqual(set(warm), set(expected))
+        for key, tokens in expected.items():
+            self.assertEqual(warm[key].input, tokens.input)
+            self.assertAlmostEqual(warm[key].dollars, tokens.dollars)
+
+        self.files[2].unlink()
+        again = self.start(opener)
+        self.assertEqual(opener.opened, [self.files[1]])
+        self.assertNotIn(str(self.files[2]), again._record.files())
+        self.assertIn(str(self.files[0]), again._record.files())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ One `SpendRecord` is either `:memory:` (`path` None) or a file created 0600, in 
 
 - `meta`: the price stamp and `since`, the window start the record was last pruned to.
 - `files`: one row per file, keyed by path: inode, size, `mtime_ns` and the offset of its last
-  complete line. A file's `file_id` is stable while its row lives.
+  complete line. A file's `file_id` is stable while its row lives and is never given to another file.
 - `keys`: interned `Key`s. `parts`: one row per (message id, file), WITHOUT ROWID, primary key
   (id, file_id): the read sequence number, the day, the key, the model and the six usage counts
   (input, cache write, cache read, output, 1-hour and 5-minute cache writes). `totals`: the `Tokens`
@@ -49,7 +49,7 @@ _BUSY_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 _SCHEMA = """
 CREATE TABLE meta (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE files (file_id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, inode INTEGER NOT NULL,
+CREATE TABLE files (file_id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, inode INTEGER NOT NULL,
   size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, offset INTEGER NOT NULL);
 CREATE TABLE keys (key_id INTEGER PRIMARY KEY, day TEXT NOT NULL, key TEXT NOT NULL UNIQUE);
 CREATE TABLE parts (id TEXT NOT NULL, file_id INTEGER NOT NULL, seq INTEGER NOT NULL,
@@ -204,6 +204,11 @@ class SpendRecord:
             "mtime_ns = excluded.mtime_ns, offset = excluded.offset",
             (path, inode, size, mtime_ns, offset))
         return self._db.execute("SELECT file_id FROM files WHERE path = ?", (path,)).fetchone()[0]
+
+    def forget_file(self, path: str) -> None:
+        """Drop the row of a file that is no longer listed, as the reader drops its cursor. Its parts stay
+        (they count until their day leaves the window), under a `file_id` no other file gets."""
+        self._db.execute("DELETE FROM files WHERE path = ?", (path,))
 
     def lookup_parts(self, ids: Iterable[str]) -> dict[str, list[Part]]:
         """The stored parts of each message id among `ids` (an id with none is absent)."""

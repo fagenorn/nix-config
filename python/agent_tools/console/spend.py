@@ -414,6 +414,7 @@ class SpendReader:
         self._totals: dict[Key, Tokens] = {}
         self._record_path = record
         self._record: spend_record.SpendRecord | None = None
+        self._rows: dict[str, spend_record.FileRow] = {}
         self._held: dict[str, list[spend_record.Part]] = {}
         self._seq = 0
         self._uncommitted = 0
@@ -440,6 +441,7 @@ class SpendReader:
             self._record = spend_record.SpendRecord(self._record_path, _record_stamp())
             self._seq = self._record.max_seq()
             self._totals = self._record.load_totals()
+            self._rows = self._record.files()
         return self._record
 
     def close(self) -> None:
@@ -514,6 +516,10 @@ class SpendReader:
             if not any(path.is_relative_to(directory) for directory in walk.failed):
                 self._lines.forget(path)
                 self._known.discard(path)
+        for name in sorted(set(self._rows) - {str(path) for path in walk.listed}):
+            if not any(Path(name).is_relative_to(directory) for directory in walk.failed):
+                self._record.forget_file(name)
+                del self._rows[name]
         self._prune(since)
 
     def _children(self, directory: Path, walk: _Walk) -> list[os.DirEntry]:
@@ -586,6 +592,9 @@ class SpendReader:
             self._known.discard(path)
             return
         walk.listed.add(path)
+        if self._unchanged(path, moved):
+            self._known.add(path)
+            return
         chunk = self._lines.read(path)
         if chunk is None:
             self._known.discard(path)
@@ -594,13 +603,32 @@ class SpendReader:
         self._known.add(path)
         if not isinstance(chunk, Chunk):
             return
+        file_id = self._put_row(path)
         if source is None:
             self._journal(run, chunk)
         else:
-            self._transcripts(path, chunk.records, since, source, run, agent)
-            self._uncommitted += 1
-            if self._uncommitted >= COMMIT_EVERY:
-                self._commit()
+            self._transcripts(file_id, chunk.records, since, source, run, agent)
+        if self._uncommitted >= COMMIT_EVERY:
+            self._commit()
+
+    def _unchanged(self, path: Path, moved: os.stat_result) -> bool:
+        """True when the record's row says `path` has not changed, so it need not be opened. A file this
+        reader has not read yet is resumed from its row's offset, the next read taking what grew."""
+        row = self._rows.get(str(path))
+        if row is None or self._lines.place(path) is not None:
+            return False
+        self._lines.resume(path, row.inode, row.offset)
+        return (moved.st_ino, moved.st_size, moved.st_mtime_ns) == (row.inode, row.size, row.mtime_ns)
+
+    def _put_row(self, path: Path) -> int:
+        """Write the row of `path` when its place moved since the last one; its `file_id`."""
+        place, row = self._lines.place(path), self._rows.get(str(path))
+        if row is not None and place == row[2:]:
+            return row.file_id
+        file_id = self._open_record().put_file(str(path), *place)
+        self._rows[str(path)] = spend_record.FileRow(file_id, str(path), *place)
+        self._uncommitted += 1
+        return file_id
 
     def _read_engine(self, root: Path, since: str, walk: _Walk) -> None:
         failures = len(walk.failed)
@@ -686,7 +714,7 @@ class SpendReader:
                 top.add(phase)
                 self._programs[run] = run_program(top)
 
-    def _transcripts(self, path: Path, records: Iterable[dict], since: str, source: str,
+    def _transcripts(self, file_id: int, records: Iterable[dict], since: str, source: str,
                      run: tuple[str, str] | None, agent: str | None) -> None:
         counted = []
         for record in records:
@@ -714,7 +742,6 @@ class SpendReader:
         if not counted:
             return
         record = self._open_record()
-        file_id = record.put_file(str(path), *self._lines.place(path))
         self._held = record.lookup_parts(dict.fromkeys(item[0] for item in counted))
         changed: dict[str, spend_record.Part] = {}
         for ident, key, model, usage, tokens in counted:
