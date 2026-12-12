@@ -194,6 +194,15 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual(look.covers, ("<what the owner looks at>",))
         self.assertEqual(look.criteria[0].measured, "<who judges, where>")
         self.assertEqual(lm.near_misses(template), ())
+        lines = template.splitlines()
+        marker = next(n for n, line in enumerate(lines) if line.startswith("- [ ] [human] before merge:"))
+        self.assertEqual(lines[marker + 1], "  look states: <state>, <state>")
+        filled = template.replace("<state>, <state>", "desk-rows, stopped-runs")
+        self.assertEqual(lm.read_look(filled).states, ("desk-rows", "stopped-runs"))
+        self.assertEqual(lm.states_refusals(filled), ())
+        self.assertEqual(lm.near_misses(filled), ())
+        human = next(line for line in text.splitlines() if line.startswith("- `human`:"))
+        self.assertIn("look states:", human)
         start = text.index("Before publishing, reread each body")
         sentence = text[start : text.index("\n", start)]
         evidence = next(line for line in template.splitlines() if line.startswith("- [ ] [evidence]"))
@@ -201,7 +210,7 @@ class TemplateTest(unittest.TestCase):
         self.assertIn("then run `look-lint --body-file <f>` on it and fix each refusal.", sentence)
 
     def test_the_skill_stays_within_its_budget(self):
-        self.assertTrue(6075 <= len(self.TO_ISSUES.read_bytes()) <= 6378)
+        self.assertTrue(6271 <= len(self.TO_ISSUES.read_bytes()) <= 6574)
 
 
 if __name__ == "__main__":
