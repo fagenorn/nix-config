@@ -73,7 +73,7 @@ Every session with records is confined by path (#2625, ADR-console-134): the hoo
 list of the ask's `roots` (`new_ask(..., roots=)`, the asker's listed checkouts and the engine run directories
 of their projects, the ask's own `root` first) and the hook confines Read, Grep, Glob and the admitted commands
 to them and the records file (`OUTSIDE_ROOT`, `project_question_hook`), refusing the denied paths first
-(`PATH_DENIED`); `settings_document` with a confinement adds `secret_rules` to `DENIED_RULES`. A symlink the
+(`PATH_DENIED`); the ask's `unlisted` (`new_ask(..., unlisted=)`), the registered checkouts the asker is not listed for, is the sixth argument when not empty, so a checkout nested in a listed one stays out of reach; `settings_document` with a confinement adds `secret_rules` to `DENIED_RULES`. A symlink the
 checkout itself holds is part of its declared content, a stated limit (ADR-console-101 D1).
 `checked_question` strips and refuses an empty question or one over `MAX_QUESTION_CHARS`;
 `parse_request` reads the page's strict JSON body of exactly `project_id` and `question`
@@ -563,6 +563,7 @@ class Ask:
     records: str | None = None
     deep: bool = False
     roots: tuple[str, ...] = ()
+    unlisted: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -639,12 +640,12 @@ def new_ask(question_id: str, project_id: str, root: str, question: str, profile
             routes: Sequence[Route], settings_dir: Path, *, session_id: str,
             thread: Sequence[Turn] = (), repo: str | None = None,
             unset: Sequence[str] = (), records: str | None = None, deep: bool = False,
-            roots: Sequence[str] = ()) -> Ask:
+            roots: Sequence[str] = (), unlisted: Sequence[str] = ()) -> Ask:
     if deep and records is None:
         raise ValueError(DEEP_NEEDS_RECORDS)
     return Ask(question_id, project_id, root, question, profile, tuple(routes),
                Path(settings_dir) / (question_id + SETTINGS_SUFFIX), session_id, tuple(thread), repo,
-               tuple(unset), records, deep, tuple(roots))
+               tuple(unset), records, deep, tuple(roots), tuple(unlisted))
 
 
 def model_of(ask: Ask) -> str:
@@ -855,7 +856,8 @@ def session_environment(ask: Ask, environ: Mapping[str, str]) -> dict[str, str]:
 
 def _write_settings(ask: Ask) -> None:
     roots = json.dumps(list(dict.fromkeys((ask.root, *ask.roots))), separators=(",", ":"))
-    confinement = ((str(private_dir(ask)), str(records_path(ask)), roots)
+    unlisted = (json.dumps(list(ask.unlisted), separators=(",", ":")),) if ask.unlisted else ()
+    confinement = ((str(private_dir(ask)), str(records_path(ask)), roots, *unlisted)
                    if ask.records is not None else None)
     directory = ask.settings.parent
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)

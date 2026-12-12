@@ -419,6 +419,15 @@ class GuestQuestionTest(GuestCase):
         self.assertIn("/srv/engine-runs/run-1", svc._question_roots(None))
         self.assertEqual(svc._question_roots(COLLEAGUE), ("/srv/p01",))
 
+    def test_a_guests_session_names_the_unlisted_checkouts_and_the_owners_names_none(self):
+        svc, _ = self.question_service(project_question_dispatch=lambda job: job())
+        inner = types.SimpleNamespace(root="/srv/p01/vendor/inner")
+        with mock.patch.dict(svc._states, {"owner/inner": inner}):
+            self.assertEqual(
+                svc._question_unlisted(COLLEAGUE), ("/srv/p00", "/srv/p01/vendor/inner"))
+            self.assertEqual(svc._question_unlisted(None), ())
+        self.assertEqual(svc._question_unlisted(COLLEAGUE), ("/srv/p00",))
+
     def test_a_guest_revoked_while_their_question_waits_starts_no_session(self):
         jobs = []
         svc, asked = self.question_service(project_question_dispatch=jobs.append)

@@ -7488,7 +7488,8 @@ class ConsoleService(ActionPermit):
                                         Path(self._store).with_name(project_question.SETTINGS_DIR),
                                         session_id=session_id, thread=thread, repo=reach.repo,
                                         unset=reach.unset, records=records, deep=deep,
-                                        roots=self._question_roots(guest_login))
+                                        roots=self._question_roots(guest_login),
+                                        unlisted=self._question_unlisted(guest_login))
                                     try:
                                         outcome = self._project_asker(ask, self._stop)
                                     except Exception as error:
@@ -7524,6 +7525,16 @@ class ConsoleService(ActionPermit):
                 roots += [str(self._engine.root / run.run) for run in self._engine_states
                           if run.project in listed and run.project in self._states]
         return tuple(dict.fromkeys(roots))
+
+    def _question_unlisted(self, guest_login: str | None = None) -> tuple[str, ...]:
+        """The checkouts of the registered projects the asker is not listed for, which the hook keeps out of reach even
+        where one lies inside a listed checkout (ADR-console-134): none for the owner."""
+        with self._ingest:
+            listed = (frozenset(self._states) if guest_login is None
+                      else self._access.colleagues.get(guest_login, frozenset()))
+            held = [state.root for project, state in self._states.items() if project not in listed]
+            roots = {state.root for project, state in self._states.items() if project in listed}
+        return tuple(root for root in dict.fromkeys(held) if root not in roots)
 
     def _question_spend_unread(self) -> bool:
         """Under the ingest lock: whether a question session ended after the read that built the spend view began (ADR-console-134).

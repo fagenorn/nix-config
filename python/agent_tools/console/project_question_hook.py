@@ -4,7 +4,7 @@ Why. The console answers an owner's question about a registered project with a C
 run in that project's folder. The session only reads: this hook is the one place that decides, for
 every tool call, whether the call is a read. It is a packaged sibling run by the console's own
 interpreter as `python -m agent_tools.console.project_question_hook '<allowed json>' '<repo>' ['<private dir>'
-'<records file>' ['<roots json>']]`; it has no
+'<records file>' ['<roots json>' ['<unlisted json>']]]`; it has no
 command-table row (ADR-console-058) and imports only the standard library.
 
 Input. `argv[1]` is the allowed commands: a JSON list of non-empty lists of non-empty strings, each
@@ -135,12 +135,17 @@ that names a path outside the roots (a database of another checkout) is refused 
 `reads_denied` would refuse) is given `OUTSIDE_ROOT` in place of that sentence, except a lifecycle verb,
 which keeps `LIFECYCLE_DENIED`. The protected checks run first, so a transcript or another question's
 records keep `RECORDS_DENIED`. A search walk inside a root keeps the symlink rule above and also refuses a symlink whose real path is outside
-every root (`OUTSIDE_ROOT`): a link to a checkout the asker is not listed for is not part of the allowed content. Confinement is of the
+every root (`OUTSIDE_ROOT`), a link into `STORE` apart (the profile and result links a devenv or nix checkout holds are harmless and walked like any other):
+a link to a checkout the asker is not listed for is not part of the allowed content. An optional `argv[6]`, the real
+paths of the registered checkouts the asker is not listed for (`Confinement.unlisted`, `parse_roots`), makes the most specific
+registered checkout win: a path inside one of them that lies deeper than the deepest root holding it is `OUTSIDE_ROOT`
+(`_outside`), and the walk is `OUTSIDE_ROOT` when it enters one of them by identity. A search walk that lists a `secrets.yaml` file
+in a folder named `secrets` is `SECRET_IN_SEARCH`, as a `.env` file is `ENV_IN_SEARCH`. Confinement is of the
 session's own tool calls; the child processes of a declared read-only command are outside it (ADR-console-058).
 
 Output. Stdout is exactly one line, `json.dumps(output(decision, reason))`, the client's PreToolUse
 wire format. Exactly two arguments (`<allowed> <repo>`), four (`<allowed> <repo> <private dir> <records
-file>`) or five (those and `<roots json>`) are required; any other count, a four-argument form `parse_confinement` refuses, an unparseable
+file>`), five (those and `<roots json>`) or six (those and `<unlisted json>`) are required; any other count, a four-argument form `parse_confinement` refuses, an unparseable
 argument, or unreadable stdin (JSON nested deeper than the recursion limit included), prints the
 `MALFORMED` deny.
 The exit status is 0 in every case. A hook process that gives no decision (a timeout, an
@@ -245,6 +250,11 @@ BRACES_UNCHECKED = (
     "This pattern names more than {limit} brace alternatives, too many to check against the "
     "console's own files, so it was refused: use fewer alternatives."
 )
+SECRET_IN_SEARCH = (
+    "A secrets.yaml file of a secrets folder lies under this search path and this session never reads one, so "
+    "the search was refused: search a narrower path that holds none, such as a source folder."
+)
+STORE = "/nix/store"
 WALK_LIMIT = 100_000
 WALK_SECONDS = 5.0
 BRACE_LIMIT = 64
@@ -264,6 +274,7 @@ class Confinement:
     session: str | None = None
     roots: tuple[str, ...] | None = None
     denied: tuple[str, ...] = ()
+    unlisted: tuple[str, ...] = ()
 
     @property
     def protected(self) -> tuple[str, ...]:
@@ -383,7 +394,8 @@ def parse_roots(text: str) -> tuple[str, ...]:
 
 
 def parse_confinement(private: str, records: str, environ: Mapping[str, str] | None = None,
-                      roots: Sequence[str] | None = None) -> Confinement:
+                      roots: Sequence[str] | None = None,
+                      unlisted: Sequence[str] = ()) -> Confinement:
     """The confinement of two paths; `ValueError` unless both are absolute and `records` is strictly inside.
 
     The `roots`, the checkouts and run directories a session is confined to, must be absolute and not
@@ -402,8 +414,11 @@ def parse_confinement(private: str, records: str, environ: Mapping[str, str] | N
         if any(_inside(root, real_private) for root in real_roots):
             raise ValueError("a root is inside the private directory")
     environ = os.environ if environ is None else environ
+    if not all(isinstance(root, str) and os.path.isabs(root) for root in unlisted):
+        raise ValueError("an unlisted checkout is not absolute")
     return Confinement(real_private, real_records, transcript_dirs(environ), roots=real_roots,
-                       denied=secret_paths(real_private, environ))
+                       denied=secret_paths(real_private, environ),
+                       unlisted=tuple(dict.fromkeys(os.path.realpath(root) for root in unlisted)))
 
 
 def parse_allowed(text: str) -> tuple[tuple[str, ...], ...]:
@@ -570,16 +585,22 @@ def _outside(text: str, base: str, c: Confinement) -> bool:
     if c.roots is None or not text:
         return False
     path = _resolve(text, base)
-    return not (_same_file(path, c.records) or _own_results(path, c)
-                or any(_inside(path, root) for root in c.roots))
+    if _same_file(path, c.records) or _own_results(path, c):
+        return False
+    deepest = max((len(root) for root in c.roots if _inside(path, root)), default=-1)
+    # The most specific registered checkout wins: a checkout the asker is not listed for, nested in a listed one, is outside.
+    return deepest < 0 or any(len(held) > deepest and _inside(path, held) for held in c.unlisted)
+
+
+def _secret_store_name(path: str) -> bool:
+    """Whether `path` names a `secrets.yaml` in a folder named `secrets` (names compare without case)."""
+    return (os.path.basename(path).casefold() == "secrets.yaml"
+            and os.path.basename(os.path.dirname(path)).casefold() == "secrets")
 
 
 def _secret_path(path: str, c: Confinement) -> bool:
     """Whether the real `path` is a denied name or is, lies inside or is an ancestor of a denied path."""
-    name = os.path.basename(path)
-    if ENV_FILE.fullmatch(name) or (
-            name.casefold() == "secrets.yaml"
-            and os.path.basename(os.path.dirname(path)).casefold() == "secrets"):
+    if ENV_FILE.fullmatch(os.path.basename(path)) or _secret_store_name(path):
         return True
     return any(_inside(path, held) or _inside(held, path) for held in c.denied)
 
@@ -625,6 +646,7 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
     unchecked = SEARCH_UNCHECKED.format(limit=WALK_LIMIT)
     held = {identity for identity in map(_identity, c.protected) if identity is not None}
     secret = {identity for identity in map(_identity, c.denied) if identity is not None}
+    unlisted = {identity for identity in map(_identity, c.unlisted) if identity is not None}
     path_denied = PATH_DENIED
     deadline = time.monotonic() + WALK_SECONDS
     visited: set[tuple[int, int]] = set()
@@ -641,6 +663,8 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
             return denied
         if identity in secret:
             return path_denied
+        if identity in unlisted:
+            return _outside_root(c)  # a registered checkout the asker is not listed for, nested in a listed one
         if identity not in visited:
             visited.add(identity)
             pending.append(real)
@@ -667,14 +691,16 @@ def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | N
                     return denied
                 if _secret(real, "/", c):
                     return path_denied
-                if _outside(real, "/", c):
-                    return _outside_root(c)  # a link out of every root: a search would read the unlisted checkout it names
+                if not _inside(real, STORE) and _outside(real, "/", c):
+                    return _outside_root(c)  # a link out of every root (a store link apart): a search would read the unlisted checkout it names
                 walk = os.path.isdir(real)
             else:
                 real, walk = entry.path, entry.is_dir(follow_symlinks=False)
             if (env_files and not walk and ENV_FILE.fullmatch(entry.name)
                     and not ENV_TEMPLATE.fullmatch(entry.name)):
                 return ENV_IN_SEARCH
+            if env_files and not walk and _secret_store_name(entry.path):
+                return SECRET_IN_SEARCH
             found = enter(real) if walk else None
             if found is not None:
                 break
@@ -872,12 +898,13 @@ def output(decision: str, reason: str) -> dict:
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     try:
-        if len(arguments) not in (2, 4, 5):
+        if len(arguments) not in (2, 4, 5, 6):
             raise ValueError("the hook takes the allowed commands, the repository and a confinement")
         allowed = parse_allowed(arguments[0])
         repo = parse_repo(arguments[1])
         confinement = (parse_confinement(*arguments[2:4],
-                                         roots=parse_roots(arguments[4]) if len(arguments) == 5 else None)
+                                         roots=parse_roots(arguments[4]) if len(arguments) >= 5 else None,
+                                         unlisted=parse_roots(arguments[5]) if len(arguments) == 6 else ())
                        if len(arguments) >= 4 else None)
         document = json.loads(sys.stdin.read())
     except (IndexError, ValueError, RecursionError, OSError):

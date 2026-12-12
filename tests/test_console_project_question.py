@@ -1470,6 +1470,72 @@ class DeepHookTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.decision(name, tool_input), ("deny", self.outside()))
 
+    def test_a_link_into_the_store_is_walked_where_a_link_to_an_unlisted_checkout_is_refused(self):
+        store = self.t / "store" / "profile"
+        store.mkdir(parents=True)
+        (store / "tool").write_text("x\n")
+        (self.root / ".devenv").mkdir()
+        (self.root / ".devenv" / "profile").symlink_to(store)
+        for name, tool_input in (("Grep", {"pattern": "x"}), ("Glob", {"pattern": "**/*.py"})):
+            with self.subTest(name=name):
+                self.assertEqual(self.decision(name, tool_input), ("deny", self.outside()))
+                with mock.patch.object(hook, "STORE", str(self.t / "store")):
+                    self.assertEqual(self.decision(name, tool_input), ("allow", hook.ALLOWED))
+        (self.root / "elsewhere").symlink_to(self.other)
+        with mock.patch.object(hook, "STORE", str(self.t / "store")):
+            self.assertEqual(self.decision("Grep", {"pattern": "x"}), ("deny", self.outside()))
+
+    def test_a_checkout_nested_in_a_listed_one_that_the_asker_is_not_listed_for_is_outside(self):
+        nested = self.root / "vendor" / "inner"
+        nested.mkdir(parents=True)
+        (nested / "notes.txt").write_text("x\n")
+        (self.root / "vendor" / "own.txt").write_text("x\n")
+        self.assertEqual(
+            self.decision("Read", {"file_path": str(nested / "notes.txt")}), ("allow", hook.ALLOWED))
+        self.rest = [*self.rest, json.dumps([str(nested)])]
+        rows = (
+            ("a file of it", "Read", {"file_path": str(nested / "notes.txt")}),
+            ("a search of it", "Grep", {"pattern": "x", "path": str(nested)}),
+            ("a glob of it", "Glob", {"pattern": "*", "path": str(nested)}),
+            ("a search of the listed checkout", "Grep", {"pattern": "x"}),
+            ("a glob of the listed checkout", "Glob", {"pattern": "**/*.txt"}),
+        )
+        for label, name, tool_input in rows:
+            with self.subTest(label):
+                self.assertEqual(self.decision(name, tool_input), ("deny", self.outside()))
+        self.assertEqual(
+            self.decision("Read", {"file_path": str(self.root / "vendor" / "own.txt")}),
+            ("allow", hook.ALLOWED))
+
+    def test_a_search_that_lists_the_secret_store_file_is_refused_as_a_direct_read_is(self):
+        (self.root / "secrets").mkdir()
+        (self.root / "secrets" / "secrets.yaml").write_text("k: v\n")
+        self.assertEqual(
+            self.decision("Read", {"file_path": str(self.root / "secrets" / "secrets.yaml")}),
+            ("deny", hook.PATH_DENIED))
+        for name, tool_input in (("Grep", {"pattern": "k"}), ("Glob", {"pattern": "**/*.yaml"})):
+            with self.subTest(name=name):
+                self.assertEqual(self.decision(name, tool_input), ("deny", hook.SECRET_IN_SEARCH))
+        (self.root / "other.yaml").write_text("k: v\n")
+        self.assertEqual(
+            self.decision("Grep", {"pattern": "k", "path": str(self.root / "other.yaml")}),
+            ("allow", hook.ALLOWED))
+
+    def test_the_ask_hands_the_hook_its_unlisted_checkouts_as_the_sixth_argument(self):
+        for unlisted, count in (((), 5), ((str(self.other),), 6)):
+            with self.subTest(unlisted=unlisted):
+                ask = dataclasses.replace(self.ask, unlisted=unlisted)
+                project_question._write_settings(ask)
+                try:
+                    document = json.loads(ask.settings.read_text())
+                finally:
+                    ask.settings.unlink()
+                words = shlex.split(document["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+                rest = words[len(siblings.sibling_argv(project_question.HOOK_MODULE)):]
+                self.assertEqual(len(rest), count)
+                if unlisted:
+                    self.assertEqual(json.loads(rest[5]), [str(self.other)])
+
     def test_a_bad_root_is_malformed(self):
         private, records = str(self.state), str(self.own)
         for root in ("rel", str(self.state / "x")):
