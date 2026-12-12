@@ -38,7 +38,7 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    `<run-dir>/look/<head>/` whole and never merges with it.
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path", "id"}]}}`, each path
    absolute and each `id` (issue 2707) the sha256 of that picture's bytes, the id the console gives the file once uploaded, which
-   the console reads a look card's pictures against (`shot_pictures`(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`, with the ids `shoot` recorded in the folder's `ids.json`, never a hash of the files again: a file replaced since is refused as `Replaced`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
+   the console reads a look card's pictures against (`shot_pictures`(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`, with the ids `shoot` recorded in the folder's `ids.json`, never a hash of the files again: a file replaced since, or a folder with no record, is refused as `Replaced`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
    "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
    command exits non-zero or times out, the after run wrote no `.png` (or neither run did: "the before run wrote no PNG"), wrote a `.png` the console would refuse
    (`console.pictures.checked_png`) or over `MAX_BYTES`, left no readable `output`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
@@ -256,8 +256,8 @@ def shot_pictures(run_dir: str, head: str) -> list[dict]:
     A run's pictures are its regular `*.png` files sorted by name. A folder that lacks `after` pictures, or
     a `before` folder, names none; an empty `before` folder is an after-only look. Each `id` is the one `shoot` recorded in
     `ids.json` when it copied the bytes (issue 2707), never a hash of the file as it is now: a file that no longer hashes to
-    its recorded id (or a name the record lacks) raises `Replaced`. A folder with no record (one an older `shoot` left)
-    takes the hash of each file.
+    its recorded id (or a name the record lacks) raises `Replaced`, and so does a folder with pictures and no record (one an older
+    `shoot` left, or one whose record was deleted): the files are never hashed to stand for the shoot's ids.
     """
     final = Path(os.path.abspath(run_dir)) / "look" / head
     names: dict[str, list[str]] = {}
@@ -269,21 +269,22 @@ def shot_pictures(run_dir: str, head: str) -> list[dict]:
         except OSError:
             return []
         names[run] = [path.name for path in found]
+    if not names["after"]:
+        return []
     recorded = _recorded_ids(final)
-    if recorded is not None:
-        for run in ids:
-            if ids[run] != recorded.get(run):
-                raise Replaced(f"a picture of {final} is not the one the shoot copied")
-            ids[run] = recorded[run]
-    return listed(final, names, ids) if names["after"] else []
+    for run in ids:
+        if ids[run] != recorded.get(run):
+            raise Replaced(f"a picture of {final} is not the one the shoot copied")
+        ids[run] = recorded[run]
+    return listed(final, names, ids)
 
 
-def _recorded_ids(final: Path) -> dict | None:
-    """The `ids.json` `shoot` wrote into `final`, or None when there is none; `Replaced` when it cannot be read."""
+def _recorded_ids(final: Path) -> dict:
+    """The `ids.json` `shoot` wrote into `final`; `Replaced` when there is none or it cannot be read."""
     try:
         recorded = json.loads((final / IDS_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return None
+        raise Replaced(f"{final} has no {IDS_FILE}, so no shoot is known to have copied its pictures") from None
     except (OSError, ValueError):
         raise Replaced(f"{final / IDS_FILE} cannot be read") from None
     if not (isinstance(recorded, dict) and all(isinstance(recorded.get(run), dict) for run in ("before", "after"))):

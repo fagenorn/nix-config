@@ -6,6 +6,7 @@ a recorded pair whose before file has since gone, is no after-only shoot.
 
 Run: just agent-workflow-tests
 """
+import hashlib
 import json
 import tempfile
 import unittest
@@ -21,6 +22,13 @@ from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- modul
 TIER = "fast"
 
 HEAD = "a" * 40
+
+
+def record_ids(final):
+    """The `ids.json` a shoot writes into `final`: run -> file name -> sha256 of the bytes it copied."""
+    ids = {run: {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((final / run).glob("*.png"))}
+           for run in ("before", "after")}
+    (final / "ids.json").write_text(json.dumps(ids), encoding="utf-8")
 NEW_STATE = "No picture was taken of this page state at main, so the shoot cannot tell whether main ran it."
 OPTIONS = ["Approve this version", "Ask for changes"]
 
@@ -52,6 +60,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
             for name in found:
                 (self.final / run / name).parent.mkdir(parents=True, exist_ok=True)
                 (self.final / run / name).write_bytes(f"{run}/{name}".encode())  # each picture has bytes, so an id, of its own
+        record_ids(self.final)
         stop = look_shoot.shot_pictures(str(self.run_dir), HEAD)
         self.record(stop)
         return stop
@@ -205,6 +214,7 @@ class LookCardAgainstShootTest(unittest.TestCase):
         (run / "look" / HEAD / "before").mkdir(parents=True)
         (run / "look" / HEAD / "after").mkdir()
         (run / "look" / HEAD / "after" / "settings-1280.png").write_bytes(b"png")
+        record_ids(run / "look" / HEAD)
         stop = look_shoot.shot_pictures(str(run), HEAD)
         self.record(stop, run)
         with mock.patch.object(engine_ledger, "runs_root", return_value=home / ".agents" / "state" / "engine" / "runs"):

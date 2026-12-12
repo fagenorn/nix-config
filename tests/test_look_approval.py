@@ -40,6 +40,13 @@ TESTF = "tests/test_console_page.py"
 PULL_ARGV = ["api", f"repos/{SLUG}/pulls/{PR}"]
 
 
+def record_ids(folder):
+    """The `ids.json` `look_shoot.shoot` writes into `folder`: run -> file name -> sha256 of the bytes it copied."""
+    ids = {run: {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((folder / run).glob("*.png"))}
+           for run in ("before", "after")}
+    (folder / "ids.json").write_text(json.dumps(ids), encoding="utf-8")
+
+
 def comment(cid, body, association="OWNER"):
     return {"id": cid, "body": body, "updated_at": T0, "created_at": T0,
             "author_association": association, "user": {"login": "octo"}}
@@ -1029,6 +1036,7 @@ class CarryVerbTest(unittest.TestCase):
                            **(changed or {})}.items():
             (folder / name).parent.mkdir(parents=True, exist_ok=True)
             (folder / name).write_bytes(data)
+        record_ids(folder)
 
     def three(self):
         return lm.picture_digest([("before", lm.picture_id(b"before")), ("after", lm.picture_id(b"after")),
@@ -1135,6 +1143,17 @@ class CarryVerbTest(unittest.TestCase):
         code, out = self.rematch()
         self.assertEqual((code, out["error"]), (2, "usage"))
 
+    def test_rematch_refuses_a_folder_whose_record_was_deleted_and_a_picture_swapped(self):
+        """Issue 2707: a folder with no `ids.json` is never read by hashing its files, so deleting the record gets nothing through."""
+        self.shot(HEAD)
+        folder = self.tmp / "run" / "look" / HEAD
+        (folder / "ids.json").unlink()
+        (folder / "after" / "z.png").write_bytes(b"swapped after the shoot")
+        self.seed([], self.screenshots_merge())
+        code, out = self.rematch()
+        self.assertEqual((code, out["error"]), (2, "usage"))
+        self.assertIn("no ids.json", out["detail"])
+
     def test_rematch_says_which_states_the_before_run_took_a_picture_of_and_names_none_it_cannot_tell(self):
         """Issue 2707: a stop names the states the before run is known to have run; an after-only stop names none."""
         folder = self.tmp / "run" / "look" / HEAD
@@ -1150,6 +1169,7 @@ class CarryVerbTest(unittest.TestCase):
                 for path, data in files.items():
                     (folder / path).parent.mkdir(parents=True, exist_ok=True)
                     (folder / path).write_bytes(data)
+                record_ids(folder)
                 self.world = ForgeWorld(self)
                 self.seed([], self.screenshots_merge())
                 code, out = self.rematch()
