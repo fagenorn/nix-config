@@ -686,6 +686,8 @@ class GuestWriteTableTest(GuestWriteCase):
         bodies = self.bodies(*made["mine"])
         rows += [(f"{route} extra member", route, {**bodies[route], "by": "owner"}, 400,
                   BAD[route]) for route in sorted(service.GUEST_WRITES - QUESTION_WRITES)]
+        rows.append(("/api/project-question extra member", "/api/project-question",  # a guest's author is the door's, never the body's
+                     {"project_id": "owner/p01", "question": "why did it fail?", "by": "owner"}, 400, "bad question"))
         return rows
 
     def test_every_page_write_refuses_the_guest_with_nothing_appended(self):

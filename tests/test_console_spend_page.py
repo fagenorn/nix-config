@@ -30,6 +30,7 @@ class Node {
   setAttribute(name, value) { this.attrs[name] = String(value); }
   addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); }
   appendChild(child) { this.children.push(child); return child; }
+  get firstChild() { return this.children.length ? this.children[0] : null; }
   replaceChildren(...nodes) { this.children = nodes; }
   submit() { REQUESTS.push(["submit", this.tagName]); }
   set textContent(text) { this.children = [{text: String(text)}]; }
@@ -388,6 +389,20 @@ class SpendRenderTest(unittest.TestCase):
         self.assertEqual([n["text"] for n in find(section, "p", "empty")], ["Nothing in this span."])
         self.assertEqual([n["text"] for n in find(section, "p", "tokens questions-budget")],
                          ["Questions today: ~$3.50 of $3.00 for you, ~$4.00 of $10.00 for everyone."])
+
+    def test_the_questions_budget_sits_in_the_questions_row_when_the_span_holds_one(self) -> None:
+        fx = spend_view_fixture()
+        fx["spend"]["questions_budget"] = {"mine": 1.0, "mine_limit": 3, "all": 2.0, "all_limit": 10}
+        week, today = render_spend([
+            {"frame": fx}, {"snapshot": True}, {"click": "Today"}, {"snapshot": True}])["snapshots"]
+        line = ["Questions today: ~$1.00 of $3.00 for you, ~$2.00 of $10.00 for everyone."]
+        for label, snap in (("7 days", week), ("Today", today)):
+            with self.subTest(label):
+                (section,) = [s for s in find(snap["breakdowns"], "section", "breakdown")
+                              if s["children"][0]["text"] == "By aspect"]
+                rows = {find(r, "span", "row-name")[0]["text"]: r for r in find(section, "li", "row")}
+                self.assertEqual([n["text"] for n in find(rows["Questions"], "p", "tokens questions-budget")], line)
+                self.assertEqual([n["text"] for n in find(section, "p", "tokens questions-budget")], line)  # once, in that row
 
     def test_every_dollar_figure_is_labelled_an_estimate(self) -> None:
         fx = spend_view_fixture()

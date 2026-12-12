@@ -334,6 +334,23 @@ class GuestQuestionTest(GuestCase):
                                  {"project_id": "owner/p01", "thread_id": "x" * 8_000_000})
         self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
 
+    def test_a_guest_question_body_naming_an_author_is_refused_with_no_row_and_no_session(self):
+        self.seed()
+        asked = []
+        svc = self.start(
+            project_asker=lambda ask, cancel: asked.append(ask),
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": []}
+        rows = lambda: [row for row in support.log_rows(self.store) if row[2].startswith("project_question.")]  # noqa: E731
+        before = rows()
+        for forged in ({"by": "owner"}, {"by": COLLEAGUE}, {"by": None}):
+            with self.subTest(forged=forged):
+                status, _ = self.post(svc, "/api/project-question",
+                                      {"project_id": "owner/p01", "question": "why?", **forged})
+                self.assertEqual(status, 400)
+                self.assertEqual((rows(), asked), (before, []))
+
     def test_a_guest_asks_only_about_listed_projects_and_the_records_hold_no_spend_or_account_name(self):
         self.seed()
         self.append([

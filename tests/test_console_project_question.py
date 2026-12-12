@@ -2496,8 +2496,9 @@ class QuestionThreadViewTest(unittest.TestCase):
         self.assertEqual([[x["id"] for x in t["questions"]] for t in threads],
                          [["q2", "q4"], ["q1", "q3"]])
         self.assertEqual([t["follow_up"] for t in threads], [False, True])
+        self.assertEqual([t["last_seq"] for t in threads], [8, 6])  # the log's own order of each thread's last question
         for thread in threads:
-            self.assertEqual(set(thread), {"id", "questions", "follow_up"})
+            self.assertEqual(set(thread), {"id", "questions", "follow_up", "last_seq"})
             for question in thread["questions"]:
                 self.assertEqual(set(question), QUESTION_KEYS)
         self.assertIsNone(bare["entries"][0]["questions"])

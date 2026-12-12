@@ -3040,18 +3040,21 @@ function syncChat() {
   const chosen = open !== null ? open.project : chatChosen();
   const state = chatState(open);
   const sending = state !== null && state.phase === "sending";
+  // Waiting is the last question still working or a follow-up not yet carried; a thread that cannot be continued (another person's, or its last question failed) is only read, with Send off.
+  const lastQuestion = open === null ? null : open.thread.questions[open.thread.questions.length - 1];
   const waiting = open !== null
-    && (open.thread.follow_up !== true || followOutstanding(followKey(open.project, open.thread.id), open.thread).length > 0);
+    && (lastQuestion.state === "working" || followOutstanding(followKey(open.project, open.thread.id), open.thread).length > 0);
+  const readOnly = open !== null && open.thread.follow_up !== true;
   // Each write is made only when it changes something, so a frame that changes nothing here mutates nothing.
   if (chatUi.field.value !== words) chatUi.field.value = words;
   const pick = chosen === null ? "" : chosen;
   if (chatUi.picker.value !== pick) chatUi.picker.value = pick;
   if (chatUi.picker.disabled !== (open !== null)) chatUi.picker.disabled = open !== null;
-  const about = open !== null ? (waiting ? "Waiting for the answer in " : "Following up in ") + chosen
+  const about = open !== null ? (waiting ? "Waiting for the answer in " : readOnly ? "Reading " : "Following up in ") + chosen
     : chosen !== null ? "Asking about " + chosen
     : chatList.length === 0 ? "No project to ask about" : "Choose the project this is about";
   if (chatUi.about.textContent !== about) chatUi.about.textContent = about;
-  const blocked = sending || waiting || chosen === null || words.trim() === "";
+  const blocked = sending || waiting || readOnly || chosen === null || words.trim() === "";
   if (chatUi.send.disabled !== blocked) chatUi.send.disabled = blocked;
   if (chatUi.busy !== sending) {
     chatUi.busy = sending;
@@ -3194,8 +3197,10 @@ function chatThreads() {
   for (const project of chatList) {
     for (const thread of askThreads(project)) found.push({ project: project.project_id, thread, last: thread.questions[thread.questions.length - 1].asked_at });
   }
+  // Two questions logged in one millisecond are told apart by the log's own order, the thread's `last_seq`.
+  const seqOf = (entry) => (Number.isFinite(entry.thread.last_seq) ? entry.thread.last_seq : 0);
   return found.map((entry, order) => ({ ...entry, order, at: Date.parse(entry.last) }))
-    .sort((a, b) => (Number.isNaN(b.at) ? 0 : b.at) - (Number.isNaN(a.at) ? 0 : a.at) || a.order - b.order);
+    .sort((a, b) => (Number.isNaN(b.at) ? 0 : b.at) - (Number.isNaN(a.at) ? 0 : a.at) || seqOf(b) - seqOf(a) || a.order - b.order);
 }
 function chatThreadItem(projectId, thread, open) {
   const item = el("li", "chat-thread-item");

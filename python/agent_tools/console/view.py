@@ -3029,7 +3029,8 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
 
     A follow-up and Dig deeper are refused on a thread another person started (`project_question.THREAD_NOT_YOURS`),
     so a colleague's thread on the owner's page has `follow_up` and its `deep_offer` false. A colleague's view holds
-    only their own threads (`guest.own_questions`), so there every thread is theirs to continue.
+    only their own threads (`guest.own_questions`), so there every thread is theirs to continue. A thread carries its last
+    question's log `last_seq`, which orders threads of different projects asked within one millisecond.
     """
     deep_text = _deep_text(questions, spend)
     lasts = {group[-1].question_id for group in project_question.threads(questions)
@@ -3081,6 +3082,7 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     return {"label": QUESTIONS_LABEL, "count": len(threads),
             "threads": [{"id": group[0].thread_id or group[0].question_id,
                          "questions": [one(q) for q in group],
+                         "last_seq": group[-1].seq,
                          "follow_up": (group[-1].state == project_question.ANSWERED
                                       and (not owner_view or group[0].by is None))}
                         for group in threads]}

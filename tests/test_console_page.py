@@ -1365,9 +1365,10 @@ def asking(entry: dict, *threads: dict) -> dict:
         "label": "Questions", "count": len(threads), "threads": list(threads)}}
 
 
-def thread(*questions: dict, follow_up: bool | None = None) -> dict:
+def thread(*questions: dict, follow_up: bool | None = None, last_seq: int | None = None) -> dict:
     """One question thread as the view carries it, oldest question first, its id the first question's id."""
     return {"id": questions[0]["id"], "questions": list(questions),
+            **({} if last_seq is None else {"last_seq": last_seq}),
             "follow_up": questions[-1]["state"] == "answered" if follow_up is None else follow_up}
 
 
@@ -2595,6 +2596,31 @@ class PageFollowUpTest(unittest.TestCase):
         self.assertEqual(json.loads(post["body"]),
                          {"project_id": "owner/p00", "question": text, "thread_id": "q4"})
         self.assertIn("X-Console-Token", post["headers"])
+
+    def test_two_threads_asked_in_one_millisecond_list_in_the_order_the_log_took_them_whichever_project_comes_first(self) -> None:
+        same = utc(10000)
+        earlier = ask(id="q30", question="asked first?", asked_at=same, state="answered", state_text="Answered",
+                      answered_at=utc(5000), answer="Yes.")
+        later = ask(id="q31", question="asked second?", asked_at=same, state="answered", state_text="Answered",
+                    answered_at=utc(5000), answer="Yes.")
+        (snap,) = render([self.begin, {"frame": view([
+            asking(project(0, []), thread(earlier, last_seq=7)), asking(project(1, []), thread(later, last_seq=8))])},
+            {"snapshot": "page"}])
+        (chat,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+        self.assertEqual([full(n) for n in self.found(chat, "chat-thread-first")], ["asked second?", "asked first?"])
+
+    def test_a_thread_that_cannot_be_continued_reads_as_such_and_only_a_working_one_says_waiting(self) -> None:
+        others = thread(ASK_ANSWERED, follow_up=False)  # another person's answered thread on the owner's page
+        working = thread(ASK_WORKING)
+        for label, one, about, send_off in (("answered, not theirs", others, "Reading owner/p00", True),
+                                            ("working", working, "Waiting for the answer in owner/p00", True)):
+            with self.subTest(label):
+                (snap,) = render([self.begin, {"frame": view([asking(project(0, []), one)])},
+                                  {"click": "chat-thread"}, {"type": {"class": "chat-text", "text": "more?"}},
+                                  {"snapshot": "page"}])
+                (chat,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+                self.assertEqual(full(self.found(chat, "chat-for")[0]), about)
+                self.assertIs(self.found(chat, "chat-send")[0]["disabled"], send_off)
 
     def test_the_chat_box_lists_threads_newest_first_and_a_follow_up_from_it_posts_its_thread(self) -> None:
         # Two projects, an older thread on p00 and a newer one on p01 (#2625, ADR-console-134).
