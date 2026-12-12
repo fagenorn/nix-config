@@ -86,7 +86,7 @@ class SprintProblemTest(ProblemCase):
 
 
 class SprintProblemTransportTest(ProblemCase):
-    """What the step engine sends: JSON on stdin with a retry key, and text argv cannot carry (#2489)."""
+    """What the step engine sends: JSON on stdin, and text argv cannot carry (#2489)."""
 
     def send(self, svc, sid, entry):
         return self.problem(svc, sid, "--problem-file", "-", stdin=json.dumps(entry))
@@ -95,23 +95,25 @@ class SprintProblemTransportTest(ProblemCase):
         return run_sprint("problem", "--sprint", sid, "--secret-file", self.secret_file(sid),
                           "--port", str(svc.address[1]), *flags, stdin=stdin)
 
-    def test_a_key_is_counted_once_and_a_nul_or_an_option_shaped_text_is_carried(self):
+    def test_a_problem_file_carries_a_nul_or_an_option_shaped_text_and_each_send_counts(self):
         svc = self.open()
         sid = svc.state_goal("owner/p01", "make the importer resumable")
-        entry = {"kind": "tool", "what": WHAT, "evidence": "--offline\u0000then NUL", "key": "run-1:draft.1.0"}
+        entry = {"kind": "tool", "what": WHAT, "evidence": "--offline\u0000then NUL"}
 
         first = self.send(svc, sid, entry)
         again = self.send(svc, sid, entry)
-        other = self.send(svc, sid, {**entry, "key": "run-1:draft.1.1"})
         rows = self.rows("problem.reported")
         opened = rows[0][0]
-        self.assertEqual([(r.returncode, r.stdout, r.stderr) for r in (first, again, other)],
+        self.assertEqual([(r.returncode, r.stdout, r.stderr) for r in (first, again)],
                          [(0, f"sprint: problem {opened} reported, count 1\n", ""),
-                          (0, f"sprint: problem {opened} reported, count 1\n", ""),
                           (0, f"sprint: problem {opened} reported, count 2\n", "")])
         self.assertEqual(len(rows), 2)
         self.assertEqual(json.loads(rows[0][4])["problem"]["evidence"], "--offline\u0000then NUL")
         self.assertEqual(problems.open_entries(svc._problems)[0].count, 2)
+
+        keyed = self.send(svc, sid, {**entry, "key": "run-1:draft.1.0"})
+        self.assertNotEqual(keyed.returncode, 0)
+        self.assertEqual(len(self.rows("problem.reported")), 2)
 
     def test_two_thousand_emoji_of_evidence_are_accepted(self):
         svc = self.open()

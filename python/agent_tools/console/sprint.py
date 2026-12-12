@@ -190,8 +190,7 @@ with `--kind`, `--what` and `--evidence` the body is `{"sprint_id", "secret", "p
 most 200 characters; evidence at most 2000 characters, never a secret); with `--closed <id>` (an integer of at least 1,
 the id a report printed) the body is `{"sprint_id", "secret", "closed": <id>}`. With `--problem-file` (`-` reads stdin;
 the step engine's way, since text in argv cannot carry a NUL or start with `--`) the JSON object `{"kind", "what",
-"evidence"}` is the problem, and its optional `"key"` (a retry token: the console counts a key of the sprint once) goes to
-the body as a member of its own. `--closed`, `--kind` and `--problem-file` are mutually exclusive, and none given, or
+"evidence"}` is the problem, sent as read. `--closed`, `--kind` and `--problem-file` are mutually exclusive, and none given, or
 `--kind` without `--what` and `--evidence` (or either with another mode), is exit 2 with no request sent. The body is
 UTF-8 JSON, so 2000 characters of evidence stay within the console's 16384 bytes. The command validates no member: the console decides. On success it prints `sprint: problem
 <id> reported, count <n>` or `sprint: problem <id> closed` and exit 0; a refusal (a kind outside the four, a bad
@@ -582,7 +581,7 @@ def build_parser() -> argparse.ArgumentParser:
             mode.add_argument("--kind", default=None,
                               help="what the problem is: environment, tool, task or credential")
             mode.add_argument("--problem-file", default=None,
-                              help="the problem as a JSON object of kind, what and evidence (and key); - reads stdin")
+                              help="the problem as a JSON object of kind, what and evidence; - reads stdin")
             mode.add_argument("--closed", type=problem_id, default=None,
                               help="the id of the problem being closed")
             each.add_argument("--what", default=None, help="one line that names the problem")
@@ -1357,9 +1356,7 @@ def send_problem(args: argparse.Namespace, sprint: str) -> str:
     if args.closed is not None:
         member = {"closed": args.closed}
     elif args.problem_file is not None:
-        problem = read_object(args.problem_file, "problem")
-        key = problem.pop("key", None)
-        member = {"problem": problem, **({} if key is None else {"key": key})}
+        member = {"problem": read_object(args.problem_file, "problem")}
     else:
         if any(value is None for value in given):
             raise Unreadable("sprint: problem: --kind needs --what and --evidence")
