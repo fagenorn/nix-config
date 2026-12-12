@@ -26,6 +26,9 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    from the project root onto the checkout, stdin closed, only the environment variable names its
    entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through, and `RUN_SECONDS` as its
    bound.
+   A before run that wrote no `.png` while the after run wrote some is no failure (issue 2707): the look is
+   after-only, `before/` is an empty folder, its first after picture is kind `after`, every other kind `picture`,
+   and there is no `before` item.
 4. A run's pictures are the regular `*.png` files the run left in `output`, sorted by name. The
    first of the before run is kind `before`, the first of the after run kind `after`, and every
    other file kind `picture` (the before run's, then the after run's). They are copied, before the
@@ -34,7 +37,7 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
    absolute (`shot_pictures(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
    "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
-   command exits non-zero or times out, wrote no `.png`, wrote a `.png` the console would refuse
+   command exits non-zero or times out, the after run wrote no `.png` (or neither run did: "the before run wrote no PNG"), wrote a `.png` the console would refuse
    (`console.pictures.checked_png`) or over `MAX_BYTES`, left no readable `output`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
    tracked files at the commit. Every check runs before any copy, and no picture is dropped. A refusal of the contract or a git failure is
    `{"verdict": "error"}`.
@@ -117,9 +120,10 @@ def too_many(count: int) -> ShootFailed:
 
 
 def read_pictures(run: str, found: list[Path]) -> list[tuple[str, bytes]]:
-    """The checked (name, bytes) of a run's pictures, sorted by name; nothing is dropped or copied."""
-    if not found:
-        raise ShootFailed(f"the {run} run wrote no PNG")
+    """The checked (name, bytes) of a run's pictures, sorted by name; nothing is dropped or copied.
+
+    A run with no picture reads as an empty list: `shoot` decides whether that fails.
+    """
     if len(found) > MAX_PICTURES:
         raise too_many(len(found))
     read = []
@@ -147,7 +151,7 @@ def confined(checkout: Path, output: str, run: str) -> Path:
 
 def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: str,
                     run: str, states: str = "") -> list[tuple[str, bytes]]:
-    """Shoot `sha` in `checkout`; the run's pictures as (name, bytes), sorted by name, all checked."""
+    """Shoot `sha` in `checkout`; the run's pictures as (name, bytes), sorted by name, all checked; empty when it wrote none."""
     remove_checkout(root, checkout)
     git(root, "worktree", "add", "--detach", "--force", str(checkout), sha)
     try:
@@ -197,6 +201,8 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, stat
     read = {run: run_in_checkout(root, look / f"checkout-{sha}", sha, entry,
                                  screenshot["output"], run, states)
             for run, sha in runs}
+    if not read["after"]:
+        raise ShootFailed(f"the {'after' if read['before'] else 'before'} run wrote no PNG")
     total = sum(len(found) for found in read.values())
     if total > MAX_PICTURES:
         raise too_many(total)
@@ -218,8 +224,9 @@ def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
     """The look's pictures by kind: the first of `before` is kind `before`, the first of `after` kind `after`, every other `picture`.
 
     `names` maps a run to its picture file names, sorted; the others are the before run's, then the after run's.
+    A look whose before run is empty is after-only: it has no `before` item.
     """
-    runs = ("before", "after")
+    runs = tuple(run for run in ("before", "after") if names[run])
     items = [{"kind": run, "path": str(final / run / names[run][0])} for run in runs]
     items += [{"kind": "picture", "path": str(final / run / name)} for run in runs for name in names[run][1:]]
     return items
@@ -228,8 +235,8 @@ def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
 def shot_pictures(run_dir: str, head: str) -> list[dict]:
     """The pictures `shoot` left in `<run-dir>/look/<head>/`, listed as `shoot` prints them; none when it left no folder.
 
-    A run's pictures are its regular `*.png` files sorted by name. A folder that lacks `before` or `after`
-    pictures names none.
+    A run's pictures are its regular `*.png` files sorted by name. A folder that lacks `after` pictures, or
+    a `before` folder, names none; an empty `before` folder is an after-only look.
     """
     final = Path(os.path.abspath(run_dir)) / "look" / head
     names: dict[str, list[str]] = {}
@@ -238,7 +245,7 @@ def shot_pictures(run_dir: str, head: str) -> list[dict]:
             names[run] = [path.name for path in pictures_of(final / run)]
         except OSError:
             return []
-    return listed(final, names) if all(names.values()) else []
+    return listed(final, names) if names["after"] else []
 
 
 def states_of(text: str, parser: argparse.ArgumentParser) -> str:

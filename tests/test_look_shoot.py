@@ -254,5 +254,34 @@ class LookShootTest(unittest.TestCase):
                     self.assertFalse((run_dir / "look").exists())
 
 
+    def test_a_state_new_at_the_head_gives_an_after_only_look(self):
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "if Path('new-state.txt').exists():\n"
+            "    (out / 'new-w.png').write_bytes(png(b'new'))\n"
+            "    (out / 'new-x.png').write_bytes(png(b'new'))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            run_dir = Path(tmp).resolve() / "run"
+            resolved = snapshot(root, {"command": "shoot", "output": "shots"})
+            result = self.shoot(root, run_dir, "main", head, resolved)
+            shot = run_dir / "look" / head
+            expected = [{"kind": "after", "path": str(shot / "after" / "new-w.png")},
+                        {"kind": "picture", "path": str(shot / "after" / "new-x.png")}]
+            self.assertEqual(result, {"verdict": "shot", "look": {"head": head, "pictures": expected}})
+            self.assertEqual(list((shot / "before").iterdir()), [])
+            self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
+        head, result = self.failure("pass\n")
+        self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the before run wrote no PNG"}})
+
+
 if __name__ == "__main__":
     unittest.main()
