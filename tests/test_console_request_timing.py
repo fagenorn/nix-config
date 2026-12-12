@@ -742,3 +742,10 @@ class RequestTimingTest(Case):
         self.assertEqual([entry["id"] for entry in answers[service.NOTICES_PATH][1]["notices"]],
                          [notice_id])
         self.assertEqual(answers[service.INBOX_PATH][1], {"messages": []})
+
+
+class PassPartsLineTest(unittest.TestCase):
+    def test_a_group_with_no_parts_reads_dash_at_zero_and_its_rest_when_seconds_are_left(self):
+        line = request_timing.pass_parts_line(10, {}, 0.0, {"plan": 1.0}, 1.5, {}, 3.25, 0.0, 0)
+        # A dash for the outside group here would hide its 3.25 processor seconds (AC3).
+        self.assertEqual(line, "console: passes_cpu 1970-01-01T10 draw - plan plan=1.00,rest=0.50 outside rest=3.25 meter 0.00 timings 0")
