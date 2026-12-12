@@ -21,7 +21,7 @@ directory is a shoot: the recorded stop is.
   the stop lists it (two files of the same bytes share an id), and no picture but the
   `after` one carries the new-state sentence, which only the shoot gives;
 - only then does the shoot, not the manager, give that picture `NEW_STATE_LINE` as its line. The line says what the shoot
-  saw, that it took no picture of the state at main, never that the state is new: the recipe writes nothing for a state it
+  saw, that its before run took no picture of the state, never that the state is new: the recipe writes nothing for a state it
   does not know, so an existing page could be told as new.
 
 The console repeats the check on every ask (`shoot_refusal`, from `service._checked_ask`), whoever sent the card, comparing
@@ -48,7 +48,7 @@ from agent_tools.project_contract import resolve_project
 
 HEAD = re.compile(r"[0-9a-f]{40}")  # `look_shoot.HEAD`'s shape; the console may not import it
 REFUSED = "sprint: refused before sending:"
-NEW_STATE_LINE = "No picture was taken of this page state at main, so the shoot cannot tell whether main ran it."
+NEW_STATE_LINE = "No picture was taken of this page state in the before run, so the shoot cannot tell whether the before run ran it."
 LEAVES_OUT = ("question {n} leaves out the before picture the shoot made ({before}): attach it marked "
               '"pair": "before"')
 ONLY_THE_AFTER_SAYS_IT = ('question {n} picture {m} carries the sentence that says the state is new: only the shoot gives it, '

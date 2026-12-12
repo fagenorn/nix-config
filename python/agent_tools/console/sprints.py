@@ -1046,7 +1046,7 @@ ACTIVATE_SHAPE = ('question {n}\'s activate is not an object of exactly merge, a
                   'hex commit id')
 ACTIVATE_BESIDE = "question {n} has an activate beside a look or an action: a card names one thing it asks"
 LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "before" and one marked "pair": "after": '
-             'attach the pictures with pictures. Only the engine\'s shoot of a page state it took no picture of at main '
+             'attach the pictures with pictures. Only the engine\'s shoot of a page state it took no picture of in the before run '
              'stands without the before: mark the stop\'s `after` picture alone, attach its other pictures unmarked, and '
              'leave out none the shoot took')
 REPLACES_SHAPE = "question {n}'s replaces is not an object of round and index"

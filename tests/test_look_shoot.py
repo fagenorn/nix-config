@@ -304,9 +304,32 @@ class LookShootTest(unittest.TestCase):
                                 snapshot(root, {"command": "shoot", "output": "shots"}))
         self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the after run wrote no PNG"}})
 
+    def test_runs_that_wrote_pictures_under_no_common_name_fail_the_shoot_with_the_names(self):
+        """No picture would have its before: a card could not carry them, so the shoot says so instead of stopping on them."""
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "name = 'new-w.png' if Path('new-state.txt').exists() else 'old-w.png'\n"
+            "(out / name).write_bytes(png(name.encode()))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            run_dir = Path(tmp).resolve() / "run"
+            result = self.shoot(root, run_dir, "main", head, snapshot(root, {"command": "shoot", "output": "shots"}))
+            self.assertFalse((run_dir / "look" / head).exists())
+        self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": (
+            "the before run wrote old-w.png and the after run new-w.png: no picture name is in both runs, so no picture has its before "
+            "(a recipe names a picture <state>-<width>.png and writes only the states in LOOK_STATES)")}})
+
     def test_the_shoot_and_the_lint_accept_the_same_state_lists(self):
         """Issue 2707: one grammar and one limit, so a list the lint passes is a list the shoot takes."""
-        for text in ("a", "a,b", "2up,b-2", "a,b,c", "a,,b", "", "Desk", "-a", "a b", "a,b-", "a,\u00e9"):
+        for text in ("a", "a,b", "2up,b-2", "a,b,c", "a,,b", "a,a", "", "Desk", "-a", "a b", "a,b-", "a,\u00e9"):
             with self.subTest(text=text):
                 line = f"- [ ] [human] before merge: the page — measured: the owner\n  look states: {text}\n"
                 linted = bool(text) and not look_marker.states_refusals(line)

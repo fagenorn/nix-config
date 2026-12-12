@@ -9,7 +9,7 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 
 1. With no screenshot binding, or an empty or absent `--states`, `shoot` prints `{"verdict": "none"}` before any
    checkout. `--states` (issue 2707) names the look's page states, issue order, comma-joined: one or two names
-   of the form `[a-z0-9][a-z0-9-]*`; a name that breaks the pattern, or more than two names, is a usage error
+   of the form `[a-z0-9][a-z0-9-]*`; a name that breaks the pattern, a repeated name or more than two names is a usage error
    (exit 2). Both runs get `LOOK_STATES=<a,b>` in their environment, whether or not the entry's `env` declares
    it. The recipe's side: it writes one `<state>-<width>.png` per state and width into `output`, exits 0, and
    writes no picture for a state it does not know.
@@ -27,13 +27,14 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through, and `RUN_SECONDS` as its
    bound.
    A before run that wrote no `.png` while the after run wrote some is no failure (issue 2707): the look is
-   after-only, `before/` is an empty folder, and there is no `before` item.
+   after-only, `before/` is an empty folder, and there is no `before` item. Runs that both wrote pictures, no
+   file name in both, fail the shoot naming the files: no card can carry them, and none has its before.
 4. A run's pictures are the regular `*.png` files the run left in `output`, sorted by name. The
    pair is the first file name both runs wrote (a `<state>-<width>.png`, so one state at one width):
    it is kind `before` in the before run and kind `after` in the after run, and every
    other file kind `picture` (the before run's, then the after run's). With no name in common (issue 2707) there is no `before` item:
-   the after run's first file is kind `after` and every other file kind `picture`; the look is after-only, a state new at the head, only
-   when the before run wrote none, else a before-run picture is a `picture` and `sprint ask` refuses an after-only card beside it. They are copied, before the
+   the after run's first file is kind `after` and every other file kind `picture`; the look is after-only, a state new at the head, and
+   `shoot` gives it only when the before run wrote none (else it fails). They are copied, before the
    checkout is removed, into `<run-dir>/look/<head>/{before,after}/`, which replaces any earlier
    `<run-dir>/look/<head>/` whole and never merges with it.
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path", "id"}]}}`, each path
@@ -212,6 +213,11 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, stat
             for run, sha in runs}
     if not read["after"]:
         raise ShootFailed(f"the {'after' if read['before'] else 'before'} run wrote no PNG")
+    names = {run: [name for name, _data in found] for run, found in read.items()}
+    if names["before"] and not set(names["before"]) & set(names["after"]):
+        raise ShootFailed(f"the before run wrote {', '.join(names['before'])} and the after run {', '.join(names['after'])}: "
+                          "no picture name is in both runs, so no picture has its before "
+                          "(a recipe names a picture <state>-<width>.png and writes only the states in LOOK_STATES)")
     total = sum(len(found) for found in read.values())
     if total > MAX_PICTURES:
         raise too_many(total)
@@ -227,7 +233,7 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, stat
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    items = listed(final, {run: [name for name, _data in found] for run, found in read.items()}, ids)
+    items = listed(final, names, ids)
     return {"verdict": "shot", "look": {"head": head, "pictures": items}}
 
 
@@ -307,10 +313,10 @@ def before_ran(items: list[dict]) -> dict:
 
 
 def states_of(text: str, parser: argparse.ArgumentParser) -> str:
-    """`text` as given when it is empty or one or two comma-separated state names; a usage error otherwise."""
+    """`text` as given when it is empty or one or two different comma-separated state names; a usage error otherwise."""
     names = text.split(",") if text else []
-    if len(names) > STATES_LIMIT or not all(STATE_NAME.fullmatch(name) for name in names):
-        parser.error(f"--states must be at most {STATES_LIMIT} comma-separated names of the form {STATE_NAME.pattern}")
+    if len(names) > STATES_LIMIT or len(set(names)) != len(names) or not all(STATE_NAME.fullmatch(name) for name in names):
+        parser.error(f"--states must be at most {STATES_LIMIT} different comma-separated names of the form {STATE_NAME.pattern}")
     return text
 
 
