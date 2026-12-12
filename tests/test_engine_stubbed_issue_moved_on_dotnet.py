@@ -70,10 +70,14 @@ class IssueMovedTest(Scenario):
 
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.keys(run)[:3], ["implement", "answer-apply", "implement"])  # and on to the review
-        first, applied, second = (launch["prompt"] for launch in run.launches()[:3])
-        self.assertNotIn("BEGIN OWNER ANSWER", first)
-        self.assertIn("it does apply", applied)
-        self.assertIn("it does apply", second)
+        first, applied, second = run.launches()[:3]
+        self.assertNotIn("BEGIN OWNER ANSWER", first["prompt"])
+        self.assertIn("it does apply", applied["prompt"])
+        self.assertIn("it does apply", second["prompt"])
+        # each launch records the worktree's `HEAD` and `git status --porcelain` before its effects: answer-apply, run at
+        # a gone answer, made no commit (the second implement starts at the first's head) and changed no file
+        self.assertEqual((applied["head"], applied["status"]), (first["head"], first["status"]))
+        self.assertEqual((second["head"], second["status"]), (first["head"], first["status"]))
 
     def test_an_edited_issue_body_supersedes_the_open_run_and_the_new_run_reads_the_lane_again(self):
         run = self.stopped_at_gone()
