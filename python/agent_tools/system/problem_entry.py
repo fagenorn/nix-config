@@ -2,10 +2,13 @@
 
 A problem is `{kind, what, evidence}`: `kind` one of `KINDS`; `what` one non-blank line of at most `MAX_WHAT` characters
 (its whitespace collapsed to single spaces); `evidence` a non-blank string of at most `MAX_EVIDENCE` characters
-(stripped). `checked` returns the entry as stored, or raises a `ValueError` carrying the reason. It lives in the shared
+(stripped). Neither holds an unpaired surrogate (SQLite cannot store it), and `what`, which every manager's inbox prints,
+holds no control character (an ESC would rewrite the terminal). `checked` returns the entry as stored, or raises a `ValueError` carrying the reason. It lives in the shared
 `system` package because both `console.problems` (the store) and `delivery.step_problems` (a step's reply) apply it, and
 an area may not import another area (ADR-console-139).
 """
+
+import unicodedata
 
 KINDS = ("environment", "tool", "task", "credential")
 MAX_WHAT = 200
@@ -19,9 +22,13 @@ def checked(problem: object) -> dict:
     kind, what, evidence = problem["kind"], problem["what"], problem["evidence"]
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    if any(isinstance(text, str) and _unpaired(text) for text in (what, evidence)):
+        raise ValueError("what and evidence must hold no unpaired surrogate")
     if not isinstance(what, str) or not what.strip() or len(what.strip().splitlines()) != 1:
         raise ValueError("what must be one non-blank line")
     what = " ".join(what.split())
+    if any(unicodedata.category(c) == "Cc" for c in what):
+        raise ValueError("what must hold no control character")
     if len(what) > MAX_WHAT:
         raise ValueError(f"what is at most {MAX_WHAT} characters")
     if not isinstance(evidence, str) or not evidence.strip():
@@ -30,3 +37,12 @@ def checked(problem: object) -> dict:
     if len(evidence) > MAX_EVIDENCE:
         raise ValueError(f"evidence is at most {MAX_EVIDENCE} characters")
     return {"kind": kind, "what": what, "evidence": evidence}
+
+
+def _unpaired(text: str) -> bool:
+    """Whether `text` holds a lone surrogate, a character UTF-8 cannot encode."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False

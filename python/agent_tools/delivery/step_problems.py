@@ -53,7 +53,10 @@ def post(problems: object, environ: Mapping[str, str], run: Callable = subproces
             or not environ.get(SECRET_ENV)):
         return
     for entry in problems:
-        if not isinstance(entry, dict):
+        try:
+            entry = problem_entry.checked(entry)  # the normalized entry: what the console limits the body to
+        except ValueError as error:
+            _say(str(error))
             continue
         argv = [*sibling_argv("console.sprint"), "problem", "--problem-file", "-"]
         try:
