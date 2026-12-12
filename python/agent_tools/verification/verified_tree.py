@@ -386,6 +386,13 @@ class VerifiedTreeError(Exception):
     line and exits 2."""
 
 
+def limits_line(cap) -> str:
+    """The `Limits:` line of an agent step's prompt for `cap`, the role's `Bounds` (wall seconds, turns, spend in USD)."""
+    return (f"Limits: this session ends at {cap.wall_seconds / 60:g} minutes of wall time, {cap.turns} turns or "
+            f"{cap.spend_usd:g} USD of spend, whichever comes first; a test run waits up to {SLOT_WAIT_SECONDS} "
+            "seconds for a check slot before anything runs.")
+
+
 def _canonical(document: Mapping[str, object]) -> str:
     return json.dumps(document, sort_keys=True, separators=(",", ":"))
 
