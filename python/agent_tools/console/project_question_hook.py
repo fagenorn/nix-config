@@ -4,7 +4,7 @@ Why. The console answers an owner's question about a registered project with a C
 run in that project's folder. The session only reads: this hook is the one place that decides, for
 every tool call, whether the call is a read. It is a packaged sibling run by the console's own
 interpreter as `python -m agent_tools.console.project_question_hook '<allowed json>' '<repo>' ['<private dir>'
-'<records file>' ['<checkout root>']]`; it has no
+'<records file>' ['<roots json>' ['<unlisted json>']]]`; it has no
 command-table row (ADR-console-058) and imports only the standard library.
 
 Input. `argv[1]` is the allowed commands: a JSON list of non-empty lists of non-empty strings, each
@@ -14,9 +14,11 @@ project's GitHub repository as `owner/name`, or the empty string when its contra
 `tool_name` and `tool_input`, and `cwd` when the client gives one. `argv[3]` and `argv[4]`, given
 together or not at all, are the console's private directory and the question's own records file
 (`parse_confinement`, `ValueError` unless both are absolute and the file lies strictly inside the
-directory); they are the confinement of #1271 and ADR-console-089. An optional `argv[5]`, the checkout root
-of a deeper session (#1274), must be absolute and not inside the private directory and is kept as its real
-path (`Confinement.root`); only a deeper session is given one. The confinement also holds the
+directory); they are the confinement of #1271 and ADR-console-089. An optional `argv[5]`, the allowed roots of
+every question session (#2625, ADR-console-136; the deeper session's one checkout root of #1274 before), is a
+JSON list of absolute paths, none inside the private directory, each kept as its real path
+(`Confinement.roots`, `parse_roots`, `ValueError` otherwise): the asker's listed checkouts and the engine run
+directories of those projects. The confinement also holds the
 transcript stores (`transcript_dirs`: `projects` under `$CLAUDE_CONFIG_DIR`, under `~/.claude` and under
 every profile of `$CLAUDE_ACCOUNTS_DIR`, default `~/.claude-accounts`), read from the hook's own
 environment: the profiles share one transcript store, and a transcript holds every tool result of a
@@ -113,20 +115,40 @@ directory or an identity cannot be read (any `OSError` but a path that vanished)
 descendant of a directory that does not reach cannot lie inside the private directory unless it is
 a mount of it, which the identity check names, so only symlinks and directory identities are checked.
 
-The root (#1274, ADR-console-101 D1). With a root, after the checks above, a path is `OUTSIDE_ROOT` when it is
-none of the records file, the session's own `tool-results` and a path inside the root (`_outside`, by real
-path). It denies a `Read` whose `file_path` is outside, a `Grep` whose search root (`path`, else `cwd`) is
+The denied paths (#2625, ADR-console-136). With a confinement, after the records check and before the roots, a
+path is `PATH_DENIED` when its real path (`_secret`) is the name `.env` or `.env.<anything>`, a file named
+`secrets.yaml` in a folder named `secrets` (names compare without case, as the darwin hosts' disks do), or is, lies inside or is an ancestor of one of `Confinement.denied`
+(`secret_paths`): `~/.config/sops`, `~/.config/sops-nix`, `~/.ssh`, `profiles` under `$CLAUDE_ACCOUNTS_DIR`,
+the private directory's `TOKEN_FILES`, `/run/secrets` and `/run/secrets.d`; the session's own `tool-results`
+is the one exception (`_own_results`, as for the records check). It holds even inside a root. A `Grep` or
+`Glob` search whose walk meets a file named `.env` or `.env.<anything>`, a template (`.env.example`, `.env.sample`,
+`.env.template`, `.env.dist`) apart (`_tree_reaches`, `env_files`), is `PATH_DENIED` too; a `Bash` word target is checked by the path rule alone and its directory walks do not
+look for `.env`, so `git log .` still works; but a git read that prints patches (`_prints_patch`: `diff`, `show`, and `log` with `-p`, `-L`
+or the like, unless only names are asked for) prints files its words do not name, so the tree it prints from (`_patch_reaches`: its
+existing directory words, else the working directory) is walked for `.env` and the secret store like a search, and one of them is
+`ENV_IN_SEARCH` or `SECRET_IN_SEARCH`. That walk's refusal is `ENV_IN_SEARCH`, which says to search a narrower path
+(a search filter is not trusted to keep the file out), where the other denied paths are `PATH_DENIED`.
+
+The roots (#1274, ADR-console-101 D1, every session since #2625). With roots, after the checks above, a path is
+`OUTSIDE_ROOT` when it is none of the records file, the session's own `tool-results` and a path inside one of the
+roots (`_outside`, by real path). It denies a `Read` whose `file_path` is outside, a `Grep` whose search root (`path`, else `cwd`) is
 outside, a `Glob` any of whose literal prefixes joined to the search root is outside, and a `Bash` command
 any word target of which is outside (`_word_targets`), a declared command included: a declared read
-that names a path outside the checkout (a database of another checkout) is refused like any other; a denied command with such a target (a `git -C <other>` that
+that names a path outside the roots (a database of another checkout) is refused like any other; a denied command with such a target (a `git -C <other>` that
 `reads_denied` would refuse) is given `OUTSIDE_ROOT` in place of that sentence, except a lifecycle verb,
 which keeps `LIFECYCLE_DENIED`. The protected checks run first, so a transcript or another question's
-records keep `RECORDS_DENIED`. A search walk inside the checkout keeps the symlink rule above (protected
-roots only): a symlink the checkout itself holds is part of its declared content.
+records keep `RECORDS_DENIED`. A search walk inside a root keeps the symlink rule above and also refuses a symlink whose real path is outside
+every root (`OUTSIDE_ROOT`), a link into `STORE` apart (the profile and result links a devenv or nix checkout holds are harmless and walked like any other):
+a link to a checkout the asker is not listed for is not part of the allowed content. An optional `argv[6]`, the real
+paths of the registered checkouts the asker is not listed for (`Confinement.unlisted`, `parse_roots`), makes the most specific
+registered checkout win: a path inside one of them that lies deeper than the deepest root holding it is `OUTSIDE_ROOT`
+(`_outside`), and the walk is `OUTSIDE_ROOT` when it enters one of them by identity. A search walk that lists a `secrets.yaml` file
+in a folder named `secrets` is `SECRET_IN_SEARCH`, as a `.env` file is `ENV_IN_SEARCH`. Confinement is of the
+session's own tool calls; the child processes of a declared read-only command are outside it (ADR-console-058).
 
 Output. Stdout is exactly one line, `json.dumps(output(decision, reason))`, the client's PreToolUse
 wire format. Exactly two arguments (`<allowed> <repo>`), four (`<allowed> <repo> <private dir> <records
-file>`) or five (those and `<checkout root>`) are required; any other count, a four-argument form `parse_confinement` refuses, an unparseable
+file>`), five (those and `<roots json>`) or six (those and `<unlisted json>`) are required; any other count, a four-argument form `parse_confinement` refuses, an unparseable
 argument, or unreadable stdin (JSON nested deeper than the recursion limit included), prints the
 `MALFORMED` deny.
 The exit status is 0 in every case. A hook process that gives no decision (a timeout, an
@@ -143,6 +165,7 @@ import os
 import re
 import shlex
 import stat
+import subprocess
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -165,6 +188,10 @@ GH_READ_VERBS: tuple[str, ...] = ("list", "view")
 GH_VIEW_VALUE_FLAGS: tuple[str, ...] = (
     "--json", "--jq", "-q", "--template", "-t", "--job", "-j", "--attempt", "-a")
 GIT_DENIED_PREFIXES: tuple[str, ...] = ("--ou", "--ext")
+GIT_PATCH_FLAGS: tuple[str, ...] = ("-p", "-u", "-c", "-m", "--patch", "--cc", "--diff", "--full-diff", "--dd", "--textconv")
+GIT_NAMES_ONLY: tuple[str, ...] = (
+    "--stat", "--name-only", "--name-status", "--numstat", "--shortstat", "--summary", "--raw", "-s",
+    "--no-patch", "--quiet", "--check")
 TAG_VALUE_OPTIONS: tuple[str, ...] = ("--sort", "--format")
 TAG_LIST_OPTIONS: tuple[str, ...] = (
     "-l", "--list", "-n", "--sort", "--format", "--contains", "--no-contains", "--merged",
@@ -211,8 +238,16 @@ RECORDS_DENIED = (
     "console's other files, other questions' records included, are not read."
 )
 OUTSIDE_ROOT = (
-    "This deeper session reads only its project's checkout {root} and its records file {records}; "
+    "This session reads only its project checkouts {roots} and its records file {records}; "
     "that path is outside both, so it was refused."
+)
+PATH_DENIED = (
+    "This session never reads a .env file, the sops or ssh folders, an account profile, the "
+    "console's tokens or the secret store, so that path was refused."
+)
+ENV_IN_SEARCH = (
+    "A .env file lies under this search path and this session never reads one, so the search was "
+    "refused: search a narrower path that holds none, such as a source folder."
 )
 SEARCH_UNCHECKED = (
     "This search is too large to check against the console's own files (over {limit} files and "
@@ -223,10 +258,22 @@ BRACES_UNCHECKED = (
     "This pattern names more than {limit} brace alternatives, too many to check against the "
     "console's own files, so it was refused: use fewer alternatives."
 )
+SECRET_IN_SEARCH = (
+    "A secrets.yaml file of a secrets folder lies under this search path and this session never reads one, so "
+    "the search was refused: search a narrower path that holds none, such as a source folder."
+)
+PATCH_UNCHECKED = (
+    "A git patch of this range could not be checked for a .env file or the secret store in its history (git "
+    "did not list its files in time), so it was refused: ask for --stat or --name-only, or name a narrower path."
+)
+STORE = "/nix/store"
 WALK_LIMIT = 100_000
 WALK_SECONDS = 5.0
 BRACE_LIMIT = 64
 WILDCARDS = "*?[{"
+TOKEN_FILES: tuple[str, ...] = ("page-token", "guest-token")
+ENV_FILE = re.compile(r"\.env(?:\..*)?", re.S | re.I)
+ENV_TEMPLATE = re.compile(r"\.env\.(?:example|sample|template|dist)", re.I)
 
 
 @dataclass(frozen=True)
@@ -237,7 +284,9 @@ class Confinement:
     records: str
     transcripts: tuple[str, ...] = ()
     session: str | None = None
-    root: str | None = None
+    roots: tuple[str, ...] | None = None
+    denied: tuple[str, ...] = ()
+    unlisted: tuple[str, ...] = ()
 
     @property
     def protected(self) -> tuple[str, ...]:
@@ -336,26 +385,52 @@ def transcript_dirs(environ: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(os.path.realpath(path) for path in found if os.path.isabs(path)))
 
 
+def secret_paths(private: str, environ: Mapping[str, str]) -> tuple[str, ...]:
+    """The real paths a session never reads (`PATH_DENIED`), from `environ` and the private directory."""
+    home = environ.get("HOME") or os.path.expanduser("~")
+    accounts = environ.get("CLAUDE_ACCOUNTS_DIR") or os.path.join(home, ".claude-accounts")
+    found = [os.path.join(home, ".config", "sops"), os.path.join(home, ".config", "sops-nix"),
+             os.path.join(home, ".ssh"), os.path.join(accounts, "profiles"),
+             *(os.path.join(private, name) for name in TOKEN_FILES), "/run/secrets", "/run/secrets.d"]
+    return tuple(dict.fromkeys(os.path.realpath(path) for path in found if os.path.isabs(path)))
+
+
+def parse_roots(text: str) -> tuple[str, ...]:
+    """The allowed roots from their JSON text; `ValueError` unless a list of absolute paths."""
+    value = json.loads(text)
+    if not isinstance(value, list):
+        raise ValueError("the roots are not a list")
+    if not all(isinstance(root, str) and os.path.isabs(root) for root in value):
+        raise ValueError("a root is not an absolute path")
+    return tuple(value)
+
+
 def parse_confinement(private: str, records: str, environ: Mapping[str, str] | None = None,
-                      root: str | None = None) -> Confinement:
+                      roots: Sequence[str] | None = None,
+                      unlisted: Sequence[str] = ()) -> Confinement:
     """The confinement of two paths; `ValueError` unless both are absolute and `records` is strictly inside.
 
-    A `root`, the checkout a deeper session is confined to, must be absolute and not inside `private`.
+    The `roots`, the checkouts and run directories a session is confined to, must be absolute and not
+    inside `private`.
     """
     if not os.path.isabs(private) or not os.path.isabs(records):
         raise ValueError("the confinement paths are not absolute")
     real_private, real_records = os.path.realpath(private), os.path.realpath(records)
     if _same_file(real_records, real_private) or not _inside(real_records, real_private):
         raise ValueError("the records file is not inside the private directory")
-    real_root = None
-    if root is not None:
-        if not os.path.isabs(root):
-            raise ValueError("the checkout root is not absolute")
-        real_root = os.path.realpath(root)
-        if _inside(real_root, real_private):
-            raise ValueError("the checkout root is inside the private directory")
-    return Confinement(real_private, real_records,
-                       transcript_dirs(os.environ if environ is None else environ), root=real_root)
+    real_roots = None
+    if roots is not None:
+        if not all(isinstance(root, str) and os.path.isabs(root) for root in roots):
+            raise ValueError("a root is not absolute")
+        real_roots = tuple(dict.fromkeys(os.path.realpath(root) for root in roots))
+        if any(_inside(root, real_private) for root in real_roots):
+            raise ValueError("a root is inside the private directory")
+    environ = os.environ if environ is None else environ
+    if not all(isinstance(root, str) and os.path.isabs(root) for root in unlisted):
+        raise ValueError("an unlisted checkout is not absolute")
+    return Confinement(real_private, real_records, transcript_dirs(environ), roots=real_roots,
+                       denied=secret_paths(real_private, environ),
+                       unlisted=tuple(dict.fromkeys(os.path.realpath(root) for root in unlisted)))
 
 
 def parse_allowed(text: str) -> tuple[tuple[str, ...], ...]:
@@ -518,11 +593,36 @@ def _reaches(text: str, base: str, c: Confinement) -> bool:
 
 
 def _outside(text: str, base: str, c: Confinement) -> bool:
-    """Whether `text`, a path read relative to `base`, lies outside a deeper session's checkout and its reads."""
-    if c.root is None or not text:
+    """Whether `text`, a path read relative to `base`, lies outside every root and the session's own reads."""
+    if c.roots is None or not text:
         return False
     path = _resolve(text, base)
-    return not (_same_file(path, c.records) or _own_results(path, c) or _inside(path, c.root))
+    if _same_file(path, c.records) or _own_results(path, c):
+        return False
+    deepest = max((len(root) for root in c.roots if _inside(path, root)), default=-1)
+    # The most specific registered checkout wins: a checkout the asker is not listed for, nested in a listed one, is outside.
+    return deepest < 0 or any(len(held) > deepest and _inside(path, held) for held in c.unlisted)
+
+
+def _secret_store_name(path: str) -> bool:
+    """Whether `path` names a `secrets.yaml` in a folder named `secrets` (names compare without case)."""
+    return (os.path.basename(path).casefold() == "secrets.yaml"
+            and os.path.basename(os.path.dirname(path)).casefold() == "secrets")
+
+
+def _secret_path(path: str, c: Confinement) -> bool:
+    """Whether the real `path` is a denied name or is, lies inside or is an ancestor of a denied path."""
+    if ENV_FILE.fullmatch(os.path.basename(path)) or _secret_store_name(path):
+        return True
+    return any(_inside(path, held) or _inside(held, path) for held in c.denied)
+
+
+def _secret(text: str, base: str, c: Confinement) -> bool:
+    """Whether `text`, a path read relative to `base`, is a denied path (`PATH_DENIED`), the session's own results apart."""
+    if not text:
+        return False
+    path = _resolve(text, base)
+    return not _own_results(path, c) and _secret_path(path, c)
 
 
 def _word_targets(word: str) -> list[str]:
@@ -539,7 +639,7 @@ def _word_targets(word: str) -> list[str]:
     return list(dict.fromkeys(targets))
 
 
-def _tree_reaches(root: str, c: Confinement) -> str | None:
+def _tree_reaches(root: str, c: Confinement, env_files: bool = False) -> str | None:
     """The deny sentence when a search of `root` could meet the console's state, else None.
 
     The walk follows symlinks because the client may. It lists with `os.scandir`, enters each
@@ -547,6 +647,9 @@ def _tree_reaches(root: str, c: Confinement) -> str | None:
     private directory and the transcript stores, checks each symlink by the path rule, trusts no
     subtree, and gives up past `WALK_LIMIT` entries or `WALK_SECONDS` seconds or when a directory
     or identity cannot be read, which keeps it inside the hook's own timeout and its answer complete.
+    With `env_files` it is also `ENV_IN_SEARCH` when the walk lists a file named `.env` or `.env.<anything>` (any case; a
+    template named `.env.example`, `.env.sample`, `.env.template` or `.env.dist` holds no secret and does not refuse the walk), and
+    every directory it enters is compared by identity with the denied paths.
     """
     root = os.path.realpath(root)
     if not os.path.isdir(root):
@@ -554,6 +657,9 @@ def _tree_reaches(root: str, c: Confinement) -> str | None:
     denied = RECORDS_DENIED.format(records=c.records)
     unchecked = SEARCH_UNCHECKED.format(limit=WALK_LIMIT)
     held = {identity for identity in map(_identity, c.protected) if identity is not None}
+    secret = {identity for identity in map(_identity, c.denied) if identity is not None}
+    unlisted = {identity for identity in map(_identity, c.unlisted) if identity is not None}
+    path_denied = PATH_DENIED
     deadline = time.monotonic() + WALK_SECONDS
     visited: set[tuple[int, int]] = set()
     pending: list[str] = []
@@ -567,6 +673,10 @@ def _tree_reaches(root: str, c: Confinement) -> str | None:
         identity = (status.st_dev, status.st_ino)
         if identity in held:
             return denied
+        if identity in secret:
+            return path_denied
+        if identity in unlisted:
+            return _outside_root(c)  # a registered checkout the asker is not listed for, nested in a listed one
         if identity not in visited:
             visited.add(identity)
             pending.append(real)
@@ -591,9 +701,18 @@ def _tree_reaches(root: str, c: Confinement) -> str | None:
                 real = os.path.realpath(entry.path)
                 if _reaches(real, "/", c):
                     return denied
+                if _secret(real, "/", c):
+                    return path_denied
+                if not _inside(real, STORE) and _outside(real, "/", c):
+                    return _outside_root(c)  # a link out of every root (a store link apart): a search would read the unlisted checkout it names
                 walk = os.path.isdir(real)
             else:
                 real, walk = entry.path, entry.is_dir(follow_symlinks=False)
+            if (env_files and not walk and ENV_FILE.fullmatch(entry.name)
+                    and not ENV_TEMPLATE.fullmatch(entry.name)):
+                return ENV_IN_SEARCH
+            if env_files and not walk and _secret_store_name(entry.path):
+                return SECRET_IN_SEARCH
             found = enter(real) if walk else None
             if found is not None:
                 break
@@ -639,7 +758,10 @@ def _brace_expansions(pattern: str) -> list[str] | None:
 def _search_reaches(root: str, base: str, c: Confinement) -> str | None:
     if _reaches(root, base, c):
         return RECORDS_DENIED.format(records=c.records)
-    return _tree_reaches(_resolve(root, base), c)
+    walked = _resolve(root, base)
+    if _secret(root, base, c):
+        return _tree_reaches(walked, c) or PATH_DENIED
+    return _tree_reaches(walked, c, env_files=True)
 
 
 def _confined(name: str, tool_input: dict, base: str, c: Confinement) -> str | None:
@@ -651,6 +773,8 @@ def _confined(name: str, tool_input: dict, base: str, c: Confinement) -> str | N
         file_path = tool_input.get("file_path")
         if isinstance(file_path, str) and _reaches(file_path, base, c):
             return denied
+        if isinstance(file_path, str) and _secret(file_path, base, c):
+            return PATH_DENIED
         return _outside_root(c) if isinstance(file_path, str) and _outside(file_path, base, c) else None
     if name == "Grep":
         pattern = tool_input.get("glob")
@@ -685,29 +809,129 @@ def _confined(name: str, tool_input: dict, base: str, c: Confinement) -> str | N
 
 
 def _outside_root(c: Confinement) -> str:
-    return OUTSIDE_ROOT.format(root=c.root, records=c.records)
+    return OUTSIDE_ROOT.format(roots=", ".join(c.roots or ()), records=c.records)
 
 
 def _command_outside(command: str, base: str, c: Confinement) -> bool:
-    """Whether any word of `command` could name a path outside a deeper session's checkout."""
+    """Whether any word of `command` could name a path outside the session's roots."""
     return any(_outside(target, base, c)
                for word in [word for word in command.split(" ") if word][1:]
                for target in _word_targets(word))
 
 
+def _prints_patch(words: Sequence[str]) -> bool:
+    """Whether the admitted git read `words` can print the changes of files its words do not name: `diff` and `show`, and `log`
+    with a patch or line-log option, unless a names-only option is the only kind of output asked for."""
+    if len(words) < 2 or words[0].rsplit("/", 1)[-1] != "git":
+        return False
+    options = [word for word in words[2:] if word.startswith("-")]
+    asked = any(word == flag or word.startswith(flag + "=") or (len(flag) == 2 and word.startswith(flag))
+                or word.startswith("-L") for word in options for flag in GIT_PATCH_FLAGS)
+    if words[1] == "log":
+        return asked
+    if words[1] not in ("diff", "show"):
+        return False
+    names = any(word.split("=", 1)[0] in GIT_NAMES_ONLY for word in options)
+    return asked or not names
+
+
+def _patch_reaches(words: Sequence[str], base: str, c: Confinement) -> str | None:
+    """The deny sentence when the patch a git read prints could carry a `.env` or the secret store, else None.
+
+    The paths the command names are not all it prints: `git diff` and `git show HEAD` print every changed file of the
+    checkout. So the tree it prints from is searched as a `Grep` is (`_tree_reaches` with `env_files`): the existing
+    directories among its words, else the working directory. A name that is an existing file limits it to that file,
+    which the path rule has judged already.
+    """
+    scopes = []
+    for word in words[2:]:
+        if not word.startswith("-") and os.path.exists(_resolve(word, base)):
+            scopes.append(_resolve(word, base))
+    for scope in scopes or [_resolve(".", base)]:
+        if os.path.isdir(scope):
+            found = _tree_reaches(scope, c, env_files=True)
+            if found:
+                return found
+    return _patch_history_reaches(words, base)
+
+
+def _names_a_pathless_blob(words: Sequence[str], base: str, environment: dict[str, str]) -> bool:
+    """Whether a revision word of the git read names a blob object directly (a hash, not `<rev>:<path>`).
+
+    Git prints such a blob's content for `show` and `diff` and lists no file name for it, so no names-only listing can say
+    which file it was: a `.env` deleted long ago is as unlisted as any other. A `<rev>:<path>` word has its path judged by
+    the path rule, so it is not asked about. A check that cannot be made (git cannot start, takes too long) counts as a
+    blob: the patch stays unchecked.
+    """
+    seen: list[str] = []
+    for word in words[2:]:
+        if word == "--":
+            break
+        if word.startswith("-") or ":" in word:
+            continue
+        seen.extend(part for part in re.split(r"\.\.\.?", word) if part)
+    if not seen:
+        return False
+    try:
+        asked = subprocess.run(["git", "--no-pager", "cat-file", "--batch-check"], cwd=base, env=environment,
+                               input="".join(f"{word}\n" for word in seen).encode("utf-8", "surrogateescape"),
+                               capture_output=True, timeout=WALK_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return any(line.split(" ")[1:2] == ["blob"] for line in asked.stdout.decode("utf-8", "surrogateescape").splitlines())
+
+
+def _patch_history_reaches(words: Sequence[str], base: str) -> str | None:
+    """The deny sentence when a patch printed from the revisions the command names could carry a `.env` or the secret
+    store that the checkout no longer holds (a deleted or moved file), else None.
+
+    The checkout says nothing of a file `git show`, `git log -p` or `git diff A B` print from another revision, so git
+    is asked which files the same command would print: the same words with a names-only output. A names-only listing
+    that git refuses (a directory that is not a work tree, a revision that does not exist) prints no patch either, and
+    `-L` (which has no names-only form) names the file its own argument gives, which the path rule has judged. A
+    listing that takes longer than `WALK_SECONDS`, or cannot start, is `PATCH_UNCHECKED`.
+    """
+    if any(word.startswith("-L") for word in words[2:]):
+        return None
+    environment = {**os.environ, "GIT_PAGER": "cat", "GIT_OPTIONAL_LOCKS": "0"}
+    if _names_a_pathless_blob(words, base, environment):
+        return PATCH_UNCHECKED
+    extra = ["--name-only", "--no-renames", "-z"] + (["--pretty=format:"] if words[1] != "diff" else [])
+    try:
+        listed = subprocess.run(["git", "--no-pager", words[1], *words[2:], *extra], cwd=base, env=environment,
+                                capture_output=True, timeout=WALK_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return PATCH_UNCHECKED
+    for name in listed.stdout.decode("utf-8", "surrogateescape").replace("\n", "\0").split("\0"):  # what a failed listing printed counts too
+        base_name = os.path.basename(name)
+        if ENV_FILE.fullmatch(base_name) and not ENV_TEMPLATE.fullmatch(base_name):
+            return ENV_IN_SEARCH
+        if _secret_store_name(name):
+            return SECRET_IN_SEARCH
+    return None
+
+
 def _confined_command(command: str, base: str, c: Confinement) -> str | None:
     """The deny sentence of an admitted command whose words reach the console's state, else None.
 
-    Under a root, a declared read included, a command is also denied for a word outside it.
+    A word naming a denied path is `PATH_DENIED`. Under roots, a declared read included, a command is also
+    denied for a word outside them.
     """
     for word in [word for word in command.split(" ") if word][1:]:
         for target in _word_targets(word):
             if _reaches(target, base, c):
                 return RECORDS_DENIED.format(records=c.records)
+            if _secret(target, base, c) or (":" in target and _secret(target.rsplit(":", 1)[1], base, c)):
+                return PATH_DENIED
             if target and os.path.isdir(_resolve(target, base)):
                 found = _tree_reaches(_resolve(target, base), c)
                 if found:
                     return found
+    words = [word for word in command.split(" ") if word]
+    if _prints_patch(words):
+        found = _patch_reaches(words, base, c)
+        if found:
+            return found
     if _command_outside(command, base, c):
         return _outside_root(c)
     return None
@@ -755,7 +979,7 @@ def decide(
     if isinstance(session, str) and SESSION_NAME.fullmatch(session):
         confinement = replace(confinement, session=session)
     if decision[0] != "allow":
-        if confinement.root is None or decision[1] == LIFECYCLE_DENIED:
+        if confinement.roots is None or decision[1] == LIFECYCLE_DENIED:
             return decision
         try:
             outside = _command_outside(tool_input["command"], base, confinement)
@@ -783,11 +1007,13 @@ def output(decision: str, reason: str) -> dict:
 def main(argv: list[str] | None = None) -> int:
     arguments = sys.argv[1:] if argv is None else argv
     try:
-        if len(arguments) not in (2, 4, 5):
+        if len(arguments) not in (2, 4, 5, 6):
             raise ValueError("the hook takes the allowed commands, the repository and a confinement")
         allowed = parse_allowed(arguments[0])
         repo = parse_repo(arguments[1])
-        confinement = (parse_confinement(*arguments[2:4], root=arguments[4] if len(arguments) == 5 else None)
+        confinement = (parse_confinement(*arguments[2:4],
+                                         roots=parse_roots(arguments[4]) if len(arguments) >= 5 else None,
+                                         unlisted=parse_roots(arguments[5]) if len(arguments) == 6 else ())
                        if len(arguments) >= 4 else None)
         document = json.loads(sys.stdin.read())
     except (IndexError, ValueError, RecursionError, OSError):

@@ -91,6 +91,9 @@ view's questions (#1177).
 `PROJECT_QUESTION_DELETED` (`project_question.deleted`, #1272, project in its project column, payload
 `question_ids`, the ids of the deleted thread's questions in the order given, and `thread_id`) is the
 text-free record that the owner deleted a question thread, and is in `KEPT_KINDS`.
+A record may also hold `asked`, a list of the deleted questions' text-free asking facts (`question_id`, `asked_at`, and
+`by`, `deep`, `session_id` when set), which `project_question.gone_questions` folds so that the limits of `question_limits`
+count a deleted question still (#2625, ADR-console-136).
 `EventLog.delete_question_thread` writes it and removes, in one transaction, the asked and answered
 rows of that project whose `question_id` it names. Schema 12 gives the delete trigger exactly one
 exception to its two refusals: a row of the asked or answered kind whose `question_id` is a string may
@@ -318,6 +321,8 @@ PROJECT_QUESTION_ASKED = "project_question.asked"
 PROJECT_QUESTION_KEYED = "project_question.keyed"
 PROJECT_QUESTION_ANSWERED = "project_question.answered"
 PROJECT_QUESTION_DELETED = "project_question.deleted"
+# The members of one asking fact a deletion record may keep, with what each holds (`project_question.asking_facts`).
+ASKING_FACT_KEYS = frozenset({"question_id", "asked_at", "by", "deep", "session_id"})
 SPRINT_CLOSED = "sprint.closed"
 SPRINT_STOP_REQUESTED = "sprint.stop_requested"
 MANAGER_STOPPED = "manager.stopped"
@@ -451,6 +456,22 @@ _KEPT = (
 )
 
 
+
+def _asking_fact(fact: object, ids: Sequence[str]) -> dict:
+    """One asking fact of a deletion record as a plain dict, or `ValueError`.
+
+    It must be a mapping of `ASKING_FACT_KEYS` alone: the `question_id` one of the deleted `ids`, the `asked_at`
+    a string, and `by` and `session_id` non-empty strings and `deep` true when present, so no question or answer
+    text and no other question's id can ride into the permanent record.
+    """
+    if (not isinstance(fact, Mapping) or not set(fact) <= ASKING_FACT_KEYS
+            or fact.get("question_id") not in ids or not isinstance(fact.get("asked_at"), str)
+            or any(name in fact and not (isinstance(fact[name], str) and fact[name]) for name in ("by", "session_id"))
+            or ("deep" in fact and fact["deep"] is not True)):
+        raise ValueError("an asking fact holds only the deleted question's id, time, asker, session and deep flag")
+    return dict(fact)
+
+
 class EventLogError(Exception):
     """The store cannot be used as an event log."""
 
@@ -582,13 +603,16 @@ class EventLog:
             return self._transaction(insert)
 
     def delete_question_thread(self, project: str, thread_id: str,
-                               question_ids: Sequence[str]) -> Event:
+                               question_ids: Sequence[str], asked: Sequence[Mapping] = ()) -> Event:
         """Record that a question thread was deleted and remove its question rows, in one transaction; return the record.
 
-        The record is a row of `PROJECT_QUESTION_DELETED` holding only the ids; the asked and
+        The record is a row of `PROJECT_QUESTION_DELETED` holding the ids and, with `asked`, the asking facts below (never text); the asked and
         answered rows of `project` that name one of `question_ids` are then removed, and a
         failure of either rolls both back. Anything but non-empty strings and a non-empty
-        sequence of distinct non-empty ids raises `ValueError` and writes nothing.
+        sequence of distinct non-empty ids raises `ValueError` and writes nothing. A non-empty `asked` (the
+        thread's text-free asking facts, `project_question.asking_facts`: the question id, its time, the asker, the session and the Dig deeper flag, kept
+        indefinitely) is kept in the record as `asked`, so the rate and money limits still count the deleted questions after a restart (#2625,
+        ADR-console-136); a fact that is not a `_asking_fact` for one of `question_ids`, or names a question twice, raises `ValueError` and writes nothing.
         """
         ids = list(question_ids)
         if (not isinstance(project, str) or not project
@@ -596,7 +620,12 @@ class EventLog:
                 or not ids or len(set(ids)) != len(ids)
                 or any(not isinstance(one, str) or not one for one in ids)):
             raise ValueError("a deleted thread needs a project, a thread id and distinct question ids")
+        facts = [_asking_fact(fact, ids) for fact in asked]
+        if len({fact["question_id"] for fact in facts}) != len(facts):
+            raise ValueError("an asking fact names a question twice")
         payload = {"question_ids": ids, "thread_id": thread_id}
+        if facts:
+            payload["asked"] = facts
         text = _encode(payload)
         with self._lock:
             at = self._clock()
