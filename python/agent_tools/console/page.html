@@ -1081,6 +1081,10 @@ function dropRefusedPaste(drafts, key, text) {
       if (word !== "" && !plain(word)) cut.add(word);
       const bare = word.replace(edge, "");
       if (bare !== "" && !plain(bare)) cut.add(bare);
+      // An assignment such as password="value" is one word here, but the draft may keep only its value (or its name): each piece between signs is judged on its own.
+      for (const piece of word.split(/[^\p{L}\p{N}]+/u)) {
+        if (piece !== "" && !plain(piece)) cut.add(piece);
+      }
     }
     rest = [...cut].sort((a, b) => b.length - a.length).reduce((left, word) => left.split(word).join(""), typed.value);
     if (rest === typed.value) return;
