@@ -503,11 +503,13 @@ logged options, or null when it is absent; `line` is `answer.ACTION_APPROVES`, n
 
 `look` (#1260) is null for a question that carries no look. For one that does, `approve_index` is the index
 among the logged options of the option that approves the head (the page never starts that option picked, so
-an approval is always the owner's own choice), and `state` is `open`
+an approval is always the owner's own choice; `fix_index` and `changes_index` (#2754) are the same for the card's
+`look.fix` and `look.changes` options, present only when the look names them), and `state` is `open`
 (`line` is `answer.LOOK_APPROVES`: the console's own words naming the option that approves, the head and
 pull request it approves, so a manager's option text cannot hide that choosing it approves), `moved` (the pull request moved or ended before the owner approved; `line` is
 `answer.LOOK_MOVED`, or `answer.LOOK_CLOSED` when the found state is not open), `posting` (`line` is
-`answer.LOOK_RECORDING`) or `failed` (`line` is the recorded reason). Each question of
+`answer.LOOK_RECORDING`, or for a fix or changes answer (#2754) `answer.LOOK_RECORDING_FIX` or
+`answer.LOOK_RECORDING_CHANGES`) or `failed` (`line` is the recorded reason). Each question of
 `sprints.pending_looks` (an approval answered but not yet on the tracker) is an entry too, with
 `answered` true, `chosen` the option chosen and the `look` above; they are ordered with the open
 questions by `(first_asked or at, sprint_id, round, index)` and counted in `inbox_items` and the headline.
@@ -867,7 +869,7 @@ transcript's last peer message being one the client held and did not deliver), `
 sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `manager.account_out_text` of the wait (`its account has no allowance left until`, or `, reset time unknown`; `now_until` is its `until`, and the turn is paused until it); no brief or
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
-to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT`; any other waiting item,
+to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT` (`NOW_LOOK_RECORDING_FIX_TEXT` or `NOW_LOOK_RECORDING_CHANGES_TEXT` for a fix or changes answer, #2754, by `sprints.look_recording_text` of the first pending look); any other waiting item,
 `NOW_DECISION_TEXT` (for those three card waits, a stated wait still ahead with its `wait_reason`, #2401, stands in their sentence, `NOW_WAIT_TEXT`
 with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule is `RULE_CARD_WAIT`, whose turn is `paused` and whose label counts the sprint's open cards ("1 card open", quiet; the wait is the manager's, not the reader's); below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's age, a question's `first_asked` else its `at` (an answered look card not yet posted counts) or a record's `waiting_since`, compared as instants, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `manager.account_out_text` (`now_until` its reset); with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
@@ -1201,7 +1203,6 @@ from agent_tools.console.sprints import (
     NOW_DEAF_TEXT,
     NOW_DECISION_TEXT,
     NOW_DRAFTING_TEXT,
-    NOW_LOOK_RECORDING_TEXT,
     NOW_LOOK_RETRY_TEXT,
     NOW_FAILED_START_TEXT,
     NOW_LOCK_POSITION_TEXT,
@@ -1270,6 +1271,7 @@ from agent_tools.console.sprints import (
     failed_start,
     goal_title,
     is_look,
+    look_recording_text,
     manager_status,
     merge_refused,
     message_state,
@@ -2285,7 +2287,7 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
         if any(question.look_state == LOOK_FAILED for question in looks):
             return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
         if looks:
-            return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RECORDING_TEXT)
+            return card_rule, standing or (NOW_IDLE_TEXT if idle else look_recording_text(looks[0]))
         return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
     if state.stalled is not None:
         return RULE_OWNER, moving or (NOW_IDLE_TEXT if idle else NOW_STALLED_TEXT)

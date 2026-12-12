@@ -176,6 +176,8 @@ LOOK_APPROVES = ("Choosing \"{option}\" records your approval of version {head},
 ACTION_APPROVES = ("Choosing \"{option}\" lets the manager run exactly this command once, within 60 "
                    "minutes of your answer:")
 LOOK_RECORDING = "Recording your approval of {head}."
+LOOK_RECORDING_FIX = "Recording your approval of {head} with one fix."
+LOOK_RECORDING_CHANGES = "Recording your request for changes to {head}."
 LOOK_UNTRUSTED = ("GitHub took the approval, but not as the repository's owner or a member, so the "
                   "merge would not count it. Sign gh in as the owner, then Retry.")
 LOOK_PICTURES_DIFFER = ("Nothing was recorded: this answer's approval is already on the issue for other "

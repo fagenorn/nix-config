@@ -96,6 +96,9 @@ def no_room_parts(title: str, until: str | None) -> dict:
 
 
 def look_entry(question: Question) -> dict | None:
+    """The look member of a question's entry: its `state` and `line` (the recording line follows the answer chosen:
+    approval, approval with one fix or request for changes, #2754) and the option indexes, `fix_index` and
+    `changes_index` only when the look names those options."""
     look = question.look
     if look is None:
         return None
@@ -107,12 +110,17 @@ def look_entry(question: Question) -> dict | None:
                 if question.look_found_state == "open" and question.look_found is not None
                 else owner_answer.LOOK_CLOSED.format(state=question.look_found_state))
     elif question.look_state == "posting":
-        state, line = "posting", owner_answer.LOOK_RECORDING.format(head=look.head[:7], issue=look.issue)
+        recording = (owner_answer.LOOK_RECORDING_FIX if look.fix is not None and question.chosen == look.fix
+                     else owner_answer.LOOK_RECORDING_CHANGES if look.changes is not None and question.chosen == look.changes
+                     else owner_answer.LOOK_RECORDING)
+        state, line = "posting", recording.format(head=look.head[:7], issue=look.issue)
     elif question.look_state == "failed":
         state, line = "failed", question.look_reason
     approve = question.options.index(look.approve) if look.approve in question.options else None
+    named = {f"{member}_index": question.options.index(option)
+             for member, option in (("fix", look.fix), ("changes", look.changes)) if option in question.options}
     return {"issue": look.issue, "pr": look.pr, "head": look.head, "state": state, "line": line,
-            "approve_index": approve}
+            "approve_index": approve, **named}
 
 
 Approved = Mapping[tuple[str, int, int, str], frozenset[str]]

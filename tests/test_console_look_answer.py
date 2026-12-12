@@ -400,6 +400,63 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual((status, body), (409, answer.LOOK_NOT_PENDING.encode() + b"\n"))
         self.assertEqual(len(self.world.stored()), 1)
 
+    def test_a_failed_fix_post_keeps_the_card_open_says_why_and_retry_posts_it_once(self):
+        seen, nows = [], []
+
+        def recorder(*args):
+            seen.append(self.entry(svc, sid)["look"])
+            svc.refresh()
+            nows.append(next(s for e in view_of(svc)["entries"] for s in e["sprints"]
+                             if s["sprint_id"] == sid)["now_text"])
+            return answer.record_look(*args)
+
+        svc = self.open(look_recorder=recorder)
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        svc.send_report(sid, self.secret(sid), {**CHECKED, "phase": "done"})
+        self.store_comments(fail_once=("post",) * (len(answer.RETRY_DELAYS) + 1))
+        self.pull()
+        words = "make the heading bold"
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            status = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1, text=words))[0]
+        self.assertEqual(status, 204)
+        self.assertEqual(
+            answer.LOOK_RECORDING_FIX, "Recording your approval of {head} with one fix.")
+        self.assertEqual(
+            answer.LOOK_RECORDING_CHANGES, "Recording your request for changes to {head}.")
+        self.assertEqual([(look["state"], look["line"]) for look in seen],
+                         [("posting", answer.LOOK_RECORDING_FIX.format(head=HEAD[:7]))] * len(seen))
+        self.assertEqual(nows, [sprints.NOW_LOOK_RECORDING_FIX_TEXT] * len(seen))
+        self.assertEqual(sprints.NOW_LOOK_RECORDING_FIX_TEXT, "recording your approval with one fix")
+        self.assertEqual(self.world.stored(), [])
+        (answered,) = self.rows("question.answered")
+        seq = answered["seq"]
+        (failed,) = self.rows("look.recorded")
+        self.assertEqual((failed["outcome"], failed["reason"]), ("failed", answer.FORGE_DOWN))
+        entry = self.entry(svc, sid)
+        self.assertIs(entry["answered"], True)
+        self.assertEqual((entry["look"]["state"], entry["look"]["line"]),
+                         ("failed", answer.FORGE_DOWN))
+        self.assertEqual(entry["look"]["fix_index"], 1)
+        self.assertNotIn("changes_index", entry["look"])
+        self.assertEqual(self.answers(svc, sid), [])
+        self.store_comments()
+        self.assertEqual(self.retry(svc, sid, round_id)[0], 204)
+        (comment,) = self.world.stored()
+        self.assertEqual(comment["body"], look_marker.approval_body(
+            ISSUE, PR, HEAD, "fix", str(seq), words))
+        self.assertEqual([r["outcome"] for r in self.rows("look.recorded")], ["failed", "posted"])
+        self.assertEqual([i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"], [])
+        (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
+        self.assertEqual((message["id"], message["words"]), (seq, words))
+        self.assertEqual(len(self.world.stored()), 1)
+
     def test_a_retry_after_a_lost_reply_posts_no_second_marker(self):
         svc = self.open()
         sid, round_id, seq = self.failed_post(svc)

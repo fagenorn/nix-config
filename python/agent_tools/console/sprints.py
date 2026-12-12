@@ -976,6 +976,8 @@ NOW_QUESTION_TEXT = "waiting for your answer: {question}"
 NOW_DECISION_TEXT = "waiting for your decision on the tracker"
 NOW_LOOK_RETRY_TEXT = "waiting for you to press Retry on your approval"
 NOW_LOOK_RECORDING_TEXT = "recording your approval"
+NOW_LOOK_RECORDING_FIX_TEXT = "recording your approval with one fix"
+NOW_LOOK_RECORDING_CHANGES_TEXT = "recording your request for changes"
 NOW_STALLED_TEXT = "waiting for you: its managers keep failing"
 NOW_FAILED_START_TEXT = "waiting for you: the manager failed to start"
 NOW_NO_PROGRESS_TEXT = "waiting for you: the manager has stopped making progress"
@@ -2538,6 +2540,17 @@ def pending_looks(state: SprintState) -> tuple[Question, ...]:
     return tuple(sorted((question for question in state.questions
                          if question.look_state in (LOOK_POSTING, LOOK_FAILED)),
                         key=lambda question: (question.round_id, question.index)))
+
+
+def look_recording_text(question: Question) -> str:
+    """The now-line of an answered look card being recorded (#2754): its approval, its approval with one fix, or its
+    request for changes, by the option chosen."""
+    look = question.look
+    if look is not None and look.fix is not None and question.chosen == look.fix:
+        return NOW_LOOK_RECORDING_FIX_TEXT
+    if look is not None and look.changes is not None and question.chosen == look.changes:
+        return NOW_LOOK_RECORDING_CHANGES_TEXT
+    return NOW_LOOK_RECORDING_TEXT
 
 
 def unreachable(state: SprintState) -> bool:
