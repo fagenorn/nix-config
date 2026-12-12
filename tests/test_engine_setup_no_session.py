@@ -250,6 +250,53 @@ class GoneStopAnswerTest(unittest.TestCase):
         self.assertEqual(walked[:4], ["outline", "outline", "outline-mapped", "outline-proven"])  # entered, then taken
         self.assertNotIn("plan-preflight", walked)
 
+    def test_an_answer_at_the_gone_stop_of_a_standard_run_launches_its_own_planner_next(self):
+        # the planner's second reply is `blocked`, a stop of its own: the run ends right after the launch under test
+        planned = {"deliver": {"status": "blocked", "evidence": "", "tasks": [], "task_numbers": [], "notes": "",
+                               "declines": [], "obsolete_facts": ""},
+                   "default": {"status": "blocked", "obsolete_facts": "", **self.OUTLINE}}
+        gone = {"deliver": {"status": "no-longer-applies", "evidence": "", "tasks": [], "task_numbers": [], "notes": "",
+                            "declines": []},
+                "default": {"status": "no-longer-applies", "approach": "", "rejected": "", "slices": [], "criteria": [],
+                            "risks": [], "questions": []}}
+        for entry, planner in (("deliver", "plan"), ("default", "outline")):
+            with self.subTest(entry):
+                project = EngineProject(self)
+                project.env.pop("CLAUDE_ACCOUNT", None)
+                copy_roles(project, "implementer", "planner", "reviewer", "reviewer-lite")
+                project.git("update-ref", "refs/remotes/origin/main", "HEAD")
+                landed = project.git("ls-files").stdout.split()[0]
+                commands = {**self.COMMANDS, ("issue-setup", "stack-sync"): {"verdict": "free"},
+                            ("issue-setup", "plan-preflight"): {
+                                **self.COMMANDS["issue-setup", "plan-preflight"], "worktree_path": str(project.root)}}
+                replies = []
+                for name, reply in (("gone", {**gone[entry], "obsolete_facts": f"`{landed}:3` already has it."}),
+                                    ("blocked", planned[entry])):
+                    replies.append(project.tmp / f"{name}.json")
+                    replies[-1].write_bytes(canned_result(structured_output=reply))
+                log = install_answers(project, [{"stdout": str(path), "exit": 0, "account": None} for path in replies])
+
+                def answer(table, command, subcommand, args, **_):
+                    return engine_commands.Ran(*engine_commands.grade(json.dumps(commands[command, subcommand]).encode(), 0), 0, 0.0)
+
+                with project.inside(), mock.patch.object(engine_commands, "run", answer):
+                    code, line = engine_shell.deliver(2478, PROCEDURES, entry=entry)
+                    self.assertEqual((code, line["end"], line["need"]), (engine_shell.EXIT_STOP, "gone", "owner-decision"), line)
+                    code, line = engine_shell.deliver(2478, PROCEDURES, entry=entry, answer="it does apply")
+                (run,) = [r for r in project.runs() if any(e["event"] == "stop_reached" for e in project.events(r))]
+                events = project.events(run)
+                stop = max(i for i, e in enumerate(events) if e["event"] == "stop_reached" and e["stop"] == "gone")
+                walked = [e["step"] for e in events[stop:] if e["event"] == "step_entered"]
+                agents = [step_id for step_id in walked if step_id in ("plan", "outline", "plan-review", "outline-fix")]
+                self.assertEqual(agents[:1], [planner], walked)  # the first agent launched after the answer is the planner
+                self.assertEqual(walked[:1], [planner], walked)  # and nothing, the route it left included, runs before it
+                self.assertEqual(len([e for e in events[stop:] if e["event"] == "run_continued"]), 1)
+                self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)  # the planner twice, no other agent between
+                prompts = [p.read_text(encoding="utf-8") for p in sorted((run / "sessions").glob(f"{planner}.*.prompt.md"))]
+                self.assertEqual(len(prompts), 2)
+                self.assertNotIn("it does apply", prompts[0])
+                self.assertIn("it does apply", prompts[1])
+
 
 FACTS = "src/greet.py:4 already returns the greeting; fixed by commit abc1234."
 
@@ -284,7 +331,10 @@ class FirstAgentGoneTest(unittest.TestCase):
                    "routed": [], "route_detail": "", "adopted": None}
         reply = {"status": "no-longer-applies", "obsolete_facts": FACTS}
         through = [("criteria", "clear"), ("start", "done", started), ("issue", "read", {"body": "t", "marked": False, "lane_paths": {}})]
-        for name, route in (("outline", []), ("default", [("stack-sync-plan", "free", {"verdict": "free"})])):
+        # the stop's re-entry step and its `again` list: a standard run comes back to its own planner, outline at once, the
+        # default through the route it left and the outline planner it declares again
+        for name, route, reenter, again in (("outline", [], "outline", []),
+                                            ("default", [("stack-sync-plan", "free", {"verdict": "free"})], "route", ["outline"])):
             with self.subTest(name):
                 procedure = load(PROCEDURES, name)
                 inputs = {**SHIPPED_INPUTS, "rounds": [], "answers": []}
@@ -298,7 +348,8 @@ class FirstAgentGoneTest(unittest.TestCase):
                 replay = engine_core.replay(procedure, inputs,
                                             events + reported("gone-note", "posted", {"verdict": "posted"}))
                 self.judged(name, replay)
-                self.assertEqual(replay.action, engine_core.Stop("gone", "owner-decision", "outline"))
+                self.assertEqual(replay.action, engine_core.Stop("gone", "owner-decision", reenter))
+                self.assertEqual(procedure["stops"]["gone"].get("again", []), again)
                 walked = {t.step for t in replay.transitions}
                 self.assertEqual(walked & {"outline-mapped", "outline-proven", "outline-tested", "outline-read",
                                            "design-review", "build", "lite-group", "checks"}, set())
@@ -321,7 +372,8 @@ class FirstAgentGoneTest(unittest.TestCase):
         self.assertIn(("plan.obsolete_facts", FACTS), replay.action.args)
         replay = engine_core.replay(procedure, inputs, events + reported("gone-note", "posted", {"verdict": "posted"}))
         self.judged("deliver", replay)
-        self.assertEqual(replay.action, engine_core.Stop("gone", "owner-decision", "plan"))
+        self.assertEqual(replay.action, engine_core.Stop("gone", "owner-decision", "direct-lane"))
+        self.assertEqual(procedure["stops"]["gone"]["again"], ["plan"])  # the blueprint planner is still the step it comes back to
         walked = {t.step for t in replay.transitions}
         self.assertEqual(walked & {"plan-tested", "plan-review", "build", "lite-group", "checks"}, set())
         (plan,) = [s for s in procedure["steps"] if s["id"] == "plan"]
