@@ -100,7 +100,12 @@ def named_heads(value, made: list[tuple[str, str]]):
     """`value` with each string `@start:<k>` or `@commit:<k>` inside it replaced by the head before or after commit k of `made`."""
     if isinstance(value, str):
         found = re.fullmatch(r"@(start|commit):(\d+)", value)
-        return made[int(found.group(2)) - 1][0 if found.group(1) == "start" else 1] if found else value
+        if found is None:
+            return value
+        number = int(found.group(2))
+        if not 1 <= number <= len(made):
+            raise ValueError(f"{value} names no commit: the entry made {len(made)}, numbered from 1")
+        return made[number - 1][0 if found.group(1) == "start" else 1]
     if isinstance(value, list):
         return [named_heads(item, made) for item in value]
     if isinstance(value, dict):
