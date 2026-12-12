@@ -1466,6 +1466,96 @@ class DeepLaunchTest(RecordsLaunchTest):
         self.assertNotIn("transcripts", self.calls[-1][0][-1])
 
 
+class ConsoleLaunchTest(RecordsLaunchTest):
+    """The whole-console session (#2626, ADR-console-137): its records only, no command, no checkout."""
+
+    def setUp(self):
+        super().setUp()
+        self.checkout = self.t / "srv" / "p02"
+        self.checkout.mkdir(parents=True)
+        (self.checkout / "README.md").write_text("x\n")
+        self.sections = ("sprints", "cards", "notices", "deliveries", "held_checks", "activations")
+        self.console_records = question_records.encode({
+            "written_at": "2026-11-17T08:00:30+00:00", "view_at": None,
+            **{name: None if name in ("cards", "notices") else [] for name in self.sections}})
+        self.console = project_question.new_ask(
+            "a" * 16, project_question.ALL_PROJECTS, str(self.root), "what are the sprints doing?",
+            "work", (), self.settings_dir, session_id=SESSION_ID, records=self.console_records,
+            console=True, unlisted=(str(self.root), str(self.checkout)))
+
+    def decision(self, rest, name, tool_input):
+        document = {"tool_name": name, "tool_input": tool_input, "cwd": self.console.root}
+        environ = {"HOME": str(self.t / "home"), "PATH": "/bin"}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(document))), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(hook.main(list(rest)), 0)
+        wire = json.loads(out.getvalue())["hookSpecificOutput"]
+        return wire["permissionDecision"], wire["permissionDecisionReason"]
+
+    def test_the_whole_console_session_reads_only_its_records_and_runs_no_command(self):
+        outcome = self.start(self.fake(), ask=self.console)
+        argv, _timeout, _cancel, kwargs = self.calls[0]
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        cwd = Path(kwargs["cwd"])
+        self.assertEqual(cwd, self.settings_dir.parent / project_question.CONSOLE_DIR)
+        self.assertEqual((cwd.stat().st_mode & 0o777, list(cwd.iterdir())), (0o700, []))
+
+        document = json.loads(self.settings["text"])
+        permissions = document["permissions"]
+        self.assertEqual(permissions["allow"], ["Read", "Grep", "Glob"])
+        for denied in ("Bash", "Edit", "Write"):
+            self.assertIn(denied, permissions["deny"])
+        self.assertIn("Read(**/.env)", permissions["deny"])
+
+        records = project_question.records_path(self.console)
+        words = self.hook_words(document)
+        rest = words[len(siblings.sibling_argv(project_question.HOOK_MODULE)):]
+        self.assertEqual(rest[:2], ["[]", ""])
+        self.assertEqual(rest[2:4], [str(self.state), str(records)])
+        self.assertEqual(json.loads(rest[4]), [])
+        self.assertEqual(sorted(json.loads(rest[5])), sorted([str(self.root), str(self.checkout)]))
+        outside = hook.OUTSIDE_ROOT.format(roots="", records=os.path.realpath(records))
+        rows = (
+            ("the records file", "Read", {"file_path": str(records)}, ("allow", hook.ALLOWED)),
+            ("a checkout file", "Read", {"file_path": str(self.checkout / "README.md")},
+             ("deny", outside)),
+            ("a grep of a checkout", "Grep", {"pattern": "x", "path": str(self.checkout)},
+             ("deny", outside)),
+            ("a git read of a checkout", "Bash", {"command": f"git -C {self.checkout} log"},
+             ("deny", outside)),
+            ("a write", "Write", {"file_path": str(cwd / "x"), "content": "x"},
+             ("deny", hook.WRITE_DENIED.format(tool="Write"))),
+        )
+        for label, name, tool_input, expected in rows:
+            with self.subTest(label):
+                self.assertEqual(self.decision(rest, name, tool_input), expected)
+
+        prompt = argv[-1]
+        for line in ("When view_at is null", "unknown", "never that nothing waits"):
+            self.assertIn(line, prompt)
+        for name in self.sections:
+            offset, limit = question_records.section_lines(
+                self.console_records, question_records.CONSOLE_SECTIONS)[name]
+            self.assertIn(f"{name} offset {offset} limit {limit}", prompt)
+        for absent in ("Commands you may run", "declares no read-only command", "git log",
+                       "gh cannot be used"):
+            self.assertNotIn(absent, prompt)
+        self.assertIn(project_question.QUESTION_IS_DATA_TEXT, prompt)
+        self.assertIn("Answer: <the answer in plain words>", prompt)
+        self.assertTrue(prompt.endswith(project_question.QUESTION_MARK + self.console.question))
+        self.assertEqual(outcome, project_question.Outcome(
+            "answered", answer="Answer: it builds the hosts."))
+        self.assertEqual(records.stat().st_mode & 0o777, 0o600)
+        self.start(self.fake(), ask=self.console)
+        self.assertEqual(list(cwd.iterdir()), [])
+        with self.assertRaises(ValueError):
+            project_question.new_ask(
+                "b" * 16, project_question.ALL_PROJECTS, str(self.root), "q", "work", (),
+                self.settings_dir, session_id=SESSION_ID, console=True)
+
+
 class DeepHookTest(unittest.TestCase):
     """The deeper session's generated hook reads its checkout and its records only (#1274)."""
 
