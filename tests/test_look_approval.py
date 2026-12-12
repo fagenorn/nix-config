@@ -15,7 +15,7 @@ from unittest import mock
 
 from agent_tools.claims import forge_markers
 from agent_tools.console import sprints
-from agent_tools.delivery import look_approval, look_marker as lm
+from agent_tools.delivery import look_approval, look_marker as lm, look_shoot
 from .forge_world import ForgeWorld
 
 SLUG, ISSUE, PR = "octo/widgets", 7, 12
@@ -1142,6 +1142,22 @@ class CarryVerbTest(unittest.TestCase):
         self.seed([], self.screenshots_merge())
         code, out = self.rematch()
         self.assertEqual((code, out["error"]), (2, "usage"))
+
+    def test_rematch_digests_the_ids_it_verified_not_the_files_read_again(self):
+        """A file swapped after `shot_pictures` verified it must not change the digest rematch carries an approval for."""
+        self.shot(HEAD)
+        folder = self.tmp / "run" / "look" / HEAD
+        real = look_shoot.shot_pictures
+
+        def verified_then_swapped(run_dir, head):
+            listing = real(run_dir, head)
+            (folder / "after" / "z.png").write_bytes(b"swapped after the check")
+            return listing
+
+        self.seed([self.pics(5, pictures=self.three())], self.screenshots_merge())
+        with mock.patch.object(look_shoot, "shot_pictures", verified_then_swapped):
+            out = look_approval.rematch_result(SLUG, ISSUE, PR, HEAD, str(self.tmp / "run"))
+        self.assertEqual((out["verdict"], out["pictures"]), ("carried", self.three()))
 
     def test_rematch_refuses_a_folder_whose_record_was_deleted_and_a_picture_swapped(self):
         """Issue 2707: a folder with no `ids.json` is never read by hashing its files, so deleting the record gets nothing through."""

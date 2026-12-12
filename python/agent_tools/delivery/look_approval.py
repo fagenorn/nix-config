@@ -614,15 +614,9 @@ def rematch(args: argparse.Namespace) -> int:
     return 1 if out["verdict"] in ("moved", "untrusted") else 0
 
 
-def _shot_bytes(shot: list[dict]) -> list[bytes]:
-    """The bytes of a listing's pictures, in order; OSError when one cannot be read."""
-    return [Path(item["path"]).read_bytes() for item in shot]
-
-
-def _shot_digest(shot: list[dict], data: list[bytes]) -> str:
-    """The digest of a listing's pictures: `before` and `after` keep their role, a `picture` has none."""
-    return lm.picture_digest([(item["kind"] if item["kind"] != "picture" else None, lm.picture_id(raw))
-                              for item, raw in zip(shot, data)])
+def _shot_digest(shot: list[dict]) -> str:
+    """The digest of a listing's pictures from the ids `shot_pictures` verified: `before` and `after` keep their role."""
+    return lm.picture_digest([(item["kind"] if item["kind"] != "picture" else None, item["id"]) for item in shot])
 
 
 def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> dict[str, Any]:
@@ -637,13 +631,9 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
         raise UsageError(f"a shot picture is not the one the shoot took: {error}") from None
     if not shot:
         raise UsageError(f"{run_dir!r} holds no shot pictures of {head}")
-    try:
-        data = _shot_bytes(shot)
-    except OSError as error:
-        raise UsageError(f"a shot picture is unreadable: {error}") from None
-    if not all(data):
+    if lm.picture_id(b"") in {item["id"] for item in shot}:
         raise UsageError("a shot picture is empty")
-    digest = _shot_digest(shot, data)
+    digest = _shot_digest(shot)  # the ids `shot_pictures` verified: the files are not read a second time
     args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, from_head=None)
     body = _issue_body(args)
     state: dict[str, Any] = {"from": None, "reason": None, "rule": None, "comment_id": None, "look": None}
@@ -678,7 +668,7 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
             contents = read(lm.contents_path(base))
             changed = lm.picture_input_changed(args.from_head, head, _seen(args, base, read, True)) \
                 if contents is not None else None
-            return finish("asked", look={**look, "repeat": _repeat(candidate, shot, data, changed, run_dir)})
+            return finish("asked", look={**look, "repeat": _repeat(candidate, shot, changed, run_dir)})
     except lm.Unreadable as error:
         raise forge_api.ForgeError("payload_invalid", str(error)) from None
     state["rule"] = lm.PICTURE_MATCH_RULE
@@ -690,24 +680,22 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
     return finish(verdict, comment_id=written)
 
 
-def _repeat(candidate: lm.Candidate, shot: list[dict], data: list[bytes], changed: str | None,
-            run_dir: str) -> dict[str, Any]:
+def _repeat(candidate: lm.Candidate, shot: list[dict], changed: str | None, run_dir: str) -> dict[str, Any]:
     """The `repeat` member of a look asked again: the approved head, why, and the file that changed.
 
-    Marks `unchanged` each picture of `shot` whose bytes equal the same kind and position in the approved
+    Marks `unchanged` each picture of `shot` whose id equals the same kind and position in the approved
     head's shot folder, when that folder's digest is the approval's; otherwise none is marked and `why` says so.
     """
     try:
         approved = look_shoot.shot_pictures(run_dir, candidate.head)
-        before = _shot_bytes(approved)
-    except (look_shoot.Replaced, OSError):
-        approved, before = [], []
-    kept = bool(approved) and bool(before) and all(before) and _shot_digest(approved, before) == candidate.pictures
+    except look_shoot.Replaced:
+        approved = []
+    kept = bool(approved) and _shot_digest(approved) == candidate.pictures
     why = (f"{changed} changed and the pictures re-shot at the new head differ" if changed
            else "the pictures re-shot at the new head differ")
     if kept:
         for index, item in enumerate(shot):
-            if index < len(approved) and approved[index]["kind"] == item["kind"] and before[index] == data[index]:
+            if index < len(approved) and approved[index]["kind"] == item["kind"] and approved[index]["id"] == item["id"]:
                 item["unchanged"] = True
     else:
         why += "; the approved pictures are not kept to compare, so every picture is shown"
