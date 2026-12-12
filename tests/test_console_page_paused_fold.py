@@ -1,0 +1,65 @@
+"""The Work list folds its paused sprints into one counted line (#2635).
+
+Run: just test-files tests/test_console_page_paused_fold.py
+"""
+import unittest
+
+from agent_tools.console import turns as turns_module
+
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
+from .test_console_page import REPORTED, START, full, has_class, nodes, render, with_sprints
+
+TIER = "fast"
+
+OWNER = ("owner", "waits on you", "waiting for your answer: which host?")
+MOVING = ("moving", "moving on its own", "two slices are building")
+PAUSED = ("paused", "paused", "paused: the lead paused it")
+
+
+def row(name: str, shape: tuple) -> dict:
+    turn, turn_text, now_text = shape
+    return {**REPORTED, "sprint_id": name.ljust(16, "0"), "title": "Sprint " + name, "turn": turn, "turn_text": turn_text,
+            "now_text": now_text, "ball": "owner" if turn == "owner" else "manager"}
+
+
+# Thirteen running sprints in the order the view sends: 1 waits on the owner, 7 move, 5 are paused.
+OWNER_ROWS = [row("o1", OWNER)]
+MOVING_ROWS = [row(f"m{i}", MOVING) for i in range(1, 8)]
+PAUSED_ROWS = [row(f"p{i}", PAUSED) for i in range(1, 6)]
+RUNNING = OWNER_ROWS + MOVING_ROWS + PAUSED_ROWS
+
+
+def frame() -> dict:
+    text, until = turns_module.count_line(RUNNING)
+    return {**with_sprints(RUNNING), "turns": {"text": text, "until": until, "order": turns_module.order(RUNNING)}}
+
+
+def titles(tree: dict) -> list:
+    return [full(n) for n in nodes(tree) if has_class(n, "title-line")]
+
+
+def paused_folds(snap: dict) -> list:
+    return [n for n in nodes(snap["projects"]) if n["tag"] == "details" and has_class(n, "paused-fold")]
+
+
+class PausedFoldTest(unittest.TestCase):
+    def test_paused_rows_fold_into_one_counted_line_that_opens_and_stays_open_across_a_new_view(self) -> None:
+        view = frame()
+        shown, reopened = render([START, {"frame": view}, {"snapshot": True},
+                                  {"open": "paused"}, {"frame": frame()}, {"snapshot": True}])
+        (fold,) = paused_folds(shown)
+        self.assertFalse(fold["open"], "the fold is closed until it is opened")
+        (summary,) = [c for c in fold["children"] if c["tag"] == "summary"]
+        self.assertEqual(full(summary), "5 paused")
+        self.assertEqual(titles(fold), [f"Sprint p{i}" for i in range(1, 6)], "the fold holds exactly the five paused rows")
+        self.assertEqual(len([n for n in nodes(fold) if n["tag"] == "li" and has_class(n, "sprint")]), 5)
+        (blocks,) = [n for n in nodes(shown["projects"]) if n["tag"] == "ul" and has_class(n, "sprint-blocks")]
+        outside = [full(n) for n in nodes(blocks) if has_class(n, "title-line")]
+        self.assertEqual(outside, ["Sprint o1"] + [f"Sprint m{i}" for i in range(1, 8)],
+                         "the owner and moving rows stay outside the fold, in turn order")
+        (open_fold,) = paused_folds(reopened)
+        self.assertTrue(open_fold["open"], "an open fold is still open after the frame is sent again")
+
+
+if __name__ == "__main__":
+    unittest.main()
