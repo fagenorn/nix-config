@@ -7,6 +7,7 @@ import json
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,15 +27,17 @@ STYLE = {"class": "style", "failing_input": "", "file": "src/b.py:4", "rule": ""
          "severity": "important", "summary": "I1 src/b.py:4 the name is vague. class: style"}
 FAULT = {"class": "fault", "failing_input": "", "file": "src/c.py:5", "rule": "",
          "severity": "important", "summary": "I2 src/c.py:5 add() drops the carry. class: fault"}
+RULE = {"class": "rule", "failing_input": "", "file": "src/d.py:6", "rule": "P17",
+        "severity": "important", "summary": "I3 src/d.py:6 no test pins it. class: rule P17"}
 TALLIES = (("direct-lite-tally", "lite"), ("direct-full-tally", "full"))
 
 
 def independent(findings, switch):
-    """The stand-in independent result of a run recorded with `switch` on ('' for none): calibrated as the command does,
-    the verdict read from the findings that remain."""
+    """The independent result of a run recorded with `switch` on ('' for none), as the command's production
+    disposition of one slice's findings builds it."""
     trials = engine_trials.read({engine_trials.ENV: switch})
-    kept, _ = independent_review.calibrate(findings, trials)
-    return {"verdict": "findings" if any(f["severity"] != "minor" for f in kept) else "pass", "findings": kept}
+    answer = independent_review.disposition("base", "head", None, [None], [findings], trials)
+    return {"verdict": answer["verdict"], "findings": answer["findings"]}
 
 
 def grade(tally, prefix, result):
@@ -56,6 +59,8 @@ class CalibrationTallyTest(unittest.TestCase):
                 self.assertEqual(grade(tally, prefix, both_on), "findings")
                 self.assertEqual(both_on["findings"], [FAULT])
                 self.assertEqual(grade(tally, prefix, independent([STYLE], on)), "clean")
+                self.assertEqual(grade(tally, prefix, independent([RULE], on)), "clean")
+                self.assertEqual(grade(tally, prefix, independent([RULE], off)), "findings")
                 self.assertEqual(grade(tally, prefix, independent([STYLE], off)), "findings")
                 both_off = independent([STYLE, FAULT], off)
                 self.assertEqual(grade(tally, prefix, both_off), "findings")
@@ -168,6 +173,22 @@ class CalibrationReportTest(unittest.TestCase):
 
         self.assertEqual(found["on"]["held_findings"], {"by_class": {"rule": 3, "style": 1}, "rules": [["P17", 2], ["B3", 1]]})
         self.assertEqual(found["off"]["held_findings"], {"by_class": {}, "rules": []})
+
+    def test_a_results_directory_that_cannot_be_listed_is_a_report_error_and_one_that_vanished_holds_nothing(self):
+        self.runs.mkdir()
+        self.store(RUN_ON, "lite-independent.1.json", {"findings": [], "held": [held("style")]})
+
+        listing = Path.iterdir
+
+        def failing(error):
+            return lambda path: (_ for _ in ()).throw(error) if path.name == "results" else listing(path)
+
+        with mock.patch.object(Path, "iterdir", autospec=True, side_effect=failing(PermissionError(13, "denied"))):
+            with self.assertRaises(trial_report.ReportError) as raised:
+                self.arms()
+        self.assertIn(RUN_ON, str(raised.exception))
+        with mock.patch.object(Path, "iterdir", autospec=True, side_effect=failing(FileNotFoundError(2, "gone"))):
+            self.assertEqual(self.arms()["on"]["held_findings"], {"by_class": {}, "rules": []})
 
     def test_an_unreadable_independent_result_is_a_report_error_naming_the_run(self):
         self.runs.mkdir()

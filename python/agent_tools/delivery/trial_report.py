@@ -284,9 +284,16 @@ def _held_findings(held: list[dict], runs: Path) -> dict:
     rules: Counter = Counter()
     for line in held:
         results = runs / line["run"] / "results"
-        if not engine_ledger.RUN_ID_RE.fullmatch(line["run"]) or not results.is_dir():
+        if not engine_ledger.RUN_ID_RE.fullmatch(line["run"]):
             continue
-        for path in sorted(results.iterdir()):
+        try:
+            names = sorted(results.iterdir())
+        except (FileNotFoundError, NotADirectoryError):   # no results, or housekeeping removed the run
+            continue
+        except OSError as error:
+            raise ReportError(f"the results of run {line['run']} are not listable: "
+                              f"{error.strerror or error}") from None
+        for path in names:
             if not _INDEPENDENT.fullmatch(path.name):
                 continue
             try:
