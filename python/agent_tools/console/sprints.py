@@ -281,7 +281,8 @@ Messages (#889) are what the owner says to a sprint, each one a `Message` kept i
 on `SprintState.messages`. Five rows carry them, the first four kept (`event_log.SPRINT_MESSAGED`,
 `SPRINT_FETCHED`, `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
-    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>}
+    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>,
+                      "low_allowance"?: <str>}
     sprint.fetched  {"sprint_id", "through": <int message id>, "covers": [<int message id>], "confirms": <bool>}
     sprint.read     {"sprint_id", "through": <int message id>, "covers"?: [<int message id>]}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
@@ -296,7 +297,9 @@ A message's id is the `seq` of the row that made it. A `brief.approved` row that
 makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messaged` row with a string `text` makes a
 `MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`, or a
 `MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
-engine run stopped, which the owner's sprint block never shows. A stale
+engine run stopped, which the owner's sprint block never shows. A string `low_allowance` (and no `check`) makes the same
+kind of message, the console's low-allowance warning (issue 2488, `low_allowance.warning_key`, the once-per-period mark),
+kept on `Message.low_allowance`. A stale
 or repeated decision, which `_folded_brief` ignores, makes none. `sprint.fetched` (#2462, ADR-console-119: what a
 manager's read was handed) with an int `through` and a list of ids `covers` sets `fetched_at` (the row's `at`) and adds one
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
@@ -1153,6 +1156,7 @@ MESSAGE_STOP = "stop"
 MESSAGE_LOOK_MOVED = "look-moved"
 MESSAGE_RUN_STOPPED = "run-stopped"
 ENGINE_STOP = "engine_stop"
+LOW_ALLOWANCE = "low_allowance"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -1311,6 +1315,7 @@ class Message:
     first_lost_at: str | None = None
     retry_ok: bool | None = None
     engine_stop: str | None = None
+    low_allowance: str | None = None
 
 
 @dataclass(frozen=True)
@@ -3225,10 +3230,10 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if event.kind == SPRINT_MESSAGED:
         text, check = payload.get("text"), payload.get("check")
-        engine_stop = payload.get(ENGINE_STOP)
+        engine_stop, low_allowance = payload.get(ENGINE_STOP), payload.get(LOW_ALLOWANCE)
         if isinstance(text, str):
             steps = isinstance(check, str)
-            stopped = not steps and isinstance(engine_stop, str)
+            stopped = not steps and (isinstance(engine_stop, str) or isinstance(low_allowance, str))
             if not stopped:  # the console's run-stopped word is not the owner's: it gives no tries back
                 state = replace(state, messages=tuple(
                     replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
@@ -3238,7 +3243,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
             kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
-                                                engine_stop=engine_stop if stopped else None))
+                                                engine_stop=engine_stop if stopped else None,
+                                                low_allowance=low_allowance if stopped else None))
     elif event.kind == SPRINT_FETCHED:
         through, covers = payload.get("through"), payload.get("covers")
         if _id(through) and isinstance(covers, list) and all(_id(item) for item in covers):

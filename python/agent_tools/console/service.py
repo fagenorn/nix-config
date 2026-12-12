@@ -2228,7 +2228,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox, low_allowance,
     folder_trust, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -11100,6 +11100,7 @@ class ConsoleService(ActionPermit):
             self._move_cancelled.intersection_update(self._sprints)
             self._unmatched.intersection_update(self._sprints)
             self._continue_at_reset()
+            warned = self._post_low_allowance()
             notes = {}
             room = set()
             no_room = set()
@@ -11133,8 +11134,33 @@ class ConsoleService(ActionPermit):
                 self._move_notes, self._room, self._unmoved = notes, frozenset(room), frozenset(unmoved)
                 self._no_room = frozenset(no_room)
                 self._publish()
+        for sprint_id in warned:
+            self._dispatch_nudge(sprint_id)
         for step, sprint_id in jobs:
             self._dispatch_revive(step, sprint_id)
+
+    def _post_low_allowance(self) -> list[str]:
+        """Under the ingest lock: post the low-allowance warning (issue 2488, `low_allowance`) to each open sprint whose started
+        manager runs under an account that reads 15 percent or less left and holds no warning of that key yet.
+
+        The sprint ids returned are reserved for a nudge, which the caller dispatches after the lock."""
+        view, rows = None, []
+        for sprint in self._sprints.values():
+            if (sprint.manager is None or sprint.manager.state != sprints.STARTED or sprint.stop_at is not None
+                    or sprints.ended_at(sprint) is not None or (profile := self._manager_profile(sprint)) is None):
+                continue
+            view = view or capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
+            entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
+            key = low_allowance.warning_key(
+                entry, capacity.move_account(view, self._capacity, self._signins, profile)[1])
+            if key is not None and not low_allowance.warned(sprint, key):
+                rows.append((SPRINT_MESSAGED, sprint.project_id, {
+                    "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.WARNING_TEXT,
+                    sprints.LOW_ALLOWANCE: key}))
+        if not rows:
+            return []
+        self._apply(self.log.append(rows))
+        return [row[2]["sprint_id"] for row in rows if self._reserve_nudge(row[2]["sprint_id"])]
 
     def _dispatch_wake(self, sprint_id: str) -> None:
         """Hand a reserved sprint's wake to the dispatcher; one that cannot start is a failed wake."""
