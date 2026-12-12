@@ -1117,7 +1117,7 @@ from agent_tools.console.manager import (
     ACCOUNT_OUT_PREFIX, ACCOUNT_OUT_TEXT, ACCOUNT_OUT_UNKNOWN_TEXT, NO_ACCOUNT_REASON, Wait, account_out_text, is_manager_session, listed_working, live_profile, plain_reason, quota_wait, session_name)
 from agent_tools.console.movement import NUDGE_REPLY_MS, OpenStep, ProjectMovement, SessionMovement
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.console import sprint_time
+from agent_tools.console import hours_keep, sprint_time
 from agent_tools.console.suite_time import SuiteTime, wire as suite_time_wire
 from agent_tools.console.turns import (
     RULE_LATER,
@@ -2456,15 +2456,19 @@ def _claimed_runs(sprint: SprintState, runs: Iterable[engine_runs_module.RunStat
             and (run.issue in named or (run.starter is not None and is_manager_session(sprint, run.starter)))]
 
 
+def _owned_records(run: engine_runs_module.RunState, records: Sequence[InboxRecord], lines: Collection[int]) -> list[dict]:
+    """The owner records `_run_task` reads for `run`: its issue's, less the sprint's check lines, answered or still asked."""
+    return [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
+            if r.item.get("issue") == run.issue and id(r) not in lines
+            and (r.answered_at is not None or not r.item["answered"])]
+
+
 def _run_task(run: engine_runs_module.RunState, records: Sequence[InboxRecord], holds: Iterable[sprint_time.Hold],
               events: Mapping[str, Sequence[Mapping]], window: tuple[datetime, datetime],
               roots: Mapping[str, Sequence[Mapping]], lines: Collection[int] = frozenset(),
               closed: Collection[str] = frozenset()) -> sprint_time.TaskTime:
-    owned = [{"waiting_since": r.waiting_since, "answered_at": r.answered_at} for r in records
-             if r.item.get("issue") == run.issue and id(r) not in lines
-             and (r.answered_at is not None or not r.item["answered"])]
-    return sprint_time.place_task(events[run.run], owned, holds, run.engine_alive, window, roots.get(run.run),
-                                  run.run in closed)
+    return sprint_time.place_task(events[run.run], _owned_records(run, records, lines), holds, run.engine_alive, window,
+                                  roots.get(run.run), run.run in closed)
 
 
 def _sprint_tasks(sprint: SprintState, records: Sequence[InboxRecord], runs: Iterable[engine_runs_module.RunState],
@@ -2635,6 +2639,136 @@ def _claim_order(sprint: SprintState, first: datetime | None) -> tuple[bool, boo
     return (not alive, ended is not None, sprint.sprint_id)
 
 
+def _row_feeds(sprint: SprintState | None, mine: Sequence[engine_runs_module.RunState], records: Sequence[InboxRecord],
+               ) -> tuple[tuple[sprint_time.Hold, ...], list[tuple[engine_runs_module.RunState, list[InboxRecord], Collection[int]]]]:
+    """What a `host_time` row reads: its holds and, for each of its runs, the owner records and check lines `_run_task` takes."""
+    if sprint is None:
+        return (), [(run, [r for r in records if r.item.get("project_id") == run.project and not is_waiting(r.item)], frozenset())
+                    for run in mine]
+    named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
+    lines = {id(r) for r in sprint_checks(sprint, named)}
+    return tuple(sprint.holds), [(run, named, lines) for run in mine]
+
+
+def _host_row(sprint: SprintState | None, placed: dict[str, float], unknown: float) -> dict:
+    return {"sprint_id": None if sprint is None else sprint.sprint_id,
+            "project_id": None if sprint is None else sprint.project_id,
+            "title": OUTSIDE_TITLE if sprint is None else sprint_title(sprint),
+            "colleague": None if sprint is None else sprint.started_by,
+            "buckets": placed, "unknown": unknown}
+
+
+def _row_intervals(sprint: SprintState | None, activity: ActivityFold, colleague: ColleagueWaits, end: datetime,
+                   ) -> tuple[list[tuple[datetime, datetime]], list[tuple[datetime, datetime]]]:
+    """A row's activity and colleague intervals as `sprint_lane` takes them (a sprint's; the outside-a-sprint row has none)."""
+    if sprint is None:
+        return [], []
+    return _sprint_active(sprint, activity, end), sprint_time.colleague_intervals(colleague.get(sprint.sprint_id, ()), end)
+
+
+def _whole_spans(windows: Mapping[str, tuple[datetime, datetime]],
+                 owners: Sequence[tuple[SprintState | None, list[engine_runs_module.RunState]]], records: Sequence[InboxRecord],
+                 events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]], closed: Collection[str],
+                 activity: ActivityFold, colleague: ColleagueWaits, end: datetime) -> tuple[dict[str, dict], bool]:
+    """`host_time`'s spans, each window's rows worked out whole from the record, and whether a stretch or a span runs to now."""
+    spans = {}
+    to_now = False  # a stretch or a span of unknown runs to now, so the minutes grow with the clock
+    for name, window in windows.items():
+        rows = []
+        for sprint, mine in owners:
+            if not mine and sprint is None:
+                continue
+            holds, feeds = _row_feeds(sprint, mine, records)
+            tasks = [_run_task(run, named, holds, events, window, roots, lines, closed) for run, named, lines in feeds]
+            active, waited = _row_intervals(sprint, activity, colleague, end)
+            lane = sprint_time.sprint_lane(tasks, active, window, waited)
+            placed, unknown = sprint_time.lane_minutes(lane), sprint_time.lane_unknown(tasks, lane)
+            to_now = to_now or any(s.open for s in lane) or any(t.span is not None and t.span[1] >= end for t in tasks)
+            rows.append(_host_row(sprint, placed, unknown))
+        spans[name] = _host_span(rows, "today" if name == "today" else "in the last 7 days")
+    return spans, to_now
+
+
+def _clipped(intervals: Iterable[tuple[datetime, datetime]], window: tuple[datetime, datetime]) -> list[tuple[datetime, datetime]]:
+    return [(max(start, window[0]), min(stop, window[1])) for start, stop in intervals
+            if max(start, window[0]) < min(stop, window[1])]
+
+
+def _run_inputs(run: engine_runs_module.RunState, records: Sequence[InboxRecord], lines: Collection[int],
+                holds: Sequence[sprint_time.Hold], events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]],
+                closed: Collection[str]) -> tuple:
+    """The value of everything `_run_task` reads for `run`, which the keep compares to know its past `TaskTime` still holds."""
+    return (tuple(events[run.run]), None if roots.get(run.run) is None else tuple(roots[run.run]), run.engine_alive,
+            run.run in closed, holds, _owned_records(run, records, lines))
+
+
+def _past_run(run: engine_runs_module.RunState, records: Sequence[InboxRecord], lines: Collection[int],
+              holds: Sequence[sprint_time.Hold], events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]],
+              closed: Collection[str], window: tuple[datetime, datetime]) -> hours_keep.PastRun:
+    """`_run_task` over the past `window`, and whether the run is over before its end (UTC midnight): its span ends before it, or it has
+    none and began before it, so it ended before the week (a run that began at or after midnight has none too)."""
+    task = _run_task(run, records, holds, events, window, roots, lines, closed)
+    if task.span is not None:
+        return hours_keep.PastRun(task, task.span[1] < window[1])
+    first = min((parse_rfc3339_utc(e["at"]) for e in events[run.run]), default=None)
+    return hours_keep.PastRun(task, first is None or first < window[1])
+
+
+def _ended_before(window: tuple[datetime, datetime]) -> sprint_time.TaskTime:
+    """What `place_task` gives over `window` for a task that ended before it: no segment, its whole window unplaced, no span."""
+    return sprint_time.TaskTime([], dict.fromkeys(sprint_time.BUCKETS, 0.0), (window[1] - window[0]).total_seconds() / 60, [])
+
+
+def _kept_spans(keep: hours_keep.HoursKeep,
+                owners: Sequence[tuple[SprintState | None, list[engine_runs_module.RunState]]], records: Sequence[InboxRecord],
+                events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]], closed: Collection[str],
+                activity: ActivityFold, colleague: ColleagueWaits, midnight: datetime, end: datetime) -> tuple[dict[str, dict], bool]:
+    """`_whole_spans` with each row's part before `midnight` kept (ADR-console-137): today's part is worked out each pass and is both
+    the today span's row and the week row's last part; the week row joins it to the kept past part, the same stretches and spans the
+    whole way builds, so its minutes and unknown come out equal. A row's past part is reused while the value of everything it reads
+    (its runs' events, roots, liveness, closing and owner records, its holds, its activity and colleague intervals) compares equal.
+    The keep has two levels: a run's past `TaskTime` by that run's own inputs, and the row's past lane by its runs' past segments and spans
+    and its clipped intervals, so a new event today of a live run places only that run again and leaves the row's lane kept."""
+    past_window, today_window = (midnight - timedelta(days=HOST_WEEK_DAYS), midnight), (midnight, end)
+    rows: dict[str, list[dict]] = {"today": [], "week": []}
+    to_now = False
+    with keep.session(past_window) as session:
+        for sprint, mine in owners:
+            if not mine and sprint is None:
+                continue
+            holds, feeds = _row_feeds(sprint, mine, records)
+            active, waited = _row_intervals(sprint, activity, colleague, end)
+            past_active, past_waited = _clipped(active, past_window), _clipped(waited, past_window)
+
+            row = None if sprint is None else (sprint.project_id, sprint.sprint_id)
+            kept = [session.run((row, run.run), _run_inputs(run, named, lines, holds, events, roots, closed),
+                                lambda run=run, named=named, lines=lines:
+                                _past_run(run, named, lines, holds, events, roots, closed, past_window))
+                    for run, named, lines in feeds]
+            tasks = [past.task for past in kept]
+            # a run over before midnight places nothing for today: its today part is the empty one `place_task` gives
+            today = [_ended_before(today_window) if past.over
+                     else session.today(lambda run=run, named=named, lines=lines:
+                                        _run_task(run, named, holds, events, today_window, roots, lines, closed))
+                     for past, (run, named, lines) in zip(kept, feeds)]
+            today_lane = sprint_time.sprint_lane(today, active, today_window, waited)
+
+            def past_part() -> hours_keep.Past:
+                return hours_keep.Past(tuple(sprint_time.sprint_lane(tasks, past_active, past_window, past_waited)),
+                                       tuple(t.span for t in tasks if t.span is not None))
+
+            inputs = ([(tuple(t.segments), t.span) for t in tasks], past_active, past_waited)
+            past = session.row(row, inputs, past_part)
+            week_lane = hours_keep.join(past.stretches, today_lane, midnight, end)
+            week_spans = [*past.spans, *(t.span for t in today if t.span is not None)]
+            week = [sprint_time.TaskTime([], {}, 0.0, [], 0.0, span) for span in week_spans]
+            rows["today"].append(_host_row(sprint, sprint_time.lane_minutes(today_lane), sprint_time.lane_unknown(today, today_lane)))
+            rows["week"].append(_host_row(sprint, sprint_time.lane_minutes(week_lane), sprint_time.lane_unknown(week, week_lane)))
+            to_now = (to_now or any(s.open for s in today_lane) or any(s.open for s in week_lane)
+                      or any(span[1] >= end for span in week_spans))
+    return ({"today": _host_span(rows["today"], "today"), "week": _host_span(rows["week"], "in the last 7 days")}, to_now)
+
+
 def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], runs: Sequence[engine_runs_module.RunState],
               events: Mapping[str, Sequence[Mapping]], now_ms: int | None, registered: Collection[str],
               roots: Mapping[str, Sequence[Mapping]] = EMPTY, closed: Collection[str] = frozenset(),
@@ -2647,7 +2781,10 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
     `unknown` is `sprint_time.lane_unknown` of the same lane: a row never counts more than the span, a working manager leaves no idle
     and no unknown, and runs idle or unknown together count once. `colleague` (`colleague_waits`, #2458) adds each sprint's waits on
     its starter, drawn as `COLLEAGUE` time, and a row's `colleague` is that starter. A sprint with activity and no run has its row too; the
-    outside-a-sprint row has no activity. ADR-console-110's 'a sprint sums its tasks' is stale on every row."""
+    outside-a-sprint row has no activity. ADR-console-110's 'a sprint sums its tasks' is stale on every row.
+    Under `hours_keep.keeping` (ADR-console-137, #2750) each row's part before UTC midnight is kept in memory, by the value of the
+    inputs it read, and joined at midnight to today's part, worked out every pass for both spans; the summary is the same whole dict,
+    clock instant included, as with no keep, where the week is worked out whole each pass."""
     if now_ms is None or not events:
         return None
     colleague = colleague or {}
@@ -2668,30 +2805,11 @@ def host_time(sprints: Iterable[SprintState], records: Iterable[InboxRecord], ru
         (sprint, owned.get(sprint.sprint_id, [])) for sprint in sorted(sprints, key=lambda s: s.sprint_id)]
     owners.append((None, [run for run in sorted(runs, key=lambda r: (r.issue, r.run))
                           if run.project in registered and run.run in events and run.run not in claimants]))
-    spans = {}
-    to_now = False  # a stretch or a span of unknown runs to now, so the minutes grow with the clock
-    for name, window in windows.items():
-        rows = []
-        for sprint, mine in owners:
-            if not mine and sprint is None:
-                continue
-            if sprint is None:
-                tasks = [_run_task(run, [r for r in records if r.item.get("project_id") == run.project and not is_waiting(r.item)],
-                                   (), events, window, roots, closed=closed) for run in mine]
-            else:
-                named = [r for r in records if r.item.get("project_id") == sprint.project_id and not is_waiting(r.item)]
-                lines = {id(r) for r in sprint_checks(sprint, named)}
-                tasks = [_run_task(run, named, sprint.holds, events, window, roots, lines, closed) for run in mine]
-            lane = sprint_time.sprint_lane(tasks, [] if sprint is None else _sprint_active(sprint, activity, end), window,
-                                           [] if sprint is None else sprint_time.colleague_intervals(colleague.get(sprint.sprint_id, ()), end))
-            placed, unknown = sprint_time.lane_minutes(lane), sprint_time.lane_unknown(tasks, lane)
-            to_now = to_now or any(s.open for s in lane) or any(t.span is not None and t.span[1] >= end for t in tasks)
-            rows.append({"sprint_id": None if sprint is None else sprint.sprint_id,
-                         "project_id": None if sprint is None else sprint.project_id,
-                         "title": OUTSIDE_TITLE if sprint is None else sprint_title(sprint),
-                         "colleague": None if sprint is None else sprint.started_by,
-                         "buckets": placed, "unknown": unknown})
-        spans[name] = _host_span(rows, "today" if name == "today" else "in the last 7 days")
+    keep = hours_keep.active()
+    if keep is None:
+        spans, to_now = _whole_spans(windows, owners, records, events, roots, closed, activity, colleague, end)
+    else:
+        spans, to_now = _kept_spans(keep, owners, records, events, roots, closed, activity, colleague, midnight, end)
     # Both windows start at a UTC midnight: with nothing running to now their minutes and sentences change only at the next one (#2590)
     (clock_due.minute if to_now else clock_due.midnight)(now_ms)
     return {"legend": [{"bucket": b, "words": LANE_WORDS[b]} for b in sprint_time.BUCKETS], **spans}

@@ -2258,7 +2258,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, helper_wait, idle, inbox, low_allowance,
-    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, guest, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -5662,6 +5662,7 @@ class ConsoleService(ActionPermit):
         self._state_reads = self._state_reads_at_bound = 0  # the hour's state reads, and those that reached `state_wait` (#2712)
         self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
+        self._hours_keep = hours_keep.HoursKeep()  # the owner's hours summary's past days, in memory only: empty at every start, rebuilt from the record by the first pass (#2750, ADR-console-137); no `VIEW_INPUTS` member
         self.cpu_meter = cpu_parts.Meter(thread_cpu_clock)  # the hour's seconds by named part; `poll_pass_counts` takes and clears it (#2723)
         self._start = start_cost.Start(started, monotonic, memory_reader, thread_cpu_clock, boot)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
@@ -6647,7 +6648,8 @@ class ConsoleService(ActionPermit):
             with clock_due.collecting() as due, cpu_parts.active(meter) as held:  # `derive_view` laps its sections to `held` (#2723)
                 began = clock()
                 try:
-                    derived = derive_view(**owner)
+                    with hours_keep.keeping(self._hours_keep):  # the owner's only: a guest's view carries no ledger, so no host time
+                        derived = derive_view(**owner)
                 finally:
                     drawn = clock()
                     draw = drawn - began  # counted before the encode, so one that raises leaves no drawing's parts without it
