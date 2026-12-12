@@ -2292,6 +2292,15 @@ class RecipeTest(unittest.TestCase):
         selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"], online_only=True)
         self.assertIn("tests/test_engine_" + "stubbed_run_on_dotnet.py", selected)
 
+    def test_a_change_to_any_shipped_reply_schema_selects_the_test_that_checks_every_schema_for_problems(self):
+        # a named step match bypasses the catch-all, so each step that owns a reply schema names the test itself
+        schemas = sorted((REPO_ROOT / DELIVERY / "procedures").glob("*.reply.json"))
+        self.assertGreater(len(schemas), 20)
+        for schema in schemas:
+            with self.subTest(schema=schema.name):
+                self.assertIn("tests/test_engine_step_problems.py",
+                              self.selected_by_the_recipe([schema.relative_to(REPO_ROOT).as_posix()], online_only=True))
+
     def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))
         caps = importlib.import_module("agent_tools.delivery.size_caps")
