@@ -1968,7 +1968,7 @@ every listed session carrying the manager's name through `_stop_one`, off the lo
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
-An early move (issue 2488, ADR-console-134, `low_allowance`) uses the same reservation before the account is out: when the account the manager runs under still reads 15 percent or less left and not out, the sprint holds the warning of its key, a report is newer than the warning or 10 minutes have passed since it, and that key's early move was not called off (`_low_move`; a called-off one is kept in the sprint's `low_cancelled` by its key (a `manager.held` row with `low_allowance`, so a restart keeps it), not in `_move_cancelled`; a paused or waiting sprint, and one whose manager started an engine run still moving or waiting, is not moved early; the `manager.started` of an early move carries `low_allowance` and is no revival of the 3 an hour), a listed idle or limit manager is moved with no cause for it, to the account with the most room that reads more than 15 percent left (`_move_target` with `low`); with none, nothing is reserved.
+An early move (issue 2488, ADR-console-134, `low_allowance`) uses the same reservation before the account is out: when the account the manager runs under still reads 15 percent or less left and not out, the sprint holds the warning of its key, a report is newer than the warning or 10 minutes have passed since it, and that key's early move was not called off (`_low_move`; a called-off one is kept in the sprint's `low_cancelled` by its key (a `manager.held` row with `low_allowance`, so a restart keeps it), not in `_move_cancelled`; a paused or waiting sprint, and one whose manager started an engine run still moving or waiting, is not moved early; the `manager.started` of an early move carries `low_allowance` and is no revival of the 3 an hour), a listed idle or limit manager is moved with no cause for it, to the account with the most room that reads more than 15 percent left (`_move_target` with `low`); with none, nothing is reserved. An early move called off (`_cancel_move`), or due with no such account (`revive`), is ended for its key and the manager gets one plain message (`_call_off_early_move`, `low_allowance.CALLED_OFF_TEXT`, a `sprint.messaged` row with `low_allowance_off`) in the same append as the `manager.held` row, so the warned manager carries on here; a restart keeps both.
 On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
 `no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
 console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
@@ -5026,6 +5026,7 @@ class _ListedMoveReservation(_TakeoverReservation):
 
 
 LOW_MOVE_CALLED_OFF = "the early move for a low allowance no longer holds"
+LOW_MOVE_NO_ROOM = "the early move for a low allowance has no account with room to go to"
 MOVE_NOT_STARTED = "the manager could not be started again after its account was signed out or removed"
 
 
@@ -10994,7 +10995,7 @@ class ConsoleService(ActionPermit):
         revivals in the window, an account that is out and no cancelled move for it (`cancelled=True`
         does not read that mark). The no-progress mark does not hold the move (#2418): a marked sprint
         is moved as an unmarked one is, and `_record_launch` records it continued. The early move (`_low_move`, issue 2488) is due
-in place of the quota wait, with no cause for the manager and no `cancelled` reading of its own mark. A manager whose listed session
+        in place of the quota wait, with no cause for the manager and no `cancelled` reading of its own mark. A manager whose listed session
         is working is not moved, offered no Move and left to the reset's row (issue 2539): only a later idle reading
         makes the move due. With the `token` of a move under way it reads the account that move pinned (`_manager_profile`).
         """
@@ -11147,12 +11148,25 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         if isinstance(token, _ListedMoveReservation) and token.low is not None:
             sprint = self._sprints.get(sprint_id)
             if sprint is not None:
-                self._apply(self.log.append([(MANAGER_HELD, sprint.project_id, {
-                    "sprint_id": sprint_id, "goal": sprint.goal, "reason": LOW_MOVE_CALLED_OFF,
-                    sprints.LOW_ALLOWANCE: token.low})]))
+                self._call_off_early_move(sprint, token.low, LOW_MOVE_CALLED_OFF)
         else:
             self._move_cancelled.add(sprint_id)
         self._release(sprint_id, token)
+
+    def _call_off_early_move(self, sprint: sprints.SprintState, key: str, reason: str) -> None:
+        """Under the ingest lock: end the early move of the warning `key` for good and tell the manager it carries on here.
+
+        One append holds the `manager.held` row that keeps `key` in `SprintState.low_cancelled` and the plain message
+        (`low_allowance.CALLED_OFF_TEXT`) that the move will not happen, so a warning gets one message, a restart keeps it,
+        and the manager the warning told to start no new delivery is not left idle. A key already called off adds nothing."""
+        if key in sprint.low_cancelled:
+            return
+        self._apply(self.log.append([
+            (MANAGER_HELD, sprint.project_id, {
+                "sprint_id": sprint.sprint_id, "goal": sprint.goal, "reason": reason, sprints.LOW_ALLOWANCE: key}),
+            (SPRINT_MESSAGED, sprint.project_id, {
+                "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.CALLED_OFF_TEXT,
+                sprints.LOW_ALLOWANCE_OFF: key})]))
 
     def _move_holds(self, view: Mapping, sprint: sprints.SprintState,
                     token: "_TakeoverReservation") -> bool:
@@ -11264,6 +11278,9 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
                         if moved is not None:
                             self._launching[sprint_id] = moved
                             jobs.append((sprints.TAKEOVER, sprint_id))
+                        elif ((low := self._low_move(sprint)) is not None and self._listed_move_due(sprint, now)
+                              and self._move_target(sprint, True) is None):
+                            self._call_off_early_move(sprint, low, LOW_MOVE_NO_ROOM)
                     continue
                 if sprint_id in self._launching or sprint_id in self._nudging:
                     continue

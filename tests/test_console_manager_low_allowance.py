@@ -29,6 +29,17 @@ class LowAllowanceTest(IdleCase):
     def warnings(self):
         return [row for row in self.rows("sprint.messaged") if "low_allowance" in row]
 
+    def called_off(self):
+        """The console's word that the early move will not happen (`low_allowance_off` rows), after the warning."""
+        return [row for row in self.rows("sprint.messaged") if "low_allowance_off" in row]
+
+    def assert_told_to_carry_on(self, sid, key):
+        """Exactly one plain message, for `key`, saying the move will not happen and the manager carries on here."""
+        (row,) = self.called_off()
+        self.assertEqual((row["sprint_id"], row["low_allowance_off"]), (sid, key))
+        for needle in ("will not be moved", "carry on", "this account"):
+            self.assertIn(needle, row["text"].lower())
+
     def relays(self):
         return [n for n in self.nudges if n.route == "relay"]
 
@@ -270,6 +281,7 @@ class LowAllowanceTest(IdleCase):
         self.assertEqual(self.stops, [])
         (held,) = [r for r in self.rows("manager.held") if "low_allowance" in r]
         self.assertEqual(svc._sprints[sid].low_cancelled, (held["low_allowance"],))
+        self.assert_told_to_carry_on(sid, held["low_allowance"])  # a called-off move leaves the warned manager told to carry on
         svc.set_exclusion("home", False)
         self.poll(svc, 10 + 700)
         self.assertEqual(self.stops, [])
@@ -278,7 +290,26 @@ class LowAllowanceTest(IdleCase):
         self.read(again, 0.86, 0.40)
         self.poll(again, 10 + 800)
         self.assertEqual(self.stops, [])
+        self.assert_told_to_carry_on(sid, held["low_allowance"])  # one message per warning, kept across the restart
         self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+
+    def test_a_warned_manager_whose_move_falls_due_with_no_account_to_go_to_is_told_once_to_carry_on(self):
+        for name, home in (("another account at 10 left", 0.90), ("another account out", None)):
+            with self.subTest(name):
+                self.setUp()
+                svc, sid = self.stoppable(home)
+                self.report(svc, sid, 310)
+                self.assertEqual(self.called_off(), [])
+                for seconds in (320, 600, 10 + 1200):
+                    self.poll(svc, seconds)
+                (warning,) = self.warnings()
+                self.assert_told_to_carry_on(sid, warning["low_allowance"])
+                self.assertEqual(svc._sprints[sid].low_cancelled, (warning["low_allowance"],))
+                self.assertEqual(self.stops, [])
+                again = self.restarted(stopper=self.stopper, listing=lambda: dict(self.listed))
+                self.read(again, 0.86, home)
+                self.poll(again, 10 + 1300)
+                self.assert_told_to_carry_on(sid, warning["low_allowance"])
 
     def test_a_restart_sends_no_second_warning(self):
         svc, sid = self.started(home=0.40)
@@ -307,7 +338,7 @@ class LowAllowanceTest(IdleCase):
         self.assertEqual(self.relays(), [])
         self.assertEqual(self.stops, [])
         self.assertEqual([c.profile for c in self.launches.calls], ["work"])
-        self.assertEqual([r for r in self.rows("manager.held") if "low_allowance" in r or "low_ended" in r], [])
+        self.assertEqual([r for r in self.rows("manager.held") if "low_allowance" in r], [])
         self.assertEqual(svc._sprints[sid].low_cancelled, ())
 
     def test_several_managers_on_one_low_account_are_each_warned_once_and_each_moves_to_the_account_with_most_room(self):

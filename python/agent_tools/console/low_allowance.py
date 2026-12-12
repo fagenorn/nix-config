@@ -12,6 +12,9 @@ is out is not part of it. A warning goes whether or not another account has room
 The early move (`move_due`, `room`) follows it: after the manager's next report, or `REPORT_WAIT_SECONDS` after the warning
 with none, the console moves the manager to an account that still has more than `WARN_LEFT` percent left, before its
 own account is out. The service wires it in `_low_move`, with the same reservation as the page's Move.
+When the early move is called off, or falls due with no account to go to, the console ends it for that key and appends one
+`CALLED_OFF_TEXT` message (`service._call_off_early_move`), in the same append as the row that keeps the key in
+`SprintState.low_cancelled`, so the manager that was told to start nothing is told to carry on, once per warning and across a restart.
 """
 from collections.abc import Mapping
 from datetime import datetime
@@ -26,6 +29,10 @@ WARNING_TEXT = (
     "Run `sprint report` now with every issue's stage and status, then end your turn and start no new delivery until "
     "this session is moved. The console moves it to another account that has room and resumes it there; it makes no "
     "promise of a move when no other account has room.")
+
+CALLED_OFF_TEXT = (
+    "Low-allowance notice: this session will not be moved to another account after all. Carry on with your work on "
+    "this account as before; the warning no longer asks you to start no new delivery.")
 
 
 def warning_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ...]:

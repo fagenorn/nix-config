@@ -301,7 +301,8 @@ makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messa
 `MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
 engine run stopped, which the owner's sprint block never shows. A string `low_allowance` (and no `check`) makes the same
 kind of message, the console's low-allowance warning (issue 2488, `low_allowance.warning_key`, the once-per-period mark),
-kept on `Message.low_allowance`. A stale
+kept on `Message.low_allowance`; a string `low_allowance_off` (and no `check`) makes the same kind of message with no key kept, the
+console's word that the early move of that warning key will not happen. A stale
 or repeated decision, which `_folded_brief` ignores, makes none. `sprint.fetched` (#2462, ADR-console-119: what a
 manager's read was handed) with an int `through` and a list of ids `covers` sets `fetched_at` (the row's `at`) and adds one
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
@@ -1159,6 +1160,7 @@ MESSAGE_LOOK_MOVED = "look-moved"
 MESSAGE_RUN_STOPPED = "run-stopped"
 ENGINE_STOP = "engine_stop"
 LOW_ALLOWANCE = "low_allowance"
+LOW_ALLOWANCE_OFF = "low_allowance_off"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -3235,9 +3237,10 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     if event.kind == SPRINT_MESSAGED:
         text, check = payload.get("text"), payload.get("check")
         engine_stop, low_allowance = payload.get(ENGINE_STOP), payload.get(LOW_ALLOWANCE)
+        low_off = isinstance(payload.get(LOW_ALLOWANCE_OFF), str)
         if isinstance(text, str):
             steps = isinstance(check, str)
-            stopped = not steps and (isinstance(engine_stop, str) or isinstance(low_allowance, str))
+            stopped = not steps and (isinstance(engine_stop, str) or isinstance(low_allowance, str) or low_off)
             if not stopped:  # the console's run-stopped word is not the owner's: it gives no tries back
                 state = replace(state, messages=tuple(
                     replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
