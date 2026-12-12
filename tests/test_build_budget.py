@@ -52,7 +52,7 @@ class ChargeTest(unittest.TestCase):
         # nearest rank: the 9th of ten ascending values 2.0 .. 2.9
         self.assertAlmostEqual(self.charged(history, steady), 2.8, places=6)
         self.assertAlmostEqual(self.charged(history, heavy), 20.4, places=6)  # max 20.4 is over twice the p90 6.4
-        self.assertEqual(self.charged(history, few), 8.0)  # four records are not a measure
+        self.assertEqual(self.charged(history, few), 3.0)  # four records are not a measure
         self.assertEqual(self.charged(history, tiny), 0.5)  # never under 0.5 GiB
 
         # a max no more than twice the p90 is not charged: the p90 is
@@ -65,7 +65,7 @@ class ChargeTest(unittest.TestCase):
         self.assertAlmostEqual(self.charged(old, heavy), 6.4, places=6)
         future = [record(heavy, 20.4, NOW + timedelta(hours=1))] + old[1:]
         self.assertAlmostEqual(self.charged(future, heavy), 6.4, places=6)
-        self.assertEqual(self.charged(old[:5], heavy), 8.0)  # four in the week and one too old: unmeasured
+        self.assertEqual(self.charged(old[:5], heavy), 3.0)  # four in the week and one too old: unmeasured
 
         # a line with no tree peak is no measure
         blank = old[1:] + [record(heavy, None, ago(hours=1)) for _ in range(5)]
@@ -103,7 +103,7 @@ class ChargeTest(unittest.TestCase):
         kind = lambda argv: verify_history.job_kind(REPOSITORY, argv)  # noqa: E731
         self.assertEqual(build_budget.peakless_peaks(history, now),
                          {kind(lint): 2 * GIB, kind(build): build_budget.MIN_CHARGE_BYTES, kind(check): build_budget.MIN_CHARGE_BYTES})
-        # the sub-5 s lines are records at that figure: six records, so lint is measured, not 8 GiB: the p90 of 1, 2, 3, 2, 2, 2
+        # the sub-5 s lines are records at that figure: six records, so lint is measured, not 3 GiB: the p90 of 1, 2, 3, 2, 2, 2
         self.assertEqual(table[kind(lint)], 3 * GIB)
         # four long runs and one imputed 0.5 GiB line: 6 GiB is the p90 of the five
         self.assertEqual(table[kind(build)], 6 * GIB)

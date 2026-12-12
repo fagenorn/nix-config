@@ -5,7 +5,7 @@ heavy starts. This module is the pure part: it reads no file and starts no proce
 
 `charges(records, now)` is the charge of each job kind (`verify_history.job_kind`, the line's `kind`) over the 7 days before `now`,
 an epoch second, from the lines that carry a `tree_peak_bytes`, that a run's tree reached:
-- a kind with fewer than `MIN_RECORDS` such lines is `UNMEASURED_BYTES` (8 GiB), whatever they hold;
+- a kind with fewer than `MIN_RECORDS` such lines is `UNMEASURED_BYTES` (3 GiB), whatever they hold;
 - else its nearest-rank p90 (`verify_history.nearest_rank_p90`), at least `MIN_CHARGE_BYTES` (0.5 GiB);
 - else its 7-day maximum when that is over twice the p90, so a heavy-tailed kind is charged for the run that reached it.
 
@@ -84,7 +84,7 @@ from agent_tools import canonical
 from agent_tools.delivery import host_admission, verify_history, verify_tree
 
 GIB = 1 << 30
-UNMEASURED_BYTES = 8 * GIB
+UNMEASURED_BYTES = 3 * GIB
 UNREADABLE_BYTES = 8 * GIB  # a holder the reader cannot see (an unopenable slot file, a locked file with no claim): unknown, not unmeasured
 MIN_CHARGE_BYTES = GIB // 2
 MIN_RECORDS = 5
