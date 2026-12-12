@@ -4265,6 +4265,38 @@ class ScreenshotStyleTest(unittest.TestCase):
                 solid = '<div style="background: #1e2030">{}</div>'  # an opaque fill under the glass layer hides it
                 self.assertEqual(self.styled(page("#939ab7", solid), [row("99")]), ("c: .t contrast is 5.79",))
 
+    def test_contrast_over_the_page_background_takes_the_worse_of_the_body_alone_and_the_body_with_every_colour_field_at_its_peak(self) -> None:
+        # On the real page the body is opaque, so the reading stops there unless it also counts body::before's colour fields (#2627).
+        # Expected ratios are worked by hand from the WCAG formula: a black body under a white field at .5 reads rgb(127.5, 127.5, 127.5) at its lightest.
+        fields = ('<style>body { margin: 0; background: #000 } body::before { content: ""; display: block; position: fixed; inset: 0; z-index: -1;'
+                  ' background: radial-gradient(100vmax 100vmax at 50% 50%, rgba(255, 255, 255, .5), rgba(0, 0, 0, 0) 70%) }'
+                  ' .col { position: relative } .col::before { content: ""; position: absolute; inset: 0; z-index: -1; background: rgba(30, 32, 48, 0.82) }</style>')
+
+        def row():
+            return style_row("c", **{"selector": ".t", "prop": "color", "want": "contrast", "value": "99"})
+
+        def page(fg, column=False):
+            text = f"<p class=t style=color:{fg}>x</p>"
+            return f'{fields}<main class="col">{text}</main>' if column else f"{fields}{text}"
+
+        # Dark text: the darkest point (the body alone) is the worse one; a reading that drops it would say 4.38.
+        self.assertEqual(self.styled(page("#181926"), [row()]), ("c: .t contrast is 1.21",))
+        # Light text: the lightest point (the body with the field at its peak) is the worse one; a reading that stops at the body would say 14.15.
+        self.assertEqual(self.styled(page("#cad3f5"), [row()]), ("c: .t contrast is 2.68",))
+        # Under a column's glass layer each backdrop is taken under that layer: light text reads 8.65 over the lightest point, dark text 1.01 over the darkest.
+        self.assertEqual(self.styled(page("#cad3f5", column=True), [row()]), ("c: .t contrast is 8.65",))
+        self.assertEqual(self.styled(page("#181926", column=True), [row()]), ("c: .t contrast is 1.01",))
+
+    def test_contrast_on_the_real_page_reads_the_text_over_the_colour_fields_under_the_column_glass(self) -> None:
+        # The page's five fields at their peak, all overlapping, lighten --base (#24273a) to rgb(125.8, 117.5, 130.1); the main glass (rgba(30, 32, 48, .82)) is laid over each.
+        # Worked by hand: --ov2 reads 5.70 over the body alone and 4.70 over the lightest point; --crust reads 1.10 over the body alone and 1.33 over the lightest point.
+        row = style_row("c", selector=".t", prop="color", want="contrast", value="99")
+        for colour, shown in (("var(--ov2)", "4.70"), ("var(--crust)", "1.10")):
+            with self.subTest(colour=colour):
+                body = f'<main><p class="t" style="color: {colour}">x</p></main>'
+                style = self.page_style()
+                self.assertEqual(self.styled(f"<style>{style}</style>{body}", [row]), (f"c: .t contrast is {shown}",))
+
     def page_style(self):
         """The text of the console page's own style block."""
         text = (Path(shots.__file__).resolve().parents[1]

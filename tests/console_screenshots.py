@@ -2046,13 +2046,24 @@ STYLE_READING = r"""((rows) => {
     return found === null ? null : found.split(',').map(Number);
   };
   // The surfaces under a node: its ancestors' translucent fills, and the glass layer (the ::before) of the column it sits in, composited over
-  // the first opaque fill; with no opaque fill and a glass layer, over the lightest and the darkest point a screenshot can be (#2627).
+  // the first opaque fill; with no opaque fill and a glass layer, over white and black, the lightest and the darkest point a screenshot can be.
+  // Over the page's own opaque body, the darkest point is that fill alone and the lightest has every colour field of body::before at its peak (#2627).
+  const fieldsOver = (body, base) => {
+    const fields = getComputedStyle(body, '::before');
+    if (fields.content === 'none' || fields.display === 'none') return null;
+    const stops = (fields.backgroundImage.match(/rgba?\([^)]*\)/g) || []).map(rgbOf).filter((stop) => stop && stop[3] > 0);
+    if (!stops.length) return null;
+    let below = base;
+    for (const top of stops.reverse()) below = [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat([1]);
+    return below;
+  };
   const backdrops = (node) => {
     const layers = [];
     let opaque = null;
+    let opaqueAt = null;
     for (let at = node; at; at = at.parentElement) {
       const own = rgbOf(getComputedStyle(at).backgroundColor);
-      if (own && own[3] === 1) { opaque = own; break; }
+      if (own && own[3] === 1) { opaque = own; opaqueAt = at; break; }
       if (own && own[3] > 0) layers.push(own);
       if (at.matches('main, aside.side')) {
         const glass = getComputedStyle(at, '::before');
@@ -2061,7 +2072,8 @@ STYLE_READING = r"""((rows) => {
       }
     }
     const glassy = layers.some((layer) => layer.glass);
-    const bases = opaque ? [opaque] : glassy ? [[255, 255, 255, 1], [0, 0, 0, 1]] : [[255, 255, 255, 1]];
+    const lit = opaque && opaqueAt === document.body ? fieldsOver(opaqueAt, opaque) : null;
+    const bases = opaque ? (lit ? [opaque, lit] : [opaque]) : glassy ? [[255, 255, 255, 1], [0, 0, 0, 1]] : [[255, 255, 255, 1]];
     return bases.map((base) => {
       let below = base;
       for (const top of [...layers].reverse()) below = [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat([1]);
