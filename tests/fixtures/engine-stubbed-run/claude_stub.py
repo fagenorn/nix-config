@@ -10,7 +10,10 @@ then the stub records `start = git -C <worktree> rev-parse HEAD`, writes the fil
 commits it as `stub change`, and answers the reply with `start_head` = start and `commit` = the
 new HEAD (a `commit` with `"silent": true` commits and leaves the reply's own members, for a reply that has no `start_head`
 or `commit` of its own). A `commit` whose `worktree` is `"cwd"` commits in the stub's own working directory, the worktree of the
-session it answers; a reply whose `holds` is `"@commit"` answers the commit the entry made as its `holds`. An entry may
+session it answers; a reply whose `holds` is `"@commit"` answers the commit the entry made as its `holds`. An entry's
+`"commits": [{"worktree", "path", "text"}, ...]` makes each of those commits in order (after `commit` and `commit_again`), and
+any string of the reply that is exactly `"@start:<k>"` or `"@commit:<k>"` is answered as the head before or after the
+k-th of them (counting from 1), so a reply of several parts can name a distinct commit for each. An entry may
 carry more effects beside `commit`, each answered with the entry's `reply`:
 `"commit_again": {"worktree", "path", "text"}` makes a second commit after the first and answers `commit` as
 the new HEAD (`start_head` stays the first commit's start);
@@ -91,6 +94,18 @@ def commit_effect(effect: dict) -> tuple[str, str]:
     git("-c", "user.name=stub", "-c", "user.email=stub@example.invalid", "-c", "commit.gpgsign=false",
         "commit", "-q", "-m", "stub change")
     return start, git("rev-parse", "HEAD")
+
+
+def named_heads(value, made: list[tuple[str, str]]):
+    """`value` with each string `@start:<k>` or `@commit:<k>` inside it replaced by the head before or after commit k of `made`."""
+    if isinstance(value, str):
+        found = re.fullmatch(r"@(start|commit):(\d+)", value)
+        return made[int(found.group(2)) - 1][0 if found.group(1) == "start" else 1] if found else value
+    if isinstance(value, list):
+        return [named_heads(item, made) for item in value]
+    if isinstance(value, dict):
+        return {key: named_heads(item, made) for key, item in value.items()}
+    return value
 
 
 IDENTITY = ("-c", "user.name=stub", "-c", "user.email=stub@example.invalid", "-c", "commit.gpgsign=false")
@@ -245,6 +260,8 @@ def run_entry(result: dict, scenario: dict, name: str | None, session: str | Non
                     reply["start_head"], reply["commit"] = start, head
             if "commit_again" in entry:
                 _, reply["commit"] = commit_effect(entry["commit_again"])
+            if "commits" in entry:
+                reply = named_heads(reply, [commit_effect(effect) for effect in entry["commits"]])
             if reply.get("holds") == HOLDS_COMMIT:
                 reply["holds"] = reply["commit"]
             if "upstream" in entry:

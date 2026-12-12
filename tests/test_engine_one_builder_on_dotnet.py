@@ -6,17 +6,17 @@ stubbed launcher (`tests/engine_stubbed_world.py`). With the switch on one imple
 
 from __future__ import annotations
 
+import os
 import sys
 import unittest
 from unittest import mock
 
-from agent_tools.delivery import engine_ledger, issue_setup, outline_record
+from agent_tools.delivery import engine_ledger, engine_trials, issue_setup, outline_record
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_outline_fixtures import OUTLINE, SLICE_ONE, SLICE_THREE, SLICE_TWO
 from tests.engine_outline_scenario import OutlineScenario, building
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import SHA
 from tests.engine_stubbed_world import IMPLEMENTED
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -43,23 +43,34 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], OutlineScenario)
 
 
+SLICE_FILES = {1: "fixture/farewell.py", 2: "checks/check_farewell.py", 3: "fixture/slice-3.txt"}
+
+
 def one_session_entry() -> dict:
-    """The one implementer session's answer: one commit on the issue branch and one entry per slice."""
+    """The one implementer session's answer: one commit of its own on the issue branch for each slice, and one entry
+    per slice naming it; the second slice's commit adds the test the proof runs without the change."""
     acceptance = IMPLEMENTED["reply"]["acceptance"]
-    entries = [{"n": n, "status": "done", "start_head": SHA, "commit": SHA, "notes": f"slice {n}",
+    entries = [{"n": n, "status": "done", "start_head": f"@start:{n}", "commit": f"@commit:{n}", "notes": f"slice {n}",
                 "acceptance": acceptance if n == 1 else [], "sensitive": False, "ineligible": False,
-                "tests": ["checks/check_greet.py"], "holds": SHA} for n in (1, 2, 3)]
-    return {"reply": {"status": "done", "notes": "Built the three slices.", "slices": entries},
-            "commit": {"path": "fixture/together.txt", "text": "ALL THREE\n", "silent": True}}
+                "tests": [SLICE_FILES[2]] if n == 2 else [], "holds": f"@commit:{n}"} for n in (1, 2, 3)]
+    commits = [{"worktree": "cwd", "path": SLICE_FILES[n], "text": f"# SLICE {n}\n"} for n in (1, 2, 3)]
+    return {"reply": {"status": "done", "notes": "Built the three slices.", "slices": entries}, "commits": commits}
 
 
 class OneBuilderTest(OutlineScenario):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, {engine_trials.ENV: "one-builder"})  # a host that has the trial on
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def three_slice_run(self, switch: str | None):
         replies = {"outline": THREE_IN_ORDER, "build-all": one_session_entry(),
                    **{f"build#{k}": building(f"fixture/slice-{k}.txt", f"{k}\n") for k in (1, 2, 3)}}
-        run = self.outlined(replies, reads=True)
+        run = self.outlined(replies, reads=True, **({"tests": "dependent"} if switch else {}))
+        run.env.pop(engine_trials.ENV, None)  # the arm is the one chosen here, whatever the host sets
         if switch:
-            run.env["ENGINE_TRIAL_SWITCH"] = switch
+            run.env[engine_trials.ENV] = switch
         return run
 
     def test_three_slices_build_in_one_implementer_session_with_the_switch_on_and_three_with_it_off(self):
@@ -69,11 +80,21 @@ class OneBuilderTest(OutlineScenario):
 
         self.assertEqual(len(self.launched(on, "build-all")), 1)
         self.assertEqual(self.launched(on, "build"), [])
-        self.assertEqual((len(self.named(on, "outline-together")), self.named(on, "outline-slice")), (1, []))
+        (together,) = self.named(on, "outline-together")
+        self.assertEqual(self.named(on, "outline-slice"), [])
         digest = issue_setup.plan_digest(outline_record.render(on.issue, THREE_IN_ORDER))
         root = on.runs()[0]
         with mock.patch.object(engine_ledger, "runs_root", return_value=root.parent):  # the run's own store
-            self.assertEqual(sorted(outline_record.built(root, digest)), [1, 2, 3])
+            stored = outline_record.built(root, digest)
+        commits = [stored[n]["commit"] for n in (1, 2, 3)]
+        self.assertEqual(len(set(commits)), 3)
+        self.assertEqual([stored[n]["start_head"] for n in (2, 3)], commits[:2])
+        for n in (1, 2, 3):  # each slice's own commit is the one that landed its file
+            self.assertEqual(self.committed(on, SLICE_FILES[n]), [stored[n]["commit"]])
+        proof = self.stored(self.child(on, "outline-build"), "prove")
+        self.assertEqual((proof["verdict"], proof["measured"]), ("proved", True))
+        self.assertEqual([row["name"] for row in proof["tests"]], [SLICE_FILES[2]])
+        self.assertEqual(self.stored(together, "build-all")["status"], "done")
 
         off = self.three_slice_run(None)
 
