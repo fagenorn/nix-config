@@ -58,17 +58,10 @@ def one_session_entry() -> dict:
 
 
 class OneBuilderTest(OutlineScenario):
-    def setUp(self):
-        super().setUp()
-        patch = mock.patch.dict(os.environ, {engine_trials.ENV: "one-builder"})  # a host that has the trial on
-        patch.start()
-        self.addCleanup(patch.stop)
-
-    def three_slice_run(self, switch: str | None):
-        replies = {"outline": THREE_IN_ORDER, "build-all": one_session_entry(),
+    def three_slice_run(self, switch: str | None, build_all: dict | None = None):
+        replies = {"outline": THREE_IN_ORDER, **(build_all or {"build-all": one_session_entry()}),
                    **{f"build#{k}": building(f"fixture/slice-{k}.txt", f"{k}\n") for k in (1, 2, 3)}}
         run = self.outlined(replies, reads=True, **({"tests": "dependent"} if switch else {}))
-        run.env.pop(engine_trials.ENV, None)  # the arm is the one chosen here, whatever the host sets
         if switch:
             run.env[engine_trials.ENV] = switch
         return run
@@ -103,6 +96,29 @@ class OneBuilderTest(OutlineScenario):
         self.assertEqual(len(self.launched(off, "build")), 3)
         self.assertEqual(self.launched(off, "build-all"), [])
         self.assertEqual((len(self.named(off, "outline-slice")), self.named(off, "outline-together")), (3, []))
+
+    def test_a_done_reply_that_names_no_slice_is_read_again_and_the_session_builds_them_on_its_second_visit(self):
+        empty = {"reply": {"status": "done", "notes": "Nothing to build.", "slices": []}}
+        run = self.three_slice_run("one-builder", {"build-all#1": empty, "build-all#2": one_session_entry()})
+
+        self.finish(run, "done")
+
+        self.assertEqual(len(self.launched(run, "build-all")), 2)
+        digest = issue_setup.plan_digest(outline_record.render(run.issue, THREE_IN_ORDER))
+        root = run.runs()[0]
+        with mock.patch.object(engine_ledger, "runs_root", return_value=root.parent):
+            self.assertEqual(sorted(outline_record.built(root, digest)), [1, 2, 3])
+
+
+class HostSwitchTest(OutlineScenario):
+    def setUp(self):
+        patch = mock.patch.dict(os.environ, {engine_trials.ENV: "one-builder"})  # a host that has the trial on
+        patch.start()
+        self.addCleanup(patch.stop)
+        super().setUp()
+
+    def test_a_stubbed_run_takes_no_trial_switch_from_the_host_it_runs_on(self):
+        self.assertNotIn(engine_trials.ENV, self.outlined().env)
 
 
 if __name__ == "__main__":

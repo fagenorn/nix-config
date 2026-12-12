@@ -15,9 +15,9 @@ function reads the worktree or derives a branch: the store is the only source.
   approved outline is never taken for one of this outline. The runs are those named by the `call` events of the
   `BUILD_PROCEDURE` children the root's own `call` events name, either directly (the one-lane shape: root, build,
   slice) or through a `LANE_PROCEDURE` child (root, build, lane, slice); a later `call` event wins.
-  The build run may also call a `TOGETHER_PROCEDURE` child (the one-builder shape): from the latest `TOGETHER_BUILD`
-  result of one whose `TOGETHER_READ` step was given the approved digest, each entry of its `slices` counts as the
-  build of slice `n` when `n` (an integer, or a whole JSON number) is one the read assigned to the session and the
+  The build run may also call a `TOGETHER_PROCEDURE` child (the one-builder shape): from each `TOGETHER_BUILD`
+  result of one, judged against the `TOGETHER_READ` result before it when that was given the approved digest, each entry of its `slices` counts as the
+  build of slice `n` when `n` (an integer, or a whole JSON number) is one that read assigned to the session and the
   reply gives once, its status is done and its start_head, commit and holds are non-blank (the test the
   `slice-built` grader applies). The run need not have ended done; a blocked or incomplete entry is left out, so its
   slice stays unbuilt. A call event later than another's wins, as for slice runs.
@@ -93,9 +93,16 @@ def latest(run_dir: Path, step: Callable[[Mapping], bool],
 def latest_at(run_dir: Path, step: Callable[[Mapping], bool],
               result: Callable[[Mapping], bool] = lambda r: True) -> tuple[int, dict] | None:
     """`latest` with the position of its event in the run's ledger, so two results can be ordered."""
+    found = results_at(run_dir, step, result)
+    return found[-1] if found else None
+
+
+def results_at(run_dir: Path, step: Callable[[Mapping], bool],
+               result: Callable[[Mapping], bool] = lambda r: True) -> list[tuple[int, dict]]:
+    """Every result `latest_at` chooses among, oldest first, each with the position of its `result_stored` event."""
     run_dir = Path(run_dir)
     steps = procedure_steps(run_dir)
-    found = None
+    found = []
     for index, event in enumerate(engine_ledger.replay(run_dir / "events.jsonl")):
         if event["event"] != "result_stored" or event["step"] not in steps:
             continue
@@ -106,7 +113,7 @@ def latest_at(run_dir: Path, step: Callable[[Mapping], bool],
         except (OSError, ValueError) as error:
             raise RecordError("run_unknown", f"cannot read {event['result']} of run {run_dir.name}") from error
         if isinstance(stored, dict) and result(stored):
-            found = (index, stored)
+            found.append((index, stored))
     return found
 
 
@@ -181,20 +188,24 @@ def _slice_number(value: object) -> int | None:
 
 
 def _together_built(child: Path, digest: str) -> dict[int, dict]:
-    """The done entries of the latest `TOGETHER_BUILD` result of a together run read under `digest`, by slice.
+    """The done entries of every `TOGETHER_BUILD` result of a together run, read under `digest`, by slice; a later one wins.
 
-    Only a slice the read assigned to the session counts, and a number the reply gives twice counts for neither."""
-    read = latest(child, lambda step: step.get("id") == TOGETHER_READ)
-    stored = latest(child, lambda step: step.get("id") == TOGETHER_BUILD)
-    entries = stored.get("slices") if stored is not None else None
-    if read is None or read.get("digest") != digest or not isinstance(entries, list):
-        return {}
-    assigned = {_slice_number(item.get("n")) for item in read.get("slices") or [] if isinstance(item, dict)}
-    numbered = [(_slice_number(entry.get("n")), entry) for entry in entries if isinstance(entry, dict)]
-    counts = [n for n, _ in numbered]
-    return {n: {**entry, "n": n} for n, entry in numbered
-            if n in assigned and counts.count(n) == 1 and entry.get("status") == "done"
-            and not any(_blank(entry.get(member)) for member in ("start_head", "commit", "holds"))}
+    Each result is judged against the read (the one that assigned slices) before it: only a slice that read assigned
+    counts, and a number the reply gives twice counts for neither. A read that found nothing to build assigns none."""
+    reads = results_at(child, lambda step: step.get("id") == TOGETHER_READ, lambda r: r.get("verdict") == "read")
+    slices: dict[int, dict] = {}
+    for index, stored in results_at(child, lambda step: step.get("id") == TOGETHER_BUILD):
+        read = next((r for i, r in reversed(reads) if i < index), None)
+        entries = stored.get("slices")
+        if read is None or read.get("digest") != digest or not isinstance(entries, list):
+            continue
+        assigned = {_slice_number(item.get("n")) for item in read.get("slices") or [] if isinstance(item, dict)}
+        numbered = [(_slice_number(entry.get("n")), entry) for entry in entries if isinstance(entry, dict)]
+        counts = [n for n, _ in numbered]
+        slices.update({n: {**entry, "n": n} for n, entry in numbered
+                       if n in assigned and counts.count(n) == 1 and entry.get("status") == "done"
+                       and not any(_blank(entry.get(member)) for member in ("start_head", "commit", "holds"))})
+    return slices
 
 
 def built(run_dir: Path, digest: str) -> dict[int, dict]:

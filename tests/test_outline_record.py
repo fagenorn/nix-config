@@ -186,6 +186,25 @@ class OutlineRecordTest(unittest.TestCase):
         self.assertEqual(done, {1: entry(1), 2: entry(2)})
         self.assertIs(type(done[2]["n"]), int)
 
+    def test_a_one_builder_run_that_read_again_keeps_the_slices_an_earlier_visit_built_after_a_final_built_read(self):
+        def entry(n, status="done"):
+            return {"n": n, "status": status, "start_head": "s", "commit": f"c{n}", "holds": f"h{n}", "notes": ""}
+
+        build = self.tree.run("outline-build", STEPS, issue=7, inputs=INPUTS, parent=self.root.name)
+        self.tree.call(self.root, "build", 1, build, 0, 1)
+        child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
+        self.tree.call(build, "build-together", 1, child, 0, 1)
+
+        def visit(number, assigned, entries):
+            self.tree.result(child, "read", number, {"verdict": "read", "digest": "D", "slices": [{"n": n} for n in assigned]})
+            self.tree.result(child, "build-all", number, {"status": "done", "notes": "", "slices": entries})
+
+        visit(1, (1, 2, 3), [entry(1), entry(2, "blocked")])
+        visit(2, (2, 3), [entry(2), entry(3)])
+        self.tree.result(child, "read", 3, {"verdict": "built"})  # the read that found nothing left to build
+
+        self.assertEqual(outline_record.built(self.root, "D"), {n: entry(n) for n in (1, 2, 3)})
+
     def test_render_writes_the_outline_template_exactly(self):
         outline = {**A, "questions": [],
                    "criteria": [{"id": "AC1", "kind": "code", "slice": 1, "text": "one"},
