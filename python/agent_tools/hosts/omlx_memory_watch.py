@@ -90,7 +90,7 @@ unread census leaves every figure derived from the census null. `verify_tree` is
 `verify_run` event whose `tree_peak_bytes` is an integer strictly over `--verify-alert-gib` (a finite
 number above 0): each history line is read once, so a run alerts once, whatever day its peak belongs
 to. It names the run's first three command words, with the value of a `NAME=value` word, a credential option or header replaced by
-`<redacted>` (`agent_tools.hosts.omlx_census_unread.shown_words`, shared with `census_unread`) and any word cut to 60 characters, and its repository cut to 100. The first sample only
+`<redacted>` (`agent_tools.system.shown_words`, shared with `census_unread`) and any word cut to 60 characters, and its repository cut to 100. The first sample only
 records a baseline for the other alerts. Each queued alert
 is delivered through `agent_tools.hosts.host_alerts`, in order, before the state is written;
 one that fails stays queued, is logged once and is retried by the next sample. A missing settings file
