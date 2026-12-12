@@ -125,14 +125,23 @@ class BlankEvidenceTest(unittest.TestCase):
                                       "nonblank": {"no-longer-applies": ["obsolete_facts"]}, "grounded": grounded})
                 read = {"id": "branch", "stage": "setup", "kind": "command", "command": "standin-branch", "holds": "run",
                         "on": {"ok": "draft", "failed": "needs-owner", "refused": "needs-owner"}}
+                note = step("gone-note", "standin-record", "gone", failed="needs-owner")  # only a posted note ends at `gone`
                 procedures = project.procedures(
-                    [read, first, step("gone-note", "standin-record", "needs-owner")], inputs=("issue", "repo_root"),
+                    [read, first, note], inputs=("issue", "repo_root"),
                     stops={"needs-owner": {"need": "owner-decision", "reenter": "branch"},
+                           "gone": {"need": "owner-decision", "reenter": "branch"},
                            "step-failed": {"need": "retry", "reenter": "branch"}})
                 for name, text in {"draft.md": "Draft issue {{run.issue}}.\n", "draft.reply.json": json.dumps(GONE_REPLY)}.items():
                     (procedures / name).write_text(text, encoding="utf-8")
-                with project.inside():
+                real, asked = engine_commands.run, []
+
+                def counting(table, name, *rest, **named):
+                    asked.append(name)
+                    return real(table, name, *rest, **named)
+
+                with project.inside(), mock.patch.object(engine_commands, "run", counting):
                     code, line = engine_shell.deliver(2524, procedures)
+                self.assertEqual(asked.count("grounded-facts"), 1)  # one reading of Git per reply text, whoever asks
                 self.assertEqual(code, engine_shell.EXIT_STOP)
                 launches = [json.loads(text) for text in log.read_text(encoding="utf-8").splitlines()]
                 self.assertEqual(len(launches), launched)
@@ -140,7 +149,8 @@ class BlankEvidenceTest(unittest.TestCase):
                 events = project.events(run)
                 self.assertEqual("gone-note" in {e.get("step") for e in events}, posts)
                 if posts:
-                    self.assertEqual((line["end"], line["need"]), ("needs-owner", "owner-decision"))
+                    self.assertEqual((line["end"], line["need"]), ("gone", "owner-decision"))
+                    self.assertEqual(len(project.record.read_text(encoding="utf-8").splitlines()), 1)  # the note command ran once
                     continue
                 self.assertEqual(line["end"], "step-failed")
                 self.assertEqual(after(launches[1]["argv"], "--resume"), after(launches[0]["argv"], "--session-id"))

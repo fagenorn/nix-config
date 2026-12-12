@@ -1355,11 +1355,16 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
 
 
 def _grounded(table: CommandTable, stop: Callable[[], bool]) -> Callable[[object, object, object], bool]:
-    """`engine_reply`'s checker of a `grounded` rule: the `grounded-facts` command asked through the command table."""
+    """`engine_reply`'s checker of a `grounded` rule: the `grounded-facts` command asked through the command table, once
+    per visit for the same facts, so the retry, the record and the grade of one reply never disagree over live Git."""
+    known: dict[tuple, bool] = {}
+
     def names_real(facts: object, worktree: object, branch: object) -> bool:
         args = (("grounded.worktree", worktree), ("grounded.branch", branch), ("grounded.facts", facts))
-        return engine_commands.run(table, "grounded-facts", None, args, guard=_guard(), on_start=lambda pid: None, stop=stop,
-                                   timeout=table.wall_seconds("grounded-facts"), model=frozenset({"grounded.facts"})).outcome == "grounded"
+        if (key := repr(args)) not in known:
+            known[key] = engine_commands.run(table, "grounded-facts", None, args, guard=_guard(), on_start=lambda pid: None, stop=stop,
+                                             timeout=table.wall_seconds("grounded-facts"), model=frozenset({"grounded.facts"})).outcome == "grounded"
+        return known[key]
     return names_real
 
 
