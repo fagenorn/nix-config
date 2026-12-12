@@ -757,7 +757,7 @@ class StyleCheck:
     (disabled, busy, pressed, picked, hovered, active or focused) with a bare scratch element of
     its kind on those properties, only the borders for a bare control, and wants each to be at
     least 32px tall; `contrast` wants the WCAG ratio of the colour (of `pseudo`) against the first
-    opaque background behind it to be at least `value` (a colour the page cannot read as RGB is a
+    opaque background behind it (the translucent fills between composited over it) to be at least `value` (a colour the page cannot read as RGB is a
     named miss, `unreadable <colour>`); `declared` wants the value the CSSOM cascade gives `prop`
     of the `pseudo` rules matching the subject (for a pseudo-element no engine resolves) to be
     `value`. A width in `BETWEEN_WIDTHS` is read in the 1440 shot's page, resized to it.
@@ -806,7 +806,7 @@ _GLASS_COLOURS = {
     "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
     "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
 }
-_GLASS_TOKENS = (*_GLASS_COLOURS, "--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm")
+_GLASS_TOKENS = (*_GLASS_COLOURS, "--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm", "--row-shadow")
 _DESK_TOKENS = ("--base", "--crust", "--display", "--green", "--hair", "--hover", "--lav", "--mantle",
                 "--ov2", "--peach", "--red", "--s0", "--s1", "--s2", "--sub0", "--sub1", "--text",
                 "--ui", "--yellow", *_GLASS_TOKENS)
@@ -1645,8 +1645,44 @@ def _placeholder_rows():
     rows.append(_row("placeholder-goal-contrast", "goal-open", ".goal-bar.open .goal-in .goal-text",
                      "color", "contrast", "4.5", "rgb(36, 39, 58)", pseudo="::placeholder"))
     rows += [_row(f"placeholder-goal-{prop}", "goal-open", ".goal-bar.open .goal-in", prop, "equals",
-                  value, bad) for prop, value, bad in (("background-color", PALETTE["--base"], _RGB),
+                  value, bad) for prop, value, bad in (("background-color", _GLASS_COLOURS["--glass-fill"], _RGB),
                                                        ("background-image", "none", _GRADIENT))]
+    return rows
+
+
+def _glass_rows():
+    """The rest of the glass look (#2627): rows and the lead card are drawn by the light edge and soft shadow alone,
+    an opened sprint's report sits on a solid mantle panel, and the goal box, the top-bar panels and the open chat
+    box take the glass fill with no blur of their own (the blurred ancestor is their backdrop root; the phone chat
+    overlay is solid mantle)."""
+    fill, edge = _GLASS_COLOURS["--glass-fill"], _GLASS_COLOURS["--glass-edge"]
+    rows = []
+    for name, state, selector in (("sprint", "live-several", ".sprint"), ("lead", "inbox-card", ".card.lead")):
+        rows += [
+            _row(f"glass-{name}-fill-clear", state, selector, "background-color", "equals", _CLEAR, "rgb(54, 58, 79)"),
+            _row(f"glass-{name}-fill-image", state, selector, "background-image", "equals", "none", _GRADIENT),
+            _row(f"glass-{name}-edge", state, selector, "border-top-color", "equals", edge, _RGB),
+            _row(f"glass-{name}-shadow", state, selector, "box-shadow", "not", "none", "none"),
+            _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)")]
+    rows += [
+        _row("glass-report-panel-fill", "sprint-fold-open", ".sprint-detail[open]", "background-color", "equals",
+             PALETTE["--mantle"], _CLEAR),
+        _row("glass-report-panel-edge", "sprint-fold-open", ".sprint-detail[open]", "border-top-color", "equals",
+             _HAIR, _RGB),
+        _row("glass-report-panel-radius", "sprint-fold-open", ".sprint-detail[open]", "border-top-left-radius",
+             "equals", "12px", "0px"),
+        _row("glass-report-panel-no-blur", "sprint-fold-open", ".sprint-detail[open]", "backdrop-filter", "equals",
+             "none", "blur(4px)")]
+    for name, state, selector in (("accounts", "accounts-panel", "#accounts"), ("sharing", "sharing-panel", "#sharing"),
+                                  ("alerts", alert_shot.STATE, "#host-alerts"), ("goal-box", "goal-open", ".goal-box"),
+                                  ("goal-field", "goal-open", ".goal-bar.open .goal-in"),
+                                  ("goal-field-closed", _NOTHING, ".goal-in"),
+                                  ("chat", "ask-box", ".chat[data-open]")):
+        widths = (1440,) if name == "chat" else _BOTH
+        rows += [
+            _row(f"glass-{name}-fill", state, selector, "background-color", "equals", fill, _RGB, widths=widths),
+            _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)",
+                 widths=widths)]
     return rows
 
 
@@ -1688,6 +1724,7 @@ STYLE_CHECKS += (
       for prop, token in (("background-color", "--peach"), ("border-color", "--peach"),
                           ("color", "--crust"))),
     *_placeholder_rows(),
+    *_glass_rows(),
     *_motion_rows(),
     _row("spend-fit-top-wrap", _SPEND, ".top-in", "flex-wrap", "equals", "wrap", "nowrap",
          widths=(480,)),
@@ -2005,12 +2042,17 @@ STYLE_READING = r"""((rows) => {
     const found = parse(text);
     return found === null ? null : found.split(',').map(Number);
   };
+  // The backdrop of a node: its translucent fills (the glass of the panels) composited over the first opaque one (#2627).
   const backdrop = (node) => {
+    const layers = [];
+    let below = [255, 255, 255, 1];
     for (let at = node; at; at = at.parentElement) {
       const colour = rgbOf(getComputedStyle(at).backgroundColor);
-      if (colour && colour[3] === 1) return colour;
+      if (colour && colour[3] === 1) { below = colour; break; }
+      if (colour && colour[3] > 0) layers.push(colour);
     }
-    return [255, 255, 255, 1];
+    for (const top of layers.reverse()) below = [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3])).concat([1]);
+    return below;
   };
   const misses = [];
   for (const row of rows) {

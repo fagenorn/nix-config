@@ -1990,6 +1990,9 @@ class PageChatChromiumTest(unittest.TestCase):
                 self.assertLessEqual(over["top"], 0)
                 self.assertGreaterEqual(over["right"], 390)
                 self.assertGreaterEqual(over["bottom"], 844)
+                # The full-page overlay is solid mantle, not the glass fill the desk-width box takes (#2627).
+                self.assertEqual(page.evaluate("() => getComputedStyle(document.getElementById('chat')).backgroundColor"),
+                                 "rgb(30, 32, 48)")
                 page.click("button.chat-close")
                 self.assertFalse(page.is_visible("#chat"))
                 self.assertEqual(page.evaluate("() => window.scrollY"), before)
