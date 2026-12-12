@@ -3407,6 +3407,19 @@ TELL_READING = """(() => {
           text('button.tell-send'), text('p.tell-hint'), laidOut];
 })()"""
 
+CHAT_ANSWERED_THREAD = f'#chat button.chat-thread:has(.chat-thread-first:text-is({json.dumps(ASK_ANSWERED_QUESTION)}))'
+CHAT_ANSWER = "#chat li.ask p.ask-read"
+# The answer the open box draws, read only when it is on screen inside the box: one hidden behind the overlay or scrolled out of it reads null.
+CHAT_ANSWER_SHOWN = f"""(() => {{
+  const node = document.querySelector({json.dumps(CHAT_ANSWER)});
+  const box = document.getElementById('chat');
+  if (!node || !box || node.getClientRects().length === 0) return null;
+  const rect = node.getBoundingClientRect();
+  const frame = box.getBoundingClientRect();
+  const inside = rect.bottom > frame.top && rect.top < frame.bottom && rect.bottom > 0 && rect.top < window.innerHeight;
+  return inside ? node.textContent.trim() : null;
+}})()"""
+
 ASK_FIELD_SHOWN = f"""(() => {{
   const field = document.querySelector({json.dumps(ASK_FIELD)});
   if (!field) return false;
@@ -3677,10 +3690,12 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
                                  else (ASK_FOLD, *ASK_THREADS)):
                     page.click(selector)
             ask = tuple(page.evaluate(ASK_READING))
-            if overlaid:  # the page is read with the box closed; the box is opened again for the picture and its field is read open just before it
+            if overlaid:  # the page is read with the box closed; the box is opened again for the picture, its answered thread is chosen in it, and its field and answer are read open just before it
                 page.click("#chat-ask")
                 page.wait_for_selector(ASK_FIELD)
-                ask = (page.evaluate(ASK_FIELD_SHOWN), *ask[1:])
+                page.click(CHAT_ANSWERED_THREAD)
+                page.wait_for_selector(CHAT_ANSWER)
+                ask = (page.evaluate(ASK_FIELD_SHOWN), ask[1], page.evaluate(CHAT_ANSWER_SHOWN))
         goal = None
         if state == "ask-goal":
             if page.query_selector(ASK_FOLD):
