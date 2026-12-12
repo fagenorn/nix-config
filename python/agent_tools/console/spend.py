@@ -108,7 +108,7 @@ The phase table: `phase_of(label)` reads a label (without a trailing `RERUN_SUFF
 wins; a label no row matches is `OTHER`. The rows follow the cost measurement's role mapping, so
 they are deliberately not `deliveries.OWNER_LABELS`.
 
-The view: `spend_view(snapshot, today, project_of, profiles, questions)` is the wire object
+The view: `spend_view(snapshot, today, project_of, profiles, questions, scopes)` is the wire object
 `{"approximate": <bool>, "days": [<day>, ...]}`, `WINDOW_DAYS` days, `today` and the days before it
 (UTC), oldest first. A day is `{"day", "total", <dimension>: {<key>: <tokens>}}` for each of
 `DIMENSIONS`, every `<tokens>` a `Tokens.wire()`, plus `"sprint_phase": {<sprint id>: {<phase>:
@@ -117,7 +117,13 @@ The view: `spend_view(snapshot, today, project_of, profiles, questions)` is the 
 ADR-console-089), always present; a day with nothing
 has a zero `total` and empty maps, and a key dated outside the days is ignored. Each message has
 one key in `session`, `project`, `account` and `aspect`, so the sums over each equal `total`.
-`approximate` is true when any message counted is, per day in `total` and for the view. The keys,
+`approximate` is true when any message counted is, per day in `total` and for the view. A day also
+carries `"question_scope": {<scope>: <tokens>}` (#2626, ADR-console-137): the keys counted under the
+`QUESTIONS` aspect, by `scopes[session]` (the project column of the session's latest asked row, a
+project id or `"*"` for All projects; `question_scopes` folds it). A questions key whose session has no
+scope (an asked row written before #2625 has no project column) is in `QUESTIONS` and in no scope. It is
+derived at every `spend_view` from the keys and the log fold and never persisted, so a record written
+before it resumes with no migration. The keys,
 per message key:
 
 - `session`: the key's session, else `UNATTRIBUTED`.
@@ -979,6 +985,11 @@ def _utc_date(seconds: float) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).date().isoformat()
 
 
+def days_of(today: str) -> list[str]:
+    last = date.fromisoformat(today)
+    return [(last - timedelta(days=n)).isoformat() for n in range(WINDOW_DAYS - 1, -1, -1)]
+
+
 def spend_view(
     snapshot: Snapshot,
     *,
@@ -986,11 +997,13 @@ def spend_view(
     project_of: Callable[[str], str | None],
     profiles: Mapping[str, str],
     questions: Mapping[str, str] | None = None,
+    scopes: Mapping[str, str] | None = None,
 ) -> dict:
     """The wire object of the last `WINDOW_DAYS` days of `snapshot`, attributed (see the docstring)."""
     questions = {} if questions is None else questions
-    last = date.fromisoformat(today)
-    days = [(last - timedelta(days=n)).isoformat() for n in range(WINDOW_DAYS - 1, -1, -1)]
+    scopes = {} if scopes is None else scopes
+    by_scope: dict[str, dict[str, Tokens]] = {day: {} for day in days_of(today)}
+    days = days_of(today)
     totals: dict[str, Tokens] = {day: Tokens() for day in days}
     groups: dict[str, dict[str, dict[str, Tokens]]] = {
         day: {dimension: {} for dimension in DIMENSIONS} for day in days}
@@ -1006,6 +1019,10 @@ def spend_view(
         for dimension, name in named.items():
             bucket = groups[key.day][dimension]
             bucket[name] = bucket.get(name, Tokens()) + tokens
+        scope = scopes.get(key.session) if key.session is not None and named["aspect"] == QUESTIONS else None
+        if scope is not None:
+            bucket = by_scope[key.day]
+            bucket[scope] = bucket.get(scope, Tokens()) + tokens
         for kind in ITEM_PHASES:
             item = named.get(kind, UNATTRIBUTED)
             if item == UNATTRIBUTED:
@@ -1030,6 +1047,7 @@ def spend_view(
                       item: {phase: tokens.wire() for phase, tokens in phases.items()}
                       for item, phases in items[day][kind].items()}
                      for kind in ITEM_PHASES},
+                  "question_scope": {name: tokens.wire() for name, tokens in by_scope[day].items()},
                   "project_items": {
                       project: {kind: {item: {phase: tokens.wire()
                                               for phase, tokens in phases.items()}
@@ -1132,6 +1150,26 @@ def question_sessions(events: Iterable[Event],
         session_id, profile = event.payload.get("session_id"), event.payload.get("profile")
         if isinstance(session_id, str) and session_id and isinstance(profile, str):
             found[session_id] = profile
+    return found
+
+
+def question_scopes(events: Iterable[Event],
+                    known: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Session id -> the string project column of its latest `project_question.asked` row (`"*"` is All projects).
+
+    A latest row with no project column (written before #2625) leaves the session with no scope; other rows are ignored.
+    """
+    found = dict(known) if known else {}
+    for event in events:
+        if event.kind != PROJECT_QUESTION_ASKED:
+            continue
+        session_id = event.payload.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            continue
+        if isinstance(event.project, str) and event.project:
+            found[session_id] = event.project
+        else:
+            found.pop(session_id, None)
     return found
 
 

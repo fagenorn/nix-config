@@ -5538,6 +5538,7 @@ class ConsoleService(ActionPermit):
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
+        self._spend_scopes: dict[str, str] = {}  # session id -> the project column of its asked row (`spend.question_scopes`)
         self._absent: frozenset[str] = frozenset()
         self._deliveries: dict[tuple[str, str], deliveries.DeliveryState] = {}
         self._reader = deliveries.JournalReader()
@@ -5746,6 +5747,7 @@ class ConsoleService(ActionPermit):
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._spend_questions = spend.question_sessions(events)
+                self._spend_scopes = spend.question_scopes(events)
                 self._inbox = inbox_records(events)
                 self._inbox_past = inbox_past(events, {})
                 self._health = read_states(events)
@@ -13401,6 +13403,7 @@ class ConsoleService(ActionPermit):
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
+        self._spend_scopes = spend.question_scopes(appended, self._spend_scopes)
         self._inbox_past = inbox_past(appended, self._inbox, self._inbox_past)
         self._inbox = inbox_records(appended, self._inbox)
         self._health = read_states(appended, self._health)
@@ -13543,7 +13546,8 @@ class ConsoleService(ActionPermit):
             self._spend_view = spend.spend_view(
                 snapshot, today=today.isoformat(),
                 project_of=lambda repo: project_for(repo, self._states),
-                profiles=self._spend_profiles, questions=self._spend_questions)
+                profiles=self._spend_profiles, questions=self._spend_questions,
+                scopes=self._spend_scopes)
             self._spend_state = "read"
             self._spend_partial = self._spend.some_root_unreadable
             if not self._spend.some_root_unreadable:  # a view re-drawn from stale totals, or lacking one root's sessions, does not cover the sessions that ended since

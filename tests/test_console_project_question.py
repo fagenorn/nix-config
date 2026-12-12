@@ -3259,6 +3259,64 @@ def question_threads():
     return [t for t in threading.enumerate() if t.name == service.PROJECT_QUESTION_THREAD]
 
 
+class QuestionScopeSpendServiceTest(QuestionCase):
+    """The questions spend breaks down by the asked row's project column, derived at every view (#2626, ADR-console-137)."""
+
+    NOW = 1_800_000_000.0
+    ALL_SESSION = "11111111-1111-4111-8111-111111111111"
+    ONE_SESSION = "22222222-2222-4222-8222-222222222222"
+    BARE_SESSION = "33333333-3333-4333-8333-333333333333"
+
+    def transcript(self, sessions, session_id, tokens):
+        today = datetime.fromtimestamp(self.NOW, timezone.utc).date().isoformat()
+        path = sessions.parent / "projects" / "-srv-p01" / f"{session_id}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = {"type": "assistant", "sessionId": session_id, "cwd": "/srv/p01",
+                "timestamp": f"{today}T10:00:00.000Z",
+                "message": {"id": "msg_" + session_id[:4], "model": "claude-sonnet-4-6",
+                            "usage": {"input_tokens": tokens}}}
+        path.write_text(json.dumps(line) + "\n")
+        os.utime(path, (self.NOW, self.NOW))
+
+    def day(self, svc):
+        return json.loads(svc.view_bytes)["spend"]["days"][-1]
+
+    def test_an_all_projects_questions_spend_is_its_own_row_under_questions_and_a_resumed_record_reads_the_same(self):
+        sessions = self.store.parent.parent / "sessions"
+        svc = self.start(session_dirs=[sessions], clock=lambda: self.NOW)
+        for session_id, project in ((self.ALL_SESSION, project_question.ALL_PROJECTS), (self.ONE_SESSION, WHY)):
+            project_question.new_session_id.return_value = session_id
+            svc.ask_project_question(project, "what runs?")
+        with svc._ingest:  # an asked row written before #2625 has no project column
+            svc._fold(svc.log.append([(ASKED, None, {
+                "question_id": "q0", "question": "old?", "profile": "work", "session_id": self.BARE_SESSION})]))
+        for session_id, tokens in ((self.ALL_SESSION, 40), (self.ONE_SESSION, 7), (self.BARE_SESSION, 3)):
+            self.transcript(sessions, session_id, tokens)
+        svc.poll_spend()
+        day = self.day(svc)
+        self.assertEqual({k: t["input"] for k, t in day["aspect"].items()}, {"questions": 50})
+        self.assertEqual({k: t["input"] for k, t in day["question_scope"].items()}, {"*": 40, WHY: 7})
+        self.assertEqual(day["question_scope"]["*"], day["session"][self.ALL_SESSION])
+        first = day["question_scope"]
+        svc.close()
+
+        class Counting:
+            opened = []
+
+            def __call__(self, path):
+                self.opened.append(path)
+                return open(path, "rb")
+
+        counting, real = Counting(), spend.SpendReader
+        with mock.patch.object(spend, "SpendReader", lambda **kw: real(opener=counting, **kw)):
+            resumed = self.start(session_dirs=[sessions], clock=lambda: self.NOW)
+            resumed.poll_spend()
+        self.assertEqual(counting.opened, [])
+        again = self.day(resumed)
+        self.assertEqual(again["question_scope"], first)
+        self.assertEqual({k: t["input"] for k, t in again["aspect"].items()}, {"questions": 50})
+
+
 class QuestionRecordsServiceTest(QuestionCase):
     """The job gathers the asked project's own records once per accepted question (ADR-console-089)."""
 
