@@ -408,7 +408,7 @@ summary { min-height: 24px; }
 /* The chat is a slim Ask bar stuck at the page's top right, in a dock that is no height itself, so the bar adds none above the project rows (the desk's four whole rows fit the first screen); the bar opens the box over the page, which may cover rows (#2625). */
 .chat-dock { position: sticky; top: calc(var(--top-h, 56px) + 8px); z-index: 9; max-width: 1360px; height: 0; margin: 0 auto; padding: 0 48px; display: flex; justify-content: flex-end; align-items: flex-start; pointer-events: none; }
 .chat-dock > * { pointer-events: auto; }
-#projects > .sec-h { margin-bottom: 12px; }  /* room below the Work heading for the Ask bar that sits at the top right beside it */
+@media (min-width: 479.98px) { #projects > .sec-h { margin-bottom: 12px; } }  /* room below the Work heading for the Ask bar that sits at the top right beside it; a phone's Ask button is fixed at the bottom, so its first row keeps the 12 px (#1806: one whole row within the first 900 px) */
 .chat-ask { min-height: 32px; padding: 0 16px; }
 .chat { display: none; flex-direction: column; gap: 8px; padding: 12px; overflow: auto; background: var(--mantle); border: 1px solid var(--hair); border-radius: 8px; }
 .chat[data-open] { display: flex; position: absolute; top: 40px; right: 48px; width: min(420px, calc(100vw - 96px)); max-height: calc(100vh - var(--top-h, 56px) - 64px); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
