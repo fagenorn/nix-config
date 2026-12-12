@@ -19,6 +19,7 @@
   --hover: rgba(202, 211, 245, .05);
   /* Glass: solid mantle by default; the @supports block below thins it and adds the blur, and reduced transparency turns it solid again. */
   --glass-fill: var(--mantle);
+  --glass-fill-bar: var(--mantle); /* the sticky bar scrolls over any screenshot, so its fill is thicker than the columns' */
   --glass-blur: blur(20px) saturate(1.4);
   --glass-edge: rgba(202, 211, 245, .14);
   --glass-edge-top: rgba(202, 211, 245, .22);
@@ -311,7 +312,7 @@ summary { min-height: 24px; }
 .sprint-checks { flex: 1 0 100%; list-style: none; margin: 0; padding: 0 0 0 28px; }
 .sprint-check { padding: 2px 0; font: inherit; font-size: .8125rem; color: var(--ov2); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .sprint-detail { flex: 1 0 100%; font-size: .8125rem; }
-.sprint-detail[open] { min-width: 0; padding: 8px 12px; background: var(--mantle); border: 1px solid var(--hair); border-radius: var(--glass-radius-sm); }
+.sprint-detail[open] { min-width: 0; margin-inline: -13px; /* the panel's 12px padding and 1px edge reach into the sprint's own padding, so what it holds (Tell's box) keeps the sprint's content width */ padding: 8px 12px; background: var(--mantle); border: 1px solid var(--hair); border-radius: var(--glass-radius-sm); }
 .sprint-detail > summary { cursor: pointer; color: var(--ov2); }
 .sprint-detail ul:not(.sprint-checks) { margin-top: 2px; padding: 0 0 0 16px; }
 .sprint-detail li { display: flex; flex-wrap: wrap; gap: 0 10px; color: var(--sub0); }
@@ -639,7 +640,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 main, aside.side { background: var(--glass-fill); border: 1px solid var(--glass-edge); border-radius: var(--glass-radius); box-shadow: var(--glass-shadow); }
 main { padding: 32px 40px 40px; }
 aside.side { padding: 24px 28px 32px; }
-.top { background: var(--glass-fill); border-bottom: 1px solid var(--glass-edge); border-radius: 0 0 var(--glass-radius-sm) var(--glass-radius-sm); box-shadow: var(--glass-shadow); }
+.top { background: var(--glass-fill-bar); border-bottom: 1px solid var(--glass-edge); border-radius: 0 0 var(--glass-radius-sm) var(--glass-radius-sm); box-shadow: var(--glass-shadow); }
 /* the colour fields: five radial gradients over --base, still, with no image to load; shown only where the blur is */
 body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
@@ -649,12 +650,12 @@ body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -
     radial-gradient(55vmax 45vmax at 92% 85%, var(--field-blue), transparent 70%),
     radial-gradient(40vmax 35vmax at 50% 55%, var(--field-green), transparent 70%); }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root { --glass-fill: rgba(30, 32, 48, .82); }
+  :root { --glass-fill: rgba(30, 32, 48, .82); --glass-fill-bar: rgba(30, 32, 48, .94); }
   body::before { display: block; }
   main, aside.side, .top { -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
 }
 @media (prefers-reduced-transparency: reduce) {
-  :root { --glass-fill: var(--mantle); }
+  :root { --glass-fill: var(--mantle); --glass-fill-bar: var(--mantle); }
   main, aside.side, .top { -webkit-backdrop-filter: none; backdrop-filter: none; }
   body::before { display: none; }
 }

@@ -42,6 +42,38 @@ def declared(body: str, prop: str) -> list[str]:
     return re.findall(rf"(?<![\w-]){re.escape(prop)}\s*:\s*([^;]+)", body)
 
 
+def environment_matches(at: tuple[str, ...], supported: bool, reduced: bool) -> bool:
+    """Whether every at-rule around a block holds in a browser that does (not) support the blur and does (not) ask for reduced transparency; any other at-rule (a width) is left out."""
+    for prelude in at:
+        if SUPPORTS_BLUR.match(prelude):
+            if not supported:
+                return False
+        elif "prefers-reduced-transparency: reduce" in prelude:
+            if not reduced:
+                return False
+        else:
+            return False
+    return True
+
+
+def cascaded(blocks_: list[tuple[tuple[str, ...], str, str]], selector: str, prop: str, supported: bool, reduced: bool) -> str | None:
+    """The last value `prop` is given for `selector` in that environment (source order, the rules here share one specificity), or None."""
+    value = None
+    for at, sel, body in blocks_:
+        if selector in {s.strip() for s in sel.split(",")} and environment_matches(at, supported, reduced) and (found := declared(body, prop)):
+            value = found[-1].strip()
+    return value
+
+
+def resolved(value: str, blocks_: list[tuple[tuple[str, ...], str, str]], supported: bool, reduced: bool) -> str:
+    """`value` with each var(--token) replaced by the :root token's cascaded value in that environment."""
+    while match := re.search(r"var\(\s*(--[\w-]+)\s*\)", value):
+        token = cascaded(blocks_, ":root", match.group(1), supported, reduced)
+        assert token is not None, f"{match.group(1)} is not declared on :root"
+        value = value[:match.start()] + token + value[match.end():]
+    return value
+
+
 class GlassStyleTest(unittest.TestCase):
     def setUp(self) -> None:
         self.blocks = blocks(style_text())
@@ -68,6 +100,25 @@ class GlassStyleTest(unittest.TestCase):
         self.assertRegex(joined, r"backdrop-filter\s*:\s*none")
         fields = [body for sel, body in reduced if "body::before" in sel]
         self.assertTrue(fields and all(declared(b, "display") == ["none"] for b in fields), "colour field layer stays shown")
+
+    def test_each_blurred_panel_computes_a_real_blur_and_a_translucent_fill_where_supported_and_none_and_a_solid_fill_otherwise(self) -> None:
+        # A `--glass-blur: none` or an opaque `--glass-fill` keeps every token and reference the test above reads, and so would pass it with the glass gone.
+        for panel in BLURRED:
+            fill_prop = "background"
+            for supported, reduced in ((True, False), (False, False), (True, True), (False, True)):
+                with self.subTest(panel=panel, supported=supported, reduced=reduced):
+                    blur = cascaded(self.blocks, panel, "backdrop-filter", supported, reduced)
+                    raw_fill = cascaded(self.blocks, panel, fill_prop, supported, reduced)
+                    self.assertIsNotNone(raw_fill, f"{panel} has no fill")
+                    fill = parse_colour(resolved(raw_fill, self.blocks, supported, reduced), {})
+                    if supported and not reduced:
+                        self.assertIsNotNone(blur, f"{panel} does not blur where supported")
+                        match = re.search(r"blur\(\s*([\d.]+)px\s*\)", resolved(blur, self.blocks, supported, reduced))
+                        self.assertTrue(match and float(match.group(1)) > 0, f"{panel} computes no blur: {blur}")
+                        self.assertLess(fill[3], 1, f"{panel}'s fill is opaque where the blur shows through")
+                    else:
+                        self.assertIn(blur and resolved(blur, self.blocks, supported, reduced), (None, "none"), f"{panel} blurs")
+                        self.assertEqual(fill[3], 1, f"{panel}'s fill is not solid")
 
 
 # --- contrast (#2627, the project lead's 4.5:1 condition) -------------------------------------------------------
@@ -120,7 +171,7 @@ class GlassContrastTest(unittest.TestCase):
 
     def test_every_turn_state_and_text_colour_reads_at_4_5_on_every_surface_over_the_lightest_and_darkest_background(self) -> None:
         tokens = root_tokens(self.blocks, supported=True)
-        for name in ("--base", "--mantle", "--glass-fill", *STATE_COLOURS, *TEXT_COLOURS):
+        for name in ("--base", "--mantle", "--glass-fill", "--glass-fill-bar", *STATE_COLOURS, *TEXT_COLOURS):
             self.assertIn(name, tokens, f":root lacks {name}")
         layer = "\n".join(body for at, sel, body in self.blocks if sel == "body::before")
         stops = re.findall(r"radial-gradient\([^,()]*,\s*(var\(--field-[\w-]+\))", layer)
@@ -130,15 +181,18 @@ class GlassContrastTest(unittest.TestCase):
         for stop in reversed(stops):  # the first gradient paints on top; every field at its peak alpha, all overlapping
             lightest = over(parse_colour(stop, tokens), lightest)
         points = {"darkest point (--base)": base, "lightest point (--base with every field at peak)": lightest}
-        mantle = parse_colour("var(--mantle)", tokens)
+        white = (255.0, 255.0, 255.0, 1.0)  # the sticky bar scrolls over a screenshot, and a screenshot can be white
+        points_under_the_bar = {**points, "white screenshot scrolled beneath": white}
         failures = []
-        for point, background in points.items():
-            surfaces = {
-                "glass fill": over(parse_colour("var(--glass-fill)", tokens), background),
-                "solid mantle fallback": over(mantle, background),
-                "opened report's solid panel": over(mantle, background),
-            }
-            for surface, fill in surfaces.items():
+        surfaces_over = {
+            "glass fill": ("--glass-fill", points),
+            "glass bar fill (sticky header)": ("--glass-fill-bar", points_under_the_bar),
+            "solid mantle fallback": ("--mantle", points_under_the_bar),
+            "opened report's solid panel": ("--mantle", points),
+        }
+        for surface, (fill_token, backgrounds) in surfaces_over.items():
+            for point, background in backgrounds.items():
+                fill = over(parse_colour(f"var({fill_token})", tokens), background)
                 for name in dict.fromkeys((*STATE_COLOURS, *TEXT_COLOURS)):
                     got = ratio(over(parse_colour(f"var({name})", tokens), fill), fill)
                     if got < MIN_RATIO:
