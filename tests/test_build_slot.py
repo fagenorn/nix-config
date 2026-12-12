@@ -783,22 +783,64 @@ class BuildSlotTest(unittest.TestCase):
     def test_nested_children_of_one_holder_that_end_out_of_order_never_drop_the_claim_under_a_block_that_still_runs(self) -> None:
         gib = 1 << 30
         directory = build_slot.slot_dir()
-        _path, descriptor = build_slot._take(directory, 12, build_slot.Claim("small", gib // 2, time.time()))
+        path, descriptor = build_slot._take(directory, 12, build_slot.Claim("small", gib // 2, time.time()))
         self.addCleanup(os.close, descriptor)
+        slot = build_slot.Slot(path, descriptor, False)
         charge = lambda: build_slot._read_claim(descriptor).charge  # noqa: E731
-        end_first = build_slot._raise_claim(descriptor, 10 * gib, "mid")
-        end_second = build_slot._raise_claim(descriptor, 20 * gib, "heavy")
+        end_first = build_slot._raise_claim(slot, 10 * gib, "mid")
+        end_second = build_slot._raise_claim(slot, 20 * gib, "heavy")
         self.assertEqual(charge(), 20 * gib)
         end_first()  # the child that raised first ends first, while the second still runs
         self.assertEqual(charge(), 20 * gib)
-        end_second()  # the later end leaves the first's raise, over-charged until the holder ends and never under
-        self.assertEqual(charge(), 10 * gib)
+        end_second()  # each removes only its own raise: the claim is its base again, not the first's 10 GiB
+        self.assertEqual(charge(), gib // 2)
 
         # in order, each puts back what it found
-        end_inner = build_slot._raise_claim(descriptor, 15 * gib, "inner")
+        end_inner = build_slot._raise_claim(slot, 15 * gib, "inner")
         self.assertEqual(charge(), 15 * gib)
         end_inner()
-        self.assertEqual(charge(), 10 * gib)
+        self.assertEqual(charge(), gib // 2)
+
+        # two children in different processes: A reads the claim and then waits for B's raise to land, so an unserialised
+        # write of A's would come after B's and take it back
+        child = (
+            "import os, sys, time\nfrom pathlib import Path\nfrom agent_tools.hosts import build_slot\n"
+            "role, fd, flags, file = sys.argv[1], int(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])\n"
+            "def wait(name, seconds):\n"
+            "    deadline = time.monotonic() + seconds\n"
+            "    while not (flags / name).exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.01)\n"
+            "slot = build_slot.Slot(file, fd, True)\n"
+            "if role == 'a':\n"
+            "    real = build_slot._read_claim\n"
+            "    def read(descriptor):\n"
+            "        (flags / 'a-read').touch()\n"
+            "        wait('b-raised', 1.0)\n"
+            "        return real(descriptor)\n"
+            "    build_slot._read_claim = read\n"
+            f"    end = build_slot._raise_claim(slot, {10 * gib}, 'mid')\n"
+            "else:\n"
+            "    wait('a-read', 30)\n"
+            f"    end = build_slot._raise_claim(slot, {20 * gib}, 'heavy')\n"
+            "    (flags / 'b-raised').touch()\n"
+            "(flags / f'{role}-raised').touch()\n"
+            "wait(f'end-{role}', 60)\n"
+            "end()\n")
+        os.set_inheritable(descriptor, True)
+        flags = self.tmp / "raise-flags"
+        flags.mkdir()
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")}
+        children = {role: subprocess.Popen([sys.executable, "-c", child, role, str(descriptor), str(flags), str(path)], env=env,
+                                           pass_fds=(descriptor,)) for role in ("a", "b")}
+        self.holders.extend(children.values())
+        self.wait_for(lambda: all((flags / f"{role}-raised").exists() for role in children), "a child never finished its raise")
+        self.assertEqual(charge(), 20 * gib)  # both raises are in
+        (flags / "end-b").touch()
+        self.assertEqual(children["b"].wait(30), 0)
+        self.assertEqual(charge(), 10 * gib)  # B's raise is gone, A's stays
+        (flags / "end-a").touch()
+        self.assertEqual(children["a"].wait(30), 0)
+        self.assertEqual(charge(), gib // 2)
 
     def budget_admission(self, budget_gib: float | None, table: dict[str, int] | None = None) -> build_budget.Admission:
         """An admission over a fresh floor reading of 43 GiB free over 10 GiB (None: the fallback count)."""

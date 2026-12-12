@@ -63,7 +63,8 @@ line drains, and it starts once nothing is held, writing `alone` in its claim an
 `alone` nothing else starts, until a reading taken after it started shows its charge free (`Admission.alone_fits`). A charge is classed
 as never fitting only on a reading taken after the last holder ended (`last_ended`: each holder stamps its slot file as it ends), so an
 ordinary session is not started alone on a reading older than the memory its predecessors freed. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
-claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
+claim raises that claim in the slot file for its block, as an entry of its own in the claim's `raises` that it removes as the block ends
+(`_raise_claim`: both under `queue.lock`, tried for up to `RAISE_LOCK_SECONDS`), so children that end out of order leave no over-charge. When the history or the floor record cannot be read
 the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
 one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins. The
 count `Admission` names the input that failed (`unread`), and `_blocker` says that input cannot be read, not always the history or the floor record.
@@ -86,6 +87,7 @@ from datetime import datetime, timezone
 import json
 import os
 import re
+import secrets
 import signal
 import stat
 import sys
@@ -109,6 +111,8 @@ LIVE_MARKER = "live-waiting.lock"
 ACTIVATION_MARKER = "activation-holding.lock"
 ACTIVATION_ENV = "AGENT_BUILD_ACTIVATION"
 POLL_SECONDS = 0.2
+RAISE_LOCK_SECONDS = 5.0  # how long a nested raise tries `queue.lock` before it goes on without it
+RAISE_POLL_SECONDS = 0.05
 BUDGET_REPORT_SECONDS = 60.0
 BUDGET_WAITING_LINE = ("waiting for the memory budget of this host: {held:.1f} GiB of {budget:.1f} held by {jobs} "
                        "{noun}, and this job needs {needs:.1f} GiB{cut}{blocked}")
@@ -230,7 +234,9 @@ class Claim:
     arrival stamp of its ticket (`arrival_stamp`, None when it had none), which says whether it passed a waiter, and whether it
     runs `alone`: nothing else is admitted while a claim says so. `used` is the holder's latest tree reading in bytes and `used_at` the
     epoch second `publish_use` wrote it (None for a holder that samples nothing): a reader treats a use older than
-    `build_budget.FLOOR_STALE_SECONDS`, or stamped ahead of now, as stale."""
+    `build_budget.FLOOR_STALE_SECONDS`, or stamped ahead of now, as stale. `raises` is the charge each nested child of the holder
+    raised the claim to, by the raiser's token (`_raise_claim`); `charge` of a claim `_read_claim` returns is the effective
+    one, the highest of `base` (the charge written, set only when a raise lifted `charge` above it) and the raises."""
 
     kind: str | None
     charge: int
@@ -239,6 +245,8 @@ class Claim:
     alone: bool = False
     used: int | None = None
     used_at: float | None = None
+    raises: Mapping[str, int] = dataclasses.field(default_factory=dict)
+    base: int | None = None
 
     def freeing(self, now: float) -> int:
         """The bytes this holder frees when it ends, for the never-fits judgement: its `used` while that is fresh (`used_at` within
@@ -250,7 +258,8 @@ class Claim:
 
 def _claim_bytes(claim: Claim) -> bytes:
     return json.dumps({"admitted_at": claim.admitted_at, "alone": claim.alone, "arrived": claim.arrived,
-                       "charge": claim.charge, "kind": claim.kind, "used": claim.used, "used_at": claim.used_at},
+                       "charge": claim.charge if claim.base is None else claim.base, "kind": claim.kind,
+                       "raises": dict(claim.raises), "used": claim.used, "used_at": claim.used_at},
                       sort_keys=True).encode("utf-8")
 
 
@@ -260,7 +269,8 @@ def _write(descriptor: int, data: bytes) -> None:
 
 
 def _read_claim(descriptor: int) -> Claim:
-    """The claim a slot file holds, `UNMEASURED_BYTES` and no admission time when it holds none a reader can use."""
+    """The claim a slot file holds, `UNMEASURED_BYTES` and no admission time when it holds none a reader can use. Its `charge` is
+    the effective one: the claim's own or its highest raise."""
     try:
         record = json.loads(os.pread(descriptor, 4096, 0))
         charge, stamp, kind = record["charge"], record.get("admitted_at"), record.get("kind")
@@ -275,7 +285,13 @@ def _read_claim(descriptor: int) -> Claim:
         if (isinstance(used, bool) or not isinstance(used, int) or used < 0
                 or isinstance(used_at, bool) or not isinstance(used_at, (int, float))):
             used, used_at = None, None
-        return Claim(kind if isinstance(kind, str) else None, charge, stamp, arrived, record.get("alone") is True, used, used_at)
+        raised = record.get("raises")
+        raises = {} if not isinstance(raised, dict) else {
+            token: value for token, value in raised.items()
+            if isinstance(token, str) and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
+        effective = max([charge, *raises.values()])
+        return Claim(kind if isinstance(kind, str) else None, effective, stamp, arrived, record.get("alone") is True, used, used_at,
+                     raises, charge if effective != charge else None)
     except (OSError, ValueError, KeyError, TypeError):
         return Claim(None, build_budget.UNMEASURED_BYTES, None)
 
@@ -407,18 +423,57 @@ def _budget_waiting(directory: Path, count: int, charge: int, admission: build_b
         blocked=f"; {blocked}" if blocked else "")
 
 
-def _raise_claim(descriptor: int, charge: int, kind: str) -> Callable[[], None]:
-    """Raise the claim in the slot file `descriptor` locks to `charge` when it is lower, in place and without waiting; the
-    returned call puts the file's earlier content back, unless another raise has changed it since: nested children of one
-    holder may end out of order, and the later one must not drop the claim under a block that still runs (the earlier
-    one's raised claim then stays until the holder ends)."""
-    original = os.pread(descriptor, 4096, 0)
-    held = _read_claim(descriptor)
-    if charge <= held.charge:
+@contextlib.contextmanager
+def _raise_lock(directory: Path) -> Iterator[bool]:
+    """`queue.lock` for a raise or the end of one, tried every `RAISE_POLL_SECONDS` for up to `RAISE_LOCK_SECONDS`: True while it is
+    held, False when it never came free (a suspended holder), and the caller then goes on without it."""
+    deadline = time.monotonic() + RAISE_LOCK_SECONDS
+    while True:
+        with _queue(directory) as locked:
+            if locked or time.monotonic() >= deadline:
+                yield locked
+                return
+        time.sleep(RAISE_POLL_SECONDS)
+
+
+def _raise_claim(slot: Slot, charge: int, kind: str) -> Callable[[], None]:
+    """Raise the claim in `slot`'s file to `charge` for the block when it is above the claim's own charge, and return the call
+    that ends the block.
+
+    The raise is this raiser's own entry in the claim's `raises`, keyed by a token of its pid and a nonce, so nested children of
+    one holder, in one process or several, each keep theirs: an end removes only its own entry and the claim is the highest that
+    remains (its own charge when none does), however the ends are ordered. Both the raise and the end read the claim
+    (`_read_claim`) and write it while they hold `queue.lock`, tried for up to `RAISE_LOCK_SECONDS` and never past it: after that
+    they go on without it, which can bring back a lost update only while a holder of `queue.lock` stays suspended."""
+    token = f"{os.getpid()}:{secrets.token_hex(4)}"
+    descriptor = slot.descriptor
+
+    def change(update: Callable[[Claim], Claim | None]) -> bool:
+        with _raise_lock(slot.path.parent):
+            held = _read_claim(descriptor)
+            changed = update(held)
+            if changed is not None:
+                _write(descriptor, _claim_bytes(changed))
+            return changed is not None
+
+    def add(held: Claim) -> Claim | None:
+        base = held.charge if held.base is None else held.base
+        if charge <= base:
+            return None
+        return dataclasses.replace(held, kind=held.kind or kind, raises={**held.raises, token: charge}, base=base)
+
+    def remove(held: Claim) -> Claim | None:
+        if token not in held.raises:
+            return None
+        return dataclasses.replace(held, raises={name: value for name, value in held.raises.items() if name != token})
+
+    if not change(add):
         return lambda: None
-    raised = _claim_bytes(dataclasses.replace(held, kind=held.kind or kind, charge=charge))
-    _write(descriptor, raised)
-    return lambda: _write(descriptor, original) if os.pread(descriptor, 4096, 0) == raised else None
+
+    def end() -> None:
+        change(remove)
+
+    return end
 
 
 def publish_use(slot: Slot, used: int) -> None:
@@ -863,7 +918,7 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     if inherited(os.environ):
         name, number = os.environ[ENV].rsplit(":", 1)
         slot = Slot(Path(name), int(number), True)
-        restore = (lambda: None) if admission is None or kind is None else _raise_claim(slot.descriptor, admission.charge(kind), kind)
+        restore = (lambda: None) if admission is None or kind is None else _raise_claim(slot, admission.charge(kind), kind)
         try:
             yield slot
         finally:
