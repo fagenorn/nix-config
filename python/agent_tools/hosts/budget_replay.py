@@ -202,7 +202,7 @@ def replay(pairs: Sequence[tuple[dict, bool]], day: datetime, headroom_gib: floa
         arrival = build_budget.record_start(record)
         if arrival not in tables:
             tables[arrival] = build_budget.charges(records, arrival)
-        charge = tables[arrival].get(record["kind"], build_budget.UNMEASURED_BYTES)
+        charge = tables[arrival].get(record["kind"], build_budget.unmeasured_charge(record["kind"]))
         role = "occupant" if id(record) in held_slot else "ci" if record["ci"] else "pool"
         items.append(Item(record, arrival, _hold(record), _peak(record, imputed, charge), charge, role))
     outcome = simulate(items, budget, round(headroom_gib * GIB), round(floor_gib * GIB), verify_slots)
