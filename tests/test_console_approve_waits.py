@@ -5,12 +5,15 @@ Run: just agent-workflow-tests
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import socketserver
 import sys
 import threading
 import time
 import types
+from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import approve, service
@@ -290,6 +293,29 @@ class ReconciledCopyTest(ApproveCase):
             root = reconciled(self.parent / "fresh", contract=True)
         for repository in (root, self.parent / "fresh" / "origin.git"):
             self.assertEqual(git(repository, "config", "--get", "maintenance.auto").strip(), "false")
+
+    def test_a_lock_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
+        reconciled(self.parent / "warm", contract=True)
+        objects = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects"
+        lock = objects / "maintenance.lock"
+        lock.write_text("")
+        self.addCleanup(lambda: lock.unlink(missing_ok=True))
+        listed = os.scandir
+
+        def scandir_then_remove(path="."):
+            found = listed(path)
+            if Path(path) != objects:
+                return found
+            with found as entries:
+                names = list(entries)
+            lock.unlink()  # gone after the directory was listed, before anything is copied
+            return contextlib.nullcontext(names)
+
+        with mock.patch.object(os, "scandir", scandir_then_remove):
+            root = reconciled(self.parent / "racing", contract=True)
+        self.assertFalse(lock.exists())
+        self.assertEqual(sorted(p.name for p in (self.parent / "racing" / "origin.git").rglob("*.lock")), [])
+        git(root, "diff-index", "--quiet", "HEAD", "--")
 
     def test_a_reconciled_copy_without_a_contract_has_no_contract_file(self):
         root = reconciled(self.parent / "c")
