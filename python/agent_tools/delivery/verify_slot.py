@@ -37,7 +37,8 @@ its CI cannot deadlock against that job. The engine's verify step holds a slot a
 The memory budget (issue 2638, ADR-delivery-051). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
 `_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it takes its kind's
 charge through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
-`verify_memory` wait, so it is counted in no verify slot count. A `_github-runner-*` run keeps the `verify_slots` count and
+`verify_memory` wait, so it is counted in no verify slot count. The run's sampler (`verify_tree.TreePeak`) publishes each tree reading as the `used` of the claim of the
+pool slot the run took (`build_slot.publish_use`), never of an inherited slot, and a run with no pool slot publishes nothing. A `_github-runner-*` run keeps the `verify_slots` count and
 the `verify_memory` gate (that count then holds only CI runs, so CI never queues behind a session) and takes no build slot,
 `--build` or not, so a CI job never waits on the sessions that wait for it. The repository lock is shared by both paths, so a
 repository's limit holds across them. The short lane and a host without the member are unchanged.
@@ -967,7 +968,8 @@ def _prepare(argv: list[str], run: _Run) -> int | None:
     return code or None
 
 
-def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: Path | None = None) -> int:
+def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: Path | None = None,
+               slot: build_slot.Slot | None = None) -> int:
     if run.received is not None:
         return 128 + run.received
     interactive = bound is not None and _owns_terminal()
@@ -1009,7 +1011,8 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
     if run.received is not None:
         run.handle(run.received, None)
     first, interval = verify_tree.schedule()
-    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval)
+    publish = None if slot is None or slot.inherited else (lambda used: build_slot.publish_use(slot, used))  # the claim of the slot this run took
+    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval, on_reading=publish)
     if sampler is not None:
         sampler.start()
     try:
@@ -1100,6 +1103,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     waited, held_seconds = 0.0, None
     revision: tuple[str | None, str | None, str | None] | None = None
     build_held = contextlib.ExitStack()
+    pool_slot = None
     remaining = wait_limit
     prepare_started: datetime | None = None
     prepare_seconds: float | None = None
@@ -1114,11 +1118,12 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
             started = datetime.now(timezone.utc)
         try:
             if (build and short is None and (pooled or not budgeted)) or pooled:
-                build_held.enter_context(build_slot.hold(
+                taken_slot = build_held.enter_context(build_slot.hold(
                     None if declaration is None else build_slot.count(declaration),
                     on_wait=lambda: None if budgeted else _say(BUILD_WAITING_LINE.format(count=build_slot.count(declaration))),
                     on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live,
                     kind=verify_history.job_kind(group, argv), say=lambda text: _say(f"verify-slot: {text}")))
+                pool_slot = taken_slot if pooled else None  # only the pool's own slot carries a claim of this run
                 remaining = None if wait_limit is None else max(0.0, wait_limit - (time.monotonic() - begin))
         except (build_slot.NoBuildSlot, build_slot.WaitStopped) as error:
             acquired = True
@@ -1145,7 +1150,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
         if held is None:
             return code
         revision = repository_revision(Path.cwd())
-        code = _run_child(argv, run, bound, directory)
+        code = _run_child(argv, run, bound, directory, pool_slot)
         return code
     finally:
         if held is not None:
