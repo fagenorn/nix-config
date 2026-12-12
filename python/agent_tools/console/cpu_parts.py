@@ -18,13 +18,20 @@ it to one more after its bookkeeping) and the count of timings (each recorded pa
 three in one step under the meter's lock, so a frame ending on another thread lands wholly in one take. No separate
 totals or reset exists.
 
+`meter.first()` returns the first tally, a `Taken`, and closes it. The tally holds what the meter recorded from its
+making, each part, lap and committed batch added with its cost and count in the same step under the meter's lock as
+the hourly totals, and `take()` never clears it, so it survives an hourly take. `first()` is the one read: after
+it the tally is closed, records reach the hourly totals only, a later `first()` returns an empty `Taken` and the
+tally is never reopened.
+
 `active(meter)` also holds back what the thread records: its parts and laps go to a `Batch` the context yields, not
 to the meter, until `meter.commit(batch)` adds the whole batch in one step under the meter's lock. A caller that
 keeps a total beside the parts (the service's draw seconds) commits the batch where it adds that total, so a
 `take()` never separates the parts from their total.
 
 State. The totals, the cost and the count live in memory on the `Meter`, persist across passes and polling rounds,
-start empty with the meter and are lost on restart; only `take()` clears them. A `Batch` is in memory too and lasts
+start empty with the meter and are lost on restart; only `take()` clears them. The first tally lives in memory too,
+from the meter's making until `first()` closes it, and is lost on restart; nothing is persisted. A `Batch` is in memory too and lasts
 as long as its `active` context and whatever holds it. The thread-local stack and active
 meter last only as long as the frames and `active` contexts that set them.
 """
@@ -84,6 +91,7 @@ class Meter:
         self._totals: dict[str, dict[str, float]] = {}
         self._cost = 0.0
         self._count = 0
+        self._first: Batch | None = Batch()  # the first tally: None once `first()` has closed it
 
     @contextlib.contextmanager
     def part(self, group: str, name: str) -> Iterator[None]:
@@ -120,7 +128,10 @@ class Meter:
                 parts = self._totals.setdefault(group, {})
                 parts[name] = parts.get(name, 0.0) + seconds
                 self._count += 1
-            self._cost += setup + self._clock() - now
+            cost = setup + self._clock() - now
+            self._cost += cost
+            if self._first is not None:
+                self._first.add(group, name, seconds, cost, keep)
 
     def commit(self, batch: Batch) -> None:
         """Add everything `batch` holds, in one step under the meter's lock, and empty it."""
@@ -131,6 +142,13 @@ class Meter:
                     into[name] = into.get(name, 0.0) + seconds
             self._cost += batch.cost
             self._count += batch.count
+            if self._first is not None:
+                for group, parts in batch.totals.items():
+                    into = self._first.totals.setdefault(group, {})
+                    for name, seconds in parts.items():
+                        into[name] = into.get(name, 0.0) + seconds
+                self._first.cost += batch.cost
+                self._first.count += batch.count
         batch.totals, batch.cost, batch.count = {}, 0.0, 0
 
     def take(self) -> Taken:
@@ -138,6 +156,14 @@ class Meter:
             taken = Taken({group: dict(parts) for group, parts in self._totals.items()}, self._cost, self._count)
             self._totals, self._cost, self._count = {}, 0.0, 0
         return taken
+
+    def first(self) -> Taken:
+        """Return everything recorded since the meter was made and close the tally; an empty `Taken` after the first call."""
+        with self._lock:
+            tally, self._first = self._first, None
+        if tally is None:
+            return Taken({}, 0.0, 0)
+        return Taken(tally.totals, tally.cost, tally.count)
 
     def now(self) -> float:
         return self._clock()

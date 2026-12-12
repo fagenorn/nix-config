@@ -46,6 +46,31 @@ class MeterTest(unittest.TestCase):
         lap("held")
         self.assertEqual(meter.take().totals, {})
 
+    def test_the_first_tally_keeps_every_part_since_the_meter_began_across_takes_until_read(self):
+        clock = TickClock()
+        meter = cpu_parts.Meter(clock)
+        with meter.part("start", "direct"):  # a second of its own, two of cost
+            pass
+        meter.take()  # the hourly clear: without the tally, "direct" is gone from the first figures
+        with cpu_parts.active(meter) as batch:
+            with meter.part("start", "batched"):
+                pass
+        meter.commit(batch)
+        meter.take()
+        with meter.part("start", "later"):
+            pass
+        first = meter.first()
+        self.assertEqual(
+            (first.totals, first.cost, first.count),
+            ({"start": {"direct": 1.0, "batched": 1.0, "later": 1.0}}, 6.0, 3),
+        )
+        # After first() the tally is closed: records reach the hourly totals only, and the tally never reopens.
+        with meter.part("start", "after"):
+            pass
+        again = meter.first()
+        self.assertEqual((again.totals, again.cost, again.count), ({}, 0.0, 0))
+        self.assertEqual(meter.take().totals, {"start": {"later": 1.0, "after": 1.0}})
+
 
 class TickClock:
     """A clock that moves one second on every read, so each read between two points is a second of cost."""
