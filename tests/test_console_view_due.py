@@ -137,7 +137,7 @@ class PlanDueTest(Case):
                 self.assertNotEqual(self.plan(svc, first.due_ms / 1000).key, first.key)
 
     def test_a_plan_names_the_local_midnight_when_a_days_question_dollars_would_stop_showing(self):
-        """#2625, ADR-console-134: the Spend page's question budget counts the local date, so it flips at the zone's midnight."""
+        """#2625, ADR-console-135: the Spend page's question budget counts the local date, so it flips at the zone's midnight."""
         support.write_registry(self.registry, support.entries(2))
         zone = timezone(timedelta(hours=5))  # NOW is 13:00 on 15 January there: its midnight is 11 hours on
         svc = self.start(clock=lambda: float(NOW), session_poll_seconds=3600, question_zone=zone)

@@ -86,7 +86,7 @@ view's questions (#1177).
 text-free record that the owner deleted a question thread, and is in `KEPT_KINDS`.
 A record may also hold `asked`, a list of the deleted questions' text-free asking facts (`question_id`, `asked_at`, and
 `by`, `deep`, `session_id` when set), which `project_question.gone_questions` folds so that the limits of `question_limits`
-count a deleted question still (#2625, ADR-console-134).
+count a deleted question still (#2625, ADR-console-135).
 `EventLog.delete_question_thread` writes it and removes, in one transaction, the asked and answered
 rows of that project whose `question_id` it names. Schema 12 gives the delete trigger exactly one
 exception to its two refusals: a row of the asked or answered kind whose `question_id` is a string may
@@ -600,7 +600,7 @@ class EventLog:
         sequence of distinct non-empty ids raises `ValueError` and writes nothing. A non-empty `asked` (the
         thread's text-free asking facts, `project_question.asking_facts`: the question id, its time, the asker, the session and the Dig deeper flag, kept
         indefinitely) is kept in the record as `asked`, so the rate and money limits still count the deleted questions after a restart (#2625,
-        ADR-console-134); a fact that is not a `_asking_fact` for one of `question_ids`, or names a question twice, raises `ValueError` and writes nothing.
+        ADR-console-135); a fact that is not a `_asking_fact` for one of `question_ids`, or names a question twice, raises `ValueError` and writes nothing.
         """
         ids = list(question_ids)
         if (not isinstance(project, str) or not project

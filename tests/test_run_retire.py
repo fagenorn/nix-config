@@ -14,6 +14,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, issue_branch, run_retire
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.guard_policy_world import REPO_ROOT, install_platform_manifest_in_environ
 from tests.test_engine_deliver_on_dotnet import EngineProject
 
 TIER = "integration"  # the branch state is read through git in a project with an origin
@@ -434,3 +435,13 @@ class DryRunTest(BranchWorldCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.status(2607)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
         self.assertNotEqual((run / "events.jsonl").read_bytes(), before["run"]["events.jsonl"])
+
+
+class ImportTest(unittest.TestCase):
+    def test_run_retire_imports_in_a_fresh_interpreter_with_no_import_loop_through_issue_branch(self):
+        with tempfile.TemporaryDirectory() as empty:
+            done = subprocess.run([sys.executable, "-c", "import agent_tools.delivery.run_retire"], cwd=empty,
+                                  env={"PYTHONPATH": str(REPO_ROOT / "python"), "PATH": os.environ["PATH"]},
+                                  capture_output=True, text=True, timeout=60, check=False)
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))

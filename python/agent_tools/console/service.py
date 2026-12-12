@@ -288,7 +288,7 @@ refusal stops the rest and earlier answers stay; refusals are 409, a `ForgeError
 Guest writes (#1263). Thirteen page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
 `/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager`,
-`/api/continue` and `/api/project-question` (#2625, ADR-console-134: `ask_project_question` with `by`, `409`
+`/api/continue` and `/api/project-question` (#2625, ADR-console-135: `ask_project_question` with `by`, `409`
 `guest.NOT_YOUR_PROJECT_TEXT` for a project not on the guest's list, right after the credential check and before any other; the deletion of a thread,
 `/api/project-question-delete`, stays the owner's). The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
 `retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
@@ -7334,7 +7334,7 @@ class ConsoleService(ActionPermit):
         asker and of all askers, read from the spend view and the asked rows (`question_zone`: the zone whose midnight
         ends the day, default this computer's). A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
         `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
-        (#2625, ADR-console-134), so a refused question appends nothing and starts no session. A follow-up continues
+        (#2625, ADR-console-135), so a refused question appends nothing and starts no session. A follow-up continues
         only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
         refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
         the profile of `_session_choice` with their login as `starter` (their own account first, ADR-console-087), and
@@ -7525,7 +7525,7 @@ class ConsoleService(ActionPermit):
 
     def _question_roots(self, guest_login: str | None = None) -> tuple[str, ...]:
         """The paths a question session may read: the checkout of each project it may ask about and, for the owner
-        only, the engine run directories whose run names one of those projects (ADR-console-134): the owner's every
+        only, the engine run directories whose run names one of those projects (ADR-console-135): the owner's every
         registered project, a guest's the projects listed for them now. A run's ledger holds spend and account names,
         which stay the owner's (ADR-console-086), so no run directory is a guest's root."""
         with self._ingest:
@@ -7539,7 +7539,7 @@ class ConsoleService(ActionPermit):
 
     def _question_unlisted(self, guest_login: str | None = None) -> tuple[str, ...]:
         """The checkouts of the registered projects the asker is not listed for, which the hook keeps out of reach even
-        where one lies inside a listed checkout (ADR-console-134): none for the owner."""
+        where one lies inside a listed checkout (ADR-console-135): none for the owner."""
         with self._ingest:
             listed = (frozenset(self._states) if guest_login is None
                       else self._access.colleagues.get(guest_login, frozenset()))
@@ -7548,7 +7548,7 @@ class ConsoleService(ActionPermit):
         return tuple(root for root in dict.fromkeys(held) if root not in roots)
 
     def _question_spend_unread(self) -> bool:
-        """Under the ingest lock: whether a question session ended after the read that built the spend view began (ADR-console-134).
+        """Under the ingest lock: whether a question session ended after the read that built the spend view began (ADR-console-135).
 
         Such a view cannot show that session's dollars, so the budget is not judged from it: the question is refused with
         `question_limits.UNREAD_TEXT` until the read the session's end asks for lands. A view set otherwise than by a

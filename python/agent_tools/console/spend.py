@@ -137,7 +137,7 @@ per message key:
   `UNATTRIBUTED` when the session is unknown.
 
 `QUESTIONS_BUDGET` (`questions_budget`) is a member the console adds to the view it serves, not one of
-`spend_view`'s own (#2625, ADR-console-134): `{"mine", "mine_limit", "all", "all_limit"}`, today's dollars
+`spend_view`'s own (#2625, ADR-console-135): `{"mine", "mine_limit", "all", "all_limit"}`, today's dollars
 (this computer's date) of the owner's questions and of every asker's, against the $3 and $10 day ceilings
 (`question_limits.budget_figures`). The Spend page draws it under Questions.
 
