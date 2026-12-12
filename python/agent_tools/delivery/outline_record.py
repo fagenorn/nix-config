@@ -15,6 +15,11 @@ function reads the worktree or derives a branch: the store is the only source.
   approved outline is never taken for one of this outline. The runs are those named by the `call` events of the
   `BUILD_PROCEDURE` children the root's own `call` events name, either directly (the one-lane shape: root, build,
   slice) or through a `LANE_PROCEDURE` child (root, build, lane, slice); a later `call` event wins.
+  The build run may also call a `TOGETHER_PROCEDURE` child (the one-builder shape): from the latest `TOGETHER_BUILD`
+  result of one whose `TOGETHER_READ` step was given the approved digest, each entry of its `slices` counts as the
+  build of slice `n` when its status is done and its start_head, commit and holds are non-blank (the test the
+  `slice-built` grader applies). The run need not have ended done; a blocked or incomplete entry is left out, so its
+  slice stays unbuilt. A call event later than another's wins, as for slice runs.
 - `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
   `depends` prints a `Needs:` line only when it is non-empty, so an outline approved without it keeps its digest. A slice's optional `decided_in`, `extends` and
   `expensive_reason` print their `Decided in`, `Extends` and `Expensive level` lines only when the slice holds them,
@@ -35,6 +40,9 @@ BUILD_PROCEDURE = "outline-build"
 LANE_PROCEDURE = "outline-lane"
 SLICE_PROCEDURE = "outline-slice"
 SLICE_READ = "slice"
+TOGETHER_PROCEDURE = "outline-together"
+TOGETHER_READ = "read"
+TOGETHER_BUILD = "build-all"
 PLAN_FIELD_LABELS = (("decided_in", "Decided in"), ("extends", "Extends"), ("expensive_reason", "Expensive level"))
 OUTLINE_MEMBERS = ("approach", "rejected", "slices", "criteria", "risks", "questions")
 SNAPSHOT = (("start", ("merged_refs",)),
@@ -149,10 +157,10 @@ def _called(run_dir: Path, *procedures: str) -> list[Path]:
     return children
 
 
-def _slice_runs(build_run: Path) -> list[Path]:
-    """The slice runs of one build run, whether it called them itself or through its lane runs."""
+def _build_children(build_run: Path) -> list[Path]:
+    """The slice and together runs of one build run, whether it called the slices itself or through its lane runs."""
     runs: list[Path] = []
-    for child in _called(build_run, SLICE_PROCEDURE, LANE_PROCEDURE):
+    for child in _called(build_run, SLICE_PROCEDURE, LANE_PROCEDURE, TOGETHER_PROCEDURE):
         if engine_ledger.read_run(child)["procedure"] == LANE_PROCEDURE:
             runs += _called(child, SLICE_PROCEDURE)
         else:
@@ -160,10 +168,29 @@ def _slice_runs(build_run: Path) -> list[Path]:
     return runs
 
 
+def _blank(value: object) -> bool:
+    return not isinstance(value, str) or not value.strip()
+
+
+def _together_built(child: Path, digest: str) -> dict[int, dict]:
+    """The done entries of the latest `TOGETHER_BUILD` result of a together run read under `digest`, by slice."""
+    read = latest(child, lambda step: step.get("id") == TOGETHER_READ)
+    stored = latest(child, lambda step: step.get("id") == TOGETHER_BUILD)
+    entries = stored.get("slices") if stored is not None else None
+    if read is None or read.get("digest") != digest or not isinstance(entries, list):
+        return {}
+    return {entry["n"]: entry for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("n"), int) and entry.get("status") == "done"
+            and not any(_blank(entry.get(member)) for member in ("start_head", "commit", "holds"))}
+
+
 def built(run_dir: Path, digest: str) -> dict[int, dict]:
     slices: dict[int, dict] = {}
     for build_run in _called(Path(run_dir), BUILD_PROCEDURE):
-        for child in _slice_runs(build_run):
+        for child in _build_children(build_run):
+            if engine_ledger.read_run(child)["procedure"] == TOGETHER_PROCEDURE:
+                slices.update(_together_built(child, digest))
+                continue
             if engine_resume.ended(child) != engine_resume.DONE:
                 continue
             read = latest(child, lambda step: step.get("id") == SLICE_READ)
