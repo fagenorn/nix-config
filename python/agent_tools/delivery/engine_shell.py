@@ -169,7 +169,7 @@ entered step (`deliver` when it entered none) and one history line, and the same
 run's. A superseded run is never open, so it is never continued. A copy that differs only in content (its `SHA256SUMS` no longer matching) is continued, and a copy that does
 not parse as a JSON object is refused as before, with nothing written. The issue is read once per call, before the creation lock (a failed read is no reading), and a new
 root run's first event after its `run_started` trial record is the `issue_read` of it, written to its staged directory. An open run whose issue `engine_runs.moved` (in the same tracker) is superseded the same
-way, unless it entered its landing; the leftover rule ends every run of its family and its claim is released first (anything but `released` or `not_held` is a `Refused`,
+way, unless it entered its landing; the leftover rule ends every run of its family, and the claim of every run replaced, for either cause, is released first (anything but `released` or `not_held` is a `Refused`,
 nothing written).
 
 A stop request (`engine stop`, `engine_stop`) is the file `<run>/stop-request` naming this lock's holder (`pid` and `started`). While a step's process runs (a command, an
@@ -454,7 +454,6 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
     continued = False
     moved = None
     replaced: Path | None = None
-    edited = False
 
     def stage(staged: Path) -> None:
         # The copy that runs is the copy checked; the lock is held before the run is visible.
@@ -475,8 +474,8 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
             old = _take_run_lock(replaced, holder["started"])
             try:
                 _end_family(replaced)  # a killed engine's child run may have a fix still running
-                if edited:  # its claim ends first (a failure refuses, nothing written), so the new run acquires its own
-                    engine_runs.release_claim(table, guard, replaced, supplied["repo"], issue)
+                # its claim ends first (a failure refuses, nothing written), so the new run acquires its own
+                engine_runs.release_claim(table, guard, replaced, supplied["repo"], issue)
                 _supersede(replaced, clock)
             finally:
                 os.close(old)
@@ -506,7 +505,7 @@ def deliver(issue: int, procedures_dir: Path, *, entry: str = ENTRY,
                               f"{issue} are all open; the engine continues one run only")
             if open_runs:
                 engine_migrate.finish(open_runs[0])  # a swap cut by a kill: `procedure/` may be absent or old
-            replaced, edited = engine_runs.replacement(open_runs, reading, identity)
+            replaced = engine_runs.replacement(open_runs, reading, identity)
             engine_rounds.refuse_repeated(open_runs, replaced, answer)  # before any write: the run's files keep their bytes
             engine_rounds.refuse_grant(open_runs, replaced, answer, grant)  # likewise: a grant, or a plain continue of a spent round
             if answer is not None and grant is None and not (open_runs and replaced is None):

@@ -916,8 +916,8 @@ class MovedRuleTest(unittest.TestCase):
 
         self.assertTrue(engine_runs.moved(run, now, recorded))
         self.assertFalse(engine_runs.moved(run, now, "github:another/repository"))
-        self.assertEqual(engine_runs.replacement([run], now, recorded), (run, True))
-        self.assertEqual(engine_runs.replacement([run], now, "github:another/repository"), (None, False))
+        self.assertEqual(engine_runs.replacement([run], now, recorded), run)
+        self.assertIsNone(engine_runs.replacement([run], now, "github:another/repository"))
 
     def test_a_run_with_no_issue_reading_is_never_moved(self):
         project = EngineProject(self)
