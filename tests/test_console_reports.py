@@ -98,6 +98,8 @@ class ReportRouteTest(Case):
         report = svc._sprints[sid].report
         self.assertEqual(report.status, "sixteen steps are building")
         self.assertEqual(report.issues, tuple((row["issue"], row["stage"]) for row in issues))
+        shown = next(s for e in view_of(svc)["entries"] for s in e["sprints"] if s["sprint_id"] == sid)
+        self.assertEqual(shown["status"], "sixteen steps are building")
 
     def test_a_malformed_or_unauthorised_report_is_refused_and_appends_nothing(self):
         svc = self.open()

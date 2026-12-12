@@ -816,8 +816,8 @@ class ReportParseTest(unittest.TestCase):
         self.assertIn("201", text)
         self.assertIn(str(sprints.MAX_REPORT_ISSUES), text)
         self.assertIn("landed issues (landed, held) do not count", text)
-        self.assertEqual(text, sprints.TOO_MANY_ISSUES.format(count=201, bound=200))
-        at_bound = over[:200] + landed
+        self.assertEqual(text, sprints.TOO_MANY_ISSUES.format(count=201, bound=200, stages="landed, held"))
+        at_bound = over[:200] + landed[:-1] + [{"issue": 1049, "stage": "held"}]
         self.assertEqual(len(sprints.checked_report({**REPORT, "issues": at_bound})["issues"]), 250)
 
     def test_a_status_naming_an_issue_number_is_refused(self):
@@ -990,7 +990,7 @@ class ClosingCheckTest(unittest.TestCase):
             ("issues not a list", {**CLOSING, "issues": "12"}, no_issues),
             ("too many issues not landed", {**CLOSING, "issues": [{"issue": n, "stage": "dropped"}
                                                                   for n in range(1, 202)]},
-             sprints.TOO_MANY_CLOSING_ISSUES.format(count=201, bound=200)),
+             sprints.TOO_MANY_CLOSING_ISSUES.format(count=201, bound=200, stages="landed, held")),
             ("blank differently", {**CLOSING, "differently": "  "}, no_differently),
             ("missing differently", {k: v for k, v in CLOSING.items() if k != "differently"},
              no_differently),
@@ -1013,13 +1013,19 @@ class ClosingCheckTest(unittest.TestCase):
             self.assertEqual(len(sprints.checked_report(report)["issues"]), 201)
         with mock.patch.object(sprints, "LANDED_STAGES", (*sprints.LANDED_STAGES, "dropped")):
             self.assertEqual(len(sprints.checked_closing(closing, [])["issues"]), 201)
+        with mock.patch.object(sprints, "LANDED_STAGES", (*sprints.LANDED_STAGES, "planning")):
+            for refuse, bad in ((lambda: sprints.checked_report(report), "the report names"),
+                                (lambda: sprints.checked_closing(closing, []), "the closing report names")):
+                with self.assertRaises(sprints.Refused) as caught:
+                    refuse()
+                self.assertIn("landed issues (landed, held, planning) do not count", str(caught.exception))
         with self.assertRaises(sprints.Refused) as caught:
             sprints.checked_report(report)
-        self.assertEqual(str(caught.exception), sprints.TOO_MANY_ISSUES.format(count=201, bound=200))
+        self.assertEqual(str(caught.exception), sprints.TOO_MANY_ISSUES.format(count=201, bound=200, stages="landed, held"))
         with self.assertRaises(sprints.Refused) as caught:
             sprints.checked_closing(closing, [])
         self.assertEqual(str(caught.exception),
-                         sprints.TOO_MANY_CLOSING_ISSUES.format(count=201, bound=200))
+                         sprints.TOO_MANY_CLOSING_ISSUES.format(count=201, bound=200, stages="landed, held"))
 
     def test_every_reported_issue_must_be_landed_held_or_dropped_even_when_stopping(self):
         def closing(*rows):

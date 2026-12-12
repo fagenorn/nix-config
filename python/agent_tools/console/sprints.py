@@ -991,7 +991,7 @@ SECRET_REFUSED = "secret refused"
 MISSING_PART = "the brief has no {part}"
 REPORT_MEMBER = "the report has no valid {member}"
 TOO_MANY_ISSUES = ("the report names {count} issues not landed, more than the bound of {bound}; "
-                   "landed issues (landed, held) do not count against it")
+                   "landed issues ({stages}) do not count against it")
 STATUS_NUMBER = "the status line names an issue number"
 WAIT_PAST = "the report's wait_until is not in the future"
 WAIT_TOO_FAR = f"the report's wait_until is more than {MAX_WAIT_HOURS} hours ahead"
@@ -1003,7 +1003,7 @@ WAIT_REASON_ALONE = "the report's wait_reason needs a wait_until"
 WAIT_REASON_NUMBER = "the wait reason names an issue number"
 CLOSING_MEMBER = "the closing report has no valid {member}"
 TOO_MANY_CLOSING_ISSUES = ("the closing report names {count} issues not landed, more than the bound of "
-                           "{bound}; landed issues (landed, held) do not count against it")
+                           "{bound}; landed issues ({stages}) do not count against it")
 SUMMARY_NUMBER = "the summary's first line names an issue number"
 NOT_ENDED = "an issue of this sprint is neither landed nor dropped"
 ENDED = "this sprint has ended"
@@ -1940,7 +1940,8 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
             raise Refused(REPORT_MEMBER.format(member=member))
         if member == "issues" and _not_landed(report["issues"]) > MAX_REPORT_ISSUES:
             raise Refused(TOO_MANY_ISSUES.format(count=_not_landed(report["issues"]),
-                                                 bound=MAX_REPORT_ISSUES))
+                                                 bound=MAX_REPORT_ISSUES,
+                                                 stages=", ".join(LANDED_STAGES)))
         if member == "status" and re.search(r"#\d", report["status"].strip()):
             raise Refused(STATUS_NUMBER)
     wait = None
@@ -2362,7 +2363,8 @@ def checked_closing(closing: dict, reported: Iterable[int]) -> dict:
         raise Refused(CLOSING_MEMBER.format(member="issues"))
     if _not_landed(issues) > MAX_REPORT_ISSUES:
         raise Refused(TOO_MANY_CLOSING_ISSUES.format(count=_not_landed(issues),
-                                                     bound=MAX_REPORT_ISSUES))
+                                                     bound=MAX_REPORT_ISSUES,
+                                                     stages=", ".join(LANDED_STAGES)))
     differently = closing.get("differently")
     if not _closing_text_ok(differently):
         raise Refused(CLOSING_MEMBER.format(member="differently"))
