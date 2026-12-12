@@ -10,7 +10,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, engine_rounds, engine_trials, independent_review
+from agent_tools.delivery import engine_ledger, engine_rounds, engine_trials, independent_review, trial_report
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_procedure_copies import PROCEDURES
@@ -119,3 +119,61 @@ class CalibrationWiringTest(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertNotIn("run.trials", step_in("outline-build", step))
                 self.assertNotIn("--trials", self.flags(self.invocation(run, "outline-build", step)))
+
+
+SWITCH = "review-calibration"
+RUN_ON, RUN_ON_2, RUN_OFF = "301-20261201T000000Z-aaaa", "302-20261201T010000Z-bbbb", "303-20261201T020000Z-cccc"
+
+
+def held(klass, rule=""):
+    return {"class": klass, "failing_input": "", "file": "src/a.py:1", "rule": rule, "severity": "important",
+            "summary": f"a {klass} finding"}
+
+
+def history_line(run, issue, trials):
+    return {"format": 1, "run": run, "project": "example/engine", "issue": issue, "end": "done", "need": None,
+            "ended": "2026-12-09T10:00:00Z", "steps": [], "trials": trials}
+
+
+class CalibrationReportTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="calibration-report-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.runs = self.root / "runs"
+
+    def store(self, run, name, content):
+        directory = self.runs / run / "results"
+        directory.mkdir(parents=True, exist_ok=True)
+        text = content if isinstance(content, str) else json.dumps(content)
+        (directory / name).write_text(text, encoding="utf-8")
+
+    def arms(self):
+        history = self.root / "history.jsonl"
+        on, off = engine_trials.read({engine_trials.ENV: SWITCH}), engine_trials.read({})
+        history.write_text("".join(json.dumps(history_line(run, issue, trials)) + "\n" for run, issue, trials in (
+            (RUN_ON, 301, on), (RUN_ON_2, 302, on), (RUN_OFF, 303, off))), encoding="utf-8")
+        document = trial_report.report(history, [trial_report.parse_arm(f"on=on:{SWITCH}"),
+                                                 trial_report.parse_arm(f"off=off:{SWITCH}")], runs=self.runs)
+        return {each["arm"]: each for each in document["arms"]}
+
+    def test_the_trial_report_counts_held_findings_by_class_and_lists_the_rules_they_cite_by_frequency(self):
+        self.runs.mkdir()
+        self.store(RUN_ON, "lite-independent.1.json", {"findings": [], "held": [held("rule", "P17"), held("style")]})
+        self.store(RUN_ON, "full-independent.2.json", {"findings": [], "held": [held("rule", "B3"), held("rule", "P17")]})
+        self.store(RUN_ON, "lite-independent.2.json", {"findings": [held("rule", "P9")], "verdict": "findings"})  # no held
+        self.store(RUN_ON_2, "implement.1.json", {"held": [held("style")]})  # not an independent result
+        self.store(RUN_OFF, "lite-independent.1.json", {"findings": [], "held": []})
+
+        found = self.arms()
+
+        self.assertEqual(found["on"]["held_findings"], {"by_class": {"rule": 3, "style": 1}, "rules": [["P17", 2], ["B3", 1]]})
+        self.assertEqual(found["off"]["held_findings"], {"by_class": {}, "rules": []})
+
+    def test_an_unreadable_independent_result_is_a_report_error_naming_the_run(self):
+        self.runs.mkdir()
+        self.store(RUN_ON, "lite-independent.1.json", "{not json")
+
+        with self.assertRaises(trial_report.ReportError) as raised:
+            self.arms()
+
+        self.assertIn(RUN_ON, str(raised.exception))

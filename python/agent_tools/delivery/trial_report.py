@@ -40,6 +40,13 @@ Per arm (`as_json`):
   0, when the arm holds no issue);
 - `owner_stops_unread`: the arm's runs whose ledger is gone (a run directory is deleted 14 days after its issue closed) or
   refused; they count no stops, and the number keeps a swept run from reading as zero stops;
+- `held_findings`: `{by_class: {rule: n, style: n}, rules: [[rule, n], ...]}`, the findings the independent review held back
+  (`review-calibration`, #2484) in the arm's runs, read from the `held` list of every stored `*-independent` result
+  (`results/<step>.<visit>.json` under the runs root, every visit counted, so a group re-run counts its findings again).
+  `by_class` counts them by class (only classes that occur), `rules` lists each rule a `rule` finding cites with its
+  count, most first, then by name. A result with no `held`, and a run with no independent result or no run directory,
+  adds nothing; an independent result that cannot be read is a `ReportError` naming the run. The report reads the
+  results on each call and writes nothing;
 - `after_merge_faults`: the faults of `--faults` (a JSON line each, `{issue, kind, at}` with `kind` `revert` or `follow-up`)
   of an issue of the arm that fall from the issue's merge to 7 days after it; the merge is taken as the instant of the issue's
   latest line (a child run ends before its root) when it ended `done`, and an issue whose latest line did not has none;
@@ -62,7 +69,7 @@ import math
 import sys
 import re
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -88,6 +95,7 @@ _PATH = re.compile(r"^\+\+\+ (?:b/)?(?P<path>\S+)")
 _KEY = re.compile(r"""^(?P<key>[A-Z][A-Z0-9_]*|"[^"]*"|'[^']*')\s*[:=]\s*(?P<value>\S.*)$""")
 _ITEM = re.compile(r"""^(?:"[^"]*"|'[^']*'|\((?:\s*(?:"[^"]*"|'[^']*')\s*,?)+\)),?$""")
 _NUMBER = re.compile(r"\d+(?:_\d+)*")
+_INDEPENDENT = re.compile(r"^[a-z0-9-]*-independent\.[0-9]+\.json$")
 _QUOTED = re.compile(r"""["']([^"']*)["']""")
 
 
@@ -270,6 +278,30 @@ def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict
     return totals
 
 
+def _held_findings(held: list[dict], runs: Path) -> dict:
+    """The findings the independent results of the runs `held` stored in `held`, counted by class and by cited rule."""
+    classes: Counter = Counter()
+    rules: Counter = Counter()
+    for line in held:
+        results = runs / line["run"] / "results"
+        if not engine_ledger.RUN_ID_RE.fullmatch(line["run"]) or not results.is_dir():
+            continue
+        for path in sorted(results.iterdir()):
+            if not _INDEPENDENT.fullmatch(path.name):
+                continue
+            try:
+                found = json.loads(path.read_text(encoding="utf-8")).get("held", [])
+                for each in found:
+                    classes[each["class"]] += 1
+                    if each["class"] == "rule":
+                        rules[each["rule"]] += 1
+            except (OSError, ValueError, AttributeError, KeyError, TypeError) as error:
+                raise ReportError(f"the independent result {path.name} of run {line['run']} is not readable: "
+                                  f"{error}") from None
+    return {"by_class": dict(sorted(classes.items())),
+            "rules": [[rule, count] for rule, count in sorted(rules.items(), key=lambda item: (-item[1], item[0]))]}
+
+
 def _statistics(values: list[float]) -> dict:
     if not values:
         return {"median": None, "mean": None}
@@ -295,7 +327,7 @@ def _recorded_arm(group: list[dict]) -> tuple[str, str] | None:
 
 
 def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] | None,
-                diffs: Path | None, stops: Mapping[str, int]) -> dict:
+                diffs: Path | None, stops: Mapping[str, int], runs: Path) -> dict:
     issues: dict[int, list[dict]] = defaultdict(list)
     for line in lines:
         issues[line["issue"]].append(line)
@@ -326,7 +358,7 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
             "owner_stops": {**_statistics([each["stops"] for each in totals.values()]),
                             "total": sum(each["stops"] for each in totals.values())},
             "owner_stops_unread": sum(1 for line in held if line["run"] not in stops),
-            "after_merge_faults": after_merge, "loosened_checks": loosened}
+            "held_findings": _held_findings(held, runs), "after_merge_faults": after_merge, "loosened_checks": loosened}
 
 
 def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Path | None = None,
@@ -344,11 +376,12 @@ def report(history: Path, arms: list[Arm], faults: Path | None = None, diffs: Pa
         raise ReportError(f"the diffs directory {diffs} is not a directory")
     if runs is not None and not Path(runs).is_dir():
         raise ReportError(f"the runs directory {runs} is not a directory")
+    runs = Path(runs or engine_ledger.runs_root())
     try:
-        stops = owner_stops.per_run(runs or engine_ledger.runs_root())
+        stops = owner_stops.per_run(runs)
     except OSError as error:
         raise ReportError(f"the runs directory is not readable: {error.strerror or error}") from None
-    return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs), stops)
+    return {"arms": [_arm_report(arm, lines, recorded, None if diffs is None else Path(diffs), stops, runs)
                      for arm in arms], "placement_rule": PLACEMENT_RULE}
 
 
