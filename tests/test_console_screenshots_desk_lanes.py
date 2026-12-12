@@ -24,7 +24,7 @@ import unittest
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshot_clock as shot_clock
 from . import console_screenshots as shots
-from .console_screenshot_desk_rows import DESK_LANE_PAUSES_STATE, DESK_LANES_STATE
+from .console_screenshot_desk_rows import DESK_LANE_PAUSES_STATE, DESK_LANES_STATE, open_paused_fold
 from .console_browser import LAUNCH_ARGS, chromium_or_skip
 from .test_console_screenshot_clock import own_tempdir
 
@@ -434,6 +434,7 @@ def on_pauses_pages(test: unittest.TestCase, width: int, script: str, mutations:
                 page = shot_clock.open_page(browser, width, SCREEN, shot_clock.READING)
                 page.goto(f"http://{host}:{port}/")
                 page.wait_for_selector("#projects li.sprint span.lane-stretch")
+                open_paused_fold(page)  # at 390 px the paused sprints sit in the phone's closed fold, where their summaries cannot be tapped
                 readings = []
                 for mutation in mutations:
                     style = page.add_style_tag(content=mutation) if mutation else None
