@@ -1800,6 +1800,21 @@ class PageChatTest(unittest.TestCase):
         self.assertEqual(full(self.role(short, "chat-for")), "Choose the project this is about")
         self.assertEqual(full(self.role(other, "chat-for")), "Choose the project this is about")
 
+    def test_an_id_that_begins_another_id_does_not_make_the_longer_one_ambiguous(self) -> None:
+        frame = {"frame": view([{**project(0, []), "project_id": "owner/web"}, {**project(1, []), "project_id": "owner/web-api"}])}
+        steps = [self.begin, frame]
+        words = ("what is new in owner/web-api", "what is new in web-api", "what is new in owner/web", "what is new in web",
+                 "compare owner/web and owner/web-api")
+        for text in words:
+            steps += [{"type": {"class": "chat-text", "text": text}}, {"snapshot": "page"}]
+        longer, longer_short, shorter, shorter_short, both = render(steps)
+        self.assertEqual(full(self.role(longer, "chat-for")), "Asking about owner/web-api")
+        self.assertEqual(full(self.role(longer_short, "chat-for")), "Asking about owner/web-api")
+        self.assertIs(self.role(longer, "chat-send")["disabled"], False)
+        self.assertEqual(full(self.role(shorter, "chat-for")), "Asking about owner/web")
+        self.assertEqual(full(self.role(shorter_short, "chat-for")), "Asking about owner/web")
+        self.assertEqual(full(self.role(both, "chat-for")), "Choose the project this is about")
+
     def test_send_posts_the_chosen_project_and_the_question_with_the_doors_headers(self) -> None:
         one = "what happened with the JarBird free trial credits"
         (words, pick, switch) = [

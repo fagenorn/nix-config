@@ -3030,8 +3030,8 @@ function chatProject(words, projects) {
       }
     }
   }
-  // A short name inside a mention of a qualified id (alpha/web) is that mention's own part, so it names no other project.
-  const found = new Set(hits.filter((hit) => hit.qualified || !hits.some((other) => other.qualified && other.start <= hit.start && hit.end <= other.end)).map((hit) => hit.id));
+  // A match inside a longer match is that mention's own part, so it names no other project: a short name inside a qualified id (alpha/web), and an id inside a longer id (owner/web in owner/web-api).
+  const found = new Set(hits.filter((hit) => !hits.some((other) => other.start <= hit.start && hit.end <= other.end && other.end - other.start > hit.end - hit.start)).map((hit) => hit.id));
   return found.size === 1 ? [...found][0] : null;
 }
 function chatWords() {
