@@ -1181,17 +1181,16 @@ class AllowedSkipsTest(RunnerCase):
                 suite_runner.main(["--jobs", "1", member])
             self.assertEqual(refused.exception.code, 2)
 
-    def test_the_committed_list_allows_the_110_browser_skips_of_a_run_without_playwright(self):
-        # Issue 2584 added a browser test, so CI's join saw 110 "playwright is not installed" skips against an allowance of 109.
-        # The allowance is raised from 109 to 110 for tests/test_console_screenshots.py
-        # test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480 by the lead's word of 10 Dec (message 904519).
-        # The list's JSON is strict (reason, where, count, host and nothing else), so this is where the reason is recorded.
-        # A no-Chromium skip has no entry: the committed list refuses it (the test below).
+    def test_the_committed_list_allows_the_115_browser_skips_of_a_run_without_playwright(self):
+        # The list's JSON is strict (reason, where, count, host), so the allowance is exactly this count: one more is refused.
+        # Main allows 113; the chat box adds two Chromium tests that skip without Playwright (the 390 px Ask button and the wide Ask bar).
         committed = allowed_skips.load()
         for place in allowed_skips.PLACES:
             with self.subTest(place=place):
-                self.assertEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 110}],
+                self.assertEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 115}],
                                                          committed, place, "eleven-m5"))
+                self.assertNotEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 116}],
+                                                            committed, place, "eleven-m5"))
 
     def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):
         committed = allowed_skips.load()

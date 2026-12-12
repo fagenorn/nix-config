@@ -406,6 +406,33 @@ class TranscriptsPartTest(unittest.TestCase):
         self.assertEqual(issues[0]["tokens"], 190)
         self.assertNotEqual(issues[0]["tokens"], 690)
 
+    def test_a_guests_records_carry_no_profile_name_in_a_sprints_stop_reason(self):
+        failed = sprint(P_SPRINT, P, 1, stop_reason="colleague-1 is being removed")
+        states = {P_SPRINT: failed}
+        owner = records(sprint_states=states)["sprints"][0]["stop_reason"]
+        guest = records(sprint_states=states, guest=True)["sprints"][0]["stop_reason"]
+        self.assertEqual(owner, "colleague-1 is being removed")
+        self.assertNotIn("colleague-1", json.dumps(records(sprint_states=states, guest=True)))
+        self.assertEqual(guest, "could not stop the manager; trying again")
+        self.assertIsNone(records(guest=True)["sprints"][0]["stop_reason"])
+
+    def test_a_guests_transcripts_part_holds_no_dollars_at_any_depth_and_the_rest_is_the_owners(self):
+        owner = records(transcripts=[RUN_A, RUN_B])["transcripts"]
+        guest = records(transcripts=[RUN_A, RUN_B], guest=True)["transcripts"]
+        self.assertIn('"dollars"', json.dumps(owner))
+        self.assertNotIn("dollars", json.dumps(guest))
+        self.assertEqual(guest["scripts"][0]["tokens"], owner["scripts"][0]["tokens"])
+        self.assertEqual(guest["issues"][0]["phases"]["plan"], {"seconds": 120, "tokens": 40, "approximate": False})
+
+        def without_dollars(node):  # the expected guest part, made here and not by the code under test
+            if isinstance(node, dict):
+                return {key: without_dollars(value) for key, value in node.items() if key != "dollars"}
+            if isinstance(node, list):
+                return [without_dollars(value) for value in node]
+            return node
+
+        self.assertEqual(guest, without_dollars(owner))
+
     def test_without_transcripts_the_part_is_null(self):
         r = records()
         self.assertIsNone(r["transcripts"])

@@ -72,7 +72,7 @@
 // other name="value" attribute (attributes) and a bare hidden (hidden); an Elem holds hidden
 // and an isConnected getter (true when its parentNode chain reaches the root). A snapshot
 // node carries hidden (bool) and expanded (its aria-expanded attribute, null when unset), and
-// the snapshot adds accounts and accounts_body (each a node or null) beside account_add, and sharing, sharing_body and sharing_open the same way, and host_alerts, host_alerts_body and host_alerts_open likewise,
+// the snapshot adds accounts and accounts_body (each a node or null) beside account_add, and sharing, sharing_body and sharing_open the same way, and host_alerts, host_alerts_body and host_alerts_open likewise, and chat (#chat),
 // and spend_link (#spend-link) and top_who (#top-who) likewise. A {snapshot: "page"} step also adds page: the node() tree of every
 // non-text child of root (each id'd element, as the markup makes them all direct children), else page is null.
 // A fetch of a URL starting /api/picture/ is answered by the harness itself: it is recorded
@@ -101,6 +101,7 @@
 // refuses focus inside an inert subtree. The harness still performs no native activation and no
 // native focus move: a key never clicks the focused button and Tab never moves focus by itself;
 // both are checked in a browser.
+// A start with {phone: true} gives window a matchMedia that matches the page's `(max-width: 479.98px)` query only.
 // window has scrollY (default 0) and scrollTo(x, y), which sets scrollY to y; a {scroll: y}
 // step sets scrollY as the owner scrolling would, and a snapshot adds scroll_y.
 // {paste: {cls, files}} fires the input "paste" listeners of the first attached element with that class with
@@ -117,6 +118,10 @@
 // fake Blob of that type whose bytes are the file's png (base64, default its data) and whose size is png_size
 // (default the byte length). A blob URL made for such a blob records picture: undefined in made. btoa is the
 // page's global. A snapshot also has goal_landed, the length of the page's draft.landed list (the blobs the goal draft retains).
+// {observe: "<id>"} starts a MutationObserver-like count on the id'd element's subtree (the element itself included; none throws):
+// each appendChild, replaceChildren, remove, textContent set, setAttribute, removeAttribute of a present attribute, and each
+// set of disabled or hidden (a reflected attribute, recorded even when the value is unchanged) on a node under it adds 1. A
+// snapshot adds mutations: {<id>: count} of the observed elements, {} before any observe step.
 // Prints a JSON list of snapshots on stdout; any failure exits 1 with the
 // error on stderr. A selector the fake DOM does not support throws, so a
 // test cannot pass on a stub.
@@ -142,6 +147,15 @@ function loseFocus(removed) {
   }
 }
 
+// The elements {observe} watches, each {id, node, count}; a mutation of a node under one adds 1 to it.
+const observed = [];
+function noteMutation(node) {
+  if (observed.length === 0) return;
+  for (let n = node; n; n = n.parentNode) {
+    for (const watch of observed) if (watch.node === n) watch.count += 1;
+  }
+}
+
 const COLLECTION = { [Symbol.iterator]: Array.prototype[Symbol.iterator], item(i) { return this[i] || null; } };
 
 class Elem {
@@ -155,13 +169,17 @@ class Elem {
     this.listeners = {};
     this.open = false;
     this.value = "";
-    this.disabled = false;
-    this.hidden = false;
+    this._disabled = false;
+    this._hidden = false;
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.kids = [];
     this.parentNode = null;
   }
+  get disabled() { return this._disabled; }
+  set disabled(value) { this._disabled = value; noteMutation(this); }
+  get hidden() { return this._hidden; }
+  set hidden(value) { this._hidden = value; noteMutation(this); }
   // The node's elements as an HTMLCollection holds them: indexed and iterable, no array methods, no text nodes.
   get children() {
     return Object.setPrototypeOf(this.kids.filter((c) => !c.isText), COLLECTION);
@@ -169,6 +187,7 @@ class Elem {
   remove() {
     if (!this.parentNode) return;
     loseFocus(this);
+    noteMutation(this.parentNode);
     this.parentNode.kids = this.parentNode.kids.filter((c) => c !== this);
     this.parentNode = null;
   }
@@ -177,9 +196,11 @@ class Elem {
   }
   setAttribute(name, value) {
     this.attributes[name] = String(value);
+    noteMutation(this);
     if (name === "disabled") this.disabled = true;
   }
   removeAttribute(name) {
+    if (name in this.attributes) noteMutation(this);
     delete this.attributes[name];
     if (name === "disabled") this.disabled = false;
   }
@@ -216,16 +237,19 @@ class Elem {
   _adopt(node) {
     if (node.parentNode) {
       loseFocus(node);
+      noteMutation(node.parentNode);
       node.parentNode.kids = node.parentNode.kids.filter((c) => c !== node);
     }
     node.parentNode = this;
   }
   appendChild(node) {
+    noteMutation(this);
     this._adopt(node);
     this.kids.push(node);
     return node;
   }
   replaceChildren(...nodes) {
+    noteMutation(this);
     for (const old of this.kids) {
       loseFocus(old);
       old.parentNode = null;
@@ -341,6 +365,7 @@ const state = {
 if (steps.length > 0 && "start" in steps[0]) {
   state.focused = steps[0].start.focused;
   state.clock = steps[0].start.clock;
+  state.phone = steps[0].start.phone === true;
   steps.shift();
 }
 
@@ -360,6 +385,7 @@ function fire(target, name, extra) {
   for (const fn of listeners[target][name] || []) fn(Object.assign({ type: name }, extra));
 }
 const window = { addEventListener: listen("window"), scrollY: 0, scrollTo(x, y) { this.scrollY = y; } };
+if (state.phone) window.matchMedia = (query) => ({ matches: /max-width: 479/.test(query) });
 const posts = [];
 const replies = [];
 const held = [];
@@ -591,6 +617,10 @@ async function run() {
       if (!fold) throw new Error("no details with key " + step.close);
       fold.open = false;
       for (const fn of fold.listeners.toggle || []) fn({ type: "toggle", target: fold });
+    } else if ("observe" in step) {
+      const node = root.kids.find((n) => n.id === step.observe);
+      if (!node) throw new Error("no element with id " + step.observe);
+      observed.push({ id: step.observe, node, count: 0 });
     } else if ("stream_break" in step) {
       if (step.closed === true) newest().readyState = EventSource.CLOSED;
       newest().onerror();
@@ -703,6 +733,7 @@ async function run() {
         host_alerts: byId("host-alerts") ? node(byId("host-alerts")) : null,
         host_alerts_body: byId("host-alerts-body") ? node(byId("host-alerts-body")) : null,
         host_alerts_open: byId("host-alerts-open") ? node(byId("host-alerts-open")) : null,
+        chat: byId("chat") ? node(byId("chat")) : null,
         spend_link: byId("spend-link") ? node(byId("spend-link")) : null,
         top_who: byId("top-who") ? node(byId("top-who")) : null,
         streams: sources.length,
@@ -713,6 +744,7 @@ async function run() {
         promoted: byId("promoted") ? node(byId("promoted")) : null,
         reading: byId("reading") ? node(byId("reading")) : null,
         viewer: byId("viewer") ? node(byId("viewer")) : null,
+        mutations: Object.fromEntries(observed.map((watch) => [watch.id, watch.count])),
         object_urls: { made: object_urls.made.slice(), revoked: object_urls.revoked.slice() },
         goal_landed: vm.runInContext("draft.landed.length", pageContext),
         active: state.active && attached(root).includes(state.active) ? state.active.className : null,
