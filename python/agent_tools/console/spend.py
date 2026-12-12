@@ -772,8 +772,25 @@ class SpendReader:
             self._totals[key] = self._totals.get(key, Tokens()) + tokens
 
     def _prune(self, since: str) -> None:
+        record = self._open_record()
+        stored = record.pruned_to()
+        if stored is None or stored < since:
+            # Once per UTC day: the parts, pings and totals dated before `since` leave the record.
+            straddling = record.straddling(since)
+            record.prune(since)
+            for parts in straddling.values():
+                self._recount(parts, [part for part in parts if part.day >= since])
         self._totals = {key: value for key, value in self._totals.items() if key.day >= since}
         self._pings = {ident: day for ident, day in self._pings.items() if day >= since}
+
+    def _recount(self, before: list[spend_record.Part], after: list[spend_record.Part]) -> None:
+        """Count a message from its parts that remain, as a cold read at the new `since` would."""
+        first, usage = _merged(before)
+        self._totals[first.key] = _difference(self._totals.get(first.key, Tokens()),
+                                              priced(first.model, _usage_object(usage)))
+        first, usage = _merged(after)
+        self._totals[first.key] = self._totals.get(first.key, Tokens()) + priced(
+            first.model, _usage_object(usage))
 
 
 def _record_stamp() -> str:

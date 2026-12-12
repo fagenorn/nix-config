@@ -125,8 +125,8 @@ class RecordStoreTest(unittest.TestCase):
         record.close()
 
 
-def assistant(mid, sid, input):
-    line = {"type": "assistant", "sessionId": sid, "timestamp": f"{DAY}T10:00:00.000Z",
+def assistant(mid, sid, input, day=DAY):
+    line = {"type": "assistant", "sessionId": sid, "timestamp": f"{day}T10:00:00.000Z",
             "message": {"id": mid, "model": "claude-sonnet-4-6", "usage": {"input_tokens": input}}}
     return (json.dumps(line) + "\n").encode()
 
@@ -179,6 +179,41 @@ class RecordReaderTest(unittest.TestCase):
         again.read([self.tmp / "projects"], DAY)
         self.assertLessEqual(again.held_message_ids(), self.IDS)
         self.assert_totals(again.snapshot().totals)
+
+    def test_an_id_older_than_the_window_leaves_the_record(self):
+        later, window = "2026-12-03", "2026-12-02"
+        slug = self.tmp / "p2" / "-srv-p00"
+        slug.mkdir(parents=True)
+        # OLD is dated D; NEW is inside the window; STRADDLE is dated D in one file, inside it in another.
+        (slug / "s1.jsonl").write_bytes(assistant("OLD", "s1", 5))
+        (slug / "s2.jsonl").write_bytes(assistant("NEW", "s2", 7, later))
+        (slug / "s3.jsonl").write_bytes(assistant("STRADDLE", "s3", 11))
+        (slug / "s4.jsonl").write_bytes(assistant("STRADDLE", "s4", 20, later))
+        record = self.tmp / "spend-record.sqlite3"
+        reader = spend.SpendReader(record=record)
+        self.addCleanup(reader.close)
+        reader.read([self.tmp / "p2"], DAY)
+        self.assertEqual(self.stored_days(record), {DAY: 2, later: 2})
+
+        reader.read([self.tmp / "p2"], window)
+        self.assertEqual(self.stored_days(record), {later: 2})
+        cold = spend.SpendReader()
+        cold.read([self.tmp / "p2"], window)
+        self.assertEqual(set(cold.snapshot().totals),
+                         {Key(later, "s2", None, None, SESSION), Key(later, "s4", None, None, SESSION)})
+        warm = reader.snapshot().totals
+        self.assertEqual(set(warm), set(cold.snapshot().totals))
+        for key, tokens in cold.snapshot().totals.items():
+            self.assertEqual(warm[key].input, tokens.input)
+            self.assertAlmostEqual(warm[key].dollars, tokens.dollars)
+
+    @staticmethod
+    def stored_days(record):
+        db = sqlite3.connect(record)
+        try:
+            return dict(db.execute("SELECT day, COUNT(*) FROM parts GROUP BY day"))
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ the files that changed and holds no message id in memory. It is not the event lo
 One `SpendRecord` is either `:memory:` (`path` None) or a file created 0600, in WAL mode with a
 `busy_timeout` and `check_same_thread=False`. Tables:
 
-- `meta`: the price stamp (and, later, the last `since`).
+- `meta`: the price stamp and `since`, the window start the record was last pruned to.
 - `files`: one row per file, keyed by path: inode, size, `mtime_ns` and the offset of its last
   complete line. A file's `file_id` is stable while its row lives.
 - `keys`: interned `Key`s. `parts`: one row per (message id, file), WITHOUT ROWID, primary key
@@ -251,13 +251,26 @@ class SpendRecord:
             self._db.execute(f"DELETE FROM {table} WHERE file_id = ?", (file_id,))
         return ids
 
+    def pruned_to(self) -> str | None:
+        """The window start the record was last pruned to; None before its first prune."""
+        row = self._db.execute("SELECT value FROM meta WHERE name = 'since'").fetchone()
+        return row[0] if row else None
+
+    def straddling(self, since: str) -> dict[str, list[Part]]:
+        """The parts of each message id that has one dated before `since` and one on or after it."""
+        ids = [found[0] for found in self._db.execute(
+            "SELECT DISTINCT id FROM parts WHERE day < ? "
+            "AND id IN (SELECT id FROM parts WHERE day >= ?)", (since, since))]
+        return self.lookup_parts(ids)
+
     def prune(self, since: str) -> None:
         """Delete the parts and pings dated before `since` (a `YYYY-MM-DD` date) and the totals of
-        the keys of those days."""
+        the keys of those days, and keep `since` as the window start pruned to."""
         self._db.execute("DELETE FROM parts WHERE day < ?", (since,))
         self._db.execute("DELETE FROM pings WHERE day < ?", (since,))
         self._db.execute(
             "DELETE FROM totals WHERE key_id IN (SELECT key_id FROM keys WHERE day < ?)", (since,))
+        self._db.execute("INSERT OR REPLACE INTO meta VALUES ('since', ?)", (since,))
 
 
 def _decode_key(text: str) -> spend.Key:
