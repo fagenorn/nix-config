@@ -128,7 +128,8 @@ class FallbackTest(ReviewCase):
         reason = "runtime: You've hit your usage limit. Try again at 12:27."
         self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
         self.assertEqual(reply["findings"], [{"failing_input": "", "file": "src/a.py:3",
-                                              "severity": "important", "summary": FINDING}])
+                                              "severity": "important", "summary": FINDING,
+                                              "class": "fault", "rule": ""}])
         self.assertEqual(reply["fallback"], {"reason": reason, "reviewer": "claude", "role": "reviewer"})
         self.assertEqual(reply["raw_summary"].splitlines()[-1],
                          f"fallback: Claude reviewer; Codex unavailable: {reason}")
@@ -286,7 +287,8 @@ class ReviewTest(ReviewCase):
 
         self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
         self.assertEqual(reply["findings"], [{"failing_input": "", "file": "src/a.py:3",
-                                              "severity": "important", "summary": FINDING}])
+                                              "severity": "important", "summary": FINDING,
+                                              "class": "fault", "rule": ""}])
         (call,) = self.calls()
         self.assertEqual(call["argv"][-7:], ["--model", "gpt-6.2-astra", "--effort", EFFORT,
                                              "--cwd", str(self.root), "--json"])
@@ -420,8 +422,24 @@ class ParseFindingsTest(unittest.TestCase):
                "  - evidence: tests/t.py:9 asserts nothing\n## Minor\nNone.\n")
 
         self.assertEqual(independent_review.parse_findings(raw), [{
-            "failing_input": "", "file": "src/a.py:3", "severity": "important",
+            "failing_input": "", "file": "src/a.py:3", "severity": "important", "class": "fault", "rule": "",
             "summary": "I1 src/a.py:3 add() drops the carry. - evidence: tests/t.py:9 asserts nothing"}])
+
+    def test_each_finding_carries_its_class_and_one_without_a_class_reads_as_a_fault(self):
+        raw = ("## Critical\nNone.\n## Important\n"
+               "- I1 src/a.py:3 the name is vague. confidence: high; unknowns: none; class: style\n"
+               "- I2 src/b.py:4 no test pins it. confidence: high; unknowns: none; class: rule P17\n"
+               "- I3 src/c.py:5 add() drops the carry. confidence: high; unknowns: none\n## Minor\nNone.\n")
+
+        findings = independent_review.parse_findings(raw)
+
+        self.assertEqual([(f["severity"], f["file"], f["class"], f["rule"]) for f in findings], [
+            ("important", "src/a.py:3", "style", ""), ("important", "src/b.py:4", "rule", "P17"),
+            ("important", "src/c.py:5", "fault", "")])
+        self.assertEqual([f["summary"] for f in findings], [
+            "I1 src/a.py:3 the name is vague. confidence: high; unknowns: none; class: style",
+            "I2 src/b.py:4 no test pins it. confidence: high; unknowns: none; class: rule P17",
+            "I3 src/c.py:5 add() drops the carry. confidence: high; unknowns: none"])
 
 
 class ContractTest(unittest.TestCase):

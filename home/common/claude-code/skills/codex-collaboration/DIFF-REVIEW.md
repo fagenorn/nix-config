@@ -67,7 +67,7 @@ An under-budget or unmeasured packet is exactly the five items above. A scoped o
 
 ## Reviewer output contract
 
-Exactly three sections `Critical` / `Important` / `Minor` (must-fix-before-merge / should-fix / nice-to-have), at most 400 words, each finding with a stable ID, live `path:line` evidence, confidence (`high` / `medium` / `low`) and unknowns (`none` when empty), `None.` under an empty section, and unreadable artifacts reported. A scoped review starts with `scoped to <N> of <M> product files`; state that in the packet as a requirement.
+Exactly three sections `Critical` / `Important` / `Minor` (must-fix-before-merge / should-fix / nice-to-have), at most 400 words, each finding with a stable ID, live `path:line` evidence, confidence (`high` / `medium` / `low`) and unknowns (`none` when empty), each finding ending with its class (`class: fault` for a fault in the code, `class: rule <rule id or name>` for a test or process rule, `class: style` for style or docs), `None.` under an empty section, and unreadable artifacts reported. A scoped review starts with `scoped to <N> of <M> product files`; state that in the packet as a requirement.
 
 ## Disposition
 

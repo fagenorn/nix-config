@@ -3,8 +3,11 @@
 `independent-review code --repo-root <root> --issue <n> --worktree-path <wt> --branch <b>
 --integration-branch <int> --acceptance <JSON list>` prints one compact JSON line, keys sorted,
 `{detail, findings, raw_summary, verdict}`, and exits 0. `verdict` is `pass`, `findings`, `none` or
-`unavailable`; `findings` is a list of `{failing_input, file, severity, summary}` that every reply
-carries. A usage error is exit 2 and a resolver refusal exit 1, each with `verdict` `error` and an
+`unavailable`; `findings` is a list of `{class, failing_input, file, rule, severity, summary}` that every reply
+carries. `class` is `fault`, `rule` or `style`, read from the class the reviewer ends the finding with
+(`class: fault`, `class: rule <rule id or name>`, `class: style`); `rule` is the cited rule of a `rule` finding,
+else empty. A finding with no class, or one that cannot be read (a bare `class: rule`, another word), is a `fault`.
+A usage error is exit 2 and a resolver refusal exit 1, each with `verdict` `error` and an
 empty `findings`. The contract is `codex-collaboration`'s SKILL.md ("Direct configured review") and
 DIFF-REVIEW.md; the tail model and effort are the skill's, and a test pins them.
 
@@ -135,6 +138,8 @@ EXPECTED_SHAPE = f"expected {COMPANION} task [--fresh] --reviewer {OPERATION}"
 HEADINGS = ("Critical", "Important", "Minor")
 FILE_TOKEN = re.compile(r"[A-Za-z0-9_./-]+:[0-9]+")
 TOKEN_EDGES = "()[]{}<>`'\",.;"
+CLASS_TOKEN = re.compile(r"\bclass:\s*(fault|style|rule\b[^;]*)", re.I)
+RULE_EDGES = " .,`*_'\""
 STANDARDS = ("~/.agents/standards/the-bar.md", "~/.agents/standards/stacks/")
 
 READ_ONLY_RULES = (
@@ -167,8 +172,9 @@ OUTPUT_CONTRACT = (
     "Reply with exactly three sections headed `Critical`, `Important` and `Minor` "
     "(must-fix-before-merge, should-fix, nice-to-have), at most 400 words. Give each finding a "
     "stable ID, live `path:line` evidence, a confidence (`high`, `medium` or `low`) and its "
-    "unknowns (`none` when empty). Write `None.` under an empty section, and report unreadable "
-    "artifacts.")
+    "unknowns (`none` when empty). End each finding with its class: `class: fault` (a fault in the "
+    "code), `class: rule <rule id or name>` (a test or process rule) or `class: style` (style or "
+    "docs). Write `None.` under an empty section, and report unreadable artifacts.")
 
 
 class Failure(Exception):
@@ -328,8 +334,8 @@ def parse_findings(raw: str) -> list[dict]:
         if heading is None or not text:
             continue
         if line.startswith(("- ", "* ")):
-            findings.append({"failing_input": "", "file": "", "severity": heading.lower(),
-                             "summary": text[2:].strip()})
+            findings.append({"class": "fault", "failing_input": "", "file": "", "rule": "",
+                             "severity": heading.lower(), "summary": text[2:].strip()})
         elif findings and findings[-1]["severity"] == heading.lower() and text != "None.":
             findings[-1]["summary"] += " " + text
     for finding in findings:
@@ -337,6 +343,11 @@ def parse_findings(raw: str) -> list[dict]:
             if FILE_TOKEN.fullmatch(token.strip(TOKEN_EDGES)):
                 finding["file"] = token.strip(TOKEN_EDGES)
                 break
+        classes = CLASS_TOKEN.findall(finding["summary"])
+        word, _, cited = classes[-1].partition(" ") if classes else ("fault", "", "")
+        word, cited = word.lower(), cited.strip(RULE_EDGES)
+        if word == "style" or (word == "rule" and cited):
+            finding["class"], finding["rule"] = word, cited if word == "rule" else ""
     return findings
 
 
