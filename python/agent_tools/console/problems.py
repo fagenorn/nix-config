@@ -11,7 +11,7 @@ one entry of one step visit. A report whose `(sprint_id, key)` the fold already 
 the console answers it with the entry the first one opened or counted into (`keyed`), so a post sent again after a stop
 or a crash is counted once. A report with no `key` is counted every time, as before.
 
-`checked(problem)` is the one check, shared by the command's console route and the fold: `kind` is one of `KINDS`;
+`checked(problem)` (in `system.problem_entry`) is the one check, shared by the command's console route and the fold: `kind` is one of `KINDS`;
 `what` is one non-blank line of at most `MAX_WHAT` characters (its whitespace collapsed to single spaces); `evidence` is
 a non-blank string of at most `MAX_EVIDENCE` characters (stripped). Anything else is a `ValueError` carrying the reason.
 
@@ -40,11 +40,9 @@ from dataclasses import dataclass, field, replace
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import sprints
 from agent_tools.console.event_log import PROBLEM_CLOSED, PROBLEM_REPORTED, Event
+from agent_tools.system.problem_entry import KINDS, MAX_EVIDENCE, MAX_WHAT, checked
 
-KINDS = ("environment", "tool", "task", "credential")
 HOST_KINDS = frozenset({"environment", "credential"})  # the kinds every sprint on the host sees
-MAX_WHAT = 200
-MAX_EVIDENCE = 2000
 MAX_KEY = 200
 
 BLOCK_HEAD = "Open problems on this host (information only, never a card):"
@@ -73,26 +71,6 @@ class Problems:
 
 
 EMPTY = Problems()
-
-
-def checked(problem: object) -> dict:
-    """The problem as stored, `{kind, what, evidence}`; `ValueError` with the reason for one that is not valid."""
-    if not isinstance(problem, dict) or set(problem) != {"kind", "what", "evidence"}:
-        raise ValueError("a problem is an object of kind, what and evidence")
-    kind, what, evidence = problem["kind"], problem["what"], problem["evidence"]
-    if kind not in KINDS:
-        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
-    if not isinstance(what, str) or not what.strip() or len(what.strip().splitlines()) != 1:
-        raise ValueError("what must be one non-blank line")
-    what = " ".join(what.split())
-    if len(what) > MAX_WHAT:
-        raise ValueError(f"what is at most {MAX_WHAT} characters")
-    if not isinstance(evidence, str) or not evidence.strip():
-        raise ValueError("evidence must be a non-blank string")
-    evidence = evidence.strip()
-    if len(evidence) > MAX_EVIDENCE:
-        raise ValueError(f"evidence is at most {MAX_EVIDENCE} characters")
-    return {"kind": kind, "what": what, "evidence": evidence}
 
 
 def checked_key(key: object) -> str:

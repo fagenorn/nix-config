@@ -5,7 +5,7 @@ of `environment`, `tool`, `task` or `credential`. It is stored with the step's r
 the verify round's `round.problems` (the failed checks `{{round.problems}}` reads): a prompt that wants this list writes
 `{{<step>.problems}}` of an agent step's reply.
 
-`entry_problem(problems, where)` is the console's own check (`console.problems.checked`) applied to each entry, so a
+`entry_problem(problems, where)` is the console's own check (`system.problem_entry.checked`) applied to each entry, so a
 reply whose `what` spans two lines or runs past 200 characters, or whose evidence runs past 2000, is a reply that
 breaks its schema: `engine_reply.reply_problem` returns it, and the session is asked again once like any other miss,
 never graded with an entry the console would refuse.
@@ -30,7 +30,7 @@ import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from agent_tools.console import problems as console_problems
+from agent_tools.system import problem_entry
 from agent_tools.system.siblings import sibling_argv
 
 SPRINT_ENV = "CONSOLE_SPRINT_ID"
@@ -44,7 +44,7 @@ def entry_problem(problems: object, where: str = "reply") -> str | None:
         return None
     for index, entry in enumerate(problems):
         try:
-            console_problems.checked(entry)
+            problem_entry.checked(entry)
         except ValueError as error:
             return f"{where}.problems[{index}]: {error}"
     return None
