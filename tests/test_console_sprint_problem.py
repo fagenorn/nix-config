@@ -2,13 +2,18 @@
 
 Run: just agent-workflow-tests
 """
+import contextlib
+import io
 import json
+import os
+import subprocess
 
 from agent_tools.console import problems
+from agent_tools.delivery import step_problems
 
 from . import console_test_support as support
 from .test_console_answer import view_of
-from .test_console_sprint_command import run_sprint
+from .test_console_sprint_command import REPO_ROOT, run_sprint
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
@@ -121,6 +126,31 @@ class SprintProblemTransportTest(ProblemCase):
         got = self.report(svc, sid, evidence="\U0001f600" * 2000)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
         self.assertEqual(len(self.rows("problem.reported")), 1)
+
+
+class StepEngineChildTest(ProblemCase):
+    """The step engine's own child command, as `step_problems.post` builds it, against a live fixture console (#2489)."""
+
+    def test_the_engine_posts_each_entry_through_its_real_child_command_as_one_event_row(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", "make the importer resumable")
+        port = str(svc.address[1])
+        environ = {**{k: v for k, v in os.environ.items() if k not in (step_problems.SPRINT_ENV, step_problems.SECRET_ENV)},
+                   "PYTHONPATH": str(REPO_ROOT / "python"), step_problems.SPRINT_ENV: sid,
+                   step_problems.SECRET_ENV: self.secret_file(sid).read_text().strip()}
+        entries = [{"kind": "credential", "what": WHAT, "evidence": "gh auth status: 401"},
+                   {"kind": "tool", "what": " " * 17000 + "just lint cannot start", "evidence": " " * 17000 + "no just"}]
+
+        def run(argv, **options):  # only the console's port differs from what the engine runs
+            return subprocess.run([*argv, "--port", port], **options)
+
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            step_problems.post(entries, environ, run)
+
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual([json.loads(row[4])["problem"] for row in self.rows("problem.reported")],
+                         [entries[0], {"kind": "tool", "what": "just lint cannot start", "evidence": "no just"}])
 
 
 class SprintProblemInboxTest(ProblemCase):
