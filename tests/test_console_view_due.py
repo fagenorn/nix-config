@@ -152,7 +152,13 @@ class PlanDueTest(Case):
         self.assertEqual(first.due_ms, midnight)
         self.assertEqual(self.plan(svc, (midnight - 1) / 1000).key, first.key)
         self.assertNotEqual(self.plan(svc, midnight / 1000).key, first.key)
-        with svc._ingest:  # no dollar asked today: nothing shown changes at midnight
+        yesterday = project_question.AskedQuestion("q-0", "why not?", iso_seconds(NOW - 86400), 1, session_id="s-0")
+        with svc._ingest:  # a question kept from yesterday that cost money then, none today: nothing shown changes at midnight
+            svc._spend_view = {"approximate": False, "days": [
+                {"day": "2027-01-14", "session": {"s-0": tokens}, "project": {}, "project_items": {}}]}
+            svc._project_questions = {"owner/p00": (yesterday,)}
+        self.assertIsNone(self.plan(svc, NOW).due_ms)
+        with svc._ingest:  # no question at all
             svc._project_questions = {}
         self.assertIsNone(self.plan(svc, NOW).due_ms)
 
