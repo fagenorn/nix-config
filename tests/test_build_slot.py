@@ -1323,6 +1323,54 @@ class BuildSlotTest(unittest.TestCase):
         for run in range(50):
             self.place_scenario(f"slots-{run}", unlocked_for=0.03)
 
+    def test_a_waiter_whose_arrival_file_is_removed_before_its_lock_announces_again_under_its_stamp_and_is_served_first(self) -> None:
+        directory = build_slot.slot_dir()
+        occupant = build_slot._take(directory, 1)
+        real_open = build_slot.verify_queue.open_shared
+        removed, proceed = threading.Event(), threading.Event()
+        names: list[str] = []
+
+        def open_shared(path: Path) -> int:
+            if not path.name.startswith("arriving-"):
+                return real_open(path)
+            names.append(path.name)
+            if len(names) > 1:
+                return real_open(path)
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)  # the new file, then its removal
+            path.unlink()
+            removed.set()
+            proceed.wait(30)  # waiter b arrives and joins meanwhile
+            return build_slot.verify_history.regular_descriptor(descriptor, path)  # the real EINVAL of a nameless file
+
+        events: list[str] = []
+        release = threading.Event()
+        try:
+            with mock.patch.object(build_slot, "QUEUE_RETRY_SECONDS", 0.02), \
+                    mock.patch.object(build_slot, "POLL_SECONDS", 0.02), \
+                    mock.patch.object(build_slot, "budget_admission", lambda: None), \
+                    mock.patch.object(build_slot.verify_queue, "open_shared", open_shared):
+                got = self.start_waiter("a", events, release)
+                self.addCleanup(proceed.set)
+                self.assertTrue(removed.wait(30), "a never made its arrival file")
+                waiting_b = build_slot.join(directory, "b", False, build_slot.arrival_stamp())
+                self.assertIsNotNone(waiting_b)
+                self.addCleanup(build_slot.leave, waiting_b)
+                proceed.set()
+                held = lambda: [path for path in directory.glob("ticket-*.lock") if build_slot.verify_queue.held(path)]
+                self.wait_for(lambda: len(held()) == 2, "a never held its ticket")
+                self.assertEqual(names[0], names[1])  # announced again under the first stamp
+                self.assertEqual(len(set(names)), 1)
+                self.assertEqual(build_slot.place("a"), 1)
+                self.assertEqual(build_slot.place("b"), 2)
+                os.close(occupant[1])
+                occupant = None
+                self.assertTrue(got.wait(10), "a was never admitted")
+                self.assertEqual(events, ["a"])
+                self.assertIsNone(build_slot.try_admit(directory, 1, waiting_b))
+        finally:
+            if occupant is not None:
+                os.close(occupant[1])
+
     def test_a_free_slot_is_not_taken_by_a_later_arrival_while_an_earlier_one_has_no_ticket_yet(self) -> None:
         directory = build_slot.slot_dir()
         lock = build_slot.verify_queue.lock_queue(directory)

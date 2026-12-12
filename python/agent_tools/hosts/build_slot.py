@@ -28,7 +28,8 @@ Arrival order (issue 2492, ADR-delivery-042, applying ADR-delivery-022). Waiters
 arrived, because a first-free-poller-wins race passed a waiter for 30 minutes on 8 Dec: a waiter that polled just
 after each release was always beaten by a later one whose poll fell right after it. A waiter first `announce`s its
 arrival (an exclusively locked `arriving-<rank>-<stamp>-<pid>.lock`, taken without `queue.lock`, the stamp being the
-host's monotonic clock) and then `join`s the line: under `queue.lock` it takes a numbered `ticket-<12 digits>.lock`
+host's monotonic clock; a file removed under its creator is announced again under its first stamp) and then `join`s
+the line: under `queue.lock` it takes a numbered `ticket-<12 digits>.lock`
 (`verify_queue.join`; the content is its `key`, the caller's identity, by default its pid, its `live` flag and its
 arrival stamp) and holds an exclusive `flock` on it while it waits, so a ticket whose holder died is no waiter and the
 next queue read removes it (a queue read probes with a shared lock, so a status reader's own shared probe never makes a
@@ -88,6 +89,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
 import fcntl
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -663,10 +665,19 @@ def _rank(live: bool, activation: bool) -> int:
 def announce(directory: Path, arrived: int, live: bool, activation: bool = False) -> tuple[Path, int]:
     """Publish an arrival before any attempt to join: `(file, descriptor)` of an exclusively locked
     `arriving-<rank>-<stamp>-<pid>.lock` (rank 2 an activation, 1 a live waiter, 0 an ordinary one), taken without
-    `queue.lock`, so a waiter that has not yet got a ticket is still ahead of every later arrival (`_announced_ahead`)."""
+    `queue.lock`, so a waiter that has not yet got a ticket is still ahead of every later arrival (`_announced_ahead`).
+    A file removed under its creator (a prober unlinks an unlocked one as dead, between the creation and the lock, so the
+    open finds it nameless: `EINVAL`, and the path now missing or a plain file again) is announced again under the same
+    path, so under the waiter's first stamp; any other refusal of the open is raised."""
     path = directory / ARRIVING.format(rank=_rank(live, activation), stamp=arrived, pid=os.getpid())
     while True:
-        descriptor = verify_queue.open_shared(path)
+        try:
+            descriptor = verify_queue.open_shared(path)
+        except OSError as error:
+            if error.errno != errno.EINVAL or not _removed_or_plain(path):
+                raise
+            time.sleep(QUEUE_RETRY_SECONDS)
+            continue
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             named, held = os.stat(path), os.fstat(descriptor)
@@ -679,6 +690,15 @@ def announce(directory: Path, arrived: int, live: bool, activation: bool = False
             raise
         os.close(descriptor)
         time.sleep(QUEUE_RETRY_SECONDS)
+
+
+def _removed_or_plain(path: Path) -> bool:
+    """Whether `path` is missing or a regular file with one link: what an open that found its file nameless then sees."""
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return True
+    return stat.S_ISREG(status.st_mode) and status.st_nlink == 1
 
 
 def withdraw(announced: tuple[Path, int]) -> None:
