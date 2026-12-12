@@ -5567,6 +5567,7 @@ class ConsoleService(ActionPermit):
         self._real_clock = clock
         self._holding = threading.local()  # the clock a rebuild's inputs are read at, on that thread only (ADR-console-121)
         self._clock = self._read_clock
+        self._born_at = self._now()  # a question asked before this moment has dollars no view held yet (`question_limits.unjudged_refusal`)
         self._last_signature: tuple | None = None  # the inputs the last drawn pass compared, pinned (`_input_signature`); in memory only (ADR-console-130)
         self._drawn_capacity: capacity.CapacityState | None = None  # the `_capacity` the last drawn pass planned, for `verify_signature` (#2701); in memory only
         self._drawn_last_listed: dict[str, int] | None = None  # likewise its `_last_listed` (the pinned copy); in memory only
@@ -7373,6 +7374,8 @@ class ConsoleService(ActionPermit):
             limited = limited or question_limits.budget_refusal(
                 self._every_question(),
                 self._spend_view, None if by is None else by.login, self._now(), self._question_zone)
+            limited = limited or question_limits.unjudged_refusal(
+                self._every_question(), self._spend_view, self._now(), self._question_zone, self._born_at)
             if limited is None and self._question_spend_unread():
                 limited = question_limits.UNREAD_TEXT  # the read just made failed or has not landed: the ceiling cannot be judged
             if limited is not None:
@@ -13319,7 +13322,8 @@ class ConsoleService(ActionPermit):
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
             self._spend_state = "read"
-            self._spend_read_at = began
+            if not self._spend.roots_unreadable:  # a view re-drawn from stale totals does not cover the sessions that ended since
+                self._spend_read_at = began
             self._publish(cause="poll_spend")
 
     def _spend_step(self, *, wait: bool = True) -> None:

@@ -3963,6 +3963,37 @@ class QuestionLimitServiceTest(QuestionCase):
         self.assertEqual(len(held), 1)
         held.pop()()
 
+    def test_after_a_restart_a_question_asked_today_holds_the_next_until_a_spend_view_exists(self):
+        now = [T0 + 3600]
+        svc = self.start(**_clocks(now))
+        svc.ask_project_question(WHY, "before the restart?")  # nothing earlier today: no view needed
+        svc.close()
+        now[0] += 120
+        restarted = self.start(**_clocks(now))
+        calls = len(self.asked)
+        with self.assertRaises(project_question.Refused) as caught:
+            restarted.ask_project_question(WHY, "after it?")
+        self.assertEqual(str(caught.exception), question_limits.UNREAD_TEXT)
+        self.assertEqual(len(self.asked), calls)
+        restarted._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        restarted.ask_project_question(WHY, "after the read?")
+        self.assertEqual(len(self.asked), calls + 1)
+
+    def test_a_read_whose_transcript_roots_were_all_unreadable_leaves_the_view_unfresh(self):
+        now = [T0 + 3600]
+        svc = self.start(**_clocks(now))
+        view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc._spend_view, svc._spend_read_at = view, 1.0
+        with mock.patch.object(svc._spend, "read"):
+            svc._spend.roots_unreadable = True
+            svc.poll_spend()
+            self.assertEqual(svc._spend_read_at, 1.0)
+            svc._spend.roots_unreadable = False
+            svc.poll_spend()
+        self.assertEqual(svc._spend_read_at, now[0])
+
     def test_the_next_allowed_time_is_read_in_the_question_zone_like_the_day_the_money_limit_counts(self):
         zone = timezone(timedelta(hours=5, minutes=30))
         now, held = [T0], []
@@ -3999,6 +4030,8 @@ class QuestionLimitServiceTest(QuestionCase):
         restarted = self.start(**_clocks(now))
         refused(restarted)
         now[0] = T0 + 3600 + 3600 + question_limits.HOUR_QUESTIONS
+        restarted._spend_view = {"approximate": False, "days": [  # the first read has landed: a restart's view is unknown until it does
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
         restarted.ask_project_question(WHY, "an hour on?")
 
     def test_deleting_the_thread_that_spent_the_money_does_not_give_the_day_s_money_back(self):

@@ -21,7 +21,7 @@ the spend view's `session` dimension: a question has one session (ADR-console-06
 limit, so the view's UTC day keys never cut the day. The sums, rounded to cents, are per asker (`by`, None for
 the owner) and over every asker, a deeper question included. It returns `OVER_PERSON_TEXT` when the asker's sum
 is at or past `BUDGET_PERSON` dollars, else `OVER_ALL_TEXT` when the all-askers sum is at or past `BUDGET_ALL`,
-else None (also None without a spend view, or for a row without a session). The refusal holds until local
+else None (also None without a spend view, or for a row without a session; `unjudged_refusal` covers the view's absence: a view that does not exist yet holds no dollars of a session begun before this process started, so such a question today is `UNREAD_TEXT` until the first read lands). The refusal holds until local
 midnight. The service refuses with `UNREAD_TEXT` while a question session has ended since the read behind the view began
 (each end asks for a new read), so a view older than the last question's end never judges the ceiling. `budget_figures` is the same two sums for the owner against both limits, the spend wire's
 `questions_budget` member: `{"mine", "mine_limit", "all", "all_limit"}`. Nothing is stored: the figures come
@@ -119,6 +119,24 @@ def budget_refusal(questions: Iterable[project_question.AskedQuestion], spend_vi
         return OVER_PERSON_TEXT.format(spent=mine, limit=BUDGET_PERSON)
     if everyone >= BUDGET_ALL:
         return OVER_ALL_TEXT.format(spent=everyone, limit=BUDGET_ALL)
+    return None
+
+
+def unjudged_refusal(questions: Iterable[project_question.AskedQuestion], spend_view: Mapping | None,
+                     now: datetime, zone: tzinfo | None, born_at: datetime) -> str | None:
+    """`UNREAD_TEXT` when no spend view exists and a session of today's questions began before this process did, else None.
+
+    Such a session's dollars are unknown until a first read lands, so a person already over budget could start another
+    session in that window; with no earlier question today there is nothing to be over.
+    """
+    if spend_view is not None:
+        return None
+    today = now.astimezone(zone).date()
+    for question in questions:
+        moment = _asked(question)
+        if (moment is not None and question.session_id is not None
+                and moment < born_at and moment.astimezone(zone).date() == today):
+            return UNREAD_TEXT
     return None
 
 
