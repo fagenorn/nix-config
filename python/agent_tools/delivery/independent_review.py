@@ -14,7 +14,7 @@ empty `findings`.
 switch reads off, and anything that is not such an object is a usage error. With `review-calibration` on, a Codex
 reply is split before its verdict is computed: every critical or important finding whose class is not `fault` leaves
 `findings` for `held` (`calibrate`), and the verdict (`findings` when a remaining finding is critical or important,
-else `pass`; an `unavailable` reply keeps its verdict) and the detail read the remaining findings only. `held` is
+else `pass`; an `unavailable` reply keeps its verdict) and the detail counts the remaining findings and names how many were held. `held` is
 a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. The Codex
 reply a failed fallback returns is split as Codex's own, and a Claude fallback's reply is split the same way (the
 fallback is asked to end each finding with its class). `raw_summary` is not changed by the split.
@@ -224,6 +224,12 @@ def calibrate(findings: Sequence[Mapping], trials: Mapping[str, bool]) -> tuple[
         return list(findings), []
     holds = [f["severity"] != "minor" and f["class"] != "fault" for f in findings]
     return ([f for f, hold in zip(findings, holds) if not hold], [f for f, hold in zip(findings, holds) if hold])
+
+
+def counted(findings: Sequence[Mapping], held: Sequence[Mapping]) -> str:
+    """The detail of a reply: the findings that block, and how many were held, so a held finding is never unseen."""
+    text = f"{len(findings)} findings" if findings else "no findings"
+    return f"{text}, {len(held)} held as not a fault" if held else text
 
 
 def emit(value: Mapping) -> None:
@@ -574,8 +580,7 @@ def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str,
     findings, held = calibrate(parse_findings(review), args.trials)
     blocking = any(finding["severity"] != "minor" for finding in findings)
     lines = ["scope: full", f"base {base} head {head}", FALLBACK_LINE + reason]
-    return {**reply("findings" if blocking else "pass",
-                    f"{len(findings)} findings" if findings else "no findings", findings, "\n".join(lines), held),
+    return {**reply("findings" if blocking else "pass", counted(findings, held), findings, "\n".join(lines), held),
             "fallback": {"reason": reason, "reviewer": "claude", "role": FALLBACK_ROLE}}
 
 
@@ -602,8 +607,7 @@ def disposition(base: str, head: str, files: list[dict] | None, slices: list, ou
     if failed:
         return reply("unavailable", str(failed[0][1]), findings, summary, held)
     blocking = any(finding["severity"] != "minor" for finding in findings)
-    return reply("findings" if blocking else "pass",
-                 f"{len(findings)} findings" if findings else "no findings", findings, summary, held)
+    return reply("findings" if blocking else "pass", counted(findings, held), findings, summary, held)
 
 
 def _trials(text: str) -> dict:

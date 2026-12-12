@@ -442,6 +442,7 @@ class CalibrationTest(ReviewCase):
         self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
         self.assertEqual(reply["findings"], [finding(FAULT, "fault")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
+        self.assertEqual(reply["detail"], "1 findings, 1 held as not a fault")
 
     def test_a_style_finding_alone_is_held_and_the_verdict_is_pass_but_a_minor_one_stays(self):
         self.arrange([answer([STYLE], [MINOR_STYLE])])
@@ -451,6 +452,15 @@ class CalibrationTest(ReviewCase):
         self.assertEqual((code, reply["verdict"]), (0, "pass"), reply)
         self.assertEqual(reply["findings"], [finding(MINOR_STYLE, "style", "minor")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
+        self.assertEqual(reply["detail"], "1 findings, 1 held as not a fault")
+
+    def test_a_held_finding_is_named_in_the_detail_even_when_nothing_blocks(self):
+        self.arrange([answer([STYLE])])
+
+        code, reply = self.run_review(*ON)
+
+        self.assertEqual((code, reply["verdict"], reply["findings"]), (0, "pass", []), reply)
+        self.assertEqual(reply["detail"], "no findings, 1 held as not a fault")
 
     def test_with_the_switch_false_or_no_flag_both_findings_are_kept_and_nothing_is_held(self):
         for extra in (["--trials", '{"review-calibration": false}'], ["--trials", "{}"], []):
@@ -495,6 +505,7 @@ class CalibrationTest(ReviewCase):
 
                 self.assertEqual((code, reply["verdict"]), (0, verdict), reply)
                 self.assertEqual((reply["findings"], reply["held"]), (kept, held))
+                self.assertEqual(reply["detail"], "no findings, 1 held as not a fault" if held else "1 findings")
                 self.assertIn("fallback", reply)
 
     def test_the_fallback_is_asked_to_end_each_finding_with_its_class(self):
