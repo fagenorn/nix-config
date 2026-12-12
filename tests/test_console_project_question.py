@@ -2952,6 +2952,7 @@ class QuestionServiceTest(QuestionCase):
                     project_question.Outcome("failed", reason=f"client error\nsaw {token}\nmail {email}\nend")
                     if kind == "outcome" else RuntimeError(f"stderr {token} {email}")))
                 svc = self.start()
+                svc._spend_view = {"approximate": False, "days": []}  # the second service restarts on the first's log: its first read has landed
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     svc.ask_project_question(WHY, "why?")
