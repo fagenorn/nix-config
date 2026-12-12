@@ -818,7 +818,7 @@ class DocsTreeTest(unittest.TestCase):
         context = (REPO_ROOT / "docs/areas/console/CONTEXT.md").read_text(encoding="utf-8")
         entry = re.search(r"^\*\*Chat box\*\*:\n(.+)$", context, re.M)
         self.assertIsNotNone(entry)
-        self.assertIn("ADR-console-133", entry.group(1))
+        self.assertIn("ADR-console-134", entry.group(1))
 
     def test_the_timings_decision_record_keeps_its_form_and_its_terms_are_defined_and_cited(self):
         directory = REPO_ROOT / "docs/areas/delivery/adr"

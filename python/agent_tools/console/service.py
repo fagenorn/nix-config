@@ -269,7 +269,7 @@ refusal stops the rest and earlier answers stay; refusals are 409, a `ForgeError
 Guest writes (#1263). Thirteen page writes are open to a listed colleague on the guest door, the members of
 `GUEST_WRITES`: `POST /api/goal`, `/api/approve`, `/api/reply`, `/api/round-answer`, `/api/message`,
 `/api/look-retry`, `/api/answer`, `/api/check-answer`, `/api/check-accept-all`, `/api/permission-answer`, `/api/retry-manager`,
-`/api/continue` and `/api/project-question` (#2625, ADR-console-133: `ask_project_question` with `by`, `409`
+`/api/continue` and `/api/project-question` (#2625, ADR-console-134: `ask_project_question` with `by`, `409`
 `guest.NOT_YOUR_PROJECT_TEXT` for a project not on the guest's list, right after the credential check and before any other; the deletion of a thread,
 `/api/project-question-delete`, stays the owner's). The last two are the starter's on a sprint they started (a stall, failed-start or no-progress card):
 `retry_manager` and `continue_sprint` take `by`, refuse another's sprint with `guest.NOT_YOUR_SPRINT_TEXT` under the
@@ -7229,7 +7229,7 @@ class ConsoleService(ActionPermit):
         asker and of all askers, read from the spend view and the asked rows (`question_zone`: the zone whose midnight
         ends the day, default this computer's). A `by` is the guest asking (None for the owner); its login is kept on the asked row, and
         `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
-        (#2625, ADR-console-133), so a refused question appends nothing and starts no session. A follow-up continues
+        (#2625, ADR-console-134), so a refused question appends nothing and starts no session. A follow-up continues
         only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
         refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
         the profile of `_session_choice` with their login as `starter` (their own account first, ADR-console-087), and
@@ -7399,7 +7399,7 @@ class ConsoleService(ActionPermit):
 
     def _question_roots(self, guest_login: str | None = None) -> tuple[str, ...]:
         """The paths a question session may read: the checkout of each project it may ask about and the engine run
-        directories whose run names one of those projects (ADR-console-133): the owner's every registered project,
+        directories whose run names one of those projects (ADR-console-134): the owner's every registered project,
         a guest's the projects listed for them now."""
         with self._ingest:
             listed = (frozenset(self._states) if guest_login is None

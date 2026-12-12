@@ -3741,7 +3741,7 @@ class QuestionThreadServiceTest(QuestionCase):
 
 
 class QuestionLimitServiceTest(QuestionCase):
-    """A person's questions are limited by what the folded rows say, before any session (#2625, ADR-console-133)."""
+    """A person's questions are limited by what the folded rows say, before any session (#2625, ADR-console-134)."""
 
     def local(self, moment):
         return datetime.fromtimestamp(moment).astimezone().strftime("%H:%M")
@@ -3919,7 +3919,7 @@ class QuestionDeleteServiceTest(QuestionCase):
         other = svc.ask_project_question(WHY, "OTHER-QUESTION-TEXT?")
         svc.delete_question_thread(WHY, first)
         rows = self.question_rows()
-        kind, project, record = rows[-1]  # ids and the asking facts the limits keep, no text (ADR-console-133)
+        kind, project, record = rows[-1]  # ids and the asking facts the limits keep, no text (ADR-console-134)
         facts = record.pop("asked")
         self.assertEqual((kind, project, record), (
             "project_question.deleted", WHY, {"question_ids": [first, follow], "thread_id": first}))
