@@ -111,6 +111,11 @@ charged by each write (`_write_stream`), so its seconds land in the hour they we
 inline in any of these is an `inside` frame, so it is counted in no part here; `rest` is the process seconds less `inside` less the named parts, so a
 thread that charges nothing (the accept loops, garbage collection, the guest admission before a stream) is in it.
 The first line is unchanged and nothing is written per pass. The meter's state is in memory, so a restart starts it empty.
+A third line follows at the same moment (#2778), `console: plan_cpu <hour> gather=<s> pack=<s> first=<s>/<n> second=<s>/<n> drew=<n> first_key=<n> signature=<n> meter <s> timings <n>`
+(it starts `console: plan_cpu`, so a filter on `console: passes` still sees two lines): `_plan`, given a `key`, reads `thread_cpu_clock` directly
+(beside `cpu_meter`, so the second line is unchanged) and a per-pass `request_timing.PlanTally`, opened by `_planning` under `_ingest`, takes the
+seconds from entry to just before `_input_key` as `gather` and the `_input_key` call as `pack`; `_planning` commits it with the plan figure through
+`_add_cpu` into an hourly tally that `poll_pass_counts` takes and clears under `_pass_counts_lock`. In memory only, lost on restart.
 One more line is written once per start, at two minutes or at close: `agent_tools.console.start_cost` (#2728).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
@@ -5699,6 +5704,8 @@ class ConsoleService(ActionPermit):
         self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
         self._hours_keep = hours_keep.HoursKeep()  # the owner's hours summary's past days, in memory only: empty at every start, rebuilt from the record by the first pass (#2750, ADR-console-137); no `VIEW_INPUTS` member
+        self._plan_hour = request_timing.PlanTally()  # the hour's plan halves, keys and endings; `poll_pass_counts` takes and clears it (#2778)
+        self._pass_tally: request_timing.PlanTally | None = None  # the running pass's, opened by `_planning` under `_ingest`
         self.cpu_meter = cpu_parts.Meter(thread_cpu_clock)  # the hour's seconds by named part; `poll_pass_counts` takes and clears it (#2723)
         self._start = start_cost.Start(started, monotonic, memory_reader, thread_cpu_clock, boot)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
@@ -6338,7 +6345,7 @@ class ConsoleService(ActionPermit):
                         self._resolve_writes(covered)
                         return
                     with self._planned("plan"):
-                        key = self._plan(guests, last[1]).key
+                        key = self._plan(guests, last[1], key="second").key
                     with self._planned("compare"):
                         same = key is not None and hashlib.sha256(key).digest() == last[0]
                     if same:
@@ -6353,7 +6360,7 @@ class ConsoleService(ActionPermit):
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
                 with self._planned("plan"):
-                    plan = self._plan(guests, self._real_clock())
+                    plan = self._plan(guests, self._real_clock(), key="second")
                 self._keep_numbers(plan)
                 with self._planned("signature"):
                     current = self._input_signature(guests)  # after the numbers the plan kept, which are inputs too
@@ -6409,20 +6416,26 @@ class ConsoleService(ActionPermit):
         """Time the planning block of a pass on this thread's processor clock and add it to the hour's plan (#2712).
 
         Yields a one-item list the block adds to the processor seconds of a derive it ran under the lock, which are drawing
-        and writing out, not planning, and are left out of the plan."""
+        and writing out, not planning, and are left out of the plan. It opens the pass's `PlanTally` (`_pass_tally`, under `_ingest`,
+        which `_plan` fills when given a `key`) and commits it with the plan figure, in one `_add_cpu` step (#2778)."""
         derived_cpu = [0.0]
+        tally = self._pass_tally = request_timing.PlanTally()
         began = self.thread_cpu_clock()
         try:
             yield derived_cpu
         finally:
-            self._add_cpu(plan=self.thread_cpu_clock() - began - derived_cpu[0])
+            self._pass_tally = None
+            self._add_cpu(plan=self.thread_cpu_clock() - began - derived_cpu[0], tally=tally)
 
     def _add_cpu(self, inside: float = 0.0, plan: float = 0.0, draw: float = 0.0, write: float = 0.0,
-                 parts: "cpu_parts.Batch | None" = None) -> None:
-        """Add processor seconds to the hour's totals for the hourly line (#2712), and the `parts` batch that makes up the drawing's (#2723)."""
+                 parts: "cpu_parts.Batch | None" = None, tally: "request_timing.PlanTally | None" = None) -> None:
+        """Add processor seconds to the hour's totals for the hourly line (#2712), the `parts` batch that makes up the drawing's (#2723)
+        and the pass's plan `tally` (#2778)."""
         with self._pass_counts_lock:
             if parts is not None:
                 self.cpu_meter.commit(parts)
+            if tally is not None:
+                self._plan_hour.merge(tally)
             self._cpu_inside += inside
             self._start.add_pass(inside)  # the start line's `first_view` and `passes` (#2728)
             self._cpu_plan += plan
@@ -6511,6 +6524,10 @@ class ConsoleService(ActionPermit):
         `inside`, split by the parts the threads charge themselves (`_outside`: the poll round's steps, the loops, the doors, `peer`). Each group lists its
         parts largest first and ties by name, then its `rest`, the first line's figure less the parts, and reads `-` with none and a zero figure (its `rest` alone with seconds left); `meter` and
         `timings` are the measuring's own cost and count (`request_timing.pass_parts_line`).
+
+        A third line follows (#2778), `console: plan_cpu <hour> gather=<s> pack=<s> first=<s>/<n> second=<s>/<n> drew=<n> first_key=<n> signature=<n> meter <s> timings <n>`
+        (`request_timing.plan_cpu_line`): the hour's `PlanTally`, taken and cleared in the same block. `gather` and `pack` are the processor
+        seconds of `_plan`'s two halves, read directly beside `cpu_meter` so the second line is unchanged.
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6532,6 +6549,8 @@ class ConsoleService(ActionPermit):
             parts_line = request_timing.pass_parts_line(
                 self._passes_hour, taken.totals.get("draw", {}), self._cpu_draw, taken.totals.get("plan", {}), self._cpu_plan,
                 taken.totals.get("outside", {}), spent - self._cpu_inside, taken.cost, taken.count)
+            plan_line = request_timing.plan_cpu_line(self._passes_hour, self._plan_hour)
+            self._plan_hour = request_timing.PlanTally()
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._cpu_inside = self._cpu_plan = self._cpu_draw = self._cpu_write = 0.0
             self._process_cpu_base = process
@@ -6543,6 +6562,7 @@ class ConsoleService(ActionPermit):
             self._peer_counts.clear()
         print(line, file=sys.stderr)
         print(parts_line, file=sys.stderr)
+        print(plan_line, file=sys.stderr)
 
     def _held_bytes(self) -> int:
         """The bytes the last pass's pinned signature holds of its own (#2667): the deep size of each member that is not the live
@@ -6593,7 +6613,7 @@ class ConsoleService(ActionPermit):
         self._capacity, self._last_listed = self._drawn_capacity, self._drawn_last_listed  # the quiet members are the drawn pass's: the key holds them (#2701)
         try:
             with self._planned("plan"):
-                key = self._plan(guests, last[1]).key
+                key = self._plan(guests, last[1], key="second").key
         finally:
             self._capacity, self._last_listed = live
         if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
@@ -6805,11 +6825,18 @@ class ConsoleService(ActionPermit):
             for sprint_id, (number, address, name) in gone.items()}
         return numbers, established, retired
 
-    def _plan(self, guests: bool, at: float) -> "_RebuildPlan":
+    def _plan(self, guests: bool, at: float, key: str | None = None) -> "_RebuildPlan":
         """Everything a rebuild derives from, read with the clock held at `at`; `_ingest` held, nothing is kept or written.
 
         `key` is the pickled argument set of the owner's and the guests' `derive_view` calls and what else
-        the published bytes depend on (None when it cannot be pickled, which never equals another key)."""
+        the published bytes depend on (None when it cannot be pickled, which never equals another key).
+
+        A `key` (`first` or `second`) names the plan's place in the pass; with a pass's tally open (`_planning`), the plan then reads
+        the thread clock four times and records the processor seconds from entry to just before `_input_key` as `gather`, the
+        `_input_key` call as `pack` and the reads' own cost as `meter` (#2778). Without a `key` nothing is read or recorded."""
+        tally = self._pass_tally if key is not None else None
+        clock = self.thread_cpu_clock
+        entered = clock() if tally is not None else 0.0
         self._holding.at = at
         try:
             with clock_due.collecting() as due:
@@ -6859,12 +6886,17 @@ class ConsoleService(ActionPermit):
                             frozenset(slot for slot, starter in tracker_starters.items() if starter == login)))
                 shared = (guests, evidence_key, access, name, self._tailnet_addresses, self._guest_epoch,
                           self._guest_server is not None)
+                gathered = clock() if tally is not None else 0.0
                 try:
-                    key = _input_key((shared, _without_clock(owner), [(login, _without_clock(inputs), *rest) for login, inputs, *rest in members]))
+                    pickled = _input_key((shared, _without_clock(owner), [(login, _without_clock(inputs), *rest) for login, inputs, *rest in members]))
                 except Exception as error:
                     self._warn_once("rebuild_key", f"console: rebuild_key_unavailable {type(error).__name__}: {error}")
-                    key = None
-                return _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, key, due.at_ms)
+                    pickled = None
+                packed = clock() if tally is not None else 0.0
+                plan = _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, pickled, due.at_ms)
+                if tally is not None:
+                    tally.add_plan(key, gathered - entered, packed - gathered, clock() - packed, 4)
+                return plan
         finally:
             self._holding.at = None
 

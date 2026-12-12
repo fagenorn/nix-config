@@ -946,6 +946,38 @@ class PassCountTest(Case):
         parts = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside \S+ meter 0\.00 timings [1-9]\d*", lines[1]).group(2)
         self.assertEqual(parts, "plan=1.00,copy=0.50,signature=0.38,compare=0.25,rest=0.00")
 
+    def test_the_hourly_plan_line_splits_the_plan_into_gathering_and_packing(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread = [self.START], [0.0]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(svc, "_view_inputs", stepped(svc, "_view_inputs", 1.0)), \
+                mock.patch.object(service, "_input_key", stepped(service, "_input_key", 0.5)):
+            svc._publish(cause="due")  # forced: one plan
+            svc._publish(cause="poll_sessions")  # nothing changed: skipped, no plan
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: p")]
+        self.assertEqual([line.split(" ")[1] for line in lines], ["passes", "passes_cpu", "plan_cpu"])
+        self.assertRegex(lines[2], r"^console: plan_cpu 2026-12-10T10 gather=1\.00 pack=0\.50 .* meter 0\.00 timings \d+$")
+
     def test_the_hourly_parts_line_splits_the_seconds_outside_passes_by_named_part(self):
         support.write_registry(self.registry, support.entries(2))
         now, thread, process = [self.START], [0.0], [0.0]
