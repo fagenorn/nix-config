@@ -21,7 +21,7 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import verify_queue, verify_slot
+from agent_tools.delivery import verify_history, verify_queue, verify_slot
 from agent_tools.hosts import build_slot, slot_ancestry
 from agent_tools.delivery.verify_slot import (
     DEFERRING_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE, SLOT_DIR_ENV,
@@ -652,6 +652,24 @@ class RelayTest(SlotHarness, unittest.TestCase):
         merged, _ = self.run_passing(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         expected = [line for number in range(1500) for line in (f"out {number}", f"err {number}")]
         self.assertEqual(merged, expected + ["out unfinishederr unfinished"])
+
+
+class HistoryRedactionTest(unittest.TestCase):
+    """The history file is readable by every account, so a credential in the last output line is not stored (issue 2716)."""
+
+    def test_the_last_output_line_is_stored_with_its_credentials_redacted(self):
+        started = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        lines = {"curl --token s3cret-one https://x.invalid": "curl --token <redacted> https://x.invalid",
+                 "GITHUB_TOKEN=s3cret-two build": "GITHUB_TOKEN=<redacted> build",
+                 "clone https://bot:s3cret-three@host.invalid/r.git": "clone https://bot:<redacted>@host.invalid/r.git",
+                 "compiling unit 4 of 9": "compiling unit 4 of 9"}
+        for last, stored in lines.items():
+            line = verify_history.entry("example/alpha", ["just", "check"], started, 0.0, 1.0, 124, None,
+                                        at_bound={"seconds": 1, "last_output": last})
+            self.assertEqual(line["at_bound"]["last_output"], stored)
+        line = verify_history.entry("example/alpha", ["just", "check"], started, 0.0, 1.0, 124, None,
+                                    at_bound={"seconds": 1, "last_output": None})
+        self.assertIsNone(line["at_bound"]["last_output"])
 
 
 class _OffsetClock:

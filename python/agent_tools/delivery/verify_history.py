@@ -60,7 +60,9 @@ The line has one more key when, and only when, the run was a short command ended
 an object with `seconds` (the bound), `member`, `lock` and `build` (the doing log's fold, each a string or null, as
 `agent_tools.delivery.bound_doing.doing`) and `last_output`, the last non-empty line the command wrote to stdout or
 stderr, cut to 200 characters, or null when it wrote none or its output went to a terminal
-(`agent_tools.delivery.output_tail`). It holds the machine at the bound too (`agent_tools.hosts.bound_state`): `load_1min`,
+(`agent_tools.delivery.output_tail`). The file is readable by every account, so the line is stored as the watch alerts show
+a command (`agent_tools.hosts.omlx_census_unread.shown_words`): the value of a `NAME=value` word, a credential option, an
+`Authorization:` header or a bearer scheme and the password of a `://user:password@` address are `<redacted>`. It holds the machine at the bound too (`agent_tools.hosts.bound_state`): `load_1min`,
 the 1-minute load; `disk_read_bytes_per_second` and `disk_write_bytes_per_second`, the disk rates over the last seconds of
 the run; `held_slots`, a list of `{"slot": "verify-long" | "verify-short" | "build", "kind"}` for the slots held then (the
 run's own included); and `switch_on`, whether the build slots' activation marker was held. Each is null when it could not
@@ -127,6 +129,7 @@ import stat
 import statistics
 
 from agent_tools import canonical
+from agent_tools.hosts import omlx_census_unread
 
 HISTORY_FILE = "history.jsonl"
 COMMAND_WORDS = 3
@@ -152,6 +155,14 @@ def _redacted(word: str) -> str:
     """`word` with the value of a leading `NAME=value` assignment replaced, whatever the value holds."""
     found = ASSIGNMENT.match(word)
     return word if found is None else f"{found.group(1)}=<redacted>"
+
+
+def _shown_output(at_bound: Mapping[str, object]) -> dict:
+    """`at_bound` with its `last_output` line redacted as the watch alerts show a command: the file is world-readable."""
+    shown = dict(at_bound)
+    if isinstance(shown.get("last_output"), str):
+        shown["last_output"] = " ".join(omlx_census_unread.shown_words(shown["last_output"].split()))
+    return shown
 
 
 def is_ci_account(account: str | None) -> bool:
@@ -241,7 +252,7 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
                 if prepare_started is not None and prepare_seconds is not None else {})
     return {
         **prepared,
-        **({"at_bound": dict(at_bound)} if at_bound is not None else {}),
+        **({"at_bound": _shown_output(at_bound)} if at_bound is not None else {}),
         "ci": is_ci_account(account),
         "kind": job_kind(repository, redacted),
         "command": " ".join(" ".join(redacted).split()[:COMMAND_WORDS]),
