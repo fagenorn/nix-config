@@ -366,11 +366,13 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual((reader.roots_unreadable, self.totals(reader)), (True, {}))
         reader.read([self.projects, self.projects.parent / "other"], SINCE)
         self.assertIs(reader.roots_unreadable, False)
+        self.assertIs(reader.some_root_unreadable, True)  # one root failed: the totals may lack its sessions
         failing[0] = False
         reader.read([self.projects], SINCE)
         self.assertEqual(reader.roots_unreadable, False)
         reader.read([self.projects.parent / "absent"], SINCE)
         self.assertIs(reader.roots_unreadable, False)
+        self.assertIs(reader.some_root_unreadable, False)
 
     def test_failed_listing_keeps_cursors(self):
         path = self.transcript("s1", assistant("A", DAY, input=1), assistant("B", DAY, input=2))

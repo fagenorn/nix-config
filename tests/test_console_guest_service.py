@@ -462,6 +462,7 @@ class GuestQuestionTest(GuestCase):
             profile_dirs=profiles, project_asker=asker, clock=lambda: READ_AT,
             project_reach=lambda root: project_question.Reach((), None),
             project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": []}  # the first spend read has landed
         owners = svc.ask_project_question("owner/p01", "what does it build?")
         status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "why?"})
         self.assertEqual(status, 204)

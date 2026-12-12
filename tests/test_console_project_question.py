@@ -2694,8 +2694,12 @@ class QuestionCase(Case):
             raise self.raises
         return self.outcome
 
-    def start(self, share=(), **kwargs):
-        """The service; `share` lists the guests (by `visitor` name) the owner has shared `WHY` with, on this tailnet (#2625)."""
+    def start(self, share=(), first_read=True, **kwargs):
+        """The service; `share` lists the guests (by `visitor` name) the owner has shared `WHY` with, on this tailnet (#2625).
+
+        `first_read` (default) gives the service the spend view its first read would have built: a question that ended
+        with no view at all holds the next until one lands (ADR-console-134), so a test of anything else starts past it.
+        """
         support.write_registry(self.registry, support.entries(2))
         support.sign_in(self.store, "work")
         if share:
@@ -2709,6 +2713,8 @@ class QuestionCase(Case):
         for name, value in defaults.items():
             kwargs.setdefault(name, value)
         svc = super().start(**kwargs)
+        if first_read and svc._spend_view is None:
+            svc._spend_view = {"approximate": False, "days": []}
         if share:
             svc.poll_serve()
             svc.set_sharing(True)
@@ -3057,7 +3063,7 @@ class QuestionRecordsServiceTest(QuestionCase):
 
     def arrange(self, with_spend=True, **kwargs):
         self.seed()
-        svc = self.start(**kwargs)
+        svc = self.start(first_read=with_spend, **kwargs)
 
         def sprint(sprint_id, project, goal, seq):
             return sprints.SprintState(sprint_id, project, goal, seq, f"2026-11-17T08:00:0{seq}+00:00")
@@ -3934,7 +3940,8 @@ class QuestionLimitServiceTest(QuestionCase):
         ask("bo?", bo)
         ask("cy?", cy)
         spent(**{"s-ana": 2.5, "s-bo": 2.5, "s-cy": 2.0})
-        refused("di?", di, over(question_limits.OVER_ALL_TEXT, 10.01, 10))
+        refused("di?", di, question_limits.OVER_ALL_GUEST_TEXT.format(limit=10))  # a guest is not told what everyone spent
+        self.assertNotIn("10.01", question_limits.OVER_ALL_GUEST_TEXT.format(limit=10))
         refused("owner d?", None, over(question_limits.OVER_PERSON_TEXT, 3.01, 3))
         wire = json.loads(svc.view_bytes)["spend"]["questions_budget"]
         self.assertEqual(wire, {"mine": 3.01, "mine_limit": 3, "all": 10.01, "all_limit": 10})
@@ -3966,11 +3973,11 @@ class QuestionLimitServiceTest(QuestionCase):
 
     def test_after_a_restart_a_question_asked_today_holds_the_next_until_a_spend_view_exists(self):
         now = [T0 + 3600]
-        svc = self.start(**_clocks(now))
+        svc = self.start(first_read=False, **_clocks(now))
         svc.ask_project_question(WHY, "before the restart?")  # nothing earlier today: no view needed
         svc.close()
         now[0] += 120
-        restarted = self.start(**_clocks(now))
+        restarted = self.start(first_read=False, **_clocks(now))
         calls = len(self.asked)
         with self.assertRaises(project_question.Refused) as caught:
             restarted.ask_project_question(WHY, "after it?")
@@ -3979,6 +3986,21 @@ class QuestionLimitServiceTest(QuestionCase):
         restarted._spend_view = {"approximate": False, "days": [
             {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
         restarted.ask_project_question(WHY, "after the read?")
+        self.assertEqual(len(self.asked), calls + 1)
+
+    def test_a_question_that_ended_before_the_first_spend_read_landed_holds_the_next_until_one_does(self):
+        now = [T0 + 3600]
+        svc = self.start(first_read=False, **_clocks(now))
+        svc.ask_project_question(WHY, "one?")  # nothing ended yet: nothing to be over
+        self.assertIsNone(svc._spend_view)
+        calls, rows = len(self.asked), self.question_rows()
+        for _ in range(2):  # the first read pending, then failing: the view stays absent
+            with self.assertRaises(project_question.Refused) as caught:
+                svc.ask_project_question(WHY, "two?")
+            self.assertEqual(str(caught.exception), question_limits.UNREAD_TEXT)
+            self.assertEqual((len(self.asked), self.question_rows()), (calls, rows))
+        svc._spend_view = {"approximate": False, "days": []}  # the first read lands
+        svc.ask_project_question(WHY, "two?")
         self.assertEqual(len(self.asked), calls + 1)
 
     def test_a_question_the_console_failed_before_any_session_started_holds_no_one_after_a_restart(self):
@@ -4009,10 +4031,15 @@ class QuestionLimitServiceTest(QuestionCase):
             {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
         svc._spend_view, svc._spend_read_at = view, 1.0
         with mock.patch.object(svc._spend, "read"):
-            svc._spend.roots_unreadable = True
+            svc._spend.roots_unreadable = svc._spend.some_root_unreadable = True
             svc.poll_spend()
             self.assertEqual(svc._spend_read_at, 1.0)
             svc._spend.roots_unreadable = False
+            svc._spend.some_root_unreadable = True  # one root alone (the question's own profile) could not be listed
+            svc._spend_read_at = 1.0
+            svc.poll_spend()
+            self.assertEqual(svc._spend_read_at, 1.0)
+            svc._spend.some_root_unreadable = False
             svc.poll_spend()
         self.assertEqual(svc._spend_read_at, now[0])
 

@@ -22,7 +22,8 @@ did not list, loses its cursor; but a directory whose listing fails with an `OSE
 `FileNotFoundError` or `NotADirectoryError` confirms nothing, so every cursor known under it is
 kept and only bytes appended since are read once it lists again. `roots_unreadable` is True after a `read` whose every
 `projects` directory failed to list that way (an absent one is empty, not a failure): the empty totals then say nothing
-about spend, and a caller with no view yet must not publish them as zero. `read` never raises for a missing
+about spend, and a caller with no view yet must not publish them as zero. `some_root_unreadable` is True when at least one
+`projects` directory failed so: the totals may lack the sessions under it, so a caller must not take them as current. `read` never raises for a missing
 or unreadable directory or file.
 
 A `read` takes an optional `stop` callable, checked before each transcript, journal and agent file it
@@ -459,6 +460,7 @@ class SpendReader:
         self._named: dict[str, dict[str, tuple[str, str]]] = {}
         self._events_seen: dict[str, str] = {}
         self.roots_unreadable = False
+        self.some_root_unreadable = False
         self.stopped = False
         self.rebuilding = False
 
@@ -576,6 +578,7 @@ class SpendReader:
             walked.add(real)
             self._walk_projects(Path(real), since, walk)
         self.roots_unreadable = bool(walked) and all(Path(real) in walk.failed for real in walked)
+        self.some_root_unreadable = any(Path(real) in walk.failed for real in walked)
         if walk.halted():
             self.stopped = True
             return

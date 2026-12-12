@@ -20,10 +20,10 @@ its local midnight, not the UTC key's) and counts the dollars of the row's `sess
 the spend view's `session` dimension: a question has one session (ADR-console-062) that ends within its time
 limit, so the view's UTC day keys never cut the day. The sums, rounded to cents, are per asker (`by`, None for
 the owner) and over every asker, a deeper question included. It returns `OVER_PERSON_TEXT` when the asker's sum
-is at or past `BUDGET_PERSON` dollars, else `OVER_ALL_TEXT` when the all-askers sum is at or past `BUDGET_ALL`,
+is at or past `BUDGET_PERSON` dollars, else `OVER_ALL_TEXT` when the all-askers sum is at or past `BUDGET_ALL` (a guest's refusal is `OVER_ALL_GUEST_TEXT`: the limit and the reset, never the owner-only sum),
 else None (also None without a spend view, or for a row without a session; `unjudged_refusal` covers the view's absence: a view that does not exist yet holds no dollars of a session begun before this process started, so such a question today is `UNREAD_TEXT` until the first read lands). The refusal holds until local
 midnight. The service refuses with `UNREAD_TEXT` while a question session has ended since the read behind the view began
-(each end asks for a new read), so a view older than the last question's end never judges the ceiling. `budget_figures` is the same two sums for the owner against both limits, the spend wire's
+(each end asks for a new read), so a view older than the last question's end never judges the ceiling; with no view at all, the same holds from the first session that ended in this process until a first read lands (`_question_spend_unread`). `budget_figures` is the same two sums for the owner against both limits, the spend wire's
 `questions_budget` member: `{"mine", "mine_limit", "all", "all_limit"}`. Nothing is stored: the figures come
 from the spend view the console already polls and the asked rows already kept.
 """
@@ -48,6 +48,8 @@ OVER_PERSON_TEXT = ("your questions cost ${spent:.2f} today, at the ${limit} a d
                     "the next is allowed after midnight, this computer's time")
 OVER_ALL_TEXT = ("all questions cost ${spent:.2f} today, at the ${limit} a day for everyone; "
                  "the next is allowed after midnight, this computer's time")
+OVER_ALL_GUEST_TEXT = ("questions are at the ${limit} a day for everyone; "
+                       "the next is allowed after midnight, this computer's time")
 UNREAD_TEXT = "the cost of the last question could not be counted just now; try again in a minute"
 DEEP_TEXT = "at most {limit} Dig deeper an hour; the next is allowed at {when}"
 
@@ -118,6 +120,8 @@ def budget_refusal(questions: Iterable[project_question.AskedQuestion], spend_vi
     if mine >= BUDGET_PERSON:
         return OVER_PERSON_TEXT.format(spent=mine, limit=BUDGET_PERSON)
     if everyone >= BUDGET_ALL:
+        if by is not None:  # what everyone spent is the owner's to read (ADR-console-086): a guest is told the limit and the reset
+            return OVER_ALL_GUEST_TEXT.format(limit=BUDGET_ALL)
         return OVER_ALL_TEXT.format(spent=everyone, limit=BUDGET_ALL)
     return None
 

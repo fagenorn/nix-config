@@ -7544,10 +7544,14 @@ class ConsoleService(ActionPermit):
 
         Such a view cannot show that session's dollars, so the budget is not judged from it: the question is refused with
         `question_limits.UNREAD_TEXT` until the read the session's end asks for lands. A view set otherwise than by a
-        read (no read time), or no view at all, is taken as it stands.
+        read (no read time) is taken as it stands. With no view at all, a session that ended in this process has dollars no
+        read holds yet, so the next question waits for the first read to land, pending or failing.
         """
-        return (self._question_ended_at is not None and self._spend_read_at is not None
-                and self._question_ended_at > self._spend_read_at)
+        if self._question_ended_at is None:
+            return False
+        if self._spend_view is None:
+            return True
+        return self._spend_read_at is not None and self._question_ended_at > self._spend_read_at
 
     def _guest_still_allowed(self, project_id: str, by: "guest.GuestActor") -> bool:
         """Whether, now and under the ingest lock, the guest may still ask about `project_id` (the admission's checks again)."""
@@ -13322,7 +13326,7 @@ class ConsoleService(ActionPermit):
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
             self._spend_state = "read"
-            if not self._spend.roots_unreadable:  # a view re-drawn from stale totals does not cover the sessions that ended since
+            if not self._spend.some_root_unreadable:  # a view re-drawn from stale totals, or lacking one root's sessions, does not cover the sessions that ended since
                 self._spend_read_at = began
             self._publish(cause="poll_spend")
 
