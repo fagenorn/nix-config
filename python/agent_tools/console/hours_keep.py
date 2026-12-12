@@ -6,8 +6,8 @@ A run's past `TaskTime` is kept per (row, run), by the value of that run's own i
 owning sprint's holds and the owner records it reads), so a live run's new event today places only that run again. A row's past lane
 is kept by what its runs' past parts gave, in claim order (their segments and spans), and by its activity and colleague intervals
 clipped at midnight: it holds the lane's stretches (`open` cleared at the join) and the tasks' spans clipped at midnight, so the lane
-is kept when a run's past segments come out unchanged. A run whose kept past span ends before midnight places nothing for today (the
-empty `TaskTime` the whole way gives), and the keep counts each pass's `place_task` calls (`placed`). It stores no minutes: `join` puts the past and today stretches together at midnight the way
+is kept when a run's past segments come out unchanged. A run that is over before midnight, its past span ending there or ending before the week began, places nothing for today (the
+empty `TaskTime` the whole way gives), and the keep counts each pass's `place_task` calls and row lanes (`placed`). It stores no minutes: `join` puts the past and today stretches together at midnight the way
 `sprint_time._stretches` joins adjacent equal buckets, so the minutes come out of the same lists the whole way builds.
 
 It learns by comparing values, never by dates: an entry is reused only when this pass's inputs compare equal and the window
@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import dataclasses
 import threading
 from collections.abc import Hashable, Iterator, Sequence
@@ -46,12 +47,20 @@ class Past(NamedTuple):
     spans: tuple[Span, ...]
 
 
+class PastRun(NamedTuple):
+    """A run's past `TaskTime`, and whether the run is over before midnight, so it places nothing for today."""
+
+    task: sprint_time.TaskTime
+    over: bool
+
+
 @dataclasses.dataclass
 class Placed:
-    """How many runs a pass placed with `place_task`: over the past window and over today's."""
+    """What a pass worked out: runs placed with `place_task` over the past window and over today's, and rows' past lanes."""
 
     past: int = 0
     today: int = 0
+    lanes: int = 0
 
 
 class _Entry(NamedTuple):
@@ -90,12 +99,13 @@ class Session:
         self.used_runs: dict[Hashable, _Entry] = {}
         self.placed = Placed()
 
-    def run(self, key: Hashable, inputs: Any, work: Callable[[], sprint_time.TaskTime]) -> sprint_time.TaskTime:
-        """The past `TaskTime` of the run at `key` (its row and run) for `inputs`: the kept one when its inputs are equal, else `work()`'s."""
+    def run(self, key: Hashable, inputs: Any, work: Callable[[], PastRun]) -> PastRun:
+        """The past part of the run at `key` (its row and run) for `inputs`: the kept one when its inputs are equal, else `work()`'s.
+        A kept entry holds a copy of the inputs by value, so the caller editing an event in place changes the next pass's compare."""
         entry = self._runs.get(key)
         if entry is None or entry.inputs != inputs:
             self.placed.past += 1
-            entry = _Entry(inputs, work())
+            entry = _Entry(copy.deepcopy(inputs), work())
         self.used_runs[key] = entry
         return entry.past
 
@@ -108,6 +118,7 @@ class Session:
         """The past part of `row` for `inputs`: the kept one when its inputs are equal, else `work()`'s."""
         entry = self._entries.get(row)
         if entry is None or entry.inputs != inputs:
+            self.placed.lanes += 1
             entry = _Entry(inputs, work())
         self.used[row] = entry
         return entry.past

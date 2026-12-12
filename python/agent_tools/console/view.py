@@ -2698,6 +2698,18 @@ def _run_inputs(run: engine_runs_module.RunState, records: Sequence[InboxRecord]
             run.run in closed, holds, _owned_records(run, records, lines))
 
 
+def _past_run(run: engine_runs_module.RunState, records: Sequence[InboxRecord], lines: Collection[int],
+              holds: Sequence[sprint_time.Hold], events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]],
+              closed: Collection[str], window: tuple[datetime, datetime]) -> hours_keep.PastRun:
+    """`_run_task` over the past `window`, and whether the run is over before its end (UTC midnight): its span ends before it, or it has
+    none and began before it, so it ended before the week (a run that began at or after midnight has none too)."""
+    task = _run_task(run, records, holds, events, window, roots, lines, closed)
+    if task.span is not None:
+        return hours_keep.PastRun(task, task.span[1] < window[1])
+    first = min((parse_rfc3339_utc(e["at"]) for e in events[run.run]), default=None)
+    return hours_keep.PastRun(task, first is None or first < window[1])
+
+
 def _ended_before(window: tuple[datetime, datetime]) -> sprint_time.TaskTime:
     """What `place_task` gives over `window` for a task that ended before it: no segment, its whole window unplaced, no span."""
     return sprint_time.TaskTime([], dict.fromkeys(sprint_time.BUCKETS, 0.0), (window[1] - window[0]).total_seconds() / 60, [])
@@ -2725,14 +2737,16 @@ def _kept_spans(keep: hours_keep.HoursKeep,
             past_active, past_waited = _clipped(active, past_window), _clipped(waited, past_window)
 
             row = None if sprint is None else (sprint.project_id, sprint.sprint_id)
-            tasks = [session.run((row, run.run), _run_inputs(run, named, lines, holds, events, roots, closed),
-                                 lambda run=run, named=named, lines=lines: _run_task(run, named, holds, events, past_window, roots, lines, closed))
-                     for run, named, lines in feeds]
-            # a run whose past span ends before midnight ended then: its today part is the empty one `place_task` gives
-            today = [_ended_before(today_window) if task.span is not None and task.span[1] < midnight
+            kept = [session.run((row, run.run), _run_inputs(run, named, lines, holds, events, roots, closed),
+                                lambda run=run, named=named, lines=lines:
+                                _past_run(run, named, lines, holds, events, roots, closed, past_window))
+                    for run, named, lines in feeds]
+            tasks = [past.task for past in kept]
+            # a run over before midnight places nothing for today: its today part is the empty one `place_task` gives
+            today = [_ended_before(today_window) if past.over
                      else session.today(lambda run=run, named=named, lines=lines:
                                         _run_task(run, named, holds, events, today_window, roots, lines, closed))
-                     for task, (run, named, lines) in zip(tasks, feeds)]
+                     for past, (run, named, lines) in zip(kept, feeds)]
             today_lane = sprint_time.sprint_lane(today, active, today_window, waited)
 
             def past_part() -> hours_keep.Past:
