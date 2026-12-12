@@ -13,8 +13,8 @@ from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import (calibration_body, engine_ledger, engine_rounds, engine_trials, held_findings,
-                                  independent_review, land_tally, landing, trial_report)
+from agent_tools.delivery import (calibration_body, engine, engine_housekeeping, engine_ledger, engine_rounds,
+                                  engine_trials, held_findings, independent_review, land_tally, landing, trial_report)
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_procedure_copies import PROCEDURES
@@ -143,9 +143,10 @@ def held(klass, rule=""):
             "summary": f"a {klass} finding"}
 
 
-def history_line(run, issue, trials):
-    return {"format": 1, "run": run, "project": "example/engine", "issue": issue, "end": "done", "need": None,
+def history_line(run, issue, trials, calibrated=None):
+    line = {"format": 1, "run": run, "project": "example/engine", "issue": issue, "end": "done", "need": None,
             "ended": "2026-12-09T10:00:00Z", "steps": [], "trials": trials}
+    return line if calibrated is None else {**line, "calibrated": calibrated}
 
 
 class CalibrationReportTest(unittest.TestCase):
@@ -160,10 +161,12 @@ class CalibrationReportTest(unittest.TestCase):
         text = content if isinstance(content, str) else json.dumps(content)
         (directory / name).write_text(text, encoding="utf-8")
 
-    def arms(self):
+    def arms(self, calibrated=None):
+        """The report over three issues; `calibrated` maps a run to the `calibrated` member its history line carries."""
         history = self.root / "history.jsonl"
         on, off = engine_trials.read({engine_trials.ENV: SWITCH}), engine_trials.read({})
-        history.write_text("".join(json.dumps(history_line(run, issue, trials)) + "\n" for run, issue, trials in (
+        history.write_text("".join(json.dumps(history_line(run, issue, trials, (calibrated or {}).get(run))) + "\n"
+                                   for run, issue, trials in (
             (RUN_ON, 301, on), (RUN_ON_2, 302, on), (RUN_OFF, 303, off))), encoding="utf-8")
         document = trial_report.report(history, [trial_report.parse_arm(f"on=on:{SWITCH}"),
                                                  trial_report.parse_arm(f"off=off:{SWITCH}")], runs=self.runs)
@@ -220,6 +223,13 @@ class CalibrationReportTest(unittest.TestCase):
 
         self.assertEqual((found["on"]["issues"], found["off"]["issues"]), (1, 2))
 
+    def test_a_control_issue_stays_in_the_control_arm_after_housekeeping_swept_its_results(self):
+        self.runs.mkdir()   # no run directory: swept, so only the history line says whether the switch reached the review
+
+        kept = self.arms({RUN_ON: False, RUN_ON_2: True})
+
+        self.assertEqual((kept["on"]["issues"], kept["off"]["issues"]), (1, 2))
+
     def test_an_issue_with_no_stored_independent_result_keeps_the_arm_its_record_names(self):
         self.runs.mkdir()
 
@@ -235,6 +245,44 @@ class CalibrationReportTest(unittest.TestCase):
             self.arms()
 
         self.assertIn(RUN_ON, str(raised.exception))
+
+
+class CalibratedRecordTest(unittest.TestCase):
+    """The history line keeps whether the switch reached a review, as the run directory that says so is swept."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="calibrated-record-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.run = engine_ledger.create_run(
+            project="example/engine", issue=301, procedure="direct", procedures_dir=engine.PROCEDURES_DIR,
+            platform_revision="rev", host="host", inputs={}, now=NOW, root=self.root / "runs",
+            trials=engine_trials.read({engine_trials.ENV: SWITCH}))
+        engine_ledger.append_event(self.run, {"event": "run_done", "at": "2026-12-09T11:00:00Z"})
+
+    def store(self, name, content):
+        (self.run / "results").mkdir(exist_ok=True)
+        (self.run / "results" / name).write_text(json.dumps(content), encoding="utf-8")
+
+    def lines(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.root / "home")}):
+            engine_housekeeping.record_history(self.run, lambda: NOW)
+            return [json.loads(each) for each in engine_housekeeping.history_path().read_text().splitlines()]
+
+    def test_a_run_whose_independent_review_was_calibrated_records_it_and_one_that_was_not_records_the_opposite(self):
+        self.store("lite-independent.1.json", {"findings": [], "held": [], "calibrated": True})
+        self.assertEqual(self.lines()[0]["calibrated"], True)
+        shutil.rmtree(self.root / "home")
+        self.store("lite-independent.1.json", {"findings": [], "held": []})   # an outline-build review: no marker
+        self.assertEqual(self.lines()[0]["calibrated"], False)
+
+    def test_a_run_with_no_independent_result_records_nothing_and_the_sweeps_late_line_records_the_same(self):
+        self.assertNotIn("calibrated", self.lines()[0])
+        self.store("lite-independent.1.json", {"findings": [], "held": [], "calibrated": True})
+        history = self.root / "late.jsonl"
+
+        engine_housekeeping._record_end(self.run, history, NOW)
+
+        self.assertEqual(json.loads(history.read_text())["calibrated"], True)
 
 
 class HeldFindingsTest(unittest.TestCase):

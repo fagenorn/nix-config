@@ -13,7 +13,8 @@ the window; then every line of the issue counts in that arm, so an issue is in e
 overlap, and in exactly one of a switch's on and off arms.
 For `review-calibration` the line's reading is off when the issue's runs store independent results and none says the switch
 reached its review (`calibrated`: an outline-build review is given no switches), so such an issue is a control issue, not a
-calibrated one; an issue with no stored independent result keeps the line's reading.
+calibrated one; an issue with no stored independent result keeps the line's reading. A run's results are swept with its
+directory, so a history line also carries `calibrated` (`engine_housekeeping`) and stands for a run whose results are gone.
 
 Recorded arm. A history line may carry `trial_arm`, `{"switch": <an engine_trials.SWITCHES name>, "arm": "trial" or "control"}`
 (the concurrent control of a trial records it; this report only reads it). An issue whose lines record it is placed by the
@@ -98,7 +99,6 @@ _PATH = re.compile(r"^\+\+\+ (?:b/)?(?P<path>\S+)")
 _KEY = re.compile(r"""^(?P<key>[A-Z][A-Z0-9_]*|"[^"]*"|'[^']*')\s*[:=]\s*(?P<value>\S.*)$""")
 _ITEM = re.compile(r"""^(?:"[^"]*"|'[^']*'|\((?:\s*(?:"[^"]*"|'[^']*')\s*,?)+\)),?$""")
 _NUMBER = re.compile(r"\d+(?:_\d+)*")
-_INDEPENDENT = re.compile(r"^[a-z0-9-]*-independent\.[0-9]+\.json$")
 _QUOTED = re.compile(r"""["']([^"']*)["']""")
 
 
@@ -294,7 +294,7 @@ def _independent_results(line: Mapping, runs: Path) -> list[tuple[str, dict]]:
         raise ReportError(f"the results of run {line['run']} are not listable: {error.strerror or error}") from None
     found = []
     for path in names:
-        if not _INDEPENDENT.fullmatch(path.name):
+        if not held_findings.INDEPENDENT.fullmatch(path.name):
             continue
         try:
             found.append((path.name, json.loads(path.read_text(encoding="utf-8"))))
@@ -325,9 +325,16 @@ def _held_findings(held: list[dict], runs: Path) -> dict:
 
 def _applied(group: list[dict], runs: Path) -> bool:
     """Whether the `review-calibration` switch reached a review of an issue's runs (`held_findings.calibrated`): true when
-    one stored independent result says so, and also when none is stored (a swept run says nothing, and the record stands)."""
-    results = [result for line in group for _, result in _independent_results(line, runs)]
-    return not results or any(held_findings.calibrated(result) for result in results)
+    a run's stored independent result says so, or, for a run whose results are gone (swept), its history line's
+    `calibrated`; also true when no run says anything (the record stands)."""
+    said = []
+    for line in group:
+        results = _independent_results(line, runs)
+        if results:
+            said.append(any(held_findings.calibrated(result) for _, result in results))
+        elif isinstance(line.get("calibrated"), bool):
+            said.append(line["calibrated"])
+    return not said or any(said)
 
 
 def _statistics(values: list[float]) -> dict:
