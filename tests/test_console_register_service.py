@@ -92,7 +92,6 @@ def reconcile_repository(parent: Path, *, contract: bool = False) -> Path:
     git(root, "commit", "-q", "-m", "legacy")
     bare = parent / "origin.git"
     git(parent, "init", "-q", "--bare", "-b", "main", str(bare))
-    git(bare, "config", "maintenance.auto", "false")  # receive-pack would otherwise start maintenance
     git(root, "remote", "add", "origin", str(bare))
     git(root, "push", "-q", "origin", "main")
     return root

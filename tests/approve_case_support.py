@@ -54,6 +54,8 @@ def reconciled(parent: Path, *, contract: bool = False) -> Path:
     template = _RECONCILE_TEMPLATES["root"] / flag
     if flag not in _RECONCILE_TEMPLATES:
         reconcile_repository(template, contract=contract)
+        # the bare origin the copies start from runs no automatic maintenance: it would hold objects/maintenance.lock
+        git(template / "origin.git", "config", "maintenance.auto", "false")
         _RECONCILE_TEMPLATES[flag] = template
     parent.mkdir(parents=True, exist_ok=True)
     copy = parent / "reconcile"
