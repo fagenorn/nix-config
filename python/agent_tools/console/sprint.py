@@ -232,7 +232,9 @@ refused notices request is the command's refusal and no message is read), then s
 `{"sprint_id", "secret", "confirms": true}`, no `Origin`. It prints, in this order, the console's answer as one line of
 JSON, `{"messages": [{"id", "kind", "version", "text", "at"}, ...]}` (the unread messages of the sprint, in id
 order; an entry a former read already returned also carries `"repeat"`, the number of those reads, #2496), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
-line and then one line each, and nothing when there are none), then a last line `sprint: <n> messages, end of inbox`
+line and then one line each, and nothing when there are none), then `problems.block` of a `POST /api/problems` answer (#2489: the
+open problems the sprint sees, the head line and then `- problem <id>, <kind>, count <n>: <what>` each; nothing when there are
+none, and nothing, not a failure, when a console from before that route answers it 404), then a last line `sprint: <n> messages, end of inbox`
 (n may be 0), so the JSON line stays line 1. An entry from a listed colleague who started the sprint also carries the
 optional `"by"` login; a message without `by` is the owner's, and one with `by` is never the owner's
 authorization. An answer to one of the manager's questions (kind
@@ -400,7 +402,7 @@ from typing import NamedTuple
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import (card_parts, limits, manager, own_reads, permit, project_question_hook,
-                                 prompt_card, service, sprints)
+                                 problems, prompt_card, service, sprints)
 from agent_tools.console.console import port_number
 
 TIMEOUT_SECONDS = 10
@@ -1406,6 +1408,27 @@ def read_notice_block(port: int, sprint: str, secret: str) -> str:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
 
 
+OLD_CONSOLE_NO_PROBLEMS = "sprint: refused 404:"
+
+
+def read_problem_block(port: int, sprint: str, secret: str) -> str:
+    """The host's open-problem block for the sprint, or `""` for none or for a console from before the route (#2489)."""
+    body = json.dumps({"sprint_id": sprint, "secret": secret}).encode()
+    try:
+        text = ask(port, "POST", service.PROBLEMS_PATH, body, retry=True)
+    except Refused as error:
+        if str(error).startswith(OLD_CONSOLE_NO_PROBLEMS):
+            return ""
+        raise
+    try:
+        entries = json.loads(text)["problems"]
+        if not isinstance(entries, list):
+            raise TypeError("problems is not a list")
+        return problems.block(entries)
+    except (ValueError, KeyError, TypeError) as error:
+        raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
+
+
 def with_block(line: str, block: str) -> str:
     return line if block == "" else f"{line}\n{block}"
 
@@ -1417,9 +1440,10 @@ OLD_CONSOLE_REFUSAL = "sprint: refused 400: bad inbox"
 
 
 def inbox_whole(args: argparse.Namespace, sprint: str) -> tuple[str, list[int]]:
-    """The whole inbox output (JSON line, notice block, count line) and the ids of its messages."""
+    """The whole inbox output (JSON line, notice block, problem block, count line) and the ids of its messages."""
     secret = resolve_secret(args)
-    block = read_notice_block(args.port, sprint, secret)
+    block = "\n".join(part for part in (read_notice_block(args.port, sprint, secret),
+                                        read_problem_block(args.port, sprint, secret)) if part)
     body = json.dumps({"sprint_id": sprint, "secret": secret, "confirms": True}).encode()
     try:
         line = ask(args.port, "POST", service.INBOX_PATH, body)

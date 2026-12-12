@@ -17,7 +17,7 @@ and the one stderr line name the last try's kind. There is one lookup (at most t
 inherited parser refuses as malformed is answered `400` before this check; it is not a route of the port and carries nothing of the console.
 
 Slow calls (#2473, `request_timing`): a manager route (`MANAGER_WRITES`: brief, report, close, inbox, inbox-confirm, message-reply,
-ask, withdraw-question, notice, notices, withdraw-notice, live-fault, problem, permit, permission-prompt, picture and recap) records, for the one request, the
+ask, withdraw-question, notice, notices, withdraw-notice, live-fault, problem, problems, permit, permission-prompt, picture and recap) records, for the one request, the
 seconds its endpoint method waited for `_ingest`, the seconds it held it, and the seconds the caller check (`_owner_peer`) took.
 When the whole request took over 2 s it writes one stderr line `console: slow_request <path> wait=<s> held=<s> peer=<s>`.
 The seconds are read from the service's `request_clock` (default `time.monotonic`, injected like `clock` and `monotonic`),
@@ -26,8 +26,8 @@ which `do_POST` hands to `request_timing.begin` and `_owner_peer` measures with,
 step's own name for a poll step, `hook` for a hook, `permit` for a judged permit), lost on restart, and a rebuild over 1 s
 writes `console: slow_rebuild <cause> <s>`. Neither line is persisted.
 
-Reads (#2473, ADR-console-121): `recap`, `list_notices` and `read_inbox` take no `_ingest`. They read `_reads` once, an
-immutable snapshot of `_sprints` and `_owner_notices` that every fold replaces after replacing both (never changed in
+Reads (#2473, ADR-console-121): `recap`, `list_notices`, `list_problems` and `read_inbox` take no `_ingest`. They read `_reads` once, an
+immutable snapshot of `_sprints`, `_owner_notices` and `_problems` that every fold replaces after replacing both (never changed in
 place, memory only), and check the secret against it by `_manager_sprint`'s rule. `read_inbox` takes today's locked path
 only when that snapshot shows unread messages. `retain()` re-folds neither mapping, so it replaces no snapshot.
 
@@ -172,6 +172,7 @@ stream `Content-Length`):
     POST /api/live-fault 200 application/json, a manager declares an issue a fault live in production (below)
     POST /api/live-fault-withdraw 204, a JSON body, the page withdraws a live fault (below)
     POST /api/problem 200 application/json, a manager reports or closes one problem (below)
+    POST /api/problems 200 application/json, a manager reads the open problems it should see (below)
     POST /api/permit 200 application/json, the console judges a manager's merge, rerun or approved action (below)
     POST /api/permission-prompt 200 application/json, a manager's hook holds one Bash prompt on the console (below)
     POST /api/permission-answer 204, a JSON body, the page allows or refuses a manager's held prompt (below)
@@ -189,7 +190,7 @@ stream `Content-Length`):
     other methods   405 with `Allow: GET` (`Allow: POST` on `/api/hooks`, `/api/readings`,
                     `/api/looked`, `/api/answer`, `/api/check-answer`, `/api/goal`, `/api/withdraw`,
                     `/api/approve`, `/api/reply`, `/api/retry-manager`, `/api/message`, `/api/stop`, `/api/stop-copy`, `/api/exclusion`, `/api/pin`, `/api/brief`, `/api/report`,
-                    `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/problem`, `/api/permit`,
+                    `/api/close`, `/api/inbox`, `/api/message-reply`, `/api/recap`, `/api/ask`, `/api/withdraw-question`, `/api/notice`, `/api/notices`, `/api/withdraw-notice`, `/api/live-fault`, `/api/problem`, `/api/problems`, `/api/permit`,
                     `/api/picture`, `/api/release-card`, `/api/release-answer`, `/api/permission-prompt`,
                     `/api/permission-answer`, `/api/host-alerts-save`, `/api/host-alerts-switch`, `/api/host-alerts-chats`, `/api/host-alerts-test` and `/api/round-answer`;
                     `Allow: GET` on `/api/picture/<id>`)
@@ -1164,6 +1165,15 @@ for a close. `report_problem(sprint_id, secret, problem)`, under the ingest lock
 key's open entry's id and count. `close_problem(sprint_id, secret, id)` is `_manager_sprint`, then `problems.closable`,
 then exactly one `problem.closed` row `{"sprint_id", "goal", "problem": <id>}`. No view, card or sprint fold reads the
 rows, so a report leaves every published card as it was.
+
+`POST /api/problems` (#2489) is a manager read dispatched like `/api/notices`, through `_checked_length(MAX_PROBLEMS_BYTES)`
+(4096) with `sprints.parse_inbox_request` (`sprint_id`, `secret`); a bad body is 400 `bad problems`, a wrong secret 403, a
+sprint that is not open 409 with the reason, any other exception 500 `problems failed`. `list_problems(sprint_id, secret)`
+takes no `_ingest`: it checks the secret against one `_reads` snapshot and answers `{"problems": [{"problem", "kind",
+"count", "what"}]}` (sorted keys, compact), the snapshot's open entries the sprint sees (`problems.visible_entries`: every
+`environment` and `credential` problem of the host, and the `task` and `tool` problems this sprint reported), oldest first,
+without the evidence. It appends and publishes nothing. A console from before this route answers it 404, which `sprint
+inbox` reads as no block.
 
 Live faults (#1432): `POST /api/live-fault` is a manager write dispatched like `/api/notice`, before `PAGE_WRITES`,
 through `_checked_length(MAX_LIVE_FAULT_BYTES)` (16384: any `Origin` 403 `origin refused`, 415, 411, 413 `too large`),
@@ -2367,6 +2377,7 @@ WITHDRAW_QUESTION_PATH = "/api/withdraw-question"
 NOTICE_PATH = "/api/notice"
 LIVE_FAULT_PATH = "/api/live-fault"
 PROBLEM_PATH = "/api/problem"
+PROBLEMS_PATH = "/api/problems"
 LIVE_FAULT_WITHDRAW_PATH = "/api/live-fault-withdraw"
 NOTICES_PATH = "/api/notices"
 PERMIT_PATH = "/api/permit"
@@ -2462,13 +2473,14 @@ MAX_PICTURE_BYTES = pictures.MAX_BYTES
 MANAGER_WRITES: frozenset[str] = frozenset({BRIEF_PATH, REPORT_PATH, CLOSE_PATH, INBOX_PATH,
                                             INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, RECAP_PATH, ASK_PATH, WITHDRAW_QUESTION_PATH,
                                             NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH,
-                                            LIVE_FAULT_PATH, PROBLEM_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
+                                            LIVE_FAULT_PATH, PROBLEM_PATH, PROBLEMS_PATH, PERMIT_PATH, PROMPT_PATH, PICTURE_PATH})
 MAX_RECAP_BYTES = 4096
 MAX_ASK_BYTES = card_parts.MAX_ASK_BYTES
 MAX_WITHDRAW_QUESTION_BYTES = 4096
 MAX_NOTICE_BYTES = 16384
 MAX_LIVE_FAULT_BYTES = 16384
 MAX_PROBLEM_BYTES = 16384
+MAX_PROBLEMS_BYTES = 4096
 MAX_LIVE_FAULT_WITHDRAW_BYTES = 4096
 MAX_NOTICES_BYTES = 4096
 MAX_PERMIT_BYTES = 16384
@@ -2519,7 +2531,7 @@ OWNER_ONLY: frozenset[str] = ((PAGE_WRITES - GUEST_WRITES - GUEST_ACCOUNT_WRITES
 MANAGER_ROUTES: frozenset[str] = frozenset({
     REPORT_PATH, CLOSE_PATH, INBOX_PATH, INBOX_CONFIRM_PATH, MESSAGE_REPLY_PATH, ASK_PATH,
     WITHDRAW_QUESTION_PATH, NOTICE_PATH, NOTICES_PATH, WITHDRAW_NOTICE_PATH, LIVE_FAULT_PATH, PROBLEM_PATH,
-    PICTURE_PATH, RECAP_PATH})  # the routes that keep their connection open (`_keepable`)
+    PROBLEMS_PATH, PICTURE_PATH, RECAP_PATH})  # the routes that keep their connection open (`_keepable`)
 ROUTES: frozenset[str] = (OWNER_ONLY | GUEST_WRITES | GUEST_ACCOUNT_WRITES | GUEST_READS
                           | {PICTURE_PREFIX})
 SESSION_POLL_SECONDS = 5.0
@@ -2780,6 +2792,8 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return self._live_fault_request()
         if route == PROBLEM_PATH:
             return self._problem_request()
+        if route == PROBLEMS_PATH:
+            return self._problems_request()
         if route == PERMIT_PATH:
             return self._permit_request()
         if route == PROMPT_PATH:
@@ -3713,6 +3727,30 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             print(f"console: problem_failed {type(error).__name__}: {error}", file=sys.stderr)
             return self._refuse(500, "problem failed")
         self._send(200, "application/json", json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
+
+    def _problems_request(self):
+        """The manager's route: the open problems the sprint sees, read with its secret (ADR-console-135)."""
+        length = self._checked_length(MAX_PROBLEMS_BYTES)
+        if length is None:
+            return
+        self.close_connection = True
+        try:
+            sprint_id, secret = sprints.parse_inbox_request(self.rfile.read(length))
+        except ValueError:
+            return self._refuse(400, "bad problems")
+        try:
+            entries = self.server.console.list_problems(sprint_id, secret)
+        except sprints.SecretRefused:
+            print(f"console: problems_refused {sprint_id} {sprints.SECRET_REFUSED}", file=sys.stderr)
+            return self._refuse(403, sprints.SECRET_REFUSED)
+        except sprints.Refused as error:
+            print(f"console: problems_refused {sprint_id} {error}", file=sys.stderr)
+            return self._refuse(409, str(error))
+        except Exception as error:
+            print(f"console: problems_failed {type(error).__name__}: {error}", file=sys.stderr)
+            return self._refuse(500, "problems failed")
+        self._send(200, "application/json", json.dumps(
+            {"problems": entries}, sort_keys=True, separators=(",", ":")).encode())
 
     def _live_fault_request(self):
         """The manager's route: one live fault declared for its sprint, with the sprint's secret."""
@@ -5219,11 +5257,12 @@ class _IngestLock:
 
 @dataclasses.dataclass(frozen=True)
 class _Reads:
-    """What a manager's read answers from without `_ingest`: the folded sprints and the owner notices of one fold (ADR-console-121).
+    """What a manager's read answers from without `_ingest`: the folded sprints, the owner notices and the problems of one fold (ADR-console-121).
 
     A fold replaces both mappings, never changes one in place, and then replaces this; it lives in memory only."""
     sprints: Mapping[str, sprints.SprintState]
     owner_notices: Mapping[str, tuple[sprints.Notice, ...]]
+    problems: problems.Problems
 
 
 @dataclasses.dataclass(frozen=True)
@@ -5679,7 +5718,7 @@ class ConsoleService(ActionPermit):
         self._rebuild_start = threading.Lock()  # a rebuild thread is started and listed, or refused after the stop, under it
         self._last_pass_end: float | None = None  # `_monotonic` when the last pass ended, drawn, skipped or failed; in memory (ADR-console-126)
         self._ingest = self._ingest_lock = _IngestLock(self._claim_rebuild)
-        self._reads = _Reads({}, {})  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
+        self._reads = _Reads({}, {}, problems.EMPTY)  # replaced by every fold (`_fold`) and read without `_ingest` (ADR-console-121)
         self._pass_counts_lock = threading.Lock()
         self._passes_skipped = self._passes_run = 0  # passes since the hour began, for the hourly line; in memory, a restart starts a new count (#2647)
         self._pass_reasons: collections.Counter[str] = collections.Counter()  # the hour's run passes by the name of what asked for them (#2667)
@@ -5779,7 +5818,7 @@ class ConsoleService(ActionPermit):
                 self._withdrawn = sprints.withdrawn_ids(events)
                 self._owner_notices = sprints.owner_notices(events)
                 self._problems = problems.fold(events)
-                self._reads = _Reads(self._sprints, self._owner_notices)
+                self._reads = _Reads(self._sprints, self._owner_notices, self._problems)
                 self._project_questions = project_question.asked_questions(events)
                 self._question_keys = project_question.question_keys(events)
                 self._activation_run = activation_run.fold(events)
@@ -12069,6 +12108,12 @@ class ConsoleService(ActionPermit):
             self._apply(appended)
             return notice_id
 
+    def list_problems(self, sprint_id: str, secret: str) -> list[dict]:
+        """The open problems the sprint sees, oldest first; appends and publishes nothing (ADR-console-135)."""
+        reads = self._reads  # one snapshot, no `_ingest` (ADR-console-121)
+        self._manager_sprint(sprint_id, secret, reads.sprints)
+        return problems.listing(problems.visible_entries(reads.problems, sprint_id))
+
     def list_notices(self, sprint_id: str, secret: str) -> list[dict]:
         """The open notices of the sprint's project in id order; appends and publishes nothing."""
         reads = self._reads  # one snapshot, no `_ingest` (ADR-console-121)
@@ -13171,7 +13216,7 @@ class ConsoleService(ActionPermit):
         self._withdrawn = sprints.withdrawn_ids(appended, self._withdrawn)
         self._owner_notices = sprints.owner_notices(appended, self._owner_notices)
         self._problems = problems.fold(appended, self._problems)
-        self._reads = _Reads(self._sprints, self._owner_notices)
+        self._reads = _Reads(self._sprints, self._owner_notices, self._problems)
         self._project_questions = project_question.asked_questions(appended, self._project_questions)
         self._question_keys = project_question.question_keys(appended, self._question_keys)
         self._activation_run = activation_run.fold(appended, self._activation_run)

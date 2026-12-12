@@ -21,6 +21,11 @@ The readers: `open_entries(state)` (every open entry, oldest first), `open_for(s
 sprint_id)` (which sprint may see and close an entry: every sprint for an `environment` or `credential` problem, only
 the sprints that reported a `task` or `tool` problem) and `closable(state, problem_id, sprint_id)` (the entry a
 sprint's close may end, else `sprints.Refused`).
+
+What a sprint's inbox shows (#2489): `visible_entries(state, sprint_id)` is the open entries the sprint sees, oldest
+first, and `listing(entries)` is the `/api/problems` answer's list, `{"problem": id, "kind", "count", "what"}` each
+(never the evidence). `block(listing)` is the inbox's problem block: the head `BLOCK_HEAD` and one `- problem <id>,
+<kind>, count <n>: <what>` line each, or `""` for an empty list.
 """
 
 import json
@@ -36,6 +41,7 @@ HOST_KINDS = frozenset({"environment", "credential"})  # the kinds every sprint 
 MAX_WHAT = 200
 MAX_EVIDENCE = 2000
 
+BLOCK_HEAD = "Open problems on this host (information only, never a card):"
 UNKNOWN = "no such open problem"
 ALREADY_CLOSED = "this problem was already closed"
 
@@ -155,6 +161,31 @@ def open_for(state: Problems, kind: str, what: str) -> Entry | None:
 def visible(entry: Entry, sprint_id: str) -> bool:
     """Whether the sprint sees the entry: every environment and credential problem, its own task and tool problems."""
     return entry.kind in HOST_KINDS or sprint_id in entry.sprints
+
+
+def visible_entries(state: Problems, sprint_id: str) -> list[Entry]:
+    """The open entries the sprint sees, oldest first."""
+    return [entry for entry in open_entries(state) if visible(entry, sprint_id)]
+
+
+def listing(entries: Iterable[Entry]) -> list[dict]:
+    """The `/api/problems` list: id, kind, count and what of each entry; the evidence stays in the log."""
+    return [{"problem": entry.problem_id, "kind": entry.kind, "count": entry.count, "what": entry.what}
+            for entry in entries]
+
+
+def block(entries: list) -> str:
+    """The inbox's problem block for a `/api/problems` list, or `""` for none; `ValueError` for a list not of that shape."""
+    lines = []
+    for entry in entries:
+        try:
+            problem_id, kind, count, what = entry["problem"], entry["kind"], entry["count"], entry["what"]
+        except (KeyError, TypeError) as error:
+            raise ValueError(f"a problem entry is not an object of problem, kind, count and what: {error}") from error
+        if type(problem_id) is not int or type(count) is not int or not isinstance(kind, str) or not isinstance(what, str):
+            raise ValueError("a problem entry has a member of the wrong type")
+        lines.append(f"- problem {problem_id}, {kind}, count {count}: {' '.join(what.split())}")
+    return "\n".join([BLOCK_HEAD, *lines]) if lines else ""
 
 
 def closable(state: Problems, problem_id: int, sprint_id: str) -> Entry:

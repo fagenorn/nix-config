@@ -17,7 +17,7 @@ TIER = "integration"  # every call runs the `sprint` command as a child process 
 WHAT = "gh token expired"
 
 
-class SprintProblemTest(Case):
+class ProblemCase(Case):
     def open(self):
         support.write_registry(self.registry, support.entries(2))
         return self.start()
@@ -35,6 +35,8 @@ class SprintProblemTest(Case):
     def rows(self, kind):
         return [row for row in support.log_rows(self.store) if row[2] == kind]
 
+
+class SprintProblemTest(ProblemCase):
     def test_each_report_is_one_event_a_repeat_is_counted_a_closed_key_leaves_and_cards_stay(self):
         svc = self.open()
         sid = svc.state_goal("owner/p01", "make the importer resumable")
@@ -81,3 +83,35 @@ class SprintProblemTest(Case):
         self.assertNotEqual(weather.returncode, 0)
         self.assertEqual(len(support.log_rows(self.store)), before)
         self.assertEqual(view_of(svc)["inbox"], cards)
+
+
+class SprintProblemInboxTest(ProblemCase):
+    """Every manager's inbox lists the host's open problems (#2489, ADR-console-135)."""
+
+    def inbox(self, svc, sid):
+        return run_sprint("inbox", "--sprint", sid, "--secret-file", self.secret_file(sid),
+                          "--port", str(svc.address[1]))
+
+    def test_every_inbox_lists_open_host_problems_with_counts_and_no_other_sprints_task_problem(self):
+        svc = self.open()
+        a = svc.state_goal("owner/p01", "make the importer resumable")
+        b = svc.state_goal("owner/p00", "make the exporter resumable")
+        for _ in range(2):
+            self.assertEqual(self.report(svc, a).returncode, 0)
+        self.assertEqual(self.report(svc, a, kind="task", what="the test seam is missing").returncode, 0)
+        credential = self.rows("problem.reported")[0][0]
+
+        got = self.inbox(svc, b)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        lines = got.stdout.splitlines()
+        self.assertEqual(lines[1:-1], [f"Open problems on this host (information only, never a card):",
+                                       f"- problem {credential}, credential, count 2: {WHAT}"])
+        self.assertEqual(lines[-1], "sprint: 0 messages, end of inbox")
+        self.assertNotIn("test seam", got.stdout)
+        own = self.inbox(svc, a).stdout
+        self.assertIn("the test seam is missing", own)
+
+        self.assertEqual(self.problem(svc, a, "--closed", str(credential)).returncode, 0)
+        gone = self.inbox(svc, b)
+        self.assertEqual((gone.returncode, gone.stderr, len(gone.stdout.splitlines())), (0, "", 2))
+        self.assertNotIn("problem", gone.stdout.split("\n", 1)[1])
