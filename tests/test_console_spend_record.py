@@ -14,6 +14,7 @@ from unittest import mock
 from agent_tools.console import spend, spend_record
 from agent_tools.console.spend import SESSION, Key, Tokens
 from agent_tools.hosts import model_pricing
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 TIER = "fast"
 
