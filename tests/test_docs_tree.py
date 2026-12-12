@@ -822,7 +822,7 @@ class DocsTreeTest(unittest.TestCase):
 
     def test_the_all_projects_record_keeps_the_record_form_and_the_context_cites_it(self):
         directory = REPO_ROOT / "docs/areas/console/adr"
-        found = sorted(directory.glob("137-*.md"))
+        found = sorted(directory.glob("138-*.md"))
         self.assertEqual(len(found), 1)
         record = found[0]
         self.assertEqual(
