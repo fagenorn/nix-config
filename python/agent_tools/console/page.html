@@ -223,6 +223,7 @@ summary { min-height: 24px; }
 .goal-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .goal-hint { font-size: .8125rem; color: var(--sub0); }
 .turn-count { margin: 12px 0 0; color: var(--sub0); }
+.side h2 .lane-what { display: none; } /* phone only: one short line on the heading's row (#2635) */
 .lane-top { margin-top: 12px; }
 .lane-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 0; padding: 0; font-size: .75rem; color: var(--sub0); }
 .lane-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
@@ -250,7 +251,16 @@ summary { min-height: 24px; }
 .lane-colleague { background: #ecd96a; } /* a colleague's wait: a yellow no orange, green or blue lane tone sits within 25 ΔE of (#2458) */
 .lane-stretch.lane-pause, .lane-swatch.lane-pause { background: repeating-linear-gradient(135deg, var(--ov2) 0 3px, var(--s0) 3px 6px); color: var(--text); }
 .lane-pause > .lane-label, .lane-pause > .lane-end { background: var(--s0); border-radius: 3px; padding: 0 3px; margin: 0 -3px; } /* margin cancels padding: fit is unchanged */
-.sprint-blocks { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.sprint-blocks, .paused-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+.paused-fold { margin-top: 12px; }
+.paused-fold > summary { cursor: pointer; padding: 4px 0; font-size: .875rem; color: var(--ov2); }
+@supports selector(::details-content) { /* a browser without it keeps the fold's summary at every width, so the rows stay reachable (ADR-console-134) */
+  @media (min-width: 481px) { /* the fold is phone-only: above it the summary is gone and the rows are drawn plainly */
+    .paused-fold > summary { display: none; }
+    .paused-fold::details-content { content-visibility: visible; display: block; }
+    .paused-fold > .paused-list { margin-top: 0; }
+  }
+}
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
 .sp-who { display: flex; flex-direction: column; min-width: 0; }
@@ -609,10 +619,13 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   #projects { display: flex; flex-direction: column; }
   #projects > * { min-width: 0; }
   #projects > .lane-top { order: 1; }
-  #projects > .sprint-blocks ~ * { order: 2; }
+  #projects > .sprint-blocks ~ :not(.paused-fold) { order: 2; }
+  .paused-fold > summary { min-height: 44px; box-sizing: border-box; padding: 12px 0; } /* stays a list item: its marker is the triangle "Show the report" shows */
   #digest { margin-top: 24px; }
   .side { margin-top: 24px; }
   .turn-count { margin-top: 8px; font-size: .875rem; }
+  .side h2 .lane-what { display: block; flex: none; margin-left: auto; white-space: nowrap; font-size: .75rem; color: var(--sub0); }
+  .lane-what a { color: inherit; text-decoration: underline; padding: 5px 4px; margin: 0 -4px; } /* an inline link's padding is tap area but no line height: a 24 px target that adds nothing to the heading's row */
   .lane-tick:not(.lane-mark-first):not(.lane-mark-middle):not(.lane-mark-last) { display: none; }
   .sp-head .sp-lane { min-width: 0; }
   .pic-pair { flex-direction: column; align-items: stretch; }
@@ -1243,9 +1256,19 @@ function laneMarks(now) {
   return marks;
 }
 // The legend, the shared axis and the biggest-wait sentence, which sit above the rows.
+const LANE_LEGEND_ID = "lane-legend";
+// The phone's one short line on the Work heading's row, above the first row (#2635): what a bar covers, and a link to the key a phone draws under the rows.
+function drawLaneWhat() {
+  const link = el("a", "", "key");
+  link.setAttribute("href", "#" + LANE_LEGEND_ID);
+  const line = el("span", "lane-what", "Bars: last " + LANE_HOURS + " h · ");
+  line.appendChild(link);
+  return line;
+}
 function drawLaneTop(time, now) {
   const top = el("div", "lane-top");
   const legend = el("ul", "lane-legend");
+  legend.id = LANE_LEGEND_ID;
   for (const entry of Array.isArray(time.legend) ? time.legend : []) {
     if (LANE_FAMILY[entry.bucket] === undefined) continue;
     const key = el("li", "lane-key");
@@ -6474,7 +6497,10 @@ function drawProjects(view) {
     running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
     const countLine = view.turns ? turnCountText(view.turns.text, running) : "";
     if (countLine !== "") section.appendChild(phrase("p", "turn-count", countLine + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
-    if (laneFigures !== null) section.appendChild(drawLaneTop(laneFigures, Date.now()));
+    if (laneFigures !== null) {
+      heading.appendChild(drawLaneWhat());
+      section.appendChild(drawLaneTop(laneFigures, Date.now()));
+    }
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
     const after = new Map();
@@ -6490,13 +6516,28 @@ function drawProjects(view) {
         }
       }
     }
-    for (const { entry, sprint } of running) {
+    // The paused rows go behind one closed fold, kept open across a redraw by its key like every other fold; a row that waits on
+    // the owner or moves is never folded. An overlap line follows its later row, so it sits in the fold when that row is paused.
+    // A card wait (turn paused, label "<n> card(s) open") is not folded: the count line counts it apart, as "waiting, not on you".
+    const folded = ({ sprint }) => sprint.turn === "paused" && !String(sprint.turn_text).endsWith(CARD_OPEN_SUFFIX);
+    const pausedList = el("ul", "paused-list");
+    for (const row of running) {
+      const { entry, sprint } = row;
+      const into = folded(row) ? pausedList : blocks;
       const item = el("li", "sprint");
       fillSprint(item, entry, sprint);
-      blocks.appendChild(item);
-      for (const overlap of after.get(sprint.sprint_id) || []) blocks.appendChild(overlapLine(overlap));
+      into.appendChild(item);
+      for (const overlap of after.get(sprint.sprint_id) || []) into.appendChild(overlapLine(overlap));
     }
     section.appendChild(blocks);
+    const pausedCount = running.filter(folded).length;
+    if (pausedCount > 0) {
+      const pausedFold = el("details", "paused-fold");
+      pausedFold.dataset.key = "paused";
+      pausedFold.appendChild(el("summary", "", pausedCount + " paused"));
+      pausedFold.appendChild(pausedList);
+      section.appendChild(pausedFold);
+    }
   }
   for (const entry of view.entries) {
     if (entry.type === "quiet_group") {
@@ -7567,6 +7608,7 @@ function ownerSays(text) {
 }
 // A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); every other owner-turn row, the owner's or another colleague's, is counted in the "waiting, not on you" part (#2402), never dropped.
 const WAITING_NOT_YOU = "waiting, not on you";
+const CARD_OPEN_SUFFIX = " open"; // the label of a card wait ("1 card open", `CARD_OPEN_SUFFIX` in turns.py)
 function turnCountText(text, running) {
   // "waiting, not on you" is true of every reader, so no reading of "you" as the owner touches it.
   const words = (part) => part.split(WAITING_NOT_YOU).map((piece) => ownerWords(piece)).join(WAITING_NOT_YOU);
