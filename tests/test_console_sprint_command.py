@@ -1523,7 +1523,8 @@ class ManagerContractTest(unittest.TestCase):
         item = next(line for line in after.split("\n") if line.startswith("3. "))
         item = " ".join(item.split())
         self.assertIn("`to-issues`", item)
-        self.assertIn("changes how something looks", item)
+        self.assertIn("Mark each slice that changes the look, a grant, the guard, a run's lifecycle "
+                      "or what the owner is asked", item)
 
     def test_the_contract_says_how_to_declare_a_live_fault_and_where_scope_changes_go(self):
         text = run_sprint("contract").stdout
@@ -1633,7 +1634,8 @@ class ManagerContractTest(unittest.TestCase):
 
     def test_the_contract_splits_the_starters_design_choices_from_the_owners_go_aheads(self):
         text = " ".join(CONTRACT.read_text(encoding="utf-8").split())
-        self.assertIn("2. Bring every real choice in one round, each on one card, a go-ahead "
+        self.assertIn("2. Bring every real choice in one round, everything at once, each answer that "
+                      "is a matter of taste named in `context`, each on one card, a go-ahead "
                       "(see `owner_only`) included:", text)
         self.assertNotIn("a design choice for the sprint's starter to answer and a go-ahead", text)
         self.assertNotIn("Bring every real choice, one only the owner can make", text)
