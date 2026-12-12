@@ -538,6 +538,14 @@ class RetentionTest(unittest.TestCase):
         self.at(log, OLD, "old")
         return log
 
+    def test_a_pass_keeps_an_aged_problem_report_and_close(self):
+        log = self.open()
+        self.at(log, OLD, event_log.PROBLEM_REPORTED)
+        self.at(log, OLD, event_log.PROBLEM_CLOSED)
+        self.at(log, OLD, "old")
+        self.assertEqual(self.retain_at(log, NOW), 1)
+        self.assertEqual([row[2] for row in rows(self.store)], ["problem.reported", "problem.closed"])
+
     def test_a_pass_keeps_goal_rows_of_any_age(self):
         log = self.goal_rows()
         removed = self.retain_at(log, NOW)
@@ -555,7 +563,8 @@ class RetentionTest(unittest.TestCase):
             "questions.asked", "question.answered", "question.withdrawn", "look.recorded",
             "inbox.activated", "notice.posted", "notice.withdrawn",
             "sprint.closed", "sprint.stop_requested", "manager.stopped",
-            "project_question.deleted", "fault.declared", "fault.withdrawn"}))
+            "project_question.deleted", "fault.declared", "fault.withdrawn",
+            "problem.reported", "problem.closed"}))
         self.assertEqual(event_log.QUESTION_WITHDRAWN, "question.withdrawn")
         self.assertEqual((event_log.NOTICE_POSTED, event_log.NOTICE_WITHDRAWN),
                          ("notice.posted", "notice.withdrawn"))
