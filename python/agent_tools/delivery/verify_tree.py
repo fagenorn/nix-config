@@ -26,6 +26,9 @@ is no reading and the run goes on. A `footprint` that is not an executable file 
 host without one (Linux) records nothing. footprint needs root only for another account's
 processes; a run measures its own child, so every account can measure its own runs.
 
+`TreePeak` takes an optional `on_reading` callback, called with each reading in bytes on the sampler's thread, after the peak is
+kept (`build-slot run` and `verify-slot run` publish it as the use of their slot's claim, `build_slot.publish_use`).
+
 The peak is the largest reading and `at` is the UTC time of the read that first reached it
 (`%Y-%m-%dT%H:%M:%SZ`); a later equal reading keeps the earlier time. With no reading both are None.
 `VERIFY_SLOT_FOOTPRINT` names another footprint program, a test seam.
@@ -140,8 +143,9 @@ class TreePeak:
 
     def __init__(self, pid: int, footprint: str, first: float = TREE_FIRST_SECONDS, interval: float = TREE_SECONDS,
                  clock: Callable[[], datetime] | None = None, monotonic: Callable[[], float] = time.monotonic,
-                 wait: Callable[[float], bool] | None = None) -> None:
+                 wait: Callable[[float], bool] | None = None, on_reading: Callable[[int], None] | None = None) -> None:
         self._pid = pid
+        self._on_reading = on_reading
         self._footprint = footprint
         self._first = first
         self._interval = interval
@@ -179,6 +183,8 @@ class TreePeak:
             reading = read_tree(self._footprint, self._pid)
             if reading is not None:
                 self._keep(reading)
+                if self._on_reading is not None:
+                    self._on_reading(reading)
             # The next due time is the first grid point strictly after now: a tick that came due during the read is skipped.
             elapsed = self._monotonic() - origin
             due += self._interval * max(1, math.floor((elapsed - due) / self._interval) + 1)
