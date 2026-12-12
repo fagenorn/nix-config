@@ -781,12 +781,26 @@ class BuildSlotTest(unittest.TestCase):
         self.assertNotIn("history", said[0])
         self.assertNotIn("floor record", said[0])
 
+    def test_a_slot_file_that_cannot_be_opened_counts_as_held_at_the_unreadable_8_gib_whatever_an_unmeasured_kind_is_charged(self) -> None:
+        gib = 1 << 30
+        directory = build_slot.slot_dir()
+        victim = self.tmp / "victim"
+        victim.write_text("victim", encoding="utf-8")
+        path = directory / "slot-0.lock"
+        with mock.patch.object(build_budget, "UNMEASURED_BYTES", 3 * gib):
+            path.symlink_to(victim)  # O_NOFOLLOW refuses it, as root too
+            self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 1)], [8 * gib])
+            path.unlink()
+            held = build_slot._take(directory, 1)  # a holder that locks its file and writes no claim
+            self.addCleanup(os.close, held[1])
+            self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 1)], [8 * gib])
+
     def test_a_lock_file_with_no_claim_counts_8_gib_a_killed_holder_counts_nothing_and_a_leaked_alone_claim_keeps_its_charge(self) -> None:
         gib = 1 << 30
         directory = build_slot.slot_dir()
         admission = self.budget_admission(30)
         older = build_slot._take(directory, 12)  # an older generation's holder: it locks its file and writes no claim
-        self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 12)], [8 * gib])
+        self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 12)], [build_budget.UNREADABLE_BYTES])
         too_big, fits = (build_slot.join(directory, name, False, index, charge * gib, "k")
                          for index, (name, charge) in enumerate((("big", 23), ("fits", 22))))
         for waiting in (too_big, fits):

@@ -85,6 +85,7 @@ from agent_tools.delivery import host_admission, verify_history, verify_tree
 
 GIB = 1 << 30
 UNMEASURED_BYTES = 8 * GIB
+UNREADABLE_BYTES = 8 * GIB  # a holder the reader cannot see (an unopenable slot file, a locked file with no claim): unknown, not unmeasured
 MIN_CHARGE_BYTES = GIB // 2
 MIN_RECORDS = 5
 SHORT_RUN_SECONDS = verify_tree.TREE_FIRST_SECONDS + verify_tree.TREE_SECONDS

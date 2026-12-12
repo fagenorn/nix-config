@@ -55,7 +55,7 @@ The memory budget (issue 2638, ADR-delivery-051, `agent_tools.hosts.build_budget
 unmeasured kind) names what a holder is charged. Under `queue.lock` the taker writes the JSON `kind`, `charge`,
 `admitted_at` and ticket `arrived` stamp of its claim into the slot file it took (a count-only taker leaves it empty), and a ticket carries the waiter's
 `charge`. `try_admit` then lets the waiter start that `Admission.next_start` picks over the live line, reservation included,
-from the charges held in the locked slot files only (a locked file with no charge, an older generation's, counts 8 GiB) and the
+from the charges held in the locked slot files only (a locked file with no charge, an older generation's, counts `build_budget.UNREADABLE_BYTES`, 8 GiB) and the
 charges admitted since the floor reading, and the charges of the holders that arrived after the first waiter (it reserves room
 against them: `build_budget.next_start`). A first waiter whose charge can never fit above the floor runs alone (ADR-delivery-051): the
 waiter that reserves is then the first that can fit, jobs pass it for `build_budget.ALONE_PASS_SECONDS` of its wait, then the
@@ -298,7 +298,7 @@ def _write(descriptor: int, data: bytes) -> None:
 
 
 def _read_claim(descriptor: int) -> Claim:
-    """The claim a slot file holds, `UNMEASURED_BYTES` and no admission time when it holds none a reader can use. Its `charge` is
+    """The claim a slot file holds, `UNREADABLE_BYTES` and no admission time when it holds none a reader can use. Its `charge` is
     the effective one: the claim's own or its highest raise."""
     try:
         record = json.loads(os.pread(descriptor, 4096, 0))
@@ -325,13 +325,13 @@ def _read_claim(descriptor: int) -> Claim:
         return Claim(kind if isinstance(kind, str) else None, effective, stamp, arrived, record.get("alone") is True, used, used_at,
                      raises, charge if effective != charge else None, holder, record.get("orphaned") is True)
     except (OSError, ValueError, KeyError, TypeError):
-        return Claim(None, build_budget.UNMEASURED_BYTES, None)
+        return Claim(None, build_budget.UNREADABLE_BYTES, None)
 
 
 def held_claims(directory: Path, count: int) -> list[Claim]:
     """The claim of each of the first `count` slot files that is locked now; a file nobody locks holds no claim, whatever it says.
 
-    A file that cannot be opened counts as held and unmeasured, a file that does not exist as free."""
+    A file that cannot be opened counts as held at `UNREADABLE_BYTES`, an unknown holder, a file that does not exist as free."""
     claims = []
     for index in range(count):
         path = directory / slot_ancestry.SLOT_FILE.format(index=index)
@@ -340,7 +340,7 @@ def held_claims(directory: Path, count: int) -> list[Claim]:
         except FileNotFoundError:
             continue
         except OSError:
-            claims.append(Claim(None, build_budget.UNMEASURED_BYTES, None))
+            claims.append(Claim(None, build_budget.UNREADABLE_BYTES, None))
             continue
         try:
             try:
