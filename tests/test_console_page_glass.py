@@ -9,7 +9,7 @@ TIER = "fast"
 
 PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
 SUPPORTS_BLUR = re.compile(r"@supports\s*\(?\s*\(\s*(?:-webkit-)?backdrop-filter\s*:\s*blur\(1px\)\s*\)")
-BLURRED = ("main", "aside.side", ".top")
+BLURRED = ("main::before", "aside.side::before", ".top")  # the column glass is a layer behind each column, so it takes no room (#2627)
 
 
 def style_text() -> str:
@@ -277,6 +277,14 @@ class GlassContrastTest(unittest.TestCase):
         _, z_side = stacking("aside.side")
         self.assertGreater(int(z_main or 0), int(z_side or 0), "the side column is not below main")
 
+    def test_the_column_glass_takes_no_room_so_each_column_keeps_the_box_and_every_child_the_place_it_has_on_main(self) -> None:
+        # A padded, bordered or inset column pushed the content down and in (#2627); the glass is a layer reaching out past the column instead.
+        for column in ("main", "aside.side"):
+            for width in (DESK, 480, PHONE):
+                for prop in ("padding", "border", "margin", "background"):
+                    self.assertIsNone(cascaded(self.blocks, column, prop, True, False, width), f"{column} takes room or paints its own box ({prop}) at {width}px")
+            self.assertEqual(cascaded(self.blocks, f"{column}::before", "position", True, False), "absolute", f"{column}'s glass layer takes room")
+
     def test_the_main_and_side_columns_each_take_the_glass_fill_and_blur_from_the_shared_tokens_and_go_solid_under_reduced_transparency(self) -> None:
         def rules(column: str, matches) -> list[str]:
             return [body for at, sel, body in self.blocks
@@ -288,7 +296,7 @@ class GlassContrastTest(unittest.TestCase):
         def reduced(at: tuple[str, ...]) -> bool:
             return any("prefers-reduced-transparency: reduce" in a for a in at)
 
-        for column in ("main", "aside.side"):
+        for column in ("main::before", "aside.side::before"):
             fills = [v for body in rules(column, lambda at: not at) for v in declared(body, "background")]
             self.assertIn("var(--glass-fill)", fills, f"{column} lacks the shared glass fill")
             blurs = [v.strip() for body in rules(column, supported) for p in ("backdrop-filter", "-webkit-backdrop-filter")
