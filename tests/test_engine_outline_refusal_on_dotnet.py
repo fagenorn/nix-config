@@ -223,6 +223,7 @@ class OutlineRefusalTest(OutlineScenario):
             for step in procedure_document(name)["steps"]:
                 if step["kind"] == "agent":
                     self.assertLessEqual(set(step), allowed, f"{name}.{step['id']}")
+                    self.assertEqual("grounded" in step, "no-longer-applies" in step.get("on", {}), f"{name}.{step['id']}")
 
     def test_no_command_step_of_the_outline_route_is_given_outline_or_setup_text(self):
         seen = 0

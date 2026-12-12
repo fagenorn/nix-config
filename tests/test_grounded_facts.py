@@ -75,5 +75,6 @@ class GroundedFactsTest(unittest.TestCase):
 class EngineHoldsNoGitReadingTest(unittest.TestCase):
     def test_the_counted_engine_package_holds_neither_the_old_module_nor_the_command(self):
         counted = {path.name for path in size_caps.engine_modules(DELIVERY)}
+        self.assertTrue((DELIVERY / "grounded_facts.py").is_file())  # the command is a module of the package, run by name as a child
         self.assertFalse(counted & {"obsolete_facts.py", "grounded_facts.py"}, counted)
         self.assertFalse((DELIVERY / "obsolete_facts.py").exists())
