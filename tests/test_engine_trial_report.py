@@ -197,6 +197,25 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(found["off"]["loosened_checks"], 1)       # 202 raised a ceiling; 203 lowered one
         self.assertEqual(found["baseline"]["loosened_checks"], 1)  # beside the baseline's own count
 
+    def test_an_arm_reports_its_build_sessions_spend_and_cuts_per_issue(self):
+        def build(procedure: str, name: str, spend: float, outcome: str = "ok", role: str | None = "implementer") -> dict:
+            return {**step(name, role, spend, 5, outcome), "procedure": procedure}
+
+        self.write_history(
+            line("501-a", 501, "2026-12-09T10:00:00Z", [
+                build("outline-slice", "build", 2.0), build("outline-slice", "build", 3.0, "out-of-bounds"),
+                build("outline-slice", "build", 4.0),
+                build("outline-slice", "build", 50.0, role=None),    # no session: not a build session
+                build("direct", "build", 60.0),                      # another procedure's step of that name
+                build("outline-slice", "prove", 70.0)], ON),         # another step of the procedure
+            line("502-a", 502, "2026-12-09T11:00:00Z", [build("outline-together", "build-all", 6.0)], ON))
+
+        arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
+
+        self.assertEqual(arm["build_sessions"], {"total": 4, "per_issue": 2.0})   # 3 and 1 over two issues
+        self.assertEqual(arm["build_spend_usd"], {"total": 15.0, "per_issue": 7.5})  # 2 + 3 + 4 and 6
+        self.assertEqual(arm["build_cuts"], {"total": 1, "per_issue": 0.5})        # the second slice build
+
     def test_without_fault_or_diff_inputs_those_counts_are_unknown_not_zero(self):
         arm = self.arms(f"on=on:{SWITCH}", evidence=False)["on"]
 
