@@ -10,25 +10,22 @@ reply whose `what` spans two lines or runs past 200 characters, or whose evidenc
 breaks its schema: `engine_reply.reply_problem` returns it, and the session is asked again once like any other miss,
 never graded with an entry the console would refuse.
 
-`post(run_dir, step, visit, problems, environ, run=subprocess.run)` runs `console.sprint problem --problem-file -` once
-per entry, as a list argv with no shell (`sibling_argv`), the entry as JSON on stdin (text in argv cannot carry a NUL
-or start with `--`) and a `key` of the run, step visit and entry index: the console counts a key of the sprint once, so
-a post sent again is not counted again. It posts only when `environ` holds both `CONSOLE_SPRINT_ID` and
-`CONSOLE_SPRINT_SECRET`: a run outside a sprint keeps the list in its results only. A refusal, a failed start or a
-timeout is one stderr line `engine: problem not posted: <why>` and never a `Fault`: the step's outcome is the reply's.
-When every entry was posted the visit's progress is on disk (`sessions/<step>.<visit>.problems-posted`) and the visit
-is not posted again.
+`post(problems, environ, run=subprocess.run)` runs `console.sprint problem --problem-file -` once per entry, as a
+list argv with no shell (`sibling_argv`), the checked `{kind, what, evidence}` entry alone as JSON on stdin (text in argv
+cannot carry a NUL or start with `--`). It posts only when `environ` holds both `CONSOLE_SPRINT_ID` and
+`CONSOLE_SPRINT_SECRET`: a run outside a sprint keeps the list in its results only.
 
-The engine calls `post` right after a fresh `store`, and `recover(run_dir, ledger, environ)` when it continues an open
-run: it posts, with the same keys, each agent visit whose result was stored and whose progress is not on disk, so a stop
-or a kill after the store, or part-way through the posting, loses no report and counts none twice.
+A step's problems are posted at most once, right after the fresh store of its reply; a continued, re-entered or
+adopted run never posts a stored visit's problems again. A refused or failed post (a refusal, a failed start or a
+timeout) is one stderr line `engine: problem not posted: <why>`, never a `Fault` (the step's outcome is the reply's),
+and is not sent again: the entry stays in the run's results file. Retries of console calls belong to the console
+sprint (#2462, #2473), not to the engine.
 """
 
 import json
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
-from pathlib import Path
 
 from agent_tools.system import problem_entry
 from agent_tools.system.siblings import sibling_argv
@@ -50,50 +47,24 @@ def entry_problem(problems: object, where: str = "reply") -> str | None:
     return None
 
 
-def progress_path(run_dir: Path, step: str, visit: int) -> Path:
-    return run_dir / "sessions" / f"{step}.{visit}.problems-posted"
-
-
-def post(run_dir: Path, step: str, visit: int, problems: object, environ: Mapping[str, str],
-         run: Callable = subprocess.run) -> None:
+def post(problems: object, environ: Mapping[str, str], run: Callable = subprocess.run) -> None:
     """Report each entry of `problems` with `sprint problem`; one stderr line for each that is not posted."""
     if (not isinstance(problems, list) or not problems or not environ.get(SPRINT_ENV)
-            or not environ.get(SECRET_ENV) or progress_path(run_dir, step, visit).exists()):
+            or not environ.get(SECRET_ENV)):
         return
-    posted = True
-    for index, entry in enumerate(problems):
+    for entry in problems:
         if not isinstance(entry, dict):
             continue
-        payload = json.dumps({**entry, "key": f"{run_dir.name}:{step}.{visit}.{index}"})
         argv = [*sibling_argv("console.sprint"), "problem", "--problem-file", "-"]
         try:
-            done = run(argv, input=payload, capture_output=True, text=True, env=dict(environ),
+            done = run(argv, input=json.dumps(entry), capture_output=True, text=True, env=dict(environ),
                        timeout=TIMEOUT_SECONDS)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             _say(f"{type(error).__name__}: {error}")
-            posted = False
             continue
         if done.returncode != 0:
-            posted = False
             lines = (done.stderr or "").strip().splitlines()
             _say(" ".join(lines[-1].split()) if lines else f"sprint problem exited {done.returncode}")
-    if posted:
-        progress_path(run_dir, step, visit).write_text("posted\n", encoding="utf-8")
-
-
-def recover(run_dir: Path, ledger: list[dict], environ: Mapping[str, str], run: Callable = subprocess.run) -> None:
-    """Post what a stopped or killed engine left unposted: the `problems` of each agent visit with a stored result."""
-    visits = sorted({(e["step"], e["visit"]) for e in ledger if e["event"] == "session_starting"})
-    stored = {(e["step"], e["visit"]) for e in ledger if e["event"] == "result_stored" and e.get("outcome") is not None}
-    for step, visit in visits:
-        if (step, visit) not in stored:
-            continue
-        try:
-            result = json.loads((run_dir / "results" / f"{step}.{visit}.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(result, dict):
-            post(run_dir, step, visit, result.get("problems"), environ, run)
 
 
 def _say(why: str) -> None:

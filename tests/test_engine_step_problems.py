@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -36,8 +35,10 @@ PROBLEMS_MEMBER = {"type": "array", "items": {"type": "object", "properties": {
     "required": ["kind", "what", "evidence"], "additionalProperties": False}}  # written out here, not read from a schema
 
 STAND_IN_SPRINT = """import json, os, sys
-open(sys.argv[1], "a").write(json.dumps([sys.argv[2:], json.loads(sys.stdin.read())]) + "\\n")
+entry = json.loads(sys.stdin.read())
+open(sys.argv[1], "a").write(json.dumps([sys.argv[2:], entry]) + "\\n")
 if os.path.exists(sys.argv[1] + ".down"):
+    open(sys.argv[1] + ".refused", "a").write(json.dumps(entry) + "\\n")
     print("sprint: refused 500: stand-in is down", file=sys.stderr)
     sys.exit(1)
 """
@@ -75,6 +76,8 @@ class StepProblemsTest(unittest.TestCase):
                 engine_shell.deliver(1520, procedures, answer="go on")
         (run,) = project.runs()
         posted = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()] if calls.exists() else []
+        refused = Path(f"{calls}.refused")
+        self.refused = [json.loads(line) for line in refused.read_text(encoding="utf-8").splitlines()] if refused.exists() else []
         stored = json.loads((run / "results/draft.1.json").read_text(encoding="utf-8"))
         return project.events(run), stored, posted, run
 
@@ -83,12 +86,11 @@ class StepProblemsTest(unittest.TestCase):
 
     def test_a_reply_with_problems_is_stored_and_posted_and_one_without_reads_as_today(self):
         with_problems = {**PLAN_REPLY, "problems": PROBLEMS}
-        events, stored, posted, run = self.visit(with_problems)
+        events, stored, posted, _ = self.visit(with_problems)
         self.assertEqual(stored, with_problems)
         self.assertEqual(self.graded(events), [("draft", "planned")])
         self.assertEqual([call for call, _ in posted], [["problem", "--problem-file", "-"]] * 2)
-        self.assertEqual([entry for _, entry in posted],
-                         [{**p, "key": f"{run.name}:draft.1.{index}"} for index, p in enumerate(PROBLEMS)])
+        self.assertEqual([entry for _, entry in posted], PROBLEMS)
 
         events, stored, posted, _ = self.visit(PLAN_REPLY)
         self.assertEqual((stored, self.graded(events), posted), (PLAN_REPLY, [("draft", "planned")], []))
@@ -115,37 +117,14 @@ class StepProblemsTest(unittest.TestCase):
                 self.assertEqual((stored, posted), ({}, []))
                 self.assertEqual(self.graded(events), [("draft", "no-reply")])
 
-    def test_a_stopped_run_posts_what_a_down_console_refused_when_it_continues_and_counts_each_entry_once(self):
+    def test_a_stopped_run_posts_nothing_again_when_it_continues(self):
         blocked = {**PLAN_REPLY, "status": "blocked", "problems": PROBLEMS}
-        events, _, posted, run = self.visit(blocked, down=True, after=True)
-        keys = [entry["key"] for _, entry in posted]
-        # visit 1 is refused, then sent again with the same keys when the run continues; the re-entered visit 2 has its own
-        self.assertEqual(keys, [f"{run.name}:draft.{visit}.{i}" for visit in (1, 1, 2) for i in (0, 1)])
-        self.assertTrue((run / "sessions/draft.1.problems-posted").is_file())
-
-    def test_recover_posts_only_visits_whose_progress_is_not_on_disk_and_keeps_a_failed_one_open(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            run = Path(tmp) / "run-1"
-            (run / "results").mkdir(parents=True)
-            (run / "sessions").mkdir()
-            (run / "results/draft.1.json").write_text(json.dumps({"problems": PROBLEMS}), encoding="utf-8")
-            ledger = [{"event": "session_starting", "step": "draft", "visit": 1},
-                      {"event": "result_stored", "step": "draft", "visit": 1, "outcome": "planned"}]
-            environment = {"CONSOLE_SPRINT_ID": SPRINT, "CONSOLE_SPRINT_SECRET": "stand-in"}
-            sent = []
-
-            def fake(code):
-                def run_(argv, *, input, **options):
-                    sent.append(json.loads(input)["key"])
-                    return subprocess.CompletedProcess(argv, code, "", "sprint: refused 500: down\n")
-                return run_
-
-            step_problems.recover(run, ledger, environment, fake(1))
-            self.assertEqual(sent, ["run-1:draft.1.0", "run-1:draft.1.1"])
-            step_problems.recover(run, ledger, environment, fake(0))  # the same keys again: the console counts each once
-            self.assertEqual(sent[2:], ["run-1:draft.1.0", "run-1:draft.1.1"])
-            step_problems.recover(run, ledger, environment, fake(0))
-            self.assertEqual(len(sent), 4)
+        _, _, posted, run = self.visit(blocked, down=True, after=True)
+        # visit 1's two entries went once, while the console was down; the re-entered visit 2 posts its own two
+        self.assertEqual([entry for _, entry in posted], PROBLEMS * 2)
+        self.assertEqual(self.refused, PROBLEMS)
+        self.assertFalse(any("key" in entry for _, entry in posted))
+        self.assertFalse((run / "sessions/draft.1.problems-posted").exists())
 
 
 if __name__ == "__main__":

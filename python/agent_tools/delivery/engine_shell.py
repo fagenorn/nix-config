@@ -663,7 +663,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     members = {member["step"] for name in computed for member in steps[name]["members"]}
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     ledger = engine_resume.adopt_staged(
-        run_dir, ledger, engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed)).action, os.environ)
+        run_dir, ledger, engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed)).action)
     since = next((i + 1 for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "procedure_reentered"), 0)
     # the visits before a re-entry were made under another copy of the procedure: none is graded again
     for entry in [e for e in ledger[since:] if e["event"] == "step_entered" and e["step"] not in computed]:
@@ -1436,7 +1436,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     store(reply, outcome if problem is None and isinstance(outcome, str) else None)
     if problem is not None:
         raise Fault(f"step {name} gave a reply that breaks its schema or rule: {problem}")
-    step_problems.post(run_dir, name, visit, reply.get("problems"), os.environ)  # a fresh store only; `adopt_staged` posts the rest
+    step_problems.post(reply.get("problems"), os.environ)
     if not isinstance(outcome, str):
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
     _graded(run_dir, step, visit, outcome, member=member)
