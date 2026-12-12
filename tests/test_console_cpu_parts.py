@@ -6,6 +6,8 @@ import unittest
 
 from agent_tools.console import cpu_parts
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
 TIER = "fast"
 
 
