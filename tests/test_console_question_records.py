@@ -366,6 +366,85 @@ class ProjectRecordsTest(unittest.TestCase):
         self.assertEqual(question_records.section_lines("not json"), {})
 
 
+class ConsoleRecordsTest(unittest.TestCase):
+    CARDS = {P: [{"reason": "verify-ask", "headline": "Check #7", "waiting_since": at(3), "waits_on": "owner"}],
+             O: []}
+    NOTICES = {P: [{"title": "Heads up", "text": "p01 is paused", "at": at(4)}],
+               O: [{"title": "Notice", "text": "p00 note", "at": at(5)}]}
+    UNLISTED = "owner/p99"
+
+    def console(self, **over):
+        arguments = {
+            "events": EVENTS + [seen(8, self.UNLISTED, "s-9", "wf_z", [stage(99)])],
+            "live_runs": frozenset({("s-1", "wf_b")}),
+            "sprint_states": {P_SPRINT: sprint(P_SPRINT, P, 1), O_SPRINT: sprint(O_SPRINT, O, 2),
+                              "9" * 16: sprint("9" * 16, self.UNLISTED, 3)},
+            "inbox": dict([held(P, "k-p", 7, "verify-ask"), held(O, "k-o", 9, "verify-ask"),
+                           held(self.UNLISTED, "k-u", 99, "verify-ask")]),
+            "cards": self.CARDS, "notices": self.NOTICES, "view_at": at(25), "written_at": at(30),
+            "guest": False}
+        arguments.update(over)
+        return question_records.console_records(((P, P_ROOT), (O, O_ROOT)), **arguments)
+
+    def test_the_console_records_hold_every_listed_projects_sections_and_say_when_the_view_is_unknown(self):
+        r = self.console()
+        sections = ("sprints", "cards", "notices", "deliveries", "held_checks", "activations")
+        self.assertEqual(question_records.CONSOLE_SECTIONS, sections)
+        self.assertEqual(set(r), {"written_at", "view_at", *sections})
+        self.assertEqual((r["written_at"], r["view_at"]), (at(30), at(25)))
+        for name in sections:
+            with self.subTest(name):
+                self.assertEqual({e["project_id"] for e in r[name]}, {P, O} if name != "cards" else {P})
+        self.assertEqual({e["project_id"] for e in r["sprints"]}, {P, O})
+        self.assertEqual({e["project_id"] for e in r["notices"]}, {P, O})
+        self.assertEqual([c["headline"] for c in r["cards"]], ["Check #7"])
+        self.assertEqual(r["cards"][0]["waits_on"], "owner")
+        self.assertEqual({e["project_id"] for e in r["activations"]}, {P, O})
+        self.assertEqual({e["commit"] for e in r["activations"]}, {"c" * 40, "d" * 40})
+        text = question_records.encode(r)
+        for foreign in (self.UNLISTED, "9" * 16, "wf_z", "k-u"):
+            self.assertNotIn(foreign, text)
+        for absent in ("spend", "transcripts", "spend_state"):
+            self.assertNotIn(absent, r)
+        index = question_records.section_lines(text, question_records.CONSOLE_SECTIONS)
+        self.assertEqual(set(index), set(sections))
+        lines = text.split("\n")
+        for name, (offset, limit) in index.items():
+            part = "\n".join(lines[offset - 1:offset - 1 + limit])
+            self.assertEqual(json.loads(part.removeprefix(f' "{name}": ').removesuffix(",")), r[name])
+
+        unknown = self.console(cards=None, notices=None, view_at=None)
+        self.assertIsNone(unknown["view_at"])
+        self.assertIsNone(unknown["cards"])
+        self.assertIsNone(unknown["notices"])
+        for name in ("sprints", "deliveries", "held_checks", "activations"):
+            self.assertTrue(unknown[name], name)
+        self.assertIn('"cards": null', question_records.encode(unknown))
+
+    def test_each_listed_projects_four_owned_sections_are_those_of_its_own_project_records(self):
+        inbox = dict([held(P, "k-p", 7, "verify-ask"), held(O, "k-o", 9, "verify-ask")])
+        whole = self.console(inbox=inbox)
+        for project, root in ((P, P_ROOT), (O, O_ROOT)):
+            one = question_records.project_records(
+                project, root=root, events=EVENTS + [seen(8, self.UNLISTED, "s-9", "wf_z", [stage(99)])], spend=None,
+                spend_state="read", live_runs=frozenset({("s-1", "wf_b")}),
+                sprint_states={P_SPRINT: sprint(P_SPRINT, P, 1), O_SPRINT: sprint(O_SPRINT, O, 2),
+                               "9" * 16: sprint("9" * 16, self.UNLISTED, 3)},
+                inbox=inbox, written_at=at(30))
+            for name in ("sprints", "deliveries", "held_checks", "activations"):
+                with self.subTest(project=project, section=name):
+                    self.assertEqual([{k: v for k, v in e.items() if k != "project_id"}
+                                      for e in whole[name] if e["project_id"] == project], one[name])
+
+    def test_a_guests_console_records_scrub_the_stop_reason_and_hold_no_dollars(self):
+        states = {P_SPRINT: sprint(P_SPRINT, P, 1, stop_reason="profile work-account failed")}
+        owner = self.console(sprint_states=states)
+        self.assertEqual(owner["sprints"][0]["stop_reason"], "profile work-account failed")
+        guest = self.console(sprint_states=states, guest=True)
+        self.assertEqual(guest["sprints"][0]["stop_reason"], question_records.GUEST_STOP_REASON)
+        self.assertNotIn("dollars", question_records.encode(guest))
+
+
 def digest(issues, script, wall, phases, started="2026-11-17T08:00:00+00:00",
            ended="2026-11-17T09:00:00+00:00") -> RunDigest:
     return RunDigest(tuple(issues), script, started, ended, wall, {
