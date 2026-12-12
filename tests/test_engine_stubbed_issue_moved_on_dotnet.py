@@ -44,11 +44,11 @@ OVER_THE_RULE = lane_cases.LaneTest.OVER_THE_RULE
 
 
 class IssueMovedTest(Scenario):
-    def stopped_at_setup(self) -> StubbedRun:
+    def stopped_at_lane_gone(self) -> StubbedRun:
         """A run of the direct-lane body whose implementer answered `GONE` and stopped it for the owner, its issue then
         answering `IMPLEMENTED`."""
         run = self.stubbed(replies={**REFUSED_REPLIES, "implement": GONE})
-        self.stopped(run, run.deliver(), "setup", "owner-decision")
+        self.stopped(run, run.deliver(), "lane-gone", "owner-decision")
         run.answer("implement", IMPLEMENTED)
         return run
 
@@ -58,7 +58,7 @@ class IssueMovedTest(Scenario):
         self.assertEqual([e for e in old if e["event"] == "stop_reached"][-1]["need"], "nothing")
 
     def test_an_edited_issue_body_supersedes_the_open_run_and_the_new_run_reads_the_lane_again(self):
-        run = self.stopped_at_setup()
+        run = self.stopped_at_lane_gone()
         run.edit_issue(body=OVER_THE_RULE)
 
         self.stopped(run, run.deliver(), "plan-refused", "owner-decision")
@@ -71,7 +71,7 @@ class IssueMovedTest(Scenario):
         self.assertNotEqual(first["digest"], second["digest"])
 
     def test_a_closed_issue_supersedes_the_open_run(self):
-        run = self.stopped_at_setup()
+        run = self.stopped_at_lane_gone()
         run.edit_issue(state="closed")
 
         self.stopped(run, run.deliver(), "setup", "owner-decision")

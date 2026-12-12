@@ -1790,7 +1790,7 @@ class ShippedProcedureTest(unittest.TestCase):
             procedure = load(PROCEDURES, name)
             self.assertEqual(step(procedure, first)["on"]["no-longer-applies"], "gone-note", name)
             self.assertEqual(step(procedure, "gone-note")["on"],
-                             {"posted": "setup", "error": "setup", "refused": "setup"}, name)
+                             {"posted": "gone", "error": "setup", "refused": "setup"}, name)
         acquire = step(setup, "acquire")["on"]
         self.assertEqual((acquire["held_by"], acquire["lost_to"], acquire["error"]),
                          ("claimed", "claimed", "claim"))

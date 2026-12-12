@@ -270,7 +270,7 @@ class RefusalTest(SetupWalk):
         replay = engine_core.replay(load(PROCEDURES, "direct"), {**SHIPPED_INPUTS, "rounds": [], "answers": []}, events)
 
         self.assertEqual(self.edges(replay)[-2:], [("implement", "no-longer-applies"), ("gone-note", "posted")])
-        self.assertEqual(replay.action, Stop("setup", "owner-decision", "preflight"))
+        self.assertEqual(replay.action, Stop("gone", "owner-decision", "implement"))
         self.assertFalse({"prove", "implemented", "lite-group", "lite-publish", "lite-checks"} & set(self.walked(replay)))
 
     def test_a_worktree_path_on_another_branch_stops_at_setup_and_takes_no_claim(self):
