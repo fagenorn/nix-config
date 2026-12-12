@@ -39,7 +39,7 @@ small or not, and `--plan blueprint` runs the blueprint route; an open run conti
 records, whatever `--plan` says (a procedure of `command`, `agent`, `decide`, `group` and `call` steps; an agent step
 runs as one headless session through the account launcher, graded by its structured reply unless a bound fires, its
 files kept under the run's `sessions/`; a step with no valid structured answer is asked once more on the same session
-and then ends `no-reply`; every step runs within the platform's bounds, and a fired bound is the outcome
+and then ends `no-reply`; a reply may carry an optional `problems` list (`{kind, what, evidence}` each, in every shipped reply schema), kept in the step's result and posted once with `sprint problem` when the run is in a sprint, never as a fault (`step_problems`); every step runs within the platform's bounds, and a fired bound is the outcome
 `out-of-bounds`; default: the package's `procedures` directory) for the issue, in the project the current directory
 belongs to, to `done` or a stop, or continues the issue's open run on its own procedure copy (a copy in a format the
 engine does not read, or an issue closed or edited since the run read it, ends that run `superseded`, need `nothing`,
