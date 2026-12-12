@@ -861,15 +861,15 @@ class GradeTest(unittest.TestCase):
 
 
 class RetiredBatchOptionTest(unittest.TestCase):
-    def test_each_retired_batch_option_is_refused_with_one_sentence_naming_it(self):
-        for argv, option in ((["batch", "--unattended", "41"], "--unattended"), (["batch", "--label", "ready"], "--label"),
-                             (["batch", "--label=ready"], "--label")):
+    def test_a_retired_batch_option_is_refused_as_an_unrecognized_argument(self):
+        for argv in (["batch", "--unattended", "41"], ["batch", "--label", "ready"], ["batch", "--label=ready"]):
             with self.subTest(argv=argv), mock.patch.object(engine_batch, "run") as ran, \
                     contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
                 code = engine.main(argv)
             self.assertEqual((code, out.getvalue(), ran.called), (2, "", False))
             self.assertEqual(len(err.getvalue().splitlines()), 1)
-            self.assertIn(f"{option} was retired", err.getvalue())
+            self.assertIn("unrecognized arguments", err.getvalue())
+            self.assertNotIn("was retired", err.getvalue())
 
 
 if __name__ == "__main__":
