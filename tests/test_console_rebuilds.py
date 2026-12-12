@@ -42,7 +42,7 @@ FIXED = frozenset({"_guest_server", "_guest_socket_path", "_holding", "_host_nam
 def without_held(lines):
     """The lines with the trailing ` held <digits>` and the ` cpu ...` fields after it removed; each must end in them (the byte
     count and the processor seconds depend on the interpreter and the machine)."""
-    stripped = [re.fullmatch(r"(.*) held \d+(?: cpu process=\d+\.\d\d inside=\d+\.\d\d plan=\d+\.\d\d draw=\d+\.\d\d write=\d+\.\d\d rest=\d+\.\d\d)?", line)
+    stripped = [re.fullmatch(r"(.*) held \d+(?: cpu process=\d+\.\d\d inside=\d+\.\d\d plan=\d+\.\d\d draw=\d+\.\d\d write=\d+\.\d\d rest=\d+\.\d\d reads=\d+ at_bound=\d+ read_cpu=\d+\.\d\d)?", line)
                 for line in lines]
     assert all(stripped), lines
     return [match.group(1) for match in stripped]
@@ -696,7 +696,40 @@ class PassCountTest(Case):
             svc.poll_pass_counts()
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
         self.assertEqual(len(lines), 1)
-        self.assertRegex(lines[0], r" skipped 3 run 1 .* held \d+ cpu process=7\.25 inside=5\.75 plan=2\.50 draw=1\.00 write=2\.00 rest=0\.25$")
+        self.assertRegex(lines[0], r" skipped 3 run 1 .* held \d+ cpu process=7\.25 inside=5\.75 plan=2\.50 draw=1\.00 write=2\.00 rest=0\.25 reads=0 at_bound=0 read_cpu=0\.00$")
+
+    def test_the_hourly_line_carries_the_state_reads_processor_seconds_count_and_count_at_the_bound(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread = [self.START], [0.0]
+        held = []
+        svc = self.start(standing_reader=False, rebuild_dispatch=held.append, state_wait=0.2, session_poll_seconds=3600,
+                         clock=lambda: now[0], thread_cpu_clock=lambda: thread[0])
+        sid = svc.state_goal("owner/p01", GOAL_TEXT)
+        secret = (self.store.parent / "sprint-secrets" / sid).read_text().removesuffix("\n")
+        svc.send_brief(sid, secret, PARTS)
+        svc.approve_brief("owner/p01", sid, 1)
+        held.clear()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        original = svc.need_view
+
+        def read_costing_a_quarter(wait=None):  # the processor seconds the handler thread spends inside one read
+            thread[0] += 0.25
+            return original(wait)
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(svc, "need_view", read_costing_a_quarter):
+            svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note the pass has not drawn"})
+            support.get_page(svc.address, "/api/state")  # the pass is held: the read reaches its bound
+            self.assertEqual(len(held), 1)
+            held[0]()  # the pass runs on the test thread, which does not move the fake clock
+            support.get_page(svc.address, "/api/state")  # drawn
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r" reads=2 at_bound=1 read_cpu=0\.50$")
 
 
     def test_the_hourly_line_counts_the_passes_capacity_and_last_listed_would_have_asked_for_alone(self):

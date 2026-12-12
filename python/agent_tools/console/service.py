@@ -67,7 +67,7 @@ alone. `_due_ms` also holds the floor, `FULL_PASS_FLOOR_SECONDS` (60) after the 
 skip for good still runs in full within a floor plus one poll round of the last pass that planned, whatever an input the compare
 misses did. A failed pass (`_abandon_pass`) and an account-numbers write that did not land (`_keep_numbers`) set a retry instant one
 `session_poll_seconds` on, which the same round marks: each keeps a home and never spins. A restart builds the first view and sets a fresh
-instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes> cpu process=<s> inside=<s> plan=<s> draw=<s> write=<s> rest=<s>` line to
+instant. `poll_pass_counts`, the last `_poll_loop` step, writes one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes> cpu process=<s> inside=<s> plan=<s> draw=<s> write=<s> rest=<s> reads=<n> at_bound=<n> read_cpu=<s>` line to
 stderr when the UTC hour the counts began in has ended, then resets them (#2647): skipped is a write drawn with no derive, on a signature or key
 match; run is a pass that planned and derived, published or failed. Each run pass is counted under the name of what asked for it (#2667),
 the first of: `first` (no pass has planned in this process), `unkeyed` (the last pass left no signature), the first member of the signature
@@ -89,6 +89,9 @@ HTTP handlers and the poll loop. `inside` is split into `plan` (the `_ingest` bl
 cannot be pickled and the copy fails), `draw` (each `derive_view`, with the guest `scrub`, `mark_steer` and `picture_ids`) and `write`
 (each `encode_view`); `rest` is `inside` less the three: the unpickle, the due compute, `_publish_derived` and `_resolve_writes`.
 `process_time` counts this process's threads only, not its children. The totals and the baseline are in memory and reset with the counts.
+The state reads follow `rest` (#2712): `reads` counts the `/api/state` answers of the owner and guest doors, `at_bound` those whose wait for the
+pass (`need_view`) reached `state_wait`, and `read_cpu` is their processor time on the handler thread's `thread_cpu_clock`, from the start of
+the request (the owner's peer check included) to the end of its answer, noted by `note_state_read`.
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -4376,6 +4379,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
 
     def do_GET(self):
+        entered = self.server.console.thread_cpu_clock()  # before the peer check, which counts toward a state read (#2712)
         self._kept = False
         if not self._loopback():
             return
@@ -4388,8 +4392,9 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
             console = self.server.console
-            console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            drawn = console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
             self._send(200, "application/json", console.view_bytes)
+            console.note_state_read(console.thread_cpu_clock() - entered, at_bound=not drawn)
         elif route == STREAM_PATH:
             console = self.server.console
             self._stream(lambda seen: console.wait_for_change(seen, KEEPALIVE_SECONDS),
@@ -4512,6 +4517,7 @@ class GuestHandler(ConsoleHandler):
 
     def _guest_request(self):
         console = self.server.console
+        entered = console.thread_cpu_clock()  # a state read's processor seconds begin here (#2712)
         snapshot = self.snapshot
         policy = snapshot.policy
         route = self.path.split("?", 1)[0]
@@ -4544,7 +4550,7 @@ class GuestHandler(ConsoleHandler):
             self._send(200, "text/html; charset=utf-8", console.guest_page_bytes,
                        ("Content-Security-Policy", CSP))
         elif route == STATE_PATH:
-            console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
+            drawn = console.need_view(console.state_wait)  # drawn from every stored change, within the bound (ADR-console-126)
             fresh = console.guest_snapshot  # drawn from the writes just waited for, but only under the policy that admitted this read
             kept = (fresh.policy.access == snapshot.policy.access and fresh.policy.name == snapshot.policy.name
                     and fresh.epoch == snapshot.epoch)  # the tailnet addresses move with a pass and are no part of what admitted it
@@ -4552,6 +4558,7 @@ class GuestHandler(ConsoleHandler):
             if view is None:
                 return self._refuse(403, guest.NOT_SHARED_TEXT)
             self._send(200, "application/json", view)
+            console.note_state_read(console.thread_cpu_clock() - entered, at_bound=not drawn)
         elif route == STREAM_PATH:
             self._stream(self._readmitting(snapshot, login, hosts, forwarded_hosts, logins))
         elif route.startswith(PICTURE_PREFIX):
@@ -5577,6 +5584,8 @@ class ConsoleService(ActionPermit):
         self._write_seconds: list[float] = []  # the hour's write-to-view seconds, for the hourly line
         self._peer_counts: collections.Counter[str] = collections.Counter()  # the hour's final door refusals by kind and `rescued` requests, for the hourly line (#2691)
         self._cpu_inside = self._cpu_plan = self._cpu_draw = self._cpu_write = 0.0  # the hour's thread processor seconds inside passes, and the parts of them (#2712)
+        self._state_reads = self._state_reads_at_bound = 0  # the hour's state reads, and those that reached `state_wait` (#2712)
+        self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
@@ -6242,6 +6251,14 @@ class ConsoleService(ActionPermit):
             self._cpu_draw += draw
             self._cpu_write += write
 
+    def note_state_read(self, seconds: float, at_bound: bool) -> None:
+        """Count one answered state read for the hourly line (#2712): its processor `seconds` on the handler's thread clock, from
+        the start of the request, and whether the pass it waited for had not drawn when `state_wait` passed."""
+        with self._pass_counts_lock:
+            self._state_reads += 1
+            self._state_reads_at_bound += at_bound
+            self._state_read_cpu += seconds
+
     def _count_skipped(self) -> None:
         """Count one pass for the hourly line as skipped: drawn with no derive."""
         with self._pass_counts_lock:
@@ -6299,7 +6316,7 @@ class ConsoleService(ActionPermit):
             self._pending_writes = [(mark, sent) for mark, sent in self._pending_writes if mark > covered]
 
     def poll_pass_counts(self) -> None:
-        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes> cpu process=<s> inside=<s> plan=<s> draw=<s> write=<s> rest=<s>` line to stderr when the UTC hour the counts began in has ended, then reset them.
+        """Write one `console: passes <hour> skipped <n> run <n> by <name>=<n>,... quiet capacity=<n> last_listed=<n> both=<n> writes <n> median <s> worst <s> peer unreadable=<n> not_found=<n> other_user=<n> rescued=<n> held <bytes> cpu process=<s> inside=<s> plan=<s> draw=<s> write=<s> rest=<s> reads=<n> at_bound=<n> read_cpu=<s>` line to stderr when the UTC hour the counts began in has ended, then reset them.
 
         The first line after a start covers the partial hour from the start (#2647). The quiet counts reset with the others: each
         member's is the passes it would have asked for alone, `both` the shared ones, and the three add up to the passes saved (#2701).
@@ -6307,7 +6324,8 @@ class ConsoleService(ActionPermit):
         `inside` the processor time of the threads that ran passes while they ran one (`thread_cpu_clock`, skipped, run or failed),
         split into `plan` (the `_ingest` block, less a derive run under it), `draw` (`derive_view`, the guest `scrub`, `mark_steer`
         and `picture_ids`), `write` (`encode_view`) and `rest`, the unattributed remainder. The totals and the process baseline reset
-        with the other counts.
+        with the other counts. The state reads follow (#2712): `reads` answered, `at_bound` of them at the `state_wait` bound, and
+        `read_cpu`, the handler threads' processor seconds in them (`note_state_read`), reset too.
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
@@ -6322,10 +6340,13 @@ class ConsoleService(ActionPermit):
             line = request_timing.pass_counts_line(self._passes_hour, self._passes_skipped, self._passes_run, self._pass_reasons,
                                                      self._quiet_reasons, self._write_seconds, self._peer_counts, held,
                                                      process - self._process_cpu_base, self._cpu_inside, self._cpu_plan,
-                                                     self._cpu_draw, self._cpu_write)
+                                                     self._cpu_draw, self._cpu_write, self._state_reads,
+                                                     self._state_reads_at_bound, self._state_read_cpu)
             self._passes_hour, self._passes_skipped, self._passes_run = hour, 0, 0
             self._cpu_inside = self._cpu_plan = self._cpu_draw = self._cpu_write = 0.0
             self._process_cpu_base = process
+            self._state_reads = self._state_reads_at_bound = 0
+            self._state_read_cpu = 0.0
             self._pass_reasons.clear()
             self._quiet_reasons.clear()
             self._write_seconds = []
