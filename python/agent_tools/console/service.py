@@ -2025,7 +2025,7 @@ waiting count and its quota; a sprint not out whose manager row is not `started`
 `working` leaves `_quota_held` (resumed without a send, no sentence). Then `idle.next_step` decides (it gives
 nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1380: no nudge and
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
-read it; a typed wait whose helper `helper_wait.liveness` reads gone, over `_sessions` and `_engine_states`, is
+read it; a typed wait whose helper `helper_wait.liveness` reads gone, over `_sessions` (and `_gone_sessions`) and `_engine_states` (and `_engine_earlier`), is
 passed as `helper_gone` and holds nothing, #2490, so the first check rules 6 to 10 allow nudges): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
 null; a sprint already marked gets `None` there, so no second row, and the mark never holds a nudge: a marked sprint below
 `idle.LIMIT`, or whose manager answered or whose work moved since the last nudge, is nudged as an unmarked one is, #2418), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
