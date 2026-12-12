@@ -4,15 +4,22 @@ Run: just agent-workflow-tests
 """
 import dataclasses
 import json
+import shutil
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 
+from agent_tools.console import nudge
+from agent_tools.console.engine_runs import EngineRuns
+
+from . import test_console_idle_service as idle_service
 from . import test_console_sprint_command as commands
 from .test_console_reports import REPORT
-from .test_console_engine_runs import DEAD, LIVE
+from .test_console_engine_runs import DEAD, LIVE, make_run
 from .test_console_sprint_command import run_sprint
 from .test_console_sprint_engine import BASE, ROOT, engine_state
 from .test_console_view import MIN, R, entry, idle_session, iso, line, session
+from .test_console_revive_service import T0
 from .test_console_writes import Case
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 
@@ -115,3 +122,25 @@ class HelperWaitStateTest(unittest.TestCase):
                 self.assertEqual(got["now_text"] == "waiting until", alive)
         with self.subTest("a session the registry does not list"):
             self.assertIsNone(self.shown(helper)["helper"]["alive"])
+
+
+class HelperWaitNudgeTest(idle_service.IdleCase):
+    def test_a_gone_helper_ends_the_wait_and_the_next_idle_check_nudges_the_manager(self):
+        svc, sid = self.idle_service()
+        root = tempfile.mkdtemp(prefix="helper-wait-runs-")
+        self.addCleanup(shutil.rmtree, root, True)
+        make_run(root, RUN, "sprint-moving.jsonl", issue=2490, project="owner/p01")
+        probe = [LIVE]
+        svc._engine = EngineRuns(root, alive=lambda pid, started: probe[0](pid, started))
+        svc.poll_engine_runs()
+        self.now[0] = T0 + 60
+        svc.send_report(sid, self.secret(sid), {
+            **REPORT, "wait_until": idle_service.at(T0 + 60 + 25 * 60), "wait_reason": REASON,
+            "wait_helper": {"kind": "delivery", "id": RUN}})
+        self.poll(svc, 400)
+        self.assertEqual(self.continues(), [])
+        probe[0] = DEAD
+        svc.poll_engine_runs()
+        self.poll(svc, 700)  # past the idle threshold, well before the wait's 1560 s
+        self.assertEqual(self.continues(), [
+            nudge.Nudge(sid, "continue", self.name(sid), "s-1", "work", "/srv/p01")])

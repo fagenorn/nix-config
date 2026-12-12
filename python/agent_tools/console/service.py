@@ -2024,7 +2024,8 @@ waiting count and its quota; a sprint not out whose manager row is not `started`
 `working` leaves `_quota_held` (resumed without a send, no sentence). Then `idle.next_step` decides (it gives
 nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1380: no nudge and
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
-read it): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
+read it; a typed wait whose helper `helper_wait.liveness` reads gone, over `_sessions` and `_engine_states`, is
+passed as `helper_gone` and holds nothing, #2490, so the first check rules 6 to 10 allow nudges): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
 null; a sprint already marked gets `None` there, so no second row, and the mark never holds a nudge: a marked sprint below
 `idle.LIMIT`, or whose manager answered or whose work moved since the last nudge, is nudged as an unmarked one is, #2418), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
 `answered_ms` and `moved_ms` (#2399), `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`; the latest
@@ -2253,7 +2254,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
+    action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, helper_wait, idle, inbox,
     folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -11404,7 +11405,7 @@ class ConsoleService(ActionPermit):
                 step = idle.next_step(sprint, waiting, session, self._active_ms(sprint, session),
                                       quota is not None, now, run_ms=self._run_moved(session),
                                       run_wait=self._run_wait(sprint, session, now), answered_ms=answered,
-                                      moved_ms=moved)
+                                      moved_ms=moved, helper_gone=self._helper_gone(sprint))
                 if step == idle.GIVE_UP:
                     status = sprint.report.status if sprint.report is not None else None
                     self._apply(self.log.append([(MANAGER_NO_PROGRESS, sprint.project_id, {
@@ -11542,6 +11543,12 @@ class ConsoleService(ActionPermit):
             self._finish_idle(sprint_id, None,
                               f"the nudge could not start: {type(error).__name__}: {error}")
 
+    def _helper_gone(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the helper the sprint's typed wait names reads gone (#2490)."""
+        report = sprint.report
+        return report is not None and helper_wait.liveness(
+            report.wait_helper, self._sessions.values(), self._engine_states) is False
+
     def _idle_due(self, sprint_id: str, forced: bool,
                   selected: str | None = None) -> tuple[sprints.SprintState, str] | None:
         """Under the ingest lock: the open sprint and its project's root while an idle nudge is still the step.
@@ -11562,7 +11569,8 @@ class ConsoleService(ActionPermit):
         step = idle.next_step(
             sprint, self._waiting(sprint), session, self._active_ms(sprint, session),
             self._quota_wait(sprint) is not None, now, forced, self._run_moved(session),
-            run_wait=self._run_wait(sprint, session, now), answered_ms=answered, moved_ms=moved)
+            run_wait=self._run_wait(sprint, session, now), answered_ms=answered, moved_ms=moved,
+            helper_gone=self._helper_gone(sprint))
         return (sprint, project.root) if step == idle.NUDGE else None
 
     def _working_now(self, observed: sessions.Observation) -> bool:
