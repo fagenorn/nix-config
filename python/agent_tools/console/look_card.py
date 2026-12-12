@@ -22,11 +22,13 @@ A card with a `before` mark, or with no `after` mark, is as given (the console j
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Callable
 
-from agent_tools.delivery import engine_ledger, look_shoot
+from agent_tools.delivery import engine_ledger
 
+HEAD = re.compile(r"[0-9a-f]{40}")  # `look_shoot.HEAD`'s shape; the console may not import it
 REFUSED = "sprint: refused before sending:"
 NEW_STATE_LINE = "This page state is new at this head and has no earlier picture."
 
@@ -66,7 +68,7 @@ def shoot_listing(question: dict, after: dict, run_dirs: Callable[[int], list[Pa
     look = question.get("look")
     issue, head = (look.get("issue"), look.get("head")) if isinstance(look, dict) else (None, None)
     if (not isinstance(after.get("file"), str) or not isinstance(issue, int) or isinstance(issue, bool)
-            or not isinstance(head, str) or not look_shoot.HEAD.fullmatch(head)):
+            or not isinstance(head, str) or not HEAD.fullmatch(head)):
         return None
     files = [os.path.realpath(m["file"]) for m in question["pictures"]
              if isinstance(m, dict) and isinstance(m.get("file"), str)]
