@@ -657,6 +657,23 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.take(12, kind="small", on_wait=lambda: waits.append("wait"), on_waited=lambda: None, wait_limit=1.0):
             self.assertEqual(waits, [])  # 8 GiB fits beside the held 1 GiB and the floor, so it passes the head
 
+    def test_a_never_fit_job_behind_another_waiter_is_not_told_it_runs_alone(self) -> None:
+        self.budget_host(available_gib=12.0)  # 2 GiB above the floor, 3 with the held 1 GiB: a 25 GiB and an unmeasured 8 GiB both never fit
+        directory = build_slot.slot_dir()
+        held = build_slot._take(directory, 12, build_slot.Claim("held", 1 << 30, time.time()))
+        self.addCleanup(os.close, held[1])
+        first = build_slot.join(directory, "first", False, 1, 25 << 30, "heavy")
+        self.addCleanup(build_slot.leave, first)
+        stamp = mock.patch.object(build_slot, "arrival_stamp", lambda: 1 + 10**9)  # the first has waited 1 s: far under the pass bound
+        stamp.start()
+        self.addCleanup(stamp.stop)
+        self.assertIsNone(build_slot.try_admit(directory, 12, first, build_slot.budget_admission()))
+        self.assertIn("THIS JOB RUNS ALONE", first.blocked)  # the first waiter is told
+        said: list[str] = []
+        self.wait_in_vain(said)  # behind it, the 8 GiB job never fits either
+        self.assertNotIn("RUNS ALONE", said[0])
+        self.assertTrue(said[0].endswith("only 1.0 GiB is free above the floor"), said[0])  # the ordinary blocker words
+
     def test_the_line_drains_for_a_first_waiter_that_runs_alone_once_the_bound_is_reached(self) -> None:
         self.alone_head(build_budget.ALONE_PASS_SECONDS)
         said: list[str] = []

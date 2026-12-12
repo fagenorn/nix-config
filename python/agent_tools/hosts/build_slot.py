@@ -72,6 +72,7 @@ claim it took with `used`/`used_at` at each reading (`publish_use`: one try unde
 a use older than 60 s, or stamped ahead of now, is stale, and it is gone when the next taker writes its claim. The never-fits judgement
 counts what each holder frees when it ends (`Claim.freeing`): its use while fresh, else its charge, so a holder that samples nothing
 counts at its charge; the budget sum and the `admitted`/`passed` figures stay on charges.
+Only the first waiter in service order is told that it runs alone (`_blocker`); a never-fit job behind it gets the ordinary words.
 A waiter that is refused says what blocks it (`_blocker`) in its waiting words, which show the effective budget and what cut it
 below the declared one; an engine heavy step or session says them on stderr."""
 
@@ -363,11 +364,13 @@ def budget_gib() -> float | None:
 
 
 def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, ahead: int | None, free: int,
-             alone_held: bool = False, alone_ahead: int | None = None, freeing: Sequence[int] | None = None) -> str:
+             alone_held: bool = False, alone_ahead: int | None = None, freeing: Sequence[int] | None = None,
+             first: bool = True) -> str:
     """In words, what keeps a job charged `mine` from starting: the count, the budget, the floor, or the reservation of the
     waiter that reserves, whose charge is `ahead` (None when this job reserves or none does); `free` is the memory above the
     floor now. `alone_held` is true while a holder runs alone, and `alone_ahead` is the charge of a first waiter that runs
-    alone and that nothing may pass now (None otherwise). `freeing` is what each holder frees when it ends (`Claim.freeing`)."""
+    alone and that nothing may pass now (None otherwise). `freeing` is what each holder frees when it ends (`Claim.freeing`). `first` is true when this job is the first in service
+    order: only the first waiter is told that it runs alone, a never-fit job behind it gets the ordinary words."""
     gib = build_budget.GIB
     if alone_held:
         return BUDGET_ALONE_HELD_TEXT
@@ -376,7 +379,7 @@ def _blocker(admission: build_budget.Admission, held: Sequence[int], mine: int, 
     if alone_ahead is not None:
         return BUDGET_ALONE_AHEAD_TEXT.format(ahead=alone_ahead / gib)
     ever = build_budget.most_free(held, admission.floor, freeing)
-    if build_budget.never_fits(mine, held, admission.floor, freeing):
+    if first and build_budget.never_fits(mine, held, admission.floor, freeing):
         return BUDGET_ALONE_TEXT.format(ever=ever / gib, minutes=build_budget.ALONE_PASS_SECONDS / 60)
     if len(held) >= build_budget.MAX_HOLDERS:
         return f"{build_budget.MAX_HOLDERS} jobs already run"
@@ -698,7 +701,7 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
                         and (admission.runs_alone(charges, line[0], freeing) or waited >= build_budget.ALONE_PASS_SECONDS))
             waiting.blocked = _blocker(admission, charges, min(line[seqs.index(ticket.seq)], cap),
                                        None if reserving is None or seqs[reserving] == ticket.seq else min(line[reserving], cap), free,
-                                       alone_held, head if draining else None, freeing)
+                                       alone_held, head if draining else None, freeing, seqs[0] == ticket.seq)
         return None
     waiting.blocked = ""
     pool = count if admission.budget is not None else min(count, build_budget.FALLBACK_COUNT)  # a fallback start takes one of the first four
