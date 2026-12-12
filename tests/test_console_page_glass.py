@@ -64,7 +64,7 @@ def environment_matches(at: tuple[str, ...], supported: bool, reduced: bool, wid
             if not supported:
                 return False
         elif REDUCED in prelude:
-            if not reduced or width_holds(prelude.replace(REDUCED, ""), width) is False:
+            if not reduced or not width_holds(prelude.replace(REDUCED, ""), width):  # a `not (...)` or any other remainder is no active block
                 return False
         elif not width_holds(prelude, width):
             return False
@@ -116,6 +116,12 @@ class GlassStyleTest(unittest.TestCase):
         self.assertRegex(joined, r"backdrop-filter\s*:\s*none")
         fields = [body for sel, body in reduced if "body::before" in sel]
         self.assertTrue(fields and all(declared(b, "display") == ["none"] for b in fields), "colour field layer stays shown")
+        # (4) Where the blur is supported and nothing is reduced, the colour-field layer paints its five gradients; elsewhere it stays hidden.
+        for supported, shown in ((True, "block"), (False, "none")):
+            for reduction in (False, True):
+                display = cascaded(self.blocks, "body::before", "display", supported, reduction)
+                self.assertEqual(display, shown if not reduction else "none", f"the colour-field layer displays {display} (supported={supported}, reduced={reduction})")
+        self.assertEqual(cascaded(self.blocks, "body::before", "background", True, False).count("radial-gradient("), 5, "the colour-field layer paints no five gradients")
 
     def test_each_blurred_panel_computes_a_real_blur_and_a_translucent_fill_where_supported_and_none_and_a_solid_fill_otherwise_at_a_phone_and_a_desk_width(self) -> None:
         # A `--glass-blur: none` or an opaque `--glass-fill` keeps every token and reference the test above reads, and so would pass it with the glass gone;
@@ -246,6 +252,17 @@ class GlassContrastTest(unittest.TestCase):
                 got = ratio(over(parse_colour(text, tokens), fill), fill)
                 if got < MIN_RATIO:
                     failures.append(f"{selector} ({text}) on {layer} over a white screenshot reads {got:.2f}:1")
+        # The capacity button in the sticky header lays its hover tint over the thick bar fill, over whatever screenshot scrolls beneath; its words read on both (G01).
+        header = over(parse_colour(resolved("var(--glass-fill-bar)", self.blocks, True, False), tokens), white)
+        hover = cascaded(self.blocks, '.btn-quiet:hover:not(:disabled):not([aria-disabled="true"])', "background", True, False)
+        self.assertIsNotNone(hover, "a quiet button has no hover tint")
+        hovered = over(parse_colour(resolved(hover, self.blocks, True, False), tokens), header)
+        for selector in (".cap-none", ".cap"):
+            text = cascaded(self.blocks, selector, "color", True, False)
+            self.assertIsNotNone(text, f"{selector} has no colour")
+            got = ratio(over(parse_colour(resolved(text, self.blocks, True, False), tokens), hovered), hovered)
+            if got < MIN_RATIO:
+                failures.append(f"{selector} ({text}) on the hovered capacity button over a white screenshot reads {got:.2f}:1")
         self.assertEqual(failures, [], f"under {MIN_RATIO}:1:\n" + "\n".join(failures))
 
     def test_main_stacks_above_the_side_column_so_the_goal_box_hanging_below_a_short_main_is_not_covered(self) -> None:
