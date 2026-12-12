@@ -645,6 +645,12 @@ class BuildSlotTest(unittest.TestCase):
         said, waits = small_job()
         self.assertEqual((waits, said), ([], ["started"]))  # the small job starts past the head, which no ending can make room for
 
+    def test_a_use_stamped_ahead_of_now_counts_at_the_charge_and_a_fresh_one_at_the_use(self) -> None:
+        gib, now = 1 << 30, time.time()
+        for used_at, freed in ((now - 1, 2 * gib), (now - 61, 8 * gib), (now + 30, 8 * gib)):  # fresh, older than 60 s, ahead of now
+            claim = build_slot.Claim("held", 8 * gib, now - 100, None, False, 2 * gib, used_at)
+            self.assertEqual(claim.freeing(now), freed, used_at - now)
+
     def test_an_alone_claim_whose_job_fits_on_a_fresh_reading_releases_the_pool_to_others(self) -> None:
         self.budget_host(available_gib=25.0)  # 15 GiB above the floor, under the 20 GiB the alone job is charged
         alone = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim("held", 20 << 30, time.time() - 1000, None, True))
@@ -775,7 +781,7 @@ class BuildSlotTest(unittest.TestCase):
         self.assertNotIn("history", said[0])
         self.assertNotIn("floor record", said[0])
 
-    def test_a_lock_file_with_no_claim_counts_8_gib_and_a_holder_that_is_killed_counts_nothing(self) -> None:
+    def test_a_lock_file_with_no_claim_counts_8_gib_a_killed_holder_counts_nothing_and_a_leaked_alone_claim_keeps_its_charge(self) -> None:
         gib = 1 << 30
         directory = build_slot.slot_dir()
         admission = self.budget_admission(30)
@@ -805,7 +811,8 @@ class BuildSlotTest(unittest.TestCase):
         os.close(after[1])
         build_slot.leave(big)
 
-        # an alone claim whose holder is killed while a child keeps the descriptor: the file stays locked, the claim holds nothing
+        # an alone claim whose holder is killed while a child keeps the descriptor: the file stays locked, the claim keeps its
+        # charge (the child may still use memory) and drops its alone flag
         leaked, child = self.claim_holder("leaked", 25 * gib, alone=True, child=True)
         path = directory / "slot-0.lock"
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["holder"], leaked.pid)
@@ -813,8 +820,12 @@ class BuildSlotTest(unittest.TestCase):
         leaked.kill()
         leaked.wait()  # reaped: its pid is gone, the child lives
         os.kill(child, 0)
-        self.assertEqual(build_slot.held_claims(directory, 12), [])
-        waiter = build_slot.join(directory, "after-leak", False, 10, 25 * gib, "k")
+        self.assertEqual([(claim.charge, claim.alone) for claim in build_slot.held_claims(directory, 12)], [(25 * gib, False)])
+        big = build_slot.join(directory, "big-after-leak", False, 10, 25 * gib, "k")
+        self.addCleanup(build_slot.leave, big)
+        self.assertIsNone(build_slot.try_admit(directory, 12, big, admission))  # 25 kept + 25 > 30
+        build_slot.leave(big)
+        waiter = build_slot.join(directory, "after-leak", False, 11, 4 * gib, "k")
         self.addCleanup(build_slot.leave, waiter)
         admitted = build_slot.try_admit(directory, 12, waiter, admission)
         self.assertIsNotNone(admitted)  # the pool is not held alone
@@ -868,8 +879,8 @@ class BuildSlotTest(unittest.TestCase):
         end_inner()
         self.assertEqual(charge(), gib // 2)
 
-        # two children in different processes: A reads the claim and then waits for B's raise to land, so an unserialised
-        # write of A's would come after B's and take it back
+        # two children in different processes: A reads the claim, then waits for B's raise to land, then goes on with the claim
+        # it read before, so an unserialised write of A's would come after B's and take it back
         child = (
             "import os, sys, time\nfrom pathlib import Path\nfrom agent_tools.hosts import build_slot\n"
             "role, fd, flags, file = sys.argv[1], int(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4])\n"
@@ -881,9 +892,10 @@ class BuildSlotTest(unittest.TestCase):
             "if role == 'a':\n"
             "    real = build_slot._read_claim\n"
             "    def read(descriptor):\n"
+            "        earlier = real(descriptor)\n"
             "        (flags / 'a-read').touch()\n"
             "        wait('b-raised', 1.0)\n"
-            "        return real(descriptor)\n"
+            "        return earlier\n"
             "    build_slot._read_claim = read\n"
             f"    end = build_slot._raise_claim(slot, {10 * gib}, 'mid')\n"
             "else:\n"

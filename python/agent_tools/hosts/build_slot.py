@@ -77,10 +77,10 @@ counts at its charge; the budget sum and the `admitted`/`passed` figures stay on
 Only the first waiter in service order is told that it runs alone (`_blocker`); a never-fit job behind it gets the ordinary words.
 A claim records its holder's pid (`holder`, written by `_take`). While a file is locked and its claim says `alone`, a holder that is dead
 (`os.kill(pid, 0)` raises ESRCH; EPERM counts as alive) leaves a leaked claim, which a child that kept the descriptor holds locked: `held_claims`
-leaves it out, so it neither holds the pool alone nor takes a charge, and `_take` still skips the file. The first `_admit_by_budget` pass under
+returns it without its `alone` flag, so it no longer holds the pool alone but keeps its charge (the child may still use memory), and `_take` still skips the file. The first `_admit_by_budget` pass under
 `queue.lock` that finds one rewrites it with `orphaned` and stamps the file (`_orphan_claims`); the pid is read no more after that, and
 `last_ended` counts the stamp of an orphaned claim's file though it is locked. A reused pid reads as alive and keeps the pool held, only
-until the child closes the descriptor. A non-alone claim with a dead holder keeps its charge.
+until the child closes the descriptor. A non-alone claim with a dead holder keeps its charge too.
 A waiter that is refused says what blocks it (`_blocker`) in its waiting words, which show the effective budget and what cut it
 below the declared one; an engine heavy step or session says them on stderr."""
 
@@ -260,8 +260,8 @@ class Claim:
     orphaned: bool = False
 
     def leaked(self) -> bool:
-        """True for an alone claim whose holder is dead, or that is marked `orphaned`: it holds nothing, though a surviving child
-        may keep its file locked. Any other claim, a non-alone one with a dead holder included, keeps its charge."""
+        """True for an alone claim whose holder is dead, or that is marked `orphaned`: it no longer holds the pool alone, though a
+        surviving child may keep its file locked and still use the charge, which it keeps (`held_claims` drops only the flag)."""
         return self.alone and (self.orphaned or (self.holder is not None and _process_gone(self.holder)))
 
     def freeing(self, now: float) -> int:
@@ -346,8 +346,9 @@ def held_claims(directory: Path, count: int) -> list[Claim]:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
-                if not (claim := _read_claim(descriptor)).leaked():  # a leaked alone claim holds nothing, whoever keeps the file
-                    claims.append(claim)
+                claim = _read_claim(descriptor)
+                # a leaked alone claim drops its flag and keeps its charge: the child that kept the file may still use memory
+                claims.append(dataclasses.replace(claim, alone=False) if claim.leaked() else claim)
         finally:
             os.close(descriptor)
     return claims
