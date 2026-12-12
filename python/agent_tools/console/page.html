@@ -620,7 +620,7 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   #projects > * { min-width: 0; }
   #projects > .lane-top { order: 1; }
   #projects > .sprint-blocks ~ :not(.paused-fold) { order: 2; }
-  .paused-fold > summary { display: flex; align-items: center; min-height: 44px; }
+  .paused-fold > summary { min-height: 44px; box-sizing: border-box; padding: 12px 0; } /* stays a list item: its marker is the triangle "Show the report" shows */
   #digest { margin-top: 24px; }
   .side { margin-top: 24px; }
   .turn-count { margin-top: 8px; font-size: .875rem; }

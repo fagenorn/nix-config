@@ -76,6 +76,19 @@ class PausedFoldTest(unittest.TestCase):
         self.assertIn(hide, guarded, "a browser without ::details-content keeps the summary, the only way to open the rows")
 
 
+    def test_the_phone_summary_keeps_the_disclosure_triangle_that_turns_when_open(self) -> None:
+        css = PAGE.read_text(encoding="utf-8")
+        phone = css[css.index("@media (max-width: 480px) {"):]
+        rules = [line for line in phone.splitlines() if line.strip().startswith(".paused-fold > summary {")]
+        self.assertEqual(len(rules), 1, "the phone has one rule for the fold's summary")
+        rule = rules[0]
+        # `display: flex` or `list-style: none` on a summary removes its marker, the triangle "Show the report" shows (#2635).
+        self.assertNotRegex(rule, r"display:\s*(?!list-item)", "the summary stays a list item, which carries the marker")
+        self.assertNotRegex(rule, r"list-style", "the summary keeps the browser's own marker, which turns when the fold opens")
+        self.assertNotIn("-webkit-details-marker", css[css.index(".paused-fold"):css.index(".sprint {")])
+        self.assertIn("min-height: 44px", rule, "the tap target stays 44 px")
+
+
 class LaneWhatTest(unittest.TestCase):
     def test_the_phone_line_reads_its_hours_from_the_lane_window_constant(self) -> None:
         (snap,) = render([LANE_START, {"frame": {**frame(), "time": TIME}}, {"snapshot": True}])
