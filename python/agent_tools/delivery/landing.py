@@ -301,7 +301,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (dotnet_format_lint, engine_ledger, engine_trials, issue_branch, land_tally, lock_child,
+from agent_tools.delivery import (calibration_body, dotnet_format_lint, engine_ledger, engine_trials, issue_branch, land_tally, lock_child,
                                   look_approval, stdin_args, touched_tests, unrelated_red)
 from agent_tools.delivery.lock_child import Failure
 from agent_tools.delivery.rereview_brief import abbreviates
@@ -533,17 +533,7 @@ def calibration_text(holder: str | None) -> str:
         return ""
     if not found:
         return "Review calibration: on; the independent review held no finding."
-    head = (f"Review calibration: on; the independent review held {len(found)} findings as not a fault, "
-            "which started no fix round and stay stored with the run: ")
-    shown: list[str] = []
-    for number, finding in enumerate(found):
-        text = guard_safe(f"{finding['severity']} {finding['class']}{' ' + finding['rule'] if finding['rule'] else ''}: "
-                          f"{finding['summary']}")
-        if len((head + "; ".join([*shown, text])).encode("utf-8")) > FINDINGS_BYTES and shown:
-            shown.append(f"and {len(found) - number} more; the run's stored independent results list every one")
-            break
-        shown.append(text)
-    return head + "; ".join(shown)
+    return calibration_body.held_sentence(found, FINDINGS_BYTES, guard_safe)
 
 
 def prepare(args: argparse.Namespace) -> dict:

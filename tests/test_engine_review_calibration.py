@@ -3,6 +3,7 @@ independent review's findings starts a fix round. Pure calls: the calibration st
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -12,8 +13,8 @@ from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import (engine_ledger, engine_rounds, engine_trials, independent_review, land_tally, landing,
-                                  trial_report)
+from agent_tools.delivery import (calibration_body, engine_ledger, engine_rounds, engine_trials, independent_review,
+                                  land_tally, landing, trial_report)
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_procedure_copies import PROCEDURES
@@ -240,3 +241,49 @@ class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
             "important rule P17: I3 src/d.py:6 no test pins it. class: rule P17")
         self.assertEqual(landing.calibration_text(self.delivery_with(engine_trials.read({}))), "")
         self.assertEqual(landing.calibration_text(None), "")
+
+
+GUARD_SOURCE = Path(__file__).resolve().parents[1] / "home/common/claude-code/lifecycle_guard.py"
+
+
+class HeldSentenceTest(unittest.TestCase):
+    """The held-findings sentence of the pull request body: inert issue citations and a hard byte budget."""
+
+    def finding(self, summary):
+        return dict(STYLE, summary=summary)
+
+    def test_a_closing_phrase_quoted_by_a_held_finding_settles_no_issue_in_the_look_gate(self):
+        spec = importlib.util.spec_from_file_location("lifecycle_guard_calibration", GUARD_SOURCE)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        quote = ("the commit says Fixes #123, closes example/project#124 and resolves "
+                 "https://github.com/example/project/issues/125")
+
+        body = calibration_body.held_sentence([self.finding(quote)], 6000, landing.guard_safe)
+
+        self.assertEqual(guard.look_issue_numbers("topic", quote, "example/project"), [123, 124, 125])  # the control
+        self.assertEqual(guard.look_issue_numbers("topic", body, "example/project"), [])
+        self.assertIn("Fixes # 123", body)
+
+    def test_an_oversized_first_finding_is_cut_to_the_budget_and_the_rest_are_counted(self):
+        found = [self.finding("x" * 9000 + "%"), self.finding("second"), self.finding("third")]
+
+        body = calibration_body.held_sentence(found, 1000, landing.guard_safe)
+
+        self.assertLessEqual(len(body.encode("utf-8")), 1000)
+        self.assertTrue(body.endswith("and 2 more; the run's stored independent results list every one"), body)
+        self.assertNotIn("second", body)
+
+    def test_the_notice_is_inside_the_budget_when_a_later_finding_does_not_fit(self):
+        found = [self.finding("a" * 300), self.finding("b" * 300), self.finding("c" * 300)]
+
+        body = calibration_body.held_sentence(found, 900, landing.guard_safe)
+
+        self.assertLessEqual(len(body.encode("utf-8")), 900)
+        self.assertIn("; and 1 more;", body)
+        self.assertNotIn("ccc", body)
+
+    def test_findings_that_fit_are_all_shown_without_a_notice(self):
+        body = calibration_body.held_sentence([self.finding("one"), self.finding("two")], 6000, landing.guard_safe)
+
+        self.assertTrue(body.endswith("important style: one; important style: two"), body)
