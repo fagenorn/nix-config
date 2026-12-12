@@ -5672,6 +5672,7 @@ class ConsoleService(ActionPermit):
         self._guest_thread: threading.Thread | None = None
         self._server = ConsoleServer(port, self)
         try:
+            self._start.begin(self._stop, self.process_cpu_clock, self.cpu_meter.first)  # before the replay and the first polls, so a slow start is sampled at two minutes (#2728)
             if self._guest_socket_path is not None:
                 try:
                     self._guest_server = GuestServer(self._guest_socket_path, self)
@@ -5744,6 +5745,7 @@ class ConsoleService(ActionPermit):
             self._build_first_view()
             self._start.first_view_built()  # what the passes added so far is the first view's; later ones are `passes`
         except BaseException:
+            self._stop.set()  # the start line's thread ends with a construction that failed
             if self.log is not None:
                 self.log.close()
             self._server.server_close()
@@ -14260,7 +14262,6 @@ class ConsoleService(ActionPermit):
         self._spend_thread = threading.Thread(
             target=self._spend_loop, name=SPEND_THREAD, daemon=True)
         self._spend_thread.start()
-        self._start.begin(self._stop, self.process_cpu_clock, self.cpu_meter.first)
         if self._prober is not None or self._signin_reader is not None:
             self._probe_thread = threading.Thread(
                 target=self._probe_loop, name=PROBE_LOOP_THREAD, daemon=True)

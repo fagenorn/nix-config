@@ -22,7 +22,7 @@ The service's use (#2728). `ConsoleService` makes the record at construction wit
 `memory_reader_for(sys.platform)`). It marks `state_read` at the first answered state read of either door, `view` at the first version
 bump and `spend` at the first spend read (`mark(name, at=...)`: `at` is the moment the spend became readable, so the read of memory runs
 after the service's lock is let go). `add_pass(inside)` adds the inside seconds of each pass and `first_view_built()` moves what the passes
-so far added to `first_view`, so `passes` counts the passes after it. `begin(stop, process_clock, first)` starts the thread named
+so far added to `first_view`, so `passes` counts the passes after it. `begin(stop, process_clock, first)` starts, at the top of construction and before the store's replay and the first polls, the thread named
 `THREAD`, which waits for the record's age to reach `TWO_MINUTES`, independent of the poll rounds, and writes the line; `write(end,
 process_clock, first)` is the one writer, steps `boot`, `first_view`, `passes` and the meter's own (`store`, `fold`, `first_polls`, the
 `outside` parts of `first()`). A console that closes first writes it with `end=closed`. A line that cannot be written is lost, and the

@@ -7,7 +7,6 @@ import http.client
 import io
 import itertools
 import threading
-import time
 from unittest import mock
 
 from agent_tools.console import service, start_cost
@@ -136,16 +135,40 @@ class StartLineTest(Case):
         [line] = lines_of(err)
         self.assertRegex(line, r"^console: start closed at=30\.00 ")
 
-        # Case B: the start thread writes the one line at two minutes with no poll round to carry it, and the close after it none.
+        # Case B: the start thread writes the one line when the fake clock reaches two minutes, and neither a poll round at 125 s and
+        # 300 s nor the close after them adds one. The thread's wait is real and short (an eighth of a second) and it looks at the fake clock after it.
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            svc = self.start(started=time.monotonic() - 119.8, session_poll_seconds=3600, verify_signature=False)
-            deadline = time.monotonic() + 10
-            while not lines_of(err) and time.monotonic() < deadline:
-                time.sleep(0.02)
+            svc = self.start(monotonic=lambda: now[0], started=now[0] - 119.875, session_poll_seconds=3600, verify_signature=False)
+            now[0] += 0.125
+            svc._start._thread.join(10)
+            self.assertFalse(svc._start._thread.is_alive(), "the thread wrote the line and ended")
+            for age in (125.0, 300.0):
+                now[0] = 1000.0 - 119.875 + age
+                svc._poll_round()
             svc.close()
         [line] = lines_of(err)
-        self.assertRegex(line, r"^console: start two_minutes at=120\.\d\d ")
+        self.assertRegex(line, r"^console: start two_minutes at=120\.00 ")
+
+    def test_a_start_slower_than_two_minutes_is_sampled_at_two_minutes_before_its_later_work(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [1000.0]
+        armed, err = [], io.StringIO()
+        events = EventLog.events
+
+        def slow(log, *args, **kwargs):  # the replay of the store: the clock reaches two minutes inside it, and the line must be written there
+            now[0] += 0.125
+            threads = [thread for thread in threading.enumerate() if thread.name == start_cost.THREAD]
+            armed.append(bool(threads))
+            for thread in threads:
+                thread.join(10)
+            return events(log, *args, **kwargs)
+
+        with contextlib.redirect_stderr(err), mock.patch.object(EventLog, "events", slow):
+            self.start(monotonic=lambda: now[0], started=now[0] - 119.875, session_poll_seconds=3600, verify_signature=False)
+        self.assertEqual(armed, [True])
+        [line] = [line for line in err.getvalue().splitlines() if line.startswith("console: start ")]
+        self.assertRegex(line, r"^console: start two_minutes at=120\.00 state_read=- view=- spend=- ")
 
     def test_a_spend_scan_open_at_the_sample_is_in_the_spend_step(self):
         support.write_registry(self.registry, support.entries(2))
