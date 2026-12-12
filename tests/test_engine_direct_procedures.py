@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, engine_session, engine_shell, issue_setup,
+from agent_tools.delivery import (brief_evidence, engine_core, engine_reply, engine_session, engine_standards, issue_setup,
                                   outline_record, procedure_check)
 from agent_tools.delivery.engine_core import RunGroup, Stop
 from agent_tools.delivery.engine_graders import GRADERS, dropped
@@ -306,10 +306,10 @@ class DirectProcedureTest(unittest.TestCase):
             self.assertEqual(named(lines), [])
         with self.subTest("standards section"):
             path = "STANDARDS-PATH-MARKER"
-            section = engine_shell.standards_section([path])
+            section = engine_standards.standards_section([path])
             self.assertIn(path, section)
             self.assertEqual(named(section.replace(path, "").splitlines()), [])
-            self.assertEqual(engine_shell.standards_section([]), "")
+            self.assertEqual(engine_standards.standards_section([]), "")
         with self.subTest("render labels"):
             self.assertEqual(named([label for _, label in outline_record.PLAN_FIELD_LABELS]), [])
         with self.subTest("positive control"):  # a brief line of the new wording that names a tool, collected as a real one is

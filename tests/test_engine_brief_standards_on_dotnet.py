@@ -10,7 +10,7 @@ import json
 import unittest
 from pathlib import Path
 
-from agent_tools.delivery import brief_evidence, engine_shell
+from agent_tools.delivery import brief_evidence, engine_standards
 from tests.engine_fixture import AdoptedFixtures
 from tests.engine_plan_fixtures import PLANNED_REPLIES
 from tests.engine_stubbed_world import StubbedRun
@@ -21,7 +21,7 @@ TIER = "integration"  # the whole delivery runs the engine as a child process
 FIXTURES = AdoptedFixtures()
 BODY = ("Add a greet() function to the fixture module, next to `secrets/x.yaml`.\n\n## Acceptance criteria\n\n"
         "- [ ] [code] greet() returns the greeting\n")
-SECTION_HEAD = engine_shell.standards_section(["/x"]).splitlines()[0]
+SECTION_HEAD = engine_standards.standards_section(["/x"]).splitlines()[0]
 
 
 def setUpModule() -> None:
@@ -57,7 +57,7 @@ class BriefStandardsTest(unittest.TestCase):
         paths = json.loads(contract_path(run).read_text("utf-8"))["bindings"]["paths"]["standards"]
         self.assertTrue(paths)
         for step, prompt in prompts.items():
-            self.assertIn(engine_shell.standards_section([str(run.fixture.root / path) for path in paths]), prompt, step)
+            self.assertIn(engine_standards.standards_section([str(run.fixture.root / path) for path in paths]), prompt, step)
 
         _, plain = self.delivered(standards=[])
 
