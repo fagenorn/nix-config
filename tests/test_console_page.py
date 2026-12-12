@@ -1365,9 +1365,10 @@ def asking(entry: dict, *threads: dict) -> dict:
         "label": "Questions", "count": len(threads), "threads": list(threads)}}
 
 
-def thread(*questions: dict, follow_up: bool | None = None) -> dict:
+def thread(*questions: dict, follow_up: bool | None = None, last_seq: int | None = None) -> dict:
     """One question thread as the view carries it, oldest question first, its id the first question's id."""
     return {"id": questions[0]["id"], "questions": list(questions),
+            **({} if last_seq is None else {"last_seq": last_seq}),
             "follow_up": questions[-1]["state"] == "answered" if follow_up is None else follow_up}
 
 
@@ -1380,8 +1381,15 @@ class PageAskTest(unittest.TestCase):
     question = "what does production show?"
 
     @staticmethod
-    def found(snap: dict, cls: str) -> list:
+    def rows(snap: dict, cls: str) -> list:
+        """The nodes of one role in the project rows (#projects)."""
         return [n for n in nodes(snap["projects"]) if has_class(n, cls)]
+
+    @staticmethod
+    def found(snap: dict, cls: str) -> list:
+        """The nodes of one role in the chat box, which holds the question's field and its working rows."""
+        (chat,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+        return [n for n in nodes(chat) if has_class(n, cls)]
 
     @staticmethod
     def read(snap: dict, cls: str) -> list:
@@ -1389,18 +1397,20 @@ class PageAskTest(unittest.TestCase):
 
     def sent(self, *after: dict) -> list:
         return [self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
-                {"type": {"class": "ask-text", "text": self.question}}, *after]
+                {"type": {"class": "chat-text", "text": self.question}}, *after]
 
     def test_every_project_offers_one_ask_control(self) -> None:
-        (snap,) = render([self.begin, {"frame": view([project(0, []), project(1, [], quiet=True)])},
-                          {"snapshot": True}])
-        self.assertEqual([full(n) for n in self.found(snap, "ask-open")],
+        snap, pressed = render([self.begin, {"frame": view([project(0, []), project(1, [], quiet=True)])},
+                                {"snapshot": "page"}, {"click": "ask-open"}, {"snapshot": "page"}])
+        self.assertEqual([full(n) for n in self.rows(snap, "ask-open")],
                          ["Ask a question", "Ask a question"])
-        self.assertEqual(self.found(snap, "ask-text"), [])
-        self.assertEqual([full(n) for n in self.found(snap, "asks-project")], ["owner/p00"])
+        self.assertEqual(self.rows(snap, "ask-text"), [])
+        self.assertEqual([full(n) for n in self.rows(snap, "asks-project")], ["owner/p00"])
+        self.assertEqual(self.rows(pressed, "ask-text"), [])
+        self.assertEqual(len(self.found(pressed, "chat-text")), 1)
 
     def test_a_quiet_line_holds_ask_beside_give_it_a_goal(self) -> None:
-        (snap,) = render([self.begin, {"frame": view([project(1, [], quiet=True)])}, {"snapshot": True}])
+        (snap,) = render([self.begin, {"frame": view([project(1, [], quiet=True)])}, {"snapshot": "page"}])
         (line,) = [n for n in nodes(snap["projects"]) if n["tag"] == "li" and has_class(n, "line")
                    and has_class(n, "project")]
         (acts,) = [c for c in line["children"] if has_class(c, "line-acts")]
@@ -1411,9 +1421,9 @@ class PageAskTest(unittest.TestCase):
         first = ask(id="q8")
         entry = asking(project(0, [], quiet=True), thread(ASK_BACK), thread(ASK_ANSWERED, first))
         closed, folded, opened = render([
-            self.begin, {"frame": view([entry])}, {"snapshot": True},
-            {"open": "questions:owner/p00"}, {"snapshot": True},
-            {"click": "thread-open", "nth": 1}, {"snapshot": True}])
+            self.begin, {"frame": view([entry])}, {"snapshot": "page"},
+            {"open": "questions:owner/p00"}, {"snapshot": "page"},
+            {"click": "thread-open", "nth": 1}, {"snapshot": "page"}])
 
         def fold(snap: dict) -> dict:
             (found,) = [n for n in nodes(snap["projects"]) if n["key"] == "questions:owner/p00"]
@@ -1427,9 +1437,9 @@ class PageAskTest(unittest.TestCase):
         self.assertIn("and 1 follow-up", full(listed[1]["children"][0]))
         self.assertNotIn("follow-up", full(listed[0]["children"][0]))
         self.assertIs(folded["reading"]["hidden"], True)
-        self.assertEqual([n["expanded"] for n in self.found(opened, "thread-open")], ["false", "true"])
+        self.assertEqual([n["expanded"] for n in self.rows(opened, "thread-open")], ["false", "true"])
         for cls in ("ask", "ask-answer"):
-            self.assertEqual(self.found(opened, cls), [], cls)
+            self.assertEqual(self.rows(opened, cls), [], cls)
         (heading,) = self.read(opened, "reading-question")
         self.assertEqual(full(heading), ASK_ANSWERED["question"])
         rows = self.read(opened, "ask")
@@ -1438,33 +1448,15 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual([full(n) for n in self.read(opened, "ask-state")], ["Working on it"])
         self.assertEqual([full(n) for n in self.read(opened, "ask-answer")], [ASK_ANSWERED["answer"]])
 
-    def test_ask_opens_a_labelled_field_that_escape_or_cancel_closes(self) -> None:
-        escape = {"key": "Escape", "on": "ask-text"}
-        opened, typed, kept, cancelled, again = render([
-            self.begin, {"frame": view([project(0, [])])}, {"click": "ask-open"}, {"snapshot": True},
-            {"type": {"class": "ask-text", "text": "routes"}}, {"snapshot": True},
-            escape, {"snapshot": True},
-            {"click": "ask-cancel"}, {"snapshot": True},
-            {"click": "ask-open"}, escape, {"snapshot": True}])
-        (field,) = self.found(opened, "ask-text")
-        self.assertEqual((field["tag"], field["label"]), ("textarea", "Question about owner/p00"))
-        self.assertEqual(field["placeholder"], "What do you want to know about this project?")
-        self.assertEqual(role(opened["active"]), "ask-text")
-        self.assertIs(self.found(opened, "ask-send")[0]["disabled"], True)
-        self.assertIs(self.found(typed, "ask-send")[0]["disabled"], False)
-        self.assertEqual(len(self.found(kept, "ask-text")), 1)
-        self.assertEqual(self.found(cancelled, "ask-text"), [])
-        self.assertEqual(self.found(again, "ask-text"), [])
-
     def test_sending_posts_the_question_and_shows_it_working_before_the_answer(self) -> None:
         working = view([asking(project(0, []), thread(ASK_WORKING))])
         answered = view([asking(project(0, []), thread(ASK_ANSWERED))])
         a, b, c, d, gone = render([
-            *self.sent({"hold": True}, {"click": "ask-send"}, {"snapshot": True},
-                       {"release": {"status": 204, "text": ""}}, {"snapshot": True},
-                       {"frame": working}, {"snapshot": True},
-                       {"frame": answered}, {"snapshot": True},
-                       {"frame": view([asking(project(0, []))])}, {"snapshot": True})])
+            *self.sent({"hold": True}, {"click": "chat-send"}, {"snapshot": "page"},
+                       {"release": {"status": 204, "text": ""}}, {"snapshot": "page"},
+                       {"frame": working}, {"snapshot": "page"},
+                       {"frame": answered}, {"snapshot": "page"},
+                       {"frame": view([asking(project(0, []))])}, {"snapshot": "page"})])
         (post,) = b["posts"]
         self.assertEqual(post["url"], "/api/project-question")
         self.assertEqual(json.loads(post["body"]),
@@ -1473,10 +1465,10 @@ class PageAskTest(unittest.TestCase):
         (row,) = self.found(a, "ask")
         self.assertTrue(full(self.found(a, "ask-question")[0]).startswith(self.question))
         self.assertEqual(full(self.found(a, "ask-state")[0]), "Sending\u2026")
-        self.assertIs(self.found(a, "ask-send")[0]["disabled"], True)
+        self.assertIs(self.found(a, "chat-send")[0]["disabled"], True)
         (row,) = self.found(b, "ask")
         self.assertEqual(full(self.found(b, "ask-state")[0]), "Working on it")
-        self.assertEqual(self.found(b, "ask-text")[0]["value"], "")
+        self.assertEqual(self.found(b, "chat-text")[0]["value"], "")
         self.assertEqual(self.found(c, "ask"), [])
         (row,) = self.read(c, "ask")
         self.assertEqual(full(self.read(c, "ask-state")[0]), "Working on it")
@@ -1488,34 +1480,12 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(self.found(gone, "ask"), [])
         self.assertEqual(self.read(gone, "ask"), [])
 
-    def test_closing_the_box_keeps_an_accepted_question_working_until_the_view_carries_it(self) -> None:
-        working = view([asking(project(0, []), thread(ASK_WORKING))])
-        accepted, closed, after_frame = render([
-            *self.sent({"click": "ask-send"}, {"snapshot": True},
-                       {"click": "ask-cancel"}, {"snapshot": True},
-                       {"frame": working}, {"snapshot": True})])
-        self.assertEqual(len(self.found(accepted, "ask")), 1)
-        self.assertEqual(self.found(closed, "ask-text"), [])
-        (row,) = self.found(closed, "ask")
-        self.assertEqual(full(self.found(closed, "ask-state")[0]), "Working on it")
-        self.assertEqual(self.found(after_frame, "ask"), [])
-        (row,) = self.read(after_frame, "ask")
-        self.assertEqual(full(self.read(after_frame, "ask-state")[0]), "Working on it")
-
-    def test_closing_the_box_before_the_console_answers_still_shows_the_question_working(self) -> None:
-        snap, = render([
-            *self.sent({"hold": True}, {"click": "ask-send"}, {"click": "ask-cancel"},
-                       {"release": {"status": 204, "text": ""}}, {"snapshot": True})])
-        self.assertEqual(self.found(snap, "ask-text"), [])
-        (row,) = self.found(snap, "ask")
-        self.assertEqual(full(self.found(snap, "ask-state")[0]), "Working on it")
-
     def test_each_state_reads_as_one_plain_line_and_a_question_back_reads_as_a_question(self) -> None:
         threads = [(ASK_BACK, thread(ASK_BACK)), (ASK_FAILED, thread(ASK_FAILED)),
                    (ASK_TIMED, thread(ASK_TIMED)), (ASK_WORKING, thread(ASK_WORKING))]
         steps = [self.begin, {"frame": view([asking(project(0, []), *(t for _, t in threads))])}]
         for index in range(len(threads)):
-            steps += [{"click": "thread-open", "nth": index}, {"snapshot": True}]
+            steps += [{"click": "thread-open", "nth": index}, {"snapshot": "page"}]
         snaps = render(steps)
         for snap, (question, _) in zip(snaps, threads):
             (heading,) = self.read(snap, "reading-question")
@@ -1545,27 +1515,38 @@ class PageAskTest(unittest.TestCase):
         for answer, reason in cases:
             with self.subTest(reason=reason):
                 refused, cleared = render([
-                    *self.sent(answer, {"click": "ask-send"}, {"snapshot": True},
-                               {"append": {"class": "ask-text", "text": "?"}}, {"snapshot": True})])
-                self.assertEqual(full(self.found(refused, "ask-reason")[0]), reason)
-                self.assertEqual(self.found(refused, "ask-text")[0]["value"], self.question)
+                    *self.sent(answer, {"click": "chat-send"}, {"snapshot": "page"},
+                               {"append": {"class": "chat-text", "text": "?"}}, {"snapshot": "page"})])
+                self.assertEqual(full(self.found(refused, "chat-reason")[0]), reason)
+                self.assertEqual(self.found(refused, "chat-text")[0]["value"], self.question)
                 self.assertEqual(self.found(refused, "ask"), [])
-                self.assertEqual(full(self.found(cleared, "ask-reason")[0]), "")
+                self.assertEqual(full(self.found(cleared, "chat-reason")[0]), "")
+
+    def test_an_accepted_question_stays_working_in_the_chat_until_the_view_carries_it(self) -> None:
+        working = view([asking(project(0, []), thread(ASK_WORKING))])
+        accepted, after_frame = render([
+            *self.sent({"click": "chat-send"}, {"snapshot": "page"},
+                       {"frame": working}, {"snapshot": "page"})])
+        (row,) = self.found(accepted, "ask")
+        self.assertEqual(full(row["children"][1]), "Working on it")
+        self.assertEqual(self.found(after_frame, "ask"), [])
+        (row,) = self.read(after_frame, "ask")
+        self.assertEqual(full(self.read(after_frame, "ask-state")[0]), "Working on it")
 
     def test_a_credential_refusal_reads_plainly_and_clears_the_paste(self) -> None:
         # A synthetic Hugging Face token, split so no scanner reads it as one.
         secret = "h" + "f_" + "abcd12" * 5
         paste = "my key is " + secret
         steps = [self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
-                 {"type": {"class": "ask-text", "text": paste}},
+                 {"type": {"class": "chat-text", "text": paste}},
                  {"respond": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-                 {"click": "ask-send"}, {"snapshot": True},
-                 {"frame": view([asking(project(0, []))])}, {"snapshot": True}]
+                 {"click": "chat-send"}, {"snapshot": "page"},
+                 {"frame": view([asking(project(0, []))])}, {"snapshot": "page"}]
         for snap in render(steps):
-            self.assertEqual(full(self.found(snap, "ask-reason")[0]), project_question.CREDENTIAL)
-            self.assertEqual(self.found(snap, "ask-text")[0]["value"], "")
+            self.assertEqual(full(self.found(snap, "chat-reason")[0]), project_question.CREDENTIAL)
+            self.assertEqual(self.found(snap, "chat-text")[0]["value"], "")
             self.assertEqual(self.found(snap, "ask"), [])
-            self.assertNotIn(secret, json.dumps(snap["projects"]))
+            self.assertNotIn(secret, json.dumps(snap["page"]))
             self.assertEqual(
                 [p["url"] for p in snap["posts"] if p["url"] == "/api/project-question"],
                 ["/api/project-question"])
@@ -1574,86 +1555,116 @@ class PageAskTest(unittest.TestCase):
         paste = "my key is " + "h" + "f_" + "abcd12" * 5
         (snap,) = render([
             self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
-            {"type": {"class": "ask-text", "text": paste}}, {"hold": True}, {"click": "ask-send"},
-            {"append": {"class": "ask-text", "text": " ?"}},
+            {"type": {"class": "chat-text", "text": paste}}, {"hold": True},
+            {"click": "chat-send"}, {"append": {"class": "chat-text", "text": " ?"}},
             {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-            {"snapshot": True}])
-        self.assertEqual(self.found(snap, "ask-text")[0]["value"], "")
-        self.assertEqual(full(self.found(snap, "ask-reason")[0]), project_question.CREDENTIAL)
+            {"snapshot": "page"}])
+        self.assertEqual(self.found(snap, "chat-text")[0]["value"], "")
+        self.assertEqual(full(self.found(snap, "chat-reason")[0]), project_question.CREDENTIAL)
+
+    def test_a_credential_refusal_drops_every_copy_of_the_paste_from_a_draft_that_pasted_it_again_while_it_pended(self) -> None:
+        secret = "h" + "f_" + "abcd12" * 5
+        paste = "my key is " + secret
+        (snap,) = render([
+            self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+            {"type": {"class": "chat-text", "text": paste}}, {"hold": True},
+            {"click": "chat-send"}, {"append": {"class": "chat-text", "text": " and again " + paste}},
+            {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+            {"snapshot": "page"}])
+        value = self.found(snap, "chat-text")[0]["value"]
+        self.assertNotIn(secret, value)
+        self.assertEqual(value, "and again")
+        self.assertNotIn(secret, json.dumps(snap["page"]))
 
     def test_a_credential_refusal_keeps_what_the_owner_wrote_besides_the_paste_or_instead_of_it(self) -> None:
         paste = "my key is " + "h" + "f_" + "abcd12" * 5
         added, replaced = render([
             self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
-            {"type": {"class": "ask-text", "text": paste}}, {"hold": True}, {"click": "ask-send"},
-            {"append": {"class": "ask-text", "text": " and why is the build slow?"}},
+            {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+            {"append": {"class": "chat-text", "text": " and why is the build slow?"}},
             {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-            {"snapshot": True},
-            {"type": {"class": "ask-text", "text": paste}}, {"hold": True}, {"click": "ask-send"},
-            {"type": {"class": "ask-text", "text": "what is live?"}},
+            {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+            {"type": {"class": "chat-text", "text": "what is live?"}},
             {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
-            {"snapshot": True}])
-        self.assertEqual(self.found(added, "ask-text")[0]["value"], "and why is the build slow?")
-        self.assertEqual(self.found(replaced, "ask-text")[0]["value"], "what is live?")
+            {"snapshot": "page"}])
+        self.assertEqual(self.found(added, "chat-text")[0]["value"], "and why is the build slow?")
+        self.assertEqual(self.found(replaced, "chat-text")[0]["value"], "what is live?")
 
-    def test_a_typed_question_its_selection_and_focus_survive_a_streamed_frame(self) -> None:
+    def test_a_credential_refusal_drops_the_credential_from_a_draft_whose_sentence_was_edited_while_it_pended(self) -> None:
+        secret = "h" + "f_" + "abcd12" * 5
+        paste = "my key is " + secret
         (snap,) = render([
-            self.begin, {"frame": view([project(0, [])])}, {"click": "ask-open"},
-            {"type": {"class": "ask-text", "text": "routes are frozen"}},
-            {"select": {"cls": "ask-text", "start": 2, "end": 6}},
-            {"frame": view([project(0, [])])}, {"snapshot": True}])
-        self.assertEqual(snap["field"], {"cls": "ask-text field-area", "value": "routes are frozen",
-                                         "start": 2, "end": 6})
-        self.assertEqual(snap["hidden_focus"], 0)
+            self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+            {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+            {"type": {"class": "chat-text", "text": "the key is " + secret + " please"}},
+            {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+            {"snapshot": "page"}])
+        value = self.found(snap, "chat-text")[0]["value"]
+        self.assertNotIn(secret, value)
+        self.assertIn("please", value)
+        self.assertNotIn(secret, json.dumps(snap["page"]))
 
-    def test_a_quiet_group_stays_open_while_its_ask_box_is_open(self) -> None:
-        group = {"type": "quiet_group", "label": "4 quiet projects", "count": 4,
-                 "projects": [project(n, [], quiet=True) for n in range(2, 6)]}
-        frame = {"frame": view([group], count=4)}
-        (snap,) = render([
-            self.begin, frame, {"open": "quiet"}, {"click": "ask-open", "in": "quiet"},
-            {"type": {"class": "ask-text", "text": "x"}}, {"close": "quiet"}, frame,
-            {"snapshot": True}])
-        (quiet,) = [n for n in nodes(snap["projects"]) if n["key"] == "quiet"]
-        self.assertTrue(quiet["open"])
-        self.assertEqual(snap["hidden_focus"], 0)
-        self.assertEqual(len([n for n in nodes(quiet) if has_class(n, "ask-open")]), 3)
+    def test_a_credential_refusal_cuts_a_letters_only_value_whose_assignment_prefix_was_removed_while_it_pended(self) -> None:
+        # the console reads a quoted value of 8 or more characters as a credential; the paste may carry no spaces around the sign
+        for paste, edited in [('password = "elephants"', e) for e in ("elephants", "elephants, please", "the value elephants")] + [
+                ('password="elephants"', e) for e in ('"elephants"', "elephants, please", "the value elephants")]:
+            with self.subTest(paste=paste, edited=edited):
+                (snap,) = render([
+                    self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+                    {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+                    {"type": {"class": "chat-text", "text": edited}},
+                    {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                    {"snapshot": "page"}])
+                self.assertNotIn("elephants", self.found(snap, "chat-text")[0]["value"])
+                self.assertNotIn("elephants", json.dumps(snap["page"]))
 
-    def test_a_project_that_leaves_the_view_loses_its_draft(self) -> None:
-        (snap,) = render([
-            *self.sent({"frame": view([])}, {"frame": view([project(0, [])])},
-                       {"click": "ask-open"}, {"snapshot": True})])
-        self.assertEqual(self.found(snap, "ask-text")[0]["value"], "")
+    def test_a_credential_refusal_cuts_the_credential_a_draft_edit_glued_punctuation_to(self) -> None:
+        secret = "h" + "f_" + "abcd12" * 5
+        paste = "my key is " + secret
+        for edited in (f"the key is {secret}, please", f"the key is ({secret}) please",
+                       f"the key is \"{secret}\". please", f"the key is x{secret}y please"):
+            with self.subTest(edited=edited):
+                (snap,) = render([
+                    self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+                    {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+                    {"type": {"class": "chat-text", "text": edited}},
+                    {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                    {"snapshot": "page"}])
+                value = self.found(snap, "chat-text")[0]["value"]
+                self.assertNotIn(secret, value)
+                self.assertIn("please", value)
+                self.assertNotIn(secret, json.dumps(snap["page"]))
 
     def test_a_question_streamed_before_its_send_answers_is_shown_once(self) -> None:
         for name, edit in (("unchanged", []),
-                           ("edited", [{"append": {"class": "ask-text", "text": " and staging"}}])):
+                           ("edited", [{"append": {"class": "chat-text", "text": " and staging"}}])):
             with self.subTest(name):
                 a, b, c, d, gone = render([
-                    *self.sent({"hold": True}, {"click": "ask-send"}, {"snapshot": True},
+                    *self.sent({"hold": True}, {"click": "chat-send"}, {"snapshot": "page"},
                                {"frame": view([asking(project(0, []), thread(ASK_WORKING))])},
-                               {"snapshot": True},
+                               {"snapshot": "page"},
                                {"frame": view([asking(project(0, []), thread(ASK_ANSWERED))])},
-                               {"snapshot": True}, *edit,
-                               {"release": {"status": 204, "text": ""}}, {"snapshot": True},
-                               {"frame": view([asking(project(0, []))])}, {"snapshot": True})])
+                               {"snapshot": "page"}, *edit,
+                               {"release": {"status": 204, "text": ""}}, {"snapshot": "page"},
+                               {"frame": view([asking(project(0, []))])}, {"snapshot": "page"})])
                 (row,) = self.found(a, "ask")
                 self.assertEqual(full(self.found(a, "ask-state")[0]), "Sending\u2026")
                 self.assertEqual(self.found(b, "ask"), [])
                 (row,) = self.read(b, "ask")
                 self.assertEqual([full(n) for n in self.read(b, "ask-state")], ["Working on it"])
-                self.assertEqual(self.found(b, "ask-text")[0]["value"], self.question)
-                self.assertIs(self.found(b, "ask-send")[0]["disabled"], True)
+                self.assertEqual(self.found(b, "chat-text")[0]["value"], self.question)
+                self.assertIs(self.found(b, "chat-send")[0]["disabled"], True)
                 self.assertEqual(self.found(c, "ask"), [])
                 (row,) = self.read(c, "ask")
                 self.assertEqual(full(self.read(c, "ask-answer")[0]), "The importer is deployed.")
                 self.assertEqual(self.read(c, "ask-state"), [])
                 self.assertEqual(self.found(d, "ask"), [])
                 (row,) = self.read(d, "ask")
-                self.assertEqual(len(self.found(d, "ask-text")), 1)
-                self.assertEqual(self.found(d, "ask-text")[0]["value"],
+                self.assertEqual(len(self.found(d, "chat-text")), 1)
+                self.assertEqual(self.found(d, "chat-text")[0]["value"],
                                  (self.question + " and staging") if edit else "")
-                self.assertEqual([full(n) for n in self.found(d, "ask-reason")], [""])
+                self.assertEqual([full(n) for n in self.found(d, "chat-reason")], [""])
                 self.assertEqual(len(d["posts"]), 1)
                 self.assertEqual(d["posts"][0]["url"], "/api/project-question")
                 self.assertEqual(self.found(gone, "ask"), [])
@@ -1661,11 +1672,11 @@ class PageAskTest(unittest.TestCase):
 
     def test_a_question_streamed_before_its_send_answers_opens_its_fold_once(self) -> None:
         streamed, answered = render([
-            *self.sent({"hold": True}, {"click": "ask-send"},
-                       {"frame": view([asking(project(0, []), thread(ASK_WORKING))])}, {"snapshot": True},
+            *self.sent({"hold": True}, {"click": "chat-send"},
+                       {"frame": view([asking(project(0, []), thread(ASK_WORKING))])}, {"snapshot": "page"},
                        {"close": "questions:owner/p00"},
                        {"frame": view([asking(project(0, []), thread(ASK_WORKING))])},
-                       {"release": {"status": 204, "text": ""}}, {"snapshot": True})])
+                       {"release": {"status": 204, "text": ""}}, {"snapshot": "page"})])
         (fold,) = [n for n in nodes(streamed["projects"]) if n["key"] == "questions:owner/p00"]
         self.assertTrue(fold["open"])
         self.assertIs(streamed["reading"]["hidden"], False)
@@ -1675,8 +1686,8 @@ class PageAskTest(unittest.TestCase):
     def test_a_question_accepted_before_a_stream_break_and_deleted_elsewhere_stops_working(self) -> None:
         empty = {"frame": view([asking(project(0, []))])}
         working, gone = render([
-            *self.sent({"click": "ask-send"}, empty, {"snapshot": True},
-                       {"stream_break": True}, {"stream_open": True}, empty, {"snapshot": True})])
+            *self.sent({"click": "chat-send"}, empty, {"snapshot": "page"},
+                       {"stream_break": True}, {"stream_open": True}, empty, {"snapshot": "page"})])
         self.assertEqual([full(r["children"][1]) for r in self.found(working, "ask")], ["Working on it"])
         self.assertEqual(self.found(gone, "ask"), [])
         self.assertNotIn(self.question, json.dumps(gone["projects"]))
@@ -1684,17 +1695,32 @@ class PageAskTest(unittest.TestCase):
     def test_a_question_accepted_before_a_stream_break_and_carried_after_it_shows_once(self) -> None:
         row = ask(id="q1")
         (snap,) = render([
-            *self.sent({"click": "ask-send"}, {"stream_break": True}, {"stream_open": True},
-                       {"frame": view([asking(project(0, []), thread(row))])}, {"snapshot": True})])
+            *self.sent({"click": "chat-send"}, {"stream_break": True}, {"stream_open": True},
+                       {"frame": view([asking(project(0, []), thread(row))])}, {"snapshot": "page"})])
         self.assertEqual(self.found(snap, "ask"), [])
         self.assertEqual(len(self.read(snap, "ask")), 1)
+
+    def test_on_a_phone_the_answer_opens_in_the_box_that_covers_the_page_and_the_next_send_follows_it_up(self) -> None:
+        carried = {"frame": view([asking(project(0, []), thread(dict(ASK_ANSWERED, id="q1", question=self.question)))])}
+        steps = [{"start": {"focused": False, "clock": NOW_MS, "phone": True}},
+                 {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+                 {"type": {"class": "chat-text", "text": self.question}}, {"click": "chat-send"},
+                 carried, {"snapshot": "page"},
+                 {"type": {"class": "chat-text", "text": "and staging?"}}, {"click": "chat-send"},
+                 {"snapshot": "page"}]
+        shown, followed = render(steps)
+        self.assertIs(shown["reading"]["hidden"], True)
+        (row,) = self.found(shown, "ask")
+        self.assertEqual(len(self.found(shown, "chat-new")), 1)
+        bodies = [json.loads(post["body"]) for post in followed["posts"]]
+        self.assertEqual(bodies[-1], {"project_id": "owner/p00", "question": "and staging?", "thread_id": "q1"})
 
     def test_a_question_accepted_after_a_stream_break_keeps_working_until_its_row_comes(self) -> None:
         (snap,) = render([
             self.begin, {"frame": view([asking(project(0, []))])}, {"stream_break": True},
-            {"click": "ask-open"}, {"type": {"class": "ask-text", "text": self.question}},
-            {"click": "ask-send"}, {"stream_open": True}, {"frame": view([asking(project(0, []))])},
-            {"snapshot": True}])
+            {"click": "ask-open"}, {"type": {"class": "chat-text", "text": self.question}},
+            {"click": "chat-send"}, {"stream_open": True}, {"frame": view([asking(project(0, []))])},
+            {"snapshot": "page"}])
         self.assertEqual([full(r["children"][1]) for r in self.found(snap, "ask")], ["Working on it"])
 
     def test_a_second_question_sent_before_the_first_is_shown_keeps_its_working_row(self) -> None:
@@ -1702,12 +1728,12 @@ class PageAskTest(unittest.TestCase):
         first_row = ask(id="q1")
         second_row = ask(id="q2", question=second)
         one, two, three, four = render([
-            *self.sent({"click": "ask-send"}, {"snapshot": True},
-                       {"type": {"class": "ask-text", "text": second}}, {"click": "ask-send"},
-                       {"snapshot": True},
-                       {"frame": view([asking(project(0, []), thread(first_row))])}, {"snapshot": True},
+            *self.sent({"click": "chat-send"}, {"snapshot": "page"},
+                       {"type": {"class": "chat-text", "text": second}}, {"click": "chat-send"},
+                       {"snapshot": "page"},
+                       {"frame": view([asking(project(0, []), thread(first_row))])}, {"snapshot": "page"},
                        {"frame": view([asking(project(0, []), thread(second_row), thread(first_row))])},
-                       {"snapshot": True})])
+                       {"snapshot": "page"})])
 
         def lines(snap: dict) -> list:
             return [(next((q for q in (self.question, second) if full(r["children"][0]).startswith(q)), None),
@@ -1727,6 +1753,256 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(heading(four), second)
         self.assertEqual([full(n) for n in self.read(four, "ask-state")], [working])
         self.assertEqual(len(four["posts"]), 2)
+
+
+class PageChatTest(unittest.TestCase):
+    """The chat box: words choose the project to ask about, and Send posts it (#2625, ADR-console-136)."""
+    begin = {"start": {"focused": False, "clock": NOW_MS}}
+    frame = {"frame": view([{**project(0, []), "project_id": "owner/jarbird"}, project(1, [])])}
+
+    @staticmethod
+    def chat(snap: dict) -> dict:
+        (found,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+        return found
+
+    def role(self, snap: dict, cls: str) -> dict:
+        (found,) = [n for n in nodes(self.chat(snap)) if has_class(n, cls)]
+        return found
+
+    def test_words_naming_one_project_choose_it_and_none_or_several_leave_send_disabled(self) -> None:
+        def typed(words: str) -> list:
+            return [{"type": {"class": "chat-text", "text": words}}, {"snapshot": "page"}]
+
+        one = "what happened with the JarBird free trial credits"
+        chosen, none, several, picked, switched = render([
+            self.begin, self.frame, *typed(one), *typed("what is the weather today"),
+            *typed("compare JarBird and p01"),
+            {"input": {"cls": "chat-project", "value": "owner/p01"}}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": one}}, {"snapshot": "page"}])
+        self.assertEqual(full(self.role(chosen, "chat-for")), "Asking about owner/jarbird")
+        self.assertIs(self.role(chosen, "chat-send")["disabled"], False)
+        for snap in (none, several):
+            self.assertEqual(full(self.role(snap, "chat-for")), "Choose the project this is about")
+            self.assertIs(self.role(snap, "chat-send")["disabled"], True)
+        self.assertEqual(full(self.role(picked, "chat-for")), "Asking about owner/p01")
+        self.assertIs(self.role(picked, "chat-send")["disabled"], False)
+        self.assertEqual(full(self.role(switched, "chat-for")), "Asking about owner/p01")
+
+    def test_a_qualified_id_names_its_project_though_another_shares_its_short_name(self) -> None:
+        frame = {"frame": view([{**project(0, []), "project_id": "alpha/web"}, {**project(1, []), "project_id": "beta/web"}])}
+        qualified, short, other = render([
+            self.begin, frame,
+            {"type": {"class": "chat-text", "text": "what is new in alpha/web"}}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": "what is new in web"}}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": "compare alpha/web and beta/web"}}, {"snapshot": "page"}])
+        self.assertEqual(full(self.role(qualified, "chat-for")), "Asking about alpha/web")
+        self.assertIs(self.role(qualified, "chat-send")["disabled"], False)
+        self.assertEqual(full(self.role(short, "chat-for")), "Choose the project this is about")
+        self.assertEqual(full(self.role(other, "chat-for")), "Choose the project this is about")
+
+    def test_an_id_that_begins_another_id_does_not_make_the_longer_one_ambiguous(self) -> None:
+        frame = {"frame": view([{**project(0, []), "project_id": "owner/web"}, {**project(1, []), "project_id": "owner/web-api"}])}
+        steps = [self.begin, frame]
+        words = ("what is new in owner/web-api", "what is new in web-api", "what is new in owner/web", "what is new in web",
+                 "compare owner/web and owner/web-api")
+        for text in words:
+            steps += [{"type": {"class": "chat-text", "text": text}}, {"snapshot": "page"}]
+        longer, longer_short, shorter, shorter_short, both = render(steps)
+        self.assertEqual(full(self.role(longer, "chat-for")), "Asking about owner/web-api")
+        self.assertEqual(full(self.role(longer_short, "chat-for")), "Asking about owner/web-api")
+        self.assertIs(self.role(longer, "chat-send")["disabled"], False)
+        self.assertEqual(full(self.role(shorter, "chat-for")), "Asking about owner/web")
+        self.assertEqual(full(self.role(shorter_short, "chat-for")), "Asking about owner/web")
+        self.assertEqual(full(self.role(both, "chat-for")), "Choose the project this is about")
+
+    def test_send_posts_the_chosen_project_and_the_question_with_the_doors_headers(self) -> None:
+        one = "what happened with the JarBird free trial credits"
+        (words, pick, switch) = [
+            render([self.begin, self.frame, *steps, {"click": "chat-send"}, {"snapshot": "page"}])[0]
+            for steps in (
+                [{"type": {"class": "chat-text", "text": one}}],
+                [{"type": {"class": "chat-text", "text": "compare JarBird and p01"}},
+                 {"input": {"cls": "chat-project", "value": "owner/p01"}}],
+                [{"type": {"class": "chat-text", "text": one}},
+                 {"input": {"cls": "chat-project", "value": "owner/p01"}}])]
+        for snap, project_id, question in (
+                (words, "owner/jarbird", one), (pick, "owner/p01", "compare JarBird and p01"),
+                (switch, "owner/p01", one)):
+            (post,) = snap["posts"]
+            self.assertEqual(post["url"], "/api/project-question")
+            self.assertEqual(json.loads(post["body"]), {"project_id": project_id, "question": question})
+            self.assertIn("X-Console-Token", post["headers"])
+            self.assertEqual(self.role(snap, "chat-text")["value"], "")
+
+    def test_a_rows_ask_button_opens_the_chat_box_with_its_project_chosen_and_no_row_box(self) -> None:
+        both = {"frame": view([project(0, []), project(1, [], quiet=True)])}
+        for nth, chosen in ((0, "owner/p00"), (1, "owner/p01")):
+            with self.subTest(row=chosen):
+                (snap,) = render([self.begin, both, {"click": "ask-open", "nth": nth}, {"snapshot": "page"}])
+                self.assertEqual([n for n in nodes(snap["projects"]) if n["tag"] == "textarea"], [])
+                self.assertEqual(full(self.role(snap, "chat-for")), "Asking about " + chosen)
+                self.assertEqual(role(snap["active"]), "chat-text")
+                self.assertGreaterEqual(snap["scrolling_focus"], 1)
+
+    def test_a_typed_question_and_the_pick_survive_a_streamed_frame(self) -> None:
+        (snap,) = render([
+            self.begin, self.frame,
+            {"type": {"class": "chat-text", "text": "compare JarBird and p01"}},
+            {"input": {"cls": "chat-project", "value": "owner/p01"}},
+            {"select": {"cls": "chat-text", "start": 2, "end": 6}}, self.frame, {"snapshot": "page"}])
+        self.assertEqual(snap["field"], {"cls": "chat-text field-area", "value": "compare JarBird and p01",
+                                         "start": 2, "end": 6})
+        self.assertEqual(full(self.role(snap, "chat-for")), "Asking about owner/p01")
+        self.assertIs(self.role(snap, "chat-send")["disabled"], False)
+
+    def test_a_frame_whose_question_records_did_not_change_does_not_redraw_the_chat_box(self) -> None:
+        newer = ask(id="q20", question="what is live on p01?", asked_at=utc(10000), state="answered",
+                    state_text="Answered", answered_at=utc(5000), answer="Nothing yet.")
+
+        def frame(headline: str, sessions: list, *older: dict) -> dict:
+            carried = view([asking(project(0, sessions), thread(ASK_ANSWERED, *older)),
+                            asking(project(1, []), thread(newer))])
+            return {"frame": {**carried, "statement": {**carried["statement"], "headline": headline}}}
+
+        answer = ask(id="q8", question="and darwin?", state="answered", state_text="Answered",
+                     answered_at=utc(1000), answer="Darwin is built too.")
+        steps = [self.begin, frame("Nothing needs you", []), {"click": "chat-thread", "nth": 1},
+                 {"observe": "chat"}, {"snapshot": "page"}]
+        for number in range(3):  # the question records stay equal, the other members change
+            steps += [frame(f"{number + 2} things need you", [session(f"s{number}", "working", "Working")]),
+                      {"snapshot": "page"}]
+        steps += [frame("Nothing needs you", [], answer), {"snapshot": "page"}]
+        for number in range(2):
+            steps += [frame(f"{number + 2} things need you", [session("s9", "working", "Working")], answer),
+                      {"snapshot": "page"}]
+        start, *equal, redrawn, again, last = render(steps)
+        self.assertEqual([snap["mutations"]["chat"] for snap in (start, *equal)], [0, 0, 0, 0])
+        self.assertGreater(redrawn["mutations"]["chat"], 0)
+        self.assertEqual([snap["mutations"]["chat"] for snap in (again, last)],
+                         [redrawn["mutations"]["chat"]] * 2)
+        self.assertIn("Darwin is built too.", json.dumps(self.chat(last)))
+
+
+class PageChatChromiumTest(unittest.TestCase):
+    """The chat box's slim Ask bar, narrow and phone layouts, which only a real browser computes (#2625, ADR-console-136)."""
+
+    @staticmethod
+    def open_page(browser, width: int, height: int):
+        frame = view([project(n, []) for n in range(12)])
+        fakes = (
+            "window.EventSource = class { constructor() { window.__src = this; this.l = {}; }"
+            " addEventListener(name, fn) { this.l[name] = fn; } close() {} };"
+            "window.fetch = () => Promise.resolve(new Response(null, {status: 204}));")
+        html = PAGE.read_text(encoding="utf-8").replace("__CONSOLE_TOKEN__", "t")
+        page = browser.new_page(viewport={"width": width, "height": height})
+        page.add_init_script(fakes)
+        page.route("http://console.test/", lambda route: route.fulfill(body=html, content_type="text/html"))
+        page.goto("http://console.test/")
+        page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", frame)
+        return page
+
+    def test_on_a_wide_screen_the_chat_is_a_slim_ask_bar_that_opens_the_box_over_the_page(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+        box = "(sel) => document.querySelector(sel).getBoundingClientRect().toJSON()"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            try:
+                for width in (1440, 800):
+                    with self.subTest(width=width):
+                        page = self.open_page(browser, width, 900)
+                        self.assertFalse(page.is_visible("#chat"))
+                        bar = page.evaluate(box, "button.chat-ask")
+                        self.assertLessEqual(bar["height"], 40)
+                        self.assertGreater(bar["left"], width / 2)
+                        self.assertLessEqual(bar["right"], width)
+                        rows = page.evaluate("() => [...document.querySelectorAll('li.sprint, #projects > ul > li')].map((n) => n.getBoundingClientRect().top)")
+                        page.evaluate("() => window.scrollTo(0, 900)")
+                        self.assertGreater(page.evaluate("() => window.scrollY"), 0)
+                        stuck = page.evaluate(box, "button.chat-ask")
+                        self.assertGreaterEqual(stuck["top"], 0)
+                        self.assertLess(stuck["bottom"], 120)
+                        page.evaluate("() => window.scrollTo(0, 0)")
+                        page.click("button.chat-ask")
+                        self.assertTrue(page.is_visible("#chat"))
+                        over = page.evaluate(box, "#chat")
+                        self.assertGreater(over["left"], width / 2 - 250)
+                        self.assertLessEqual(over["right"], width)
+                        self.assertLessEqual(over["bottom"], 900)
+                        self.assertEqual(page.evaluate("() => getComputedStyle(document.querySelector('#chat')).position"), "absolute")
+                        self.assertEqual(page.evaluate("() => document.querySelector('#chat').contains(document.activeElement)"), True)
+                        self.assertEqual(rows, page.evaluate("() => [...document.querySelectorAll('li.sprint, #projects > ul > li')].map((n) => n.getBoundingClientRect().top)"))
+                        page.keyboard.type("what runs?")
+                        page.keyboard.press("Escape")
+                        self.assertFalse(page.is_visible("#chat"))
+                        page.click("button.chat-ask")
+                        self.assertEqual(page.input_value("#chat textarea.chat-text"), "what runs?")
+                        page.click("button.chat-close")
+                        self.assertFalse(page.is_visible("#chat"))
+                        page.locator("button.ask-open").nth(3).click()
+                        self.assertEqual(page.inner_text("#chat .chat-for"), "Asking about owner/p03")
+                        page.close()
+                for width in (520, 560):
+                    with self.subTest(width=width, header="wrapped"):
+                        page = self.open_page(browser, width, 900)
+                        longer = [ask(id=f"q{n}", question=f"question {n}?", state="answered", state_text="Answered", answered_at=utc(30000), answer="An answer long enough to fill a line of the box. " * 4) for n in range(20)]
+                        page.evaluate("(f) => window.__src.l.view({data: JSON.stringify(f)})", view([asking(project(0, []), thread(*longer)), *[project(n, []) for n in range(1, 12)]]))
+                        page.evaluate("() => { document.querySelector('#spend-note').textContent = 'Today $12.34 of $50 spent'; for (const id of ['spend-note', 'sharing-open', 'host-alerts-open']) document.getElementById(id).hidden = false; return new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))); }")
+                        page.evaluate("() => window.scrollTo(0, 900)")
+                        self.assertGreater(page.evaluate("() => window.scrollY"), 0)
+                        self.assertGreater(page.evaluate(box, "header.top")["height"], 64)
+                        centre = page.evaluate("() => { const r = document.querySelector('button.chat-ask').getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).closest('button.chat-ask') !== null; }")
+                        self.assertTrue(centre)
+                        page.click("button.chat-ask")
+                        page.locator("#chat .chat-thread").first.click()
+                        self.assertGreater(page.evaluate("() => { const c = document.querySelector('#chat'); return c.scrollHeight - c.clientHeight; }"), 0)
+                        self.assertLessEqual(page.evaluate(box, "#chat")["bottom"], 900)
+                        page.fill("#chat textarea.chat-text", "and more?")
+                        page.click("#chat .chat-send")
+                        page.close()
+            finally:
+                browser.close()
+
+    def test_at_390_px_the_box_is_behind_an_ask_button_that_opens_it_over_the_page(self) -> None:
+        chromium_or_skip(self)
+        from playwright.sync_api import sync_playwright
+        box = "(sel) => document.querySelector(sel).getBoundingClientRect().toJSON()"
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
+            try:
+                page = self.open_page(browser, 390, 844)
+                self.assertFalse(page.is_visible("#chat"))
+                self.assertTrue(page.is_visible("button.chat-ask"))
+                ask = page.evaluate(box, "button.chat-ask")
+                self.assertGreaterEqual(ask["width"], 44)
+                self.assertGreaterEqual(ask["height"], 44)
+                self.assertGreater(ask["left"], 390 / 2)
+                self.assertGreater(ask["top"], 844 / 2)
+                self.assertLessEqual(ask["right"], 390)
+                self.assertLessEqual(ask["bottom"], 844)
+                page.evaluate("() => window.scrollTo(0, 300)")
+                before = page.evaluate("() => window.scrollY")
+                self.assertGreater(before, 0)
+                page.click("button.chat-ask")
+                self.assertTrue(page.is_visible("#chat"))
+                over = page.evaluate(box, "#chat")
+                self.assertLessEqual(over["left"], 0)
+                self.assertLessEqual(over["top"], 0)
+                self.assertGreaterEqual(over["right"], 390)
+                self.assertGreaterEqual(over["bottom"], 844)
+                page.click("button.chat-close")
+                self.assertFalse(page.is_visible("#chat"))
+                self.assertEqual(page.evaluate("() => window.scrollY"), before)
+                page.locator("button.ask-open").nth(3).scroll_into_view_if_needed()
+                row_scroll = page.evaluate("() => window.scrollY")
+                page.locator("button.ask-open").nth(3).click()
+                self.assertTrue(page.is_visible("#chat"))
+                self.assertEqual(page.inner_text("#chat .chat-for"), "Asking about owner/p03")
+                page.click("button.chat-close")
+                self.assertEqual(page.evaluate("() => window.scrollY"), row_scroll)
+                page.close()
+            finally:
+                browser.close()
 
 
 class PageReadingTest(unittest.TestCase):
@@ -1827,6 +2103,33 @@ class PageReadingTest(unittest.TestCase):
         (opener,) = self.found(closed["projects"], "thread-open")
         self.assertEqual(opener["expanded"], "false")
 
+    def test_open_wide_opens_the_chat_thread_in_the_main_column_with_its_delete(self) -> None:
+        wide, closed = render([
+            self.begin, {"frame": view([asking(project(0, []), thread(ASK_FIRST))])},
+            {"click": "chat-thread"}, {"click": "chat-wide"}, {"snapshot": True},
+            {"click": "reading-close"}, {"snapshot": True}])
+        self.assertIs(wide["reading"]["hidden"], False)
+        (heading,) = self.found(wide["reading"], "reading-question")
+        self.assertEqual(full(heading), ASK_FIRST["question"])
+        self.assertEqual(len(self.found(wide["reading"], "reading-delete")), 1)
+        self.assertIs(closed["reading"]["hidden"], True)
+
+    def test_open_wide_closes_the_chat_overlay_before_it_focuses_the_reading_panel(self) -> None:
+        (snap,) = render([
+            self.begin, {"frame": view([asking(project(0, []), thread(ASK_FIRST))])},
+            {"click": "chat-ask"}, {"click": "chat-thread"}, {"click": "chat-wide"}, {"snapshot": "page"}])
+        (ask_bar,) = self.found(snap["page"], "chat-ask")
+        self.assertEqual(ask_bar["expanded"], "false")
+        self.assertEqual(role(snap["active"]), "reading-question")
+
+    def test_make_it_a_goal_in_the_chat_closes_the_overlay_before_it_focuses_the_goal_box(self) -> None:
+        (snap,) = render([
+            self.begin, {"frame": GOAL_ASK_FRAME},
+            {"click": "chat-ask"}, {"click": "chat-thread"}, {"click": "ask-goal"}, {"snapshot": "page"}])
+        (ask_bar,) = self.found(snap["page"], "chat-ask")
+        self.assertEqual(ask_bar["expanded"], "false")  # the box no longer lies over the goal editor it moved focus to
+        self.assertEqual(role(snap["active"]), "goal-text")
+
     def test_an_opened_thread_shows_each_question_once_and_the_answer_before_the_call_out(self) -> None:
         (snap,) = render([*self.opened(thread(ASK_FIRST, ASK_CHOOSE)), {"snapshot": True}])
         reading = snap["reading"]
@@ -1907,7 +2210,7 @@ class PageReadingTest(unittest.TestCase):
         question = PageAskTest.question
         carried = {"frame": view([asking(project(0, []), thread(ask(question=question)))])}
         pending, shown, closed = render([
-            *PageAskTest().sent({"click": "ask-send"}, {"snapshot": True}, carried, {"snapshot": True},
+            *PageAskTest().sent({"click": "chat-send"}, {"snapshot": True}, carried, {"snapshot": True},
                                 {"click": "reading-close"}, carried, {"snapshot": True})])
         self.assertIs(pending["reading"]["hidden"], True)
         self.assertIs(shown["reading"]["hidden"], False)
@@ -1915,7 +2218,7 @@ class PageReadingTest(unittest.TestCase):
         self.assertEqual(full(heading), question)
         (fold,) = [n for n in nodes(shown["projects"]) if n["key"] == "questions:owner/p00"]
         self.assertTrue(fold["open"])
-        self.assertEqual(role(shown["active"]), "ask-text")
+        self.assertEqual(role(shown["active"]), "chat-text")
         self.assertIs(closed["reading"]["hidden"], True)
 
     def test_the_panel_closes_when_its_thread_leaves_the_view(self) -> None:
@@ -2091,8 +2394,8 @@ class PageAskGoalTest(unittest.TestCase):
             START, {"frame": frame}, *[step for n in range(5) for step in
                                        ({"click": "thread-open", "nth": n}, {"snapshot": True})],
             {"frame": view([project(0, [])])}, {"click": "ask-open"},
-            {"type": {"class": "ask-text", "text": "what runs?"}}, {"hold": True},
-            {"click": "ask-send"}, {"snapshot": True}])
+            {"type": {"class": "chat-text", "text": "what runs?"}}, {"hold": True},
+            {"click": "chat-send"}, {"snapshot": "page"}])
         (button,) = self.read(full_snap, "ask-goal")
         self.assertEqual((button["tag"], button["cls"], full(button)),
                          ("button", "ask-goal btn-quiet", "Make it a goal"))
@@ -2103,8 +2406,9 @@ class PageAskGoalTest(unittest.TestCase):
         self.assertEqual(self.found(full_snap, "ask-goal"), [])
         for snap in others[:4]:
             self.assertEqual(self.read(snap, "ask-goal"), [])
-        self.assertEqual(len(self.found(pending, "ask")), 1)
-        self.assertEqual(self.found(pending, "ask-goal"), [])
+        (chat,) = [n for n in pending["page"]["children"] if n["label"] == "Chat"]
+        self.assertEqual(len([n for n in nodes(chat) if has_class(n, "ask")]), 1)
+        self.assertEqual([n for n in nodes(chat) if has_class(n, "ask-goal")], [])
 
     def test_make_it_a_goal_fills_the_projects_goal_box_and_states_nothing(self) -> None:
         (snap,) = render([START, {"frame": GOAL_ASK_FRAME}, {"click": "thread-open"}, {"click": "ask-goal"}, {"snapshot": True}])
@@ -2329,6 +2633,93 @@ class PageFollowUpTest(unittest.TestCase):
         self.assertEqual(json.loads(post["body"]),
                          {"project_id": "owner/p00", "question": text, "thread_id": "q4"})
         self.assertIn("X-Console-Token", post["headers"])
+
+    def test_two_threads_asked_in_one_millisecond_list_in_the_order_the_log_took_them_whichever_project_comes_first(self) -> None:
+        same = utc(10000)
+        earlier = ask(id="q30", question="asked first?", asked_at=same, state="answered", state_text="Answered",
+                      answered_at=utc(5000), answer="Yes.")
+        later = ask(id="q31", question="asked second?", asked_at=same, state="answered", state_text="Answered",
+                    answered_at=utc(5000), answer="Yes.")
+        (snap,) = render([self.begin, {"frame": view([
+            asking(project(0, []), thread(earlier, last_seq=7)), asking(project(1, []), thread(later, last_seq=8))])},
+            {"snapshot": "page"}])
+        (chat,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+        self.assertEqual([full(n) for n in self.found(chat, "chat-thread-first")], ["asked second?", "asked first?"])
+
+    def test_a_thread_that_cannot_be_continued_reads_as_such_and_only_a_working_one_says_waiting(self) -> None:
+        others = thread(ASK_ANSWERED, follow_up=False)  # another person's answered thread on the owner's page
+        working = thread(ASK_WORKING)
+        for label, one, about, send_off in (("answered, not theirs", others, "Reading owner/p00", True),
+                                            ("working", working, "Waiting for the answer in owner/p00", True)):
+            with self.subTest(label):
+                (snap,) = render([self.begin, {"frame": view([asking(project(0, []), one)])},
+                                  {"click": "chat-thread"}, {"type": {"class": "chat-text", "text": "more?"}},
+                                  {"snapshot": "page"}])
+                (chat,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+                self.assertEqual(full(self.found(chat, "chat-for")[0]), about)
+                self.assertIs(self.found(chat, "chat-send")[0]["disabled"], send_off)
+
+    def test_the_chat_box_lists_threads_newest_first_and_a_follow_up_from_it_posts_its_thread(self) -> None:
+        # Two projects, an older thread on p00 and a newer one on p01 (#2625, ADR-console-136).
+        newer = ask(id="q20", question="what is live on p01?", asked_at=utc(10000), state="answered",
+                    state_text="Answered", answered_at=utc(5000), answer="Nothing yet.")
+        older = thread(ASK_ANSWERED)
+        text = "and darwin?"
+        frame = view([asking(project(0, []), older), asking(project(1, []), thread(newer))])
+        carried = view([asking(project(0, []), thread(ASK_ANSWERED, ask(id="q8", question=text))),
+                        asking(project(1, []), thread(newer))])
+
+        def chat(snap: dict) -> dict:
+            (found,) = [n for n in snap["page"]["children"] if n["label"] == "Chat"]
+            return found
+
+        def role_of(snap: dict, cls: str) -> list:
+            return self.found(chat(snap), cls)
+
+        listed, opened, sending, sent, shown = render([
+            self.begin, {"frame": frame}, {"snapshot": "page"},
+            {"click": "chat-thread", "nth": 1}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": text}}, {"hold": True},
+            {"click": "chat-send"}, {"snapshot": "page"},
+            {"release": {"status": 204, "text": ""}}, {"snapshot": "page"},
+            {"frame": carried}, {"snapshot": "page"}])
+        self.assertEqual([full(n) for n in role_of(listed, "chat-thread-first")],
+                         ["what is live on p01?", ASK_ANSWERED["question"]])
+        self.assertEqual([full(n) for n in role_of(listed, "chat-thread-project")], ["owner/p01", "owner/p00"])
+        self.assertEqual(role_of(listed, "chat-conversation")[0]["hidden"], True)
+        (conversation,) = role_of(opened, "chat-conversation")
+        self.assertIs(conversation["hidden"], False)
+        (row,) = self.found(conversation, "ask")
+        self.assertIn(ASK_ANSWERED["answer"], full(row))
+        self.assertIn("Make it a goal", full(row))
+        self.assertEqual(full(role_of(opened, "chat-for")[0]), "Following up in owner/p00")
+        rows = self.found(role_of(sending, "chat-conversation")[0], "ask")
+        self.assertEqual(full(rows[-1]["children"][1]), "Sending\u2026")
+        self.assertIs(role_of(sending, "chat-send")[0]["disabled"], True)
+        rows = self.found(role_of(sent, "chat-conversation")[0], "ask")
+        self.assertEqual((full(rows[-1]["children"][0]).startswith(text), full(rows[-1]["children"][1])),
+                         (True, "Working on it"))
+        self.assertEqual(role_of(sent, "chat-text")[0]["value"], "")
+        rows = self.found(role_of(shown, "chat-conversation")[0], "ask")
+        self.assertEqual([full(r["children"][0]).startswith(text) for r in rows], [False, True])
+        self.assertEqual(full(rows[-1]["children"][1]), "Working on it")
+        (post,) = shown["posts"]
+        self.assertEqual(post["url"], "/api/project-question")
+        self.assertEqual(json.loads(post["body"]),
+                         {"project_id": "owner/p00", "question": text, "thread_id": "q4"})
+        self.assertIn("X-Console-Token", post["headers"])
+
+    def test_the_open_chat_thread_is_dropped_when_the_view_no_longer_carries_it(self) -> None:
+        both = view([asking(project(0, []), thread(ASK_ANSWERED))])
+        gone = view([project(0, [])])
+        opened, dropped = render([
+            self.begin, {"frame": both}, {"click": "chat-thread"}, {"snapshot": "page"},
+            {"frame": gone}, {"snapshot": "page"}])
+        (found,) = [n for n in opened["page"]["children"] if n["label"] == "Chat"]
+        self.assertIs(self.found(found, "chat-conversation")[0]["hidden"], False)
+        (found,) = [n for n in dropped["page"]["children"] if n["label"] == "Chat"]
+        self.assertIs(self.found(found, "chat-conversation")[0]["hidden"], True)
+        self.assertEqual(self.found(found, "chat-thread"), [])
 
     def test_a_credential_refusal_of_a_follow_up_clears_the_paste_and_survives_a_redraw(self) -> None:
         paste = "the key is " + "h" + "f_" + "abcd12" * 5
