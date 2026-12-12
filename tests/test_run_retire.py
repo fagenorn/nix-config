@@ -13,6 +13,7 @@ import io
 import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -333,6 +334,22 @@ class ClaimFailureTest(BranchWorldCase):
         self.assertEqual(said["verdict"], "error")
         self.assertIn(f"git could not take the mark of {BRANCH} back", said["reason"])
         self.assertIn("could not be ended", said["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+
+
+class GitTimeoutTest(BranchWorldCase):
+    def test_a_git_timeout_prints_one_error_line_and_no_traceback(self):
+        run = self.seed(2607)
+        before = (run / "events.jsonl").read_bytes()
+        timeout = subprocess.TimeoutExpired(["git"], run_retire.GIT_SECONDS)
+
+        with mock.patch.object(run_retire, "_git", side_effect=timeout):
+            code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
+        self.assertEqual(json.loads(lines[0])["verdict"], "error")
         self.assertEqual((run / "events.jsonl").read_bytes(), before)
 
 

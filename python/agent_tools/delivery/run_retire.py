@@ -280,7 +280,7 @@ def retire(args: argparse.Namespace) -> dict:
         if args.dry_run:  # no lock is taken and nothing is written or removed
             return _planned(run_dir, args.reason, _state(run_dir), _claim_holder(run_dir), planned)
         return _apply(snapshot, table, root, run_dir, args.issue, args.reason, args.discard)
-    except (engine_ledger.LedgerError, OSError, KeyError) as error:
+    except (engine_ledger.LedgerError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         raise Refusal(" ".join(str(error).split()), "error") from None
 
 
