@@ -1152,7 +1152,7 @@ then `sprints.withdrawable_notice` (first against one `_reads` snapshot without 
 of the project, and appends and publishes nothing. None of the three nudges anybody, and none calls `tick`,
 `owner_path` or any other tracker writer; a refusal appends and publishes nothing.
 
-Problems (#2489, ADR-console-138): `POST /api/problem` is a manager write dispatched like `/api/live-fault`, before
+Problems (#2489, ADR-console-139): `POST /api/problem` is a manager write dispatched like `/api/live-fault`, before
 `PAGE_WRITES`, through `_checked_length(MAX_PROBLEM_BYTES)` (16384: any `Origin` 403 `origin refused`, 415, 411, 413
 `too large`). A body `problems.parse_request` does not accept (`{"sprint_id", "secret", "problem": {kind, what,
 evidence}}` or `{"sprint_id", "secret", "closed": <id>}`, a kind outside `problems.KINDS`, a bad `what` or `evidence`) is
@@ -3744,7 +3744,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             sort_keys=True, separators=(",", ":")).encode())
 
     def _problem_request(self):
-        """The manager's route: one problem reported or closed, with the sprint's secret (ADR-console-138)."""
+        """The manager's route: one problem reported or closed, with the sprint's secret (ADR-console-139)."""
         length = self._checked_length(MAX_PROBLEM_BYTES)
         if length is None:
             return
@@ -3771,7 +3771,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self._send(200, "application/json", json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
 
     def _problems_request(self):
-        """The manager's route: the open problems the sprint sees, read with its secret (ADR-console-138)."""
+        """The manager's route: the open problems the sprint sees, read with its secret (ADR-console-139)."""
         length = self._checked_length(MAX_PROBLEMS_BYTES)
         if length is None:
             return
@@ -5752,7 +5752,7 @@ class ConsoleService(ActionPermit):
         self._watcher: threading.Thread | None = None
         self._signature = None
         self.log: EventLog | None = None
-        self._problems = problems.EMPTY  # the counted problem entries (`problems.fold`); no view reads them (ADR-console-138)
+        self._problems = problems.EMPTY  # the counted problem entries (`problems.fold`); no view reads them (ADR-console-139)
         # What a write marks and a pass clears, all set under `_ingest` and lost on restart (ADR-console-125).
         self._stale: list | None = None  # [first cause, guests, forced] since the last plan
         self._rebuilding = False  # a pass is pending or running
@@ -12376,7 +12376,7 @@ class ConsoleService(ActionPermit):
 
     def report_problem(self, sprint_id: str, secret: str, problem: dict,
                        key: str | None = None) -> tuple[int, int]:
-        """Append one `problem.reported` event; the id of the key's open entry and its count (ADR-console-138).
+        """Append one `problem.reported` event; the id of the key's open entry and its count (ADR-console-139).
 
         A `key` the sprint already sent appends nothing and answers the entry that report counted into."""
         with request_timing.timed(self._ingest):
@@ -12393,7 +12393,7 @@ class ConsoleService(ActionPermit):
             return entry.problem_id, entry.count
 
     def close_problem(self, sprint_id: str, secret: str, problem_id: int) -> int:
-        """Append one `problem.closed` event for an open problem the sprint may see; its id (ADR-console-138)."""
+        """Append one `problem.closed` event for an open problem the sprint may see; its id (ADR-console-139)."""
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             problems.closable(self._problems, problem_id, sprint_id)
@@ -12483,7 +12483,7 @@ class ConsoleService(ActionPermit):
             return notice_id
 
     def list_problems(self, sprint_id: str, secret: str) -> list[dict]:
-        """The open problems the sprint sees, oldest first; appends and publishes nothing (ADR-console-138)."""
+        """The open problems the sprint sees, oldest first; appends and publishes nothing (ADR-console-139)."""
         reads = self._reads  # one snapshot, no `_ingest` (ADR-console-121)
         self._manager_sprint(sprint_id, secret, reads.sprints)
         return problems.listing(problems.visible_entries(reads.problems, sprint_id))

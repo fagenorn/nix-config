@@ -1,4 +1,4 @@
-"""An agent step's reply may report problems; each is posted once after a fresh store (#2489, ADR-console-138).
+"""An agent step's reply may report problems; each is posted once after a fresh store (#2489, ADR-console-139).
 
 Run: just agent-workflow-tests
 """
