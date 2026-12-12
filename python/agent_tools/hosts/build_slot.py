@@ -28,8 +28,7 @@ Arrival order (issue 2492, ADR-delivery-042, applying ADR-delivery-022). Waiters
 arrived, because a first-free-poller-wins race passed a waiter for 30 minutes on 8 Dec: a waiter that polled just
 after each release was always beaten by a later one whose poll fell right after it. A waiter first `announce`s its
 arrival (an exclusively locked `arriving-<rank>-<stamp>-<pid>.lock`, taken without `queue.lock`, the stamp being the
-host's monotonic clock; made under a staging name, locked, then renamed, so never seen unlocked; a file removed under
-its creator is announced again under its first stamp, at the next poll)
+host's monotonic clock; a file removed under its creator is announced again under its first stamp, at the next poll)
 and then `join`s the line: under `queue.lock` it takes a numbered `ticket-<12 digits>.lock`
 (`verify_queue.join`; the content is its `key`, the caller's identity, by default its pid, its `live` flag and its
 arrival stamp) and holds an exclusive `flock` on it while it waits, so a ticket whose holder died is no waiter and the
@@ -667,30 +666,26 @@ def announce(directory: Path, arrived: int, live: bool, activation: bool = False
     """Publish an arrival before any attempt to join, once: `(file, descriptor)` of an exclusively locked
     `arriving-<rank>-<stamp>-<pid>.lock` (rank 2 an activation, 1 a live waiter, 0 an ordinary one), taken without
     `queue.lock`, so a waiter that has not yet got a ticket is still ahead of every later arrival (`_announced_ahead`).
-
-    The file is made under a staging name (`.new`, which no admission pass reads), locked there and then renamed to its
-    name, so it is never visible unlocked, where a pass would remove it as a dead one's. None when the staging file was
-    taken from under its creator all the same (its open finds it nameless, `EINVAL`, the path then missing or a plain
-    file again, or the rename finds it missing): the caller polls and announces again, which names the same path, so the
-    waiter's first stamp, while it still sees its stop and its limit; any other refusal of the open is raised."""
+    None when the file was taken from under its creator: a prober unlinks an unlocked one as dead, between the creation
+    and the lock, so the open finds it nameless (`EINVAL`, the path then missing or a plain file again), or it was
+    removed after the open, or another probe holds it. The caller polls and announces again, which names the same path,
+    so the waiter's first stamp, while it still sees its stop and its limit; any other refusal of the open is raised."""
     path = directory / ARRIVING.format(rank=_rank(live, activation), stamp=arrived, pid=os.getpid())
-    staging = path.with_suffix(".new")
     try:
-        descriptor = verify_queue.open_shared(staging)
+        descriptor = verify_queue.open_shared(path)
     except OSError as error:
-        if error.errno != errno.EINVAL or not _removed_or_plain(staging):
+        if error.errno != errno.EINVAL or not _removed_or_plain(path):
             raise
         return None
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.rename(staging, path)  # the lock is the inode's: the file takes its name already held
-        return path, descriptor
-    except (BlockingIOError, FileNotFoundError):  # the staging file was removed or is probed: again
+        named, held = os.stat(path), os.fstat(descriptor)
+        if (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino):
+            return path, descriptor
+    except (BlockingIOError, FileNotFoundError):  # a probe of the new file, or its removal as a dead one: again
         pass
     except BaseException:
         os.close(descriptor)
-        with contextlib.suppress(OSError):
-            staging.unlink()
         raise
     os.close(descriptor)
     return None
@@ -730,12 +725,10 @@ def _announced_ahead(directory: Path, ticket: verify_queue.Ticket, activations: 
         if probed is None:
             verify_queue._unlink(path)
             continue
-        try:
-            if not probed[1]:
-                verify_queue._unlink(path)  # while the probe's shared lock is held: a waiter locking it now is refused
-                continue
-        finally:
-            os.close(probed[0])
+        os.close(probed[0])
+        if not probed[1]:
+            verify_queue._unlink(path)
+            continue
         rank, stamp = int(match.group(1)), int(match.group(2))
         if rank == ACTIVATION_RANK and not activations:
             continue

@@ -1437,8 +1437,7 @@ class BuildSlotTest(unittest.TestCase):
             return build_slot.verify_history.regular_descriptor(descriptor, path)  # the real EINVAL of a nameless file
 
         def join(*args, **options):
-            arrival = opened[0].with_suffix(".lock")
-            at_join.append((arrival.exists(), arrival.exists() and build_slot.verify_queue.held(arrival)))
+            at_join.append((opened[0].exists(), opened[0].exists() and build_slot.verify_queue.held(opened[0])))
             return real_join(*args, **options)
 
         events: list[str] = []
@@ -1489,72 +1488,6 @@ class BuildSlotTest(unittest.TestCase):
             with self.assertRaises(build_slot.WaitStopped):
                 wait(stop=lambda: calls[0] > 3)
         self.assertEqual(list(self.slots.glob("arriving-*.lock")), [])
-
-    def test_an_arrival_is_never_visible_unlocked_so_an_admission_pass_cannot_remove_it_before_its_lock(self) -> None:
-        directory = build_slot.slot_dir()
-        real_open = build_slot.verify_queue.open_shared
-        created, proceed = threading.Event(), threading.Event()
-        opened: list[Path] = []
-        main = threading.current_thread()
-
-        def open_shared(path: Path) -> int:
-            descriptor = real_open(path)
-            if path.name.startswith("arriving-") and threading.current_thread() is not main:  # the announcer, not a probe
-                opened.append(path)
-                created.set()  # the file exists and its creator has not yet locked it
-                proceed.wait(30)
-            return descriptor
-
-        result: list[object] = []
-        self.addCleanup(proceed.set)
-        with mock.patch.object(build_slot.verify_queue, "open_shared", open_shared):
-            thread = threading.Thread(target=lambda: result.append(build_slot.announce(directory, 1, False)), daemon=True)
-            thread.start()
-            self.addCleanup(thread.join, 30)
-            self.assertTrue(created.wait(30), "a never created its arrival file")
-            later = build_slot.join(directory, "b", False, build_slot.arrival_stamp())
-            self.assertIsNotNone(later)
-            self.addCleanup(build_slot.leave, later)
-            taken = build_slot.try_admit(directory, 1, later)  # the pass that removes every announcement nobody holds
-            if taken is not None:
-                os.close(taken[1])
-            proceed.set()
-            thread.join(30)
-        self.assertEqual(len(opened), 1, "a's arrival was removed under it and announced again")
-        self.assertEqual(len(result), 1)
-        self.assertIsNotNone(result[0], "a's arrival was taken from under it")
-        path, descriptor = result[0]
-        self.addCleanup(build_slot.withdraw, result[0])
-        self.assertTrue(path.exists())
-        self.assertTrue(build_slot.verify_queue.held(path))
-
-    def test_the_admission_pass_keeps_its_probe_locked_while_it_removes_an_arrival_nobody_holds(self) -> None:
-        directory = build_slot.slot_dir()
-        dead = directory / build_slot.ARRIVING.format(rank=0, stamp=build_slot.arrival_stamp(), pid=os.getpid())
-        os.close(os.open(dead, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666))
-        later = build_slot.join(directory, "b", False, build_slot.arrival_stamp())
-        self.assertIsNotNone(later)
-        self.addCleanup(build_slot.leave, later)
-        real_unlink = build_slot.verify_queue._unlink
-        lockable: list[bool] = []  # whether another process could take the file exclusively as it was removed
-
-        def unlink(path: Path) -> None:
-            if path == dead:
-                probe = os.open(path, os.O_RDWR)
-                try:
-                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    lockable.append(True)
-                except BlockingIOError:
-                    lockable.append(False)
-                finally:
-                    os.close(probe)
-            real_unlink(path)
-
-        with mock.patch.object(build_slot.verify_queue, "_unlink", unlink):
-            taken = build_slot.try_admit(directory, 1, later)
-        self.assertIsNotNone(taken)
-        self.addCleanup(os.close, taken[1])
-        self.assertEqual(lockable, [False], "the file was unlocked between the probe and the removal")
 
     def test_an_arrival_file_nobody_holds_is_removed_by_the_admission_pass_and_holds_back_no_one(self) -> None:
         directory = build_slot.slot_dir()
