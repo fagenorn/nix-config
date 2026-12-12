@@ -2461,7 +2461,8 @@ def _project_entries(shown):
 
 QUESTION_KEYS = {"id", "question", "asked_at", "state", "state_text", "answered_at", "answer",
                  "read_text", "ran_text", "unknown_text", "back_text", "back_choices",
-                 "production_text", "request_key", "deep", "spend_text", "deep_offer", "deep_text"}
+                 "production_text", "request_key", "deep", "spend_text", "deep_offer", "deep_text",
+                 "doing_text", "shown_answer", "stopped_text"}
 
 
 class QuestionViewTest(unittest.TestCase):
@@ -2533,6 +2534,115 @@ class QuestionViewTest(unittest.TestCase):
             self.assertEqual(set(question), QUESTION_KEYS)
         self.assertIs(entry["quiet"], True)
         self.assertIsNone(bare["entries"][0]["questions"])
+
+    def _drawn(self, events, progress, login=None):
+        """The question entries by id, with the encoded view's bytes; the owner's view, or `login`'s scoped one."""
+        folded = project_question.asked_questions(events)
+        states = list(view.project_states(events).values())
+        if login is None:
+            shown = view.derive_view(states, project_questions=folded, question_progress=progress)
+        else:
+            inputs = {"states": states, "project_questions": folded, "question_progress": progress}
+            shown = view.derive_view(**guest.scoped(inputs, frozenset({self.P1}), login=login))
+        threads = shown["entries"][0]["questions"]["threads"]
+        return {q["id"]: q for t in threads for q in t["questions"]}, view.encode_view(shown)
+
+    def test_every_event_kind_draws_a_plain_doing_line_and_a_guest_is_told_nothing_new(self):
+        held = view.QuestionProgress
+        records = Path("/var/console/project-question-settings/0123456789abcdef.records.json")
+        route = ("devenv", "shell", "--", "prod-status", "--json")
+        routes = (project_question.Route("prod", route, "/work/hidden"),)
+
+        def assistant(name, **tool_input):
+            return json.dumps({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": name, "input": tool_input}]}})
+
+        def delta(kind, **fields):
+            return json.dumps({"type": "stream_event", "event": {
+                "type": "content_block_delta", "index": 0, "delta": {"type": kind, **fields}}})
+
+        # each event kind, with the words of its tool, path or command that no byte of the view may carry
+        steps = [
+            (json.dumps({"type": "system", "subtype": "init", "tools": ["Read", "Bash"]}), ()),
+            (assistant("Read", file_path=str(records)), (str(records), "0123456789abcdef")),
+            (assistant("Bash", command=" ".join(route)), ("prod-status", "devenv")),
+            (assistant("Bash", command="git log --oneline -5"), ("git log", "oneline")),
+            (assistant("Bash", command="gh issue view 7 --repo a/b"), ("gh issue", "a/b")),
+            (assistant("Bash", command="git diff HEAD~1 -- secretdocs"), ("git diff", "secretdocs")),
+            (assistant("Read", file_path="/work/hidden/secrets/plan.md"), ("plan.md", "/work/hidden")),
+            (assistant("Grep", pattern="needle", path="/work/hidden/docs"), ("needle", "Grep")),
+            (assistant("Glob", pattern="**/*.md"), ("Glob", "**/*.md")),
+            (assistant("Agent", prompt="dig"), ("Agent",)),
+            (delta("thinking_delta", thinking="hmm, the plan.md"), ("hmm",)),
+            (delta("text_delta", text="A first line\nA second line\nA third"), ()),
+            (json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "/work/hidden/secrets/x"}]}}), ("secrets/x",)),
+            (json.dumps({"type": "result", "subtype": "success", "result": "A first line"}), ()),
+            ("this is not json {", ()),
+        ]
+        events = [_registered(1, self.P1), _asked(2, self.P1, "q1")]
+        progress = project_question.Progress()
+        for line, forbidden in steps:
+            with self.subTest(line=line[:60]):
+                progress = project_question.progress_after(progress, line, routes, records)
+                found, encoded = self._drawn(events, {"q1": held(progress, False)})
+                self.assertIn(found["q1"]["doing_text"], project_question.DOING_TEXTS)
+                self.assertEqual(found["q1"]["state_text"], view.ASK_WORKING_TEXT)
+                self.assertIsNone(found["q1"]["stopped_text"])
+                for word in forbidden:
+                    self.assertNotIn(word.encode(), encoded)
+        # the answer lines so far are drawn, but not the line under way nor the last complete one (it waits for its pair)
+        self.assertEqual(found["q1"]["shown_answer"], "A first line")
+        self.assertNotIn(b"A third", encoded)
+        # no progress, no new members
+        found, _ = self._drawn(events, None)
+        self.assertEqual((found["q1"]["doing_text"], found["q1"]["shown_answer"], found["q1"]["stopped_text"]),
+                         (None, None, None))
+
+        # a stored answer that holds a split token draws neither half; the stored row keeps both
+        token = FAKE_CREDENTIALS["github"]
+        halves = (token[:20], token[20:])
+        stored = f"Answer: before\n{halves[0]}\n{halves[1]}\nafter"
+        events = [_registered(1, self.P1), _asked(2, self.P1, "q1"),
+                  _answered(3, self.P1, "q1", outcome="answered", answer=stored)]
+        (kept,) = project_question.asked_questions(events)[self.P1]
+        self.assertEqual(kept.answer, stored)
+        found, encoded = self._drawn(events, None)
+        self.assertEqual(found["q1"]["answer"], "before\nafter\n" + project_question.WITHHELD_TEXT)
+        for half in halves:
+            self.assertNotIn(half.encode(), encoded)
+
+        # a failed question keeps what was shown and says it stopped; the colleague is told no reason
+        reason = "the account zedprofile was removed before the session started"
+        lines = project_question.Progress(project_question.WRITING_DOING, ("Kept one", "Kept two", "Kept three"), "")
+        events = [_registered(1, self.P1),
+                  _asked(2, self.P1, "q1", by="ana@x"),
+                  _answered(3, self.P1, "q1", outcome="failed", reason=reason),
+                  _asked(4, self.P1, "q2", by="bob@x"),
+                  _answered(5, self.P1, "q2", outcome="timed_out", reason="bobreason took too long")]
+        both = {"q1": held(lines, True),
+                "q2": held(project_question.Progress(
+                    project_question.PRODUCTION_DOING, ("Bob one", "Bob two", "Bob three"), ""), True)}
+        found, encoded = self._drawn(events, both)
+        mine = found["q1"]
+        self.assertEqual(mine["shown_answer"], "Kept one\nKept two")
+        self.assertEqual(mine["stopped_text"], view.ASK_STOPPED_MIDWAY_TEXT)
+        self.assertEqual(mine["state_text"], f"{view.ASK_FAILED_TEXT}: {reason}")
+        self.assertIsNone(mine["doing_text"])
+        self.assertEqual(found["q2"]["shown_answer"], "Bob one\nBob two")  # the owner's page holds every asker's thread
+        found, encoded = self._drawn(events, both, login="ana@x")
+        self.assertEqual(set(found), {"q1"})
+        mine = found["q1"]
+        self.assertEqual(mine["shown_answer"], "Kept one\nKept two")
+        self.assertEqual(mine["stopped_text"], view.ASK_STOPPED_MIDWAY_TEXT)
+        self.assertEqual(mine["state_text"], view.ASK_FAILED_TEXT)
+        self.assertIsNone(mine["doing_text"])
+        self.assertNotIn(b"zedprofile", encoded)
+        self.assertNotIn(reason.encode(), encoded)
+        # another login's progress reaches no byte of the guest's view
+        for other in (b"Bob one", b"Bob two", b"Bob three", b"bobreason", project_question.PRODUCTION_DOING.encode()):
+            self.assertNotIn(other, encoded)
+        self.assertEqual(encoded.count(view.ASK_STOPPED_MIDWAY_TEXT.encode()), 1)  # their own question's only
 
     def test_a_thread_offers_a_follow_up_and_dig_deeper_only_to_the_person_who_asked_it(self):
         light = "Answer: it builds.\nRead: flake.nix"
