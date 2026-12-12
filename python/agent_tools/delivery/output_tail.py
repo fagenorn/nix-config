@@ -5,6 +5,9 @@ non-empty line the command wrote to stdout or stderr. `Relay` makes that possibl
 sees: for each of stdout and stderr that is not a terminal, `streams()` answers `subprocess.PIPE`, and once the child
 exists `start(child)` reads each pipe in a daemon thread and writes every byte, unchanged, to this process's own fd 1 or
 2. A stream that is a terminal is answered `None`, so the child inherits it as before, and it contributes no line.
+When this process's fd 1 and fd 2 are the same file (a caller that merged them, `2>&1`), both go through one pipe
+(`stderr=subprocess.STDOUT`) and one relay writes it to fd 1, so the caller sees the two streams in the order the
+command wrote them, as it did when the command wrote straight to the shared fd.
 
 The tail is one line shared by both streams: the last non-empty line of the most recent write, a line being cut at
 `\\n` or `\\r` and the unfinished end of a write counting as a line, so a command that stalled in the middle of a
@@ -42,7 +45,10 @@ class Relay:
 
     def streams(self) -> tuple[int | None, int | None]:
         """The `stdout` and `stderr` arguments for the child's `Popen`: `PIPE` for a stream that is not a terminal."""
-        return tuple(None if os.isatty(number) else subprocess.PIPE for number in (1, 2))  # type: ignore[return-value]
+        out, err = (None if os.isatty(number) else subprocess.PIPE for number in (1, 2))
+        if out is not None and err is not None and _same_file(1, 2):
+            err = subprocess.STDOUT  # one pipe, so the order the command wrote its two streams in survives
+        return out, err
 
     def start(self, child: subprocess.Popen) -> None:
         """Start one daemon relay for each pipe the child was given."""
@@ -85,6 +91,15 @@ class Relay:
                 text = candidates[-1][:PARTIAL_BYTES].decode("utf-8", errors="replace").strip()[:LINE_CHARACTERS]
                 with self._lock:
                     self._last = text or self._last
+
+
+def _same_file(first: int, second: int) -> bool:
+    """Whether two descriptors name the same file or pipe."""
+    try:
+        one, two = os.fstat(first), os.fstat(second)
+    except OSError:
+        return False
+    return (one.st_dev, one.st_ino) == (two.st_dev, two.st_ino)
 
 
 def _write_all(number: int, data: bytes) -> bool:

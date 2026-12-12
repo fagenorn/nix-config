@@ -614,6 +614,46 @@ class PrepareTest(SlotHarness, unittest.TestCase):
         self.assertEqual(set(unprepared), before)
 
 
+ALTERNATING_CHILD = """
+import sys
+for number in range(1500):
+    sys.stdout.write(f"out {number}\\n")
+    sys.stdout.flush()
+    sys.stderr.write(f"err {number}\\n")
+    sys.stderr.flush()
+sys.stdout.write("out unfinished")
+sys.stderr.write("err unfinished")
+"""
+
+
+class RelayTest(SlotHarness, unittest.TestCase):
+    """A command that passes within its bound gives its caller all its output, through the relay (issue 2716)."""
+
+    def run_passing(self, **streams):
+        """Run ALTERNATING_CHILD as a short command with the given stdout and stderr; its child lines, per stream."""
+        argv = [sys.executable, "-c", ALTERNATING_CHILD]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 30, "commands": {"example/alpha": [argv]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", *argv],
+            env=self.env(), cwd=alpha, text=True, **streams)
+        self.procs.append(proc)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, err)
+        mine = lambda text: [line for line in (text or "").split("\n") if not line.startswith("verify-slot:")]
+        return mine(out), mine(err)
+
+    def test_a_passing_command_gives_its_caller_all_its_stdout_and_stderr_complete(self):
+        out, err = self.run_passing(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(out, [*(f"out {number}" for number in range(1500)), "out unfinished"])
+        self.assertEqual(err, [*(f"err {number}" for number in range(1500)), "err unfinished"])
+
+    def test_a_caller_that_merged_the_streams_gets_them_in_the_order_the_command_wrote_them(self):
+        merged, _ = self.run_passing(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        expected = [line for number in range(1500) for line in (f"out {number}", f"err {number}")]
+        self.assertEqual(merged, expected + ["out unfinishederr unfinished"])
+
+
 class _OffsetClock:
     """Stands in for `time` inside verify_slot: the real clock plus an offset the test advances."""
 
