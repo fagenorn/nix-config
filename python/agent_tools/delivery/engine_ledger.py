@@ -794,7 +794,8 @@ def store_result(run_dir: Path, *, step: str, visit: int, result: object, at: st
 SESSION_FILE_RE = re.compile(
     r"[a-z][a-z0-9-]*\.[1-9][0-9]*\."
     r"(json|system\.md|prompt\.md|resume\.json|resume\.prompt\.md|denied\.json|denied\.prompt\.md"
-    r"|continue-[1-9][0-9]*\.json|continue-[1-9][0-9]*\.prompt\.md|answered-[1-9][0-9]*\.answer)")
+    r"|continue-[1-9][0-9]*\.json|continue-[1-9][0-9]*\.prompt\.md|answered-[1-9][0-9]*\.answer"
+    r"|problem-[1-9][0-9]*\.posted)")
 
 
 def store_session_file(run_dir: Path, name: str, data: bytes) -> Path:

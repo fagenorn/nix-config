@@ -1347,6 +1347,8 @@ class OldConsoleInboxTest(unittest.TestCase):
                 requests.append((self.path, json.loads(body)))
                 if self.path == service.NOTICES_PATH:
                     status, answer = 200, b'{"notices":[],"overlaps":[]}'
+                elif self.path == service.PROBLEMS_PATH:
+                    status, answer = 200, b'{"problems":[]}'
                 elif self.path == service.INBOX_PATH and "confirms" in json.loads(body):
                     status, answer = 400, b"bad inbox"
                 else:
@@ -1375,8 +1377,50 @@ class OldConsoleInboxTest(unittest.TestCase):
         self.assertEqual(len(sprint.OLD_CONSOLE_TEXT.splitlines()), 1)
         for words in ("nothing was read", "run `sprint inbox` again after the console restarts"):
             self.assertIn(words, err.getvalue())
-        self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.INBOX_PATH])
-        self.assertEqual(requests[1][1]["confirms"], True)
+        self.assertEqual([path for path, _ in requests], [service.NOTICES_PATH, service.PROBLEMS_PATH, service.INBOX_PATH])
+        self.assertEqual(requests[2][1]["confirms"], True)
+
+
+class ConsoleBeforeProblemsInboxTest(unittest.TestCase):
+    def test_inbox_against_a_console_that_answers_the_unknown_problems_route_405_still_prints_the_messages(self):
+        """The console before #2489 refuses any unknown POST route with 405 (`_refuse_method`), not 404."""
+        paths = []
+
+        class PreviousConsole(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                paths.append(self.path)
+                if self.path == service.NOTICES_PATH:
+                    status, answer = 200, b'{"notices":[],"overlaps":[]}'
+                elif self.path == service.PROBLEMS_PATH:
+                    status, answer = 405, b"method not allowed\n"
+                else:
+                    status, answer = 200, b'{"messages":[{"id":3}]}'
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(answer)))
+                self.end_headers()
+                self.wfile.write(answer)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer((service.HOST, 0), PreviousConsole)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            out, err = StringIO(), StringIO()
+            with mock.patch.dict(os.environ, {manager.ID_ENV: "a" * 16, manager.SECRET_ENV: "s"}), \
+                    redirect_stdout(out), redirect_stderr(err):
+                code = sprint.main(["inbox", "--port", str(server.server_address[1])])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
+        self.assertEqual((code, err.getvalue()), (0, ""))
+        self.assertEqual(out.getvalue().splitlines()[0], '{"messages":[{"id":3}]}')
+        self.assertNotIn("problem", out.getvalue())
+        self.assertIn(service.PROBLEMS_PATH, paths)
+        self.assertIn(service.INBOX_PATH, paths)
 
 
 class StubbedConsoleTimeoutTest(unittest.TestCase):
