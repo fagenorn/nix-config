@@ -414,6 +414,15 @@ class TranscriptsPartTest(unittest.TestCase):
         self.assertEqual(guest["scripts"][0]["tokens"], owner["scripts"][0]["tokens"])
         self.assertEqual(guest["issues"][0]["phases"]["plan"], {"seconds": 120, "tokens": 40, "approximate": False})
 
+        def without_dollars(node):  # the expected guest part, made here and not by the code under test
+            if isinstance(node, dict):
+                return {key: without_dollars(value) for key, value in node.items() if key != "dollars"}
+            if isinstance(node, list):
+                return [without_dollars(value) for value in node]
+            return node
+
+        self.assertEqual(guest, without_dollars(owner))
+
     def test_without_transcripts_the_part_is_null(self):
         r = records()
         self.assertIsNone(r["transcripts"])

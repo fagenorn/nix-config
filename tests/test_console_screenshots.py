@@ -1801,7 +1801,7 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_the_ask_box_shot_opens_owner_webs_box_only_on_a_page_that_has_one(self) -> None:
-        field = shots.ASK_FIELD
+        field = '#chat textarea.chat-text, li.asks[data-project="owner/web"] textarea.ask-text'  # the chat box's field first
 
         panel = {shots.ASK_OPEN, shots.ASK_FOLD, shots.READING_PANEL}
         through_panel = [shots.ASK_OPEN, shots.ASK_FOLD, shots.thread_line("1177a1")]

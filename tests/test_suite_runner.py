@@ -1182,22 +1182,14 @@ class AllowedSkipsTest(RunnerCase):
             self.assertEqual(refused.exception.code, 2)
 
     def test_the_committed_list_allows_the_113_browser_skips_of_a_run_without_playwright(self):
-        # Issue 2584 added a browser test, so CI's join saw 110 "playwright is not installed" skips against an allowance of 109.
-        # The allowance is raised from 109 to 110 for tests/test_console_screenshots.py
-        # test_no_seeded_state_scrolls_sideways_at_the_phone_widths_390_and_480 by the lead's word of 10 Dec (message 904519).
-        # A new browser test that skips for the same accepted reason is a new member that meets that rule (c1940431): issue 2625
-        # raises it from 110 to 111 for tests/test_console_page.py
-        # PageChatChromiumTest.test_at_390_px_the_box_is_behind_an_ask_button_that_opens_it_over_the_page, and again from 111 to 112
-        # for test_on_a_wide_screen_the_chat_is_a_slim_ask_bar_that_opens_the_box_over_the_page by the owner's answer to the
-        # look-checks stop (the sprint's starter allowed up to 8 more browser skips). Merging main's own raise from 110 to 111
-        # (tests/test_console_page_refused_refresh.py, issue 2691) with this branch's two makes 113.
-        # The list's JSON is strict (reason, where, count, host and nothing else), so this is where the reason is recorded.
-        # A no-Chromium skip has no entry: the committed list refuses it (the test below).
+        # The list's JSON is strict (reason, where, count, host), so the allowance is exactly this count: one more is refused.
         committed = allowed_skips.load()
         for place in allowed_skips.PLACES:
             with self.subTest(place=place):
                 self.assertEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 113}],
                                                          committed, place, "eleven-m5"))
+                self.assertNotEqual([], allowed_skips.judge([{"reason": "playwright is not installed", "count": 114}],
+                                                            committed, place, "eleven-m5"))
 
     def test_the_committed_list_loads_and_a_malformed_list_is_refused(self):
         committed = allowed_skips.load()
