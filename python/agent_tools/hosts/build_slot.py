@@ -62,7 +62,7 @@ waiter that reserves is then the first that can fit, jobs pass it for `build_bud
 line drains, and it starts once nothing is held, writing `alone` in its claim and saying so (`BUDGET_ALONE_LINE`); while a claim says
 `alone` nothing else starts, until a reading taken after it started shows its charge free (`Admission.alone_fits`). A charge is classed
 as never fitting only on a reading taken after the last holder ended (`last_ended`: each holder empties its claim and stamps its slot file as it ends; the first admission pass under `queue.lock` that finds a claim
-in an unlocked file, which only a holder killed with SIGKILL leaves, empties it and stamps it at now, `_end_killed`), so a reading taken while a killed holder ran does not count as settled, and an
+in an unlocked file, which only a holder killed with SIGKILL leaves, empties it and stamps it at now, `_end_killed`; the same pass re-stamps at now an unlocked file stamped ahead of now, which a clock that stepped back leaves, `_restamp_future`, so a never-fit head waits at most one more floor reading), so a reading taken while a killed holder ran does not count as settled, and an
 ordinary session is not started alone on a reading older than the memory its predecessors freed. A nested start (`inherited`) never waits: one of a kind charged more than its holder's
 claim raises that claim in the slot file for its block, as an entry of its own in the claim's `raises` that it removes as the block ends
 (`_raise_claim`: both under `queue.lock`, tried for up to `RAISE_LOCK_SECONDS`), so children that end out of order leave no over-charge. When the history or the floor record cannot be read
@@ -386,6 +386,24 @@ def _end_killed(directory: Path, count: int) -> None:
                     os.utime(descriptor)
             except BlockingIOError:
                 pass  # held: a live holder's claim, or a leaked one `_orphan_claims` marks
+            finally:
+                os.close(descriptor)
+
+
+def _restamp_future(directory: Path, count: int, now: float) -> None:
+    """Re-stamp at `now` each unlocked slot file whose mtime is ahead of `now`. The caller holds `queue.lock`. A clock that stepped back
+    leaves the file a holder ended in stamped in the future, and no reading would ever be taken after it: the stamp is moved to now once,
+    so a reading taken after this pass settles."""
+    for index in range(count):
+        path = directory / slot_ancestry.SLOT_FILE.format(index=index)
+        with contextlib.suppress(OSError):
+            descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                if os.fstat(descriptor).st_mtime > now:
+                    os.utime(descriptor)
+            except BlockingIOError:
+                pass  # held: its holder stamps it as it ends
             finally:
                 os.close(descriptor)
 
@@ -808,6 +826,7 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
     service = verify_queue.service_order(queue)
     line = [build_budget.UNMEASURED_BYTES if waiter.charge is None else waiter.charge for waiter in service]
     _end_killed(directory, count)  # a holder killed with SIGKILL ended now, as far as anyone can tell
+    _restamp_future(directory, count, time.time())  # a file stamped ahead of the clock (it stepped back) is stamped at now
     _orphan_claims(directory, count)  # an alone claim whose holder died: marked now, so that it holds nothing and its stamp counts
     held = held_claims(directory, count)  # every file of the pool: budget mode may have left holders in any of them
     charges = [claim.charge for claim in held]

@@ -539,6 +539,19 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
             self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [False])
 
+        # a clock that stepped back leaves the file the last holder ended in stamped in the future: no reading settles after it,
+        # until the first admission pass re-stamps it at now
+        for path in build_slot.slot_dir().glob("slot-*.lock"):
+            os.utime(path, (time.time() + 3600, time.time() + 3600))
+        self.read_floor(12.0)
+        said = []
+        self.wait_in_vain(said)  # this reading is older than the re-stamp the pass makes: an ordinary head
+        self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
+        time.sleep(0.05)
+        self.read_floor(12.0)  # a reading taken after the re-stamp settles: the 8 GiB never fits and runs alone
+        with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [True])
+
     def test_a_reading_taken_while_a_holder_runs_is_older_than_the_end_of_that_holder(self) -> None:
         self.budget_host(available_gib=43.0)
         with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
