@@ -263,10 +263,11 @@ class RecordResumeTest(unittest.TestCase):
             {"type": "started", "agentId": "a1", "label": "work", "phase": "implement"}).encode() + b"\n")
         self.record = self.tmp / "spend-record.sqlite3"
 
-    def start(self, opener=None):
-        reader = spend.SpendReader(opener=opener, record=self.record)
+    def start(self, opener=None, *, record=None, projects=None, ping_log=None, repo_of=None):
+        options = {"repo_of": repo_of} if repo_of else {}
+        reader = spend.SpendReader(opener=opener, record=record or self.record, **options)
         self.addCleanup(reader.close)
-        reader.read([self.projects], DAY)
+        reader.read(projects or [self.projects], DAY, ping_log)
         return reader
 
     def test_a_second_start_opens_no_unchanged_file_and_reads_only_new_bytes(self):
@@ -293,6 +294,81 @@ class RecordResumeTest(unittest.TestCase):
         self.assertEqual(opener.opened, [self.files[1]])
         self.assertNotIn(str(self.files[2]), again._record.files())
         self.assertIn(str(self.files[0]), again._record.files())
+
+    @staticmethod
+    def day_totals(snapshot):
+        days = {}
+        for key, tokens in snapshot.totals.items():
+            days[key.day] = days.get(key.day, Tokens()) + tokens
+        return days
+
+    def assert_equal_totals(self, warm, expected):
+        self.assertEqual(set(warm), set(expected))
+        for key, tokens in expected.items():
+            self.assertEqual(warm[key].input, tokens.input)
+            self.assertAlmostEqual(warm[key].dollars, tokens.dollars)
+
+    def assert_equal_snapshots(self, warm, cold):
+        self.assert_equal_totals(warm.totals, cold.totals)
+        for member in ("journals", "programs", "names", "repos", "engine", "starters"):
+            self.assertEqual(getattr(warm, member), getattr(cold, member), member)
+
+    def test_totals_with_the_record_equal_a_cold_read_in_any_file_order(self):
+        # Names, a journal with a child phase, a ping log, and SHARED in a second projects folder.
+        def named(sid, name, tag="agent-name", field="agentName"):
+            return (json.dumps({"type": tag, field: name, "sessionId": sid, "cwd": f"/srv/{sid}"})
+                    + "\n").encode()
+
+        with open(self.files[0], "ab") as handle:
+            handle.write(named("s1", "first"))
+        with open(self.files[1], "ab") as handle:
+            handle.write(named("s2", "beta", "custom-title", "customTitle"))
+        with open(self.journal, "ab") as handle:
+            for agent, label, phase in (("a2", "child", "\u25b8 sub"), ("a3", "land it", "Land")):
+                handle.write(json.dumps({"type": "started", "agentId": agent, "label": label,
+                                         "phase": phase}).encode() + b"\n")
+        ping_log = self.tmp / "pings.jsonl"
+        ping = {"event": "ping", "ts": f"{DAY}T11:00:00.000Z", "conversation": "c1",
+                "model": "claude-sonnet-4-6", "usage": {"input_tokens": 3}}
+        ping_log.write_bytes((json.dumps(ping) + "\n" + json.dumps(ping) + "\n").encode())
+        other = self.tmp / "other" / "-srv-p01"
+        other.mkdir(parents=True)
+        (other / "t1.jsonl").write_bytes(assistant("SHARED", "t1", 25) + assistant("T1", "t1", 6))
+        roots = [self.projects, self.tmp / "other"]
+
+        cold = spend.SpendReader()
+        cold.read(roots, DAY, ping_log)
+        self.assertEqual(cold.snapshot().names, {"s1": "first", "s2": "beta"})
+        self.assertEqual(cold.snapshot().programs, {("s1", "r1"): spend.BATCH})
+
+        self.start(ping_log=ping_log, projects=roots).close()
+        renamed = named("s1", "renamed")
+        with open(self.files[1], "ab") as handle:
+            handle.write(renamed)
+        opener, asked = CountingOpener(), []
+        resumed = self.start(opener, ping_log=ping_log, projects=roots,
+                             repo_of=lambda cwd: asked.append(cwd) or cwd)
+        self.assertEqual(opener.opened, [self.files[1]])
+        self.assertEqual(asked, [])
+        again = spend.SpendReader()
+        again.read(roots, DAY, ping_log)
+        self.assert_equal_snapshots(resumed.snapshot(), again.snapshot())
+        self.assertEqual(resumed.snapshot().names, {"s1": "renamed", "s2": "beta"})
+        self.assertEqual(resumed.snapshot().journals[("s1", "r1")],
+                         {"a1": "work", "a2": "child", "a3": "land it"})
+        self.assertEqual(resumed.snapshot().totals[Key(DAY, None, None, None, spend.PING)].input, 3)
+
+        reverse = self.start(record=self.tmp / "reverse.sqlite3", ping_log=ping_log,
+                             projects=roots[::-1])
+        forward, backward = self.day_totals(again.snapshot()), self.day_totals(reverse.snapshot())
+        self.assert_equal_totals(backward, forward)
+        expected = priced_input(1) + priced_input(2) + priced_input(3) + priced_input(4) \
+            + priced_input(40) + priced_input(6) + priced_input(3)
+        self.assertEqual(forward[DAY].input, expected.input)
+        reverse.close()
+        resumed_reverse = self.start(record=self.tmp / "reverse.sqlite3", ping_log=ping_log,
+                                     projects=roots[::-1])
+        self.assert_equal_totals(self.day_totals(resumed_reverse.snapshot()), forward)
 
 
 if __name__ == "__main__":

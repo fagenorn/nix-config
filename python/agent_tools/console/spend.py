@@ -40,7 +40,13 @@ the answer in a dict that lives only until the next chunk (`held_message_ids` is
 message as the field-wise maximum over its parts, under the key and day of its earliest part (the
 smallest read sequence number), and upserts the parts that changed. Totals stay in memory, are loaded from
 the record at the first read, and are written with the parts every `COMMIT_EVERY` files and at the end
-of the read (a stopped read too). Ping totals are not stored: the ping log is read whole at each start.
+of the read (a stopped read too). What a snapshot needs from files that are not opened is in the record
+too, tagged with its file: session names (each with the sequence number of its line, the largest wins),
+the repository of each session (`repo_of` is called once per session ever), the journal labels and
+top-level phases of each run, and the pings (ts, conversation, day, usage). The ping log has a file row
+as a transcript has, so an unchanged ping log is not opened and its pings count from the record. A read
+resumed from the record gives the snapshot of a cold read, but for a journal with no `started` record,
+whose empty run entry only a cold read creates.
 
 The key: `Key(day, session, run, agent, source)`, `day` the UTC date of the message `timestamp`,
 `session` the line's `sessionId` (None when absent or empty). `totals` sums `Tokens` per key.
@@ -442,6 +448,11 @@ class SpendReader:
             self._seq = self._record.max_seq()
             self._totals = self._record.load_totals()
             self._rows = self._record.files()
+            self._names = self._record.load_names()
+            self._repos = self._record.load_repos()
+            self._journals, self._top_phases = self._record.load_labels()
+            self._programs = {run: run_program(top) for run, top in self._top_phases.items()}
+            self._pings = self._record.load_pings()
         return self._record
 
     def close(self) -> None:
@@ -452,8 +463,7 @@ class SpendReader:
 
     def _commit(self) -> None:
         record = self._open_record()
-        record.save_totals({key: tokens for key, tokens in self._totals.items()
-                            if key.source != PING})
+        record.save_totals(self._totals)
         record.commit()
         self._uncommitted = 0
 
@@ -516,7 +526,8 @@ class SpendReader:
             if not any(path.is_relative_to(directory) for directory in walk.failed):
                 self._lines.forget(path)
                 self._known.discard(path)
-        for name in sorted(set(self._rows) - {str(path) for path in walk.listed}):
+        listed = {str(path) for path in walk.listed} | ({str(ping_log)} if ping_log is not None else set())
+        for name in sorted(set(self._rows) - listed):
             if not any(Path(name).is_relative_to(directory) for directory in walk.failed):
                 self._record.forget_file(name)
                 del self._rows[name]
@@ -605,7 +616,7 @@ class SpendReader:
             return
         file_id = self._put_row(path)
         if source is None:
-            self._journal(run, chunk)
+            self._journal(file_id, run, chunk)
         else:
             self._transcripts(file_id, chunk.records, since, source, run, agent)
         if self._uncommitted >= COMMIT_EVERY:
@@ -701,32 +712,40 @@ class SpendReader:
                 if isinstance(session, str) and session and session not in named:
                     named[session] = (step, steps.get((step, visit), UNATTRIBUTED))
 
-    def _journal(self, run: tuple[str, str] | None, chunk: Chunk) -> None:
+    def _journal(self, file_id: int, run: tuple[str, str], chunk: Chunk) -> None:
         labels = self._journals.setdefault(run, {})
+        written: dict[str, str] = {}
+        phases: set[str] = set()
         for record in chunk.records:
             agent, label, phase = record.get("agentId"), record.get("label"), record.get("phase")
             if (record.get("type") != "started" or not isinstance(agent, str)
                     or not isinstance(label, str) or not isinstance(phase, str)):
                 continue
-            labels[agent] = label
+            labels[agent] = written[agent] = label
             if not phase.startswith(CHILD_PHASE_PREFIX):
                 top = self._top_phases.setdefault(run, set())
                 top.add(phase)
+                phases.add(phase)
                 self._programs[run] = run_program(top)
+        self._open_record().put_labels(file_id, run, written, phases)
 
     def _transcripts(self, file_id: int, records: Iterable[dict], since: str, source: str,
                      run: tuple[str, str] | None, agent: str | None) -> None:
         counted = []
+        names: dict[str, tuple[str, int, int, str]] = {}
+        repos: dict[str, str | None] = {}
         for record in records:
             sid = record.get("sessionId")
             kind = record.get("type")
             if isinstance(sid, str):
                 for tag, field in (("agent-name", "agentName"), ("custom-title", "customTitle")):
                     if kind == tag and isinstance(record.get(field), str):
+                        self._seq += 1
                         self._names[sid] = record[field]
+                        names[sid] = (sid, file_id, self._seq, record[field])
                 cwd = record.get("cwd")
                 if isinstance(cwd, str) and sid not in self._repos:
-                    self._repos[sid] = self._repo_of(cwd)
+                    self._repos[sid] = repos[sid] = self._repo_of(cwd)
             if kind != "assistant":
                 continue
             message = record.get("message")
@@ -739,9 +758,11 @@ class SpendReader:
             key = Key(day, sid if isinstance(sid, str) and sid else None, run, agent, source)
             counted.append((message["id"], key, message.get("model"),
                             _usage_tuple(message["usage"]), tokens))
+        record = self._open_record()
+        record.put_names(names.values())
+        record.put_repos(repos.items())
         if not counted:
             return
-        record = self._open_record()
         self._held = record.lookup_parts(dict.fromkeys(item[0] for item in counted))
         changed: dict[str, spend_record.Part] = {}
         for ident, key, model, usage, tokens in counted:
@@ -781,9 +802,16 @@ class SpendReader:
         return part
 
     def _read_pings(self, path: Path, since: str) -> None:
+        try:
+            if self._unchanged(path, os.stat(path)):
+                return
+        except OSError:
+            pass
         chunk = self._lines.read(path)
         if not isinstance(chunk, Chunk):
             return
+        file_id = self._put_row(path)
+        stored = []
         for record in chunk.records:
             day = _day(record.get("ts"))
             conversation = record.get("conversation")
@@ -795,8 +823,11 @@ class SpendReader:
             if tokens is None or ident in self._pings:
                 continue
             self._pings[ident] = day
+            stored.append((record["ts"], conversation, day, record.get("model"),
+                           _usage_tuple(record["usage"])))
             key = Key(day, None, None, None, PING)
             self._totals[key] = self._totals.get(key, Tokens()) + tokens
+        self._open_record().put_pings(file_id, stored)
 
     def _prune(self, since: str) -> None:
         record = self._open_record()

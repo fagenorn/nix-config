@@ -14,8 +14,11 @@ One `SpendRecord` is either `:memory:` (`path` None) or a file created 0600, in 
   (id, file_id): the read sequence number, the day, the key, the model and the six usage counts
   (input, cache write, cache read, output, 1-hour and 5-minute cache writes). `totals`: the `Tokens`
   per key, a cache derived from the parts.
-- `pings`, `names`, `repos` and `labels`: what a snapshot needs from files that are not opened. Each
-  but `repos` is tagged with its file and goes with it.
+- `pings`, `names`, `repos`, `labels` and `phases`: what a snapshot needs from files that are not
+  opened. `names` holds the name a file gave a session with the read sequence number of the line (the
+  latest by sequence wins), `labels` the journal label of each agent of a run, `phases` the top-level
+  phases of a run, `pings` each ping (ts, conversation) with its day, model and usage. Each but `repos`
+  (the repository of a session, found once per session ever) is tagged with its file and goes with it.
 
 Opening checks `PRAGMA user_version`, the caller's stamp (the price table's) and `PRAGMA quick_check`.
 Any refusal, or a `sqlite3.DatabaseError` while checking, closes the file, deletes it and its
@@ -42,7 +45,7 @@ from typing import NamedTuple
 
 from agent_tools.console import spend
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BATCH = 500
 BUSY_MS = 5000
 _BUSY_CODES = (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
@@ -70,9 +73,11 @@ CREATE TABLE names (session TEXT NOT NULL, file_id INTEGER NOT NULL, seq INTEGER
   name TEXT NOT NULL, PRIMARY KEY (session, file_id)) WITHOUT ROWID;
 CREATE TABLE repos (session TEXT PRIMARY KEY, repo TEXT) WITHOUT ROWID;
 CREATE TABLE labels (session TEXT NOT NULL, run TEXT NOT NULL, agent_id TEXT NOT NULL,
-  file_id INTEGER NOT NULL, label TEXT NOT NULL, phase TEXT NOT NULL,
-  PRIMARY KEY (session, run, agent_id)) WITHOUT ROWID;
+  file_id INTEGER NOT NULL, label TEXT NOT NULL, PRIMARY KEY (session, run, agent_id)) WITHOUT ROWID;
 CREATE INDEX labels_file ON labels (file_id);
+CREATE TABLE phases (session TEXT NOT NULL, run TEXT NOT NULL, phase TEXT NOT NULL,
+  file_id INTEGER NOT NULL, PRIMARY KEY (session, run, phase)) WITHOUT ROWID;
+CREATE INDEX phases_file ON phases (file_id);
 """
 _USAGE = "input, cache_write, cache_read, output, write_1h, write_5m"
 _PART_COLUMNS = f"id, file_id, seq, day, key_id, model, {_USAGE}"
@@ -229,8 +234,58 @@ class SpendRecord:
             [(p.id, p.file_id, p.seq, p.day, self._intern(p.key), p.model, *p.usage) for p in parts])
 
     def max_seq(self) -> int:
-        """The largest read sequence number of any stored part (0 with none), where a restart resumes."""
-        return self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM parts").fetchone()[0]
+        """The largest read sequence number of any stored part or name (0 with none), where a restart
+        resumes."""
+        return self._db.execute(
+            "SELECT MAX(COALESCE((SELECT MAX(seq) FROM parts), 0), "
+            "COALESCE((SELECT MAX(seq) FROM names), 0))").fetchone()[0]
+
+    def put_names(self, rows: Iterable[tuple[str, int, int, str]]) -> None:
+        """Write (session, file_id, seq, name) rows; a file's later name for a session replaces its earlier."""
+        self._db.executemany("INSERT OR REPLACE INTO names VALUES (?, ?, ?, ?)", list(rows))
+
+    def load_names(self) -> dict[str, str]:
+        """The name of each session: the one with the largest sequence number."""
+        return dict(self._db.execute("SELECT session, name FROM names ORDER BY seq"))
+
+    def put_repos(self, rows: Iterable[tuple[str, str | None]]) -> None:
+        self._db.executemany("INSERT OR IGNORE INTO repos VALUES (?, ?)", list(rows))
+
+    def load_repos(self) -> dict[str, str | None]:
+        return dict(self._db.execute("SELECT session, repo FROM repos"))
+
+    def put_labels(self, file_id: int, run: tuple[str, str], labels: Mapping[str, str],
+                   phases: Iterable[str]) -> None:
+        """Write the labels of the agents of a run and the top-level phases its journal showed."""
+        session, name = run
+        self._db.executemany("INSERT OR REPLACE INTO labels VALUES (?, ?, ?, ?, ?)",
+                             [(session, name, agent, file_id, label) for agent, label in labels.items()])
+        self._db.executemany("INSERT OR IGNORE INTO phases VALUES (?, ?, ?, ?)",
+                             [(session, name, phase, file_id) for phase in phases])
+
+    def load_labels(self) -> tuple[dict[tuple[str, str], dict[str, str]], dict[tuple[str, str], set[str]]]:
+        """(the labels of each run by agent, the top-level phases of each run)."""
+        labels: dict[tuple[str, str], dict[str, str]] = {}
+        phases: dict[tuple[str, str], set[str]] = {}
+        for session, run, agent, label in self._db.execute(
+                "SELECT session, run, agent_id, label FROM labels"):
+            labels.setdefault((session, run), {})[agent] = label
+        for session, run, phase in self._db.execute("SELECT session, run, phase FROM phases"):
+            phases.setdefault((session, run), set()).add(phase)
+        return labels, phases
+
+    def put_pings(self, file_id: int, pings: Iterable[tuple[str, str, str, str | None, tuple[int, ...]]]) -> None:
+        """Write (ts, conversation, day, model, usage) pings; one already stored is kept."""
+        self._db.executemany(
+            f"INSERT OR IGNORE INTO pings (ts, conversation, file_id, day, model, {_USAGE}) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(ts, conversation, file_id, day, model, *usage)
+             for ts, conversation, day, model, usage in pings])
+
+    def load_pings(self) -> dict[tuple[str, str], str]:
+        """The day of each stored ping, by (ts, conversation)."""
+        return {(ts, conversation): day for ts, conversation, day in
+                self._db.execute("SELECT ts, conversation, day FROM pings")}
 
     def load_totals(self) -> dict[spend.Key, spend.Tokens]:
         rows = self._db.execute(
@@ -252,7 +307,7 @@ class SpendRecord:
         file_id = row[0]
         ids = [found[0] for found in
                self._db.execute("SELECT id FROM parts WHERE file_id = ?", (file_id,))]
-        for table in ("parts", "pings", "names", "labels", "files"):
+        for table in ("parts", "pings", "names", "labels", "phases", "files"):
             self._db.execute(f"DELETE FROM {table} WHERE file_id = ?", (file_id,))
         return ids
 
