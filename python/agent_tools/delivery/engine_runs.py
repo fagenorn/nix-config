@@ -4,7 +4,7 @@
 non-finite literal is refused, as is a document that is not an object). `open_runs` keeps the runs
 that are neither done nor superseded, and `unreadable_format` tells whether a run's procedure copy is
 in a format the engine does not read. `moved` tells whether a run's issue has been closed or edited since the
-run read it (`landed` is its part; `release_claim` ends the claim of a run it replaced, `park_claim` marks the claim of a
+run read it (`landed` is its part; `release_claim` ends the claim of every run it replaced, whatever replaced it, `park_claim` marks the claim of a
 root run that stopped for the owner's decision, `family` lists the
 runs whose processes the replacement ends): the run's first event is the `issue_read` its
 creation recorded, `moved` compares it with the issue now, and a run that has entered the step a `pinned` stop
@@ -99,18 +99,18 @@ def read_issue(make: Callable[[], Callable[[int], engine_housekeeping.IssueReadi
 
 
 def replacement(open_runs: list[Path], reading: engine_housekeeping.IssueReading | None,
-                tracker: str | None = None) -> tuple[Path | None, bool]:
-    """The open run a call replaces, with whether its issue moved: the run when its copy is in a format the
-    engine does not read or when `moved` (in `tracker`), else `None`."""
+                tracker: str | None = None) -> Path | None:
+    """The open run a call replaces: the run when its copy is in a format the engine does not read or when
+    `moved` (in `tracker`), else `None`. The claim of every run it returns is ended."""
     if not open_runs:
-        return None, False
+        return None
     gone = moved(open_runs[0], reading, tracker)
-    return (open_runs[0] if gone or unreadable_format(open_runs[0]) else None), gone
+    return open_runs[0] if gone or unreadable_format(open_runs[0]) else None
 
 
 def release_claim(table: engine_commands.CommandTable, guard: engine_guard.Hook, replaced: Path,
                   repo: str | None, issue: int) -> None:
-    """End the claim the run that a moved issue replaces may hold, so that the new run, whose holder names its
+    """End the claim the replaced run may hold (it was replaced for a moved issue or an unreadable copy alike), so that the new run, whose holder names its
     own run (the ledger readers find a delivery's runs by it), acquires the claim afresh. The answer must be
     `released` or `not_held` (a claim already ended, or held by another holder, is left alone); any other answer
     is a `Refused`, which the caller raises before it writes anything, so the next deliver retries the release."""
