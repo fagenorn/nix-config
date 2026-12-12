@@ -6345,7 +6345,7 @@ class ConsoleService(ActionPermit):
                         self._resolve_writes(covered)
                         return
                     with self._planned("plan"):
-                        key = self._plan(guests, last[1], key="second").key
+                        key = self._plan(guests, last[1], key="first").key
                     with self._planned("compare"):
                         same = key is not None and hashlib.sha256(key).digest() == last[0]
                     if same:
@@ -6613,7 +6613,7 @@ class ConsoleService(ActionPermit):
         self._capacity, self._last_listed = self._drawn_capacity, self._drawn_last_listed  # the quiet members are the drawn pass's: the key holds them (#2701)
         try:
             with self._planned("plan"):
-                key = self._plan(guests, last[1], key="second").key
+                key = self._plan(guests, last[1], key="first").key
         finally:
             self._capacity, self._last_listed = live
         if key is not None and hashlib.sha256(key).digest() != last[0] and not self._same_values(key):
@@ -6833,7 +6833,9 @@ class ConsoleService(ActionPermit):
 
         A `key` (`first` or `second`) names the plan's place in the pass; with a pass's tally open (`_planning`), the plan then reads
         the thread clock four times and records the processor seconds from entry to just before `_input_key` as `gather`, the
-        `_input_key` call as `pack` and the reads' own cost as `meter` (#2778). Without a `key` nothing is read or recorded."""
+        `_input_key` call as `pack` and the reads' own cost as `meter` (#2778), and charges the two to the `key`: `first` is the plan at the last
+        redraw's clock that a pass makes to compare (`_run_pass`'s, and `_check_signature`'s, so with `verify_signature` on the first count can exceed the
+        passes that reached it), `second` the plan at the real clock. Without a `key` nothing is read or recorded."""
         tally = self._pass_tally if key is not None else None
         clock = self.thread_cpu_clock
         entered = clock() if tally is not None else 0.0

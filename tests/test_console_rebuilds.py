@@ -978,6 +978,43 @@ class PassCountTest(Case):
         self.assertEqual([line.split(" ")[1] for line in lines], ["passes", "passes_cpu", "plan_cpu"])
         self.assertRegex(lines[2], r"^console: plan_cpu 2026-12-10T10 gather=1\.00 pack=0\.50 .* meter 0\.00 timings \d+$")
 
+    def test_the_hourly_plan_line_gives_each_keys_seconds_and_count(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread = [self.START], [0.0]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc._plan_hour = service.request_timing.PlanTally()  # what the set-up passes charged is not the hour under test
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(svc, "_view_inputs", stepped(svc, "_view_inputs", 1.0)), \
+                mock.patch.object(service, "_input_key", stepped(service, "_input_key", 0.5)):  # each plan costs 1.5
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "work": 7}
+            svc._publish(cause="poll_sessions")  # the first key is the last one's: ends unchanged there
+            with svc._ingest:
+                svc._suite_time["owner/p00"] = suite_time.SuiteTime((111.0,), "Suite time 2 min")
+            svc._publish(cause="poll_sessions")  # the first key differs: a second plan, and a draw
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: plan_cpu")]
+        self.assertEqual(len(lines), 1)
+        self.assertRegex(lines[0], r" first=3\.00/2 second=1\.50/1 ")
+
     def test_the_hourly_parts_line_splits_the_seconds_outside_passes_by_named_part(self):
         support.write_registry(self.registry, support.entries(2))
         now, thread, process = [self.START], [0.0], [0.0]
