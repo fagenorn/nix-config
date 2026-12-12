@@ -7393,7 +7393,8 @@ class ConsoleService(ActionPermit):
         `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
         (#2625, ADR-console-136), so a refused question appends nothing and starts no session. A follow-up continues
         only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
-        refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
+        refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`; `ALL_PROJECTS` is admitted
+        when they have a listed project, and its records are `_console_records(login)`, ADR-console-137), takes
         the profile of `_session_choice` with their login as `starter` (their own account with room first, ahead of the owner's pin,
         ADR-console-087 and -135; with none, the pin or the pool's best), and
         its session's roots are their listed projects' checkouts (`_question_roots`) and its records file is the

@@ -30,7 +30,7 @@ from unittest import mock
 
 from agent_tools.console import (
     account_add, account_remove, capacity, console, guest, peer, pin, project_question, serve_probe_check,
-    service, signin, write_guard)
+    question_records, service, signin, sprints, write_guard)
 from agent_tools.console.activation import Activation
 from agent_tools.console.spend import Tokens
 from agent_tools.console.transcript_digest import PhaseFigures, RunDigest
@@ -434,6 +434,44 @@ class GuestQuestionTest(GuestCase):
                                  {"project_id": "owner/p01", "thread_id": thread})
         self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
         self.assertEqual(support.log_rows(self.store), before)
+
+    def test_a_guests_all_projects_records_hold_only_their_listed_projects_and_no_spend_or_account(self):
+        svc, asked = self.question_service(project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc._owner_notices = {
+            "owner/p01": (sprints.Notice(1, "2026-11-17T08:00:03+00:00", "heads-up", "p01 is paused"),),
+            "owner/p00": (sprints.Notice(2, "2026-11-17T08:00:04+00:00", "heads-up", "p00 note"),)}
+        svc._publish()
+        svc.ask_project_question(project_question.ALL_PROJECTS, "the owners private whole question?")
+        asked.clear()
+        status, body = self.post(
+            svc, "/api/project-question", {"project_id": project_question.ALL_PROJECTS, "question": "what runs?"})
+        self.assertEqual((status, body), (204, b""))
+        (ask,) = asked
+        self.assertEqual((ask.console, ask.project_id, ask.roots, ask.profile),
+                         (True, "*", (), "colleague-1"))
+        self.assertEqual(sorted(ask.unlisted), ["/srv/p00", "/srv/p01"])
+        records = json.loads(ask.records)
+        self.assertEqual(set(records), {"written_at", "view_at", *question_records.CONSOLE_SECTIONS})
+        self.assertEqual({e["project_id"] for e in records["notices"]}, {"owner/p01"})
+        self.assertEqual({e["text"] for e in records["notices"]}, {"p01 is paused"})
+        for name in question_records.CONSOLE_SECTIONS:
+            with self.subTest(name):
+                self.assertEqual({e["project_id"] for e in records[name]} - {"owner/p01"}, set())
+        for absent in ("owner/p00", "p00 note", "spend", "dollars", "colleague-1", "work-zq5", "corp-zq.invalid"):
+            self.assertNotIn(absent, ask.records)
+        _, _, state = self.guest(svc, "GET", "/api/state")
+        shown = json.loads(state)["console_questions"]
+        self.assertEqual([q["question"] for t in shown["threads"] for q in t["questions"]], ["what runs?"])
+        self.assertNotIn(b"owners private", state)
+        status, body = self.post(svc, "/api/project-question", {"project_id": "owner/p00", "question": "why?"})
+        self.assertEqual((status, body), (409, guest.NOT_YOUR_PROJECT_TEXT.encode() + b"\n"))
+        self.assertTrue(svc._guest_still_allowed(project_question.ALL_PROJECTS, guest.GuestActor(
+            COLLEAGUE, TAILNET, svc._guest_epoch)))
+        svc.set_sharing(False)
+        self.assertFalse(svc._guest_still_allowed(project_question.ALL_PROJECTS, guest.GuestActor(
+            COLLEAGUE, TAILNET, svc._guest_epoch)))
 
     def question_service(self, **kwargs):
         self.seed()

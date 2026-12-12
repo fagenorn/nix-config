@@ -93,7 +93,7 @@ card for; `gone_sprints` (the ids of sprints whose manager reads as gone, #2445)
 sees no engine run line while its sprint reads their movement, and `past_records` (the owner's gone check records a lane keeps, #1795) is reset so a guest's view has no lane, and `unmoved` (the sprints whose listed manager the console cannot move, #2418) is reset like `room`, as is `no_room` (#2445). `PASSED_INPUTS` pass as given and every `OWNER_ONLY_INPUTS` key is reset to its listed
 empty value whether or not it was given, except `prompt_items`: the permission cards of a listed project whose
 `sprint_id` is in `own_sprints` (the sprints the guest started, none by default) are kept, so the starter sees the held prompts of their own sprints and no other;
-`project_questions` (#2625, ADR-console-107, ADR-console-136) keeps, for a listed project and the `login` given, only the threads whose first asked row's `by` is that login (`own_questions`; none without a login), so a guest's chat box shows their own conversations and never the owner's, and the guest's derive has no spend, so no question carries a `spend_text`;
+`project_questions` (#2625, ADR-console-107, ADR-console-136) keeps, for a listed project (and for `project_question.ALL_PROJECTS`, whose threads are the login's own, ADR-console-137) and the `login` given, only the threads whose first asked row's `by` is that login (`own_questions`; none without a login), so a guest's chat box shows their own conversations and never the owner's, and the guest's derive has no spend, so no question carries a `spend_text`;
 and `capacity` (issue 2400), which is the empty capacity but for an `out` entry, with its reset, of the profile of each started manager of a kept sprint that the owner's capacity reads out (`_reset_capacity`; None when none is out), so a guest's sprint whose manager waits on its account's reset reads so, with no no-progress card. The input set is closed: a key of none of the three sets
 is refused with `ValueError("unscoped view input <name>")`, so a view input added later must be
 classified before a guest can see it. `scrub(view, pool, sprint_accounts)` then drops what the inputs
@@ -194,8 +194,8 @@ a `GuestActor` (the login and the read tailnet name the request was admitted und
 this order and the first that fails gives its text: sharing is off (`SHARING_OFF_TEXT`); no tailnet
 name is read from this host's Tailscale client (`NAME_UNREAD_TEXT`); the name read from this host's
 Tailscale client is not the one the request was admitted under (`HOST_TEXT`); the login is no longer
-listed (`NOT_SHARED_TEXT`); the project is not on the login's list (`NOT_YOUR_PROJECT_TEXT`);
-otherwise None. The service adds a last check under its ingest lock: the actor's `epoch` is the count of
+listed (`NOT_SHARED_TEXT`); the project is not on the login's list (`NOT_YOUR_PROJECT_TEXT`; for `project_question.ALL_PROJECTS`, #2626,
+ADR-console-137, the login has no listed project); otherwise None. The service adds a last check under its ingest lock: the actor's `epoch` is the count of
 revocations (`revokes`: sharing switched off, a colleague or one of their projects removed, or the read
 name changed) when its request was admitted, and a write whose epoch is no longer the current count is
 refused with `REVOKED_TEXT` even when sharing, the name, the login and the project look as they did, so a
@@ -270,7 +270,7 @@ from agent_tools.console.sprints import (
     NUDGE_ACTION_TEXT, STALLED_TEXT, STARTED, SprintState, ended_at, is_look)  # noqa: F401 -- `guest.is_look` is the view's predicate
 from agent_tools.console.inbox import NOT_READY_ELSEWHERE_TEXT
 from agent_tools.console import held_checks, turns
-from agent_tools.console.project_question import AskedQuestion, threads
+from agent_tools.console.project_question import ALL_PROJECTS, AskedQuestion, threads
 from agent_tools.console.view import project_for, tracker_sprint  # noqa: F401 -- `guest.tracker_sprint` is the service's reader
 
 OWNER_ONLY_INPUTS: Mapping[str, object] = MappingProxyType({
@@ -589,8 +589,9 @@ def write_refusal(policy: Policy, actor: GuestActor, project_id: str) -> str | N
     text = account_refusal(policy, actor)
     if text is not None:
         return text
-    if project_id not in policy.access.colleagues[actor.login]:
-        return NOT_YOUR_PROJECT_TEXT
+    listed = policy.access.colleagues[actor.login]
+    if not listed if project_id == ALL_PROJECTS else project_id not in listed:
+        return NOT_YOUR_PROJECT_TEXT  # All projects (#2626, ADR-console-137) asks about whatever is listed: at least one project
     return None
 
 
@@ -683,7 +684,7 @@ def own_questions(folded: Mapping[str, Sequence[AskedQuestion]] | None, projects
     if folded is None or login is None:
         return None
     return {project: tuple(question for thread in threads(items) if thread[0].by == login for question in thread)
-            for project, items in folded.items() if project in projects}
+            for project, items in folded.items() if project in projects or project == ALL_PROJECTS}
 
 
 def scoped(inputs: Mapping[str, object], projects: frozenset[str],
