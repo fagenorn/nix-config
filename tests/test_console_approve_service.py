@@ -1656,6 +1656,7 @@ class PlanApproveCloseTest(ApproveCase):
         gate.set()
         closing.join(30)
         self.assertFalse(closing.is_alive())
+        self.assertTrue(self.svc._closed)
         self.assertEqual(self.pusher.calls, [])
         self.assertEqual(self.steps(), ["applied"])
         self.restart()
@@ -1670,16 +1671,19 @@ class PlanApproveCloseTest(ApproveCase):
         self.ready(apply_result=APPLIED, apply_block=gate)
         self.assertEqual(self.approve_plan()[0], 204)
         write = self.svc._start.write
+        alive_in_write = []
 
         def releasing(end, *args):
             if end == "closed":
                 gate.set()
                 for thread in self.approval_threads():
                     thread.join(30)
+                alive_in_write.append(self.approval_threads())
             return write(end, *args)
 
         with mock.patch.object(self.svc._start, "write", releasing):
             self.svc.close()
+        self.assertEqual(alive_in_write, [[]])  # the apply ended inside the write, after the stop was set
         self.assertEqual(self.approval_threads(), [])
         self.assertEqual(self.pusher.calls, [])
         self.assertEqual(self.steps(), ["applied"])

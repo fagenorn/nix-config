@@ -22,6 +22,7 @@ from . import approve_case_support as case_support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1052)
 from .approve_case_support import PENDING, awaited, reconciled
 from . import test_console_approve_service as approve_service
+from . import test_console_register_service as register_service
 from .test_console_approve_service import ApproveCase
 from .test_console_register_service import READY, Case, Fake, git, reconcile_repository
 
@@ -295,6 +296,36 @@ class ReconciledCopyTest(ApproveCase):
             # --local: the suite runner exports maintenance.auto=false in GIT_CONFIG_PARAMETERS, which a plain
             # `--get` would answer from, so only the repository's own configuration shows what the template holds
             self.assertEqual(git(repository, "config", "--local", "--get", "maintenance.auto").strip(), "false")
+
+    def test_the_bare_origin_runs_no_automatic_maintenance_at_its_first_push(self):
+        pushed = []
+        original = register_service.git
+
+        def spying(path, *arguments):
+            if arguments[:1] == ("push",):
+                bare = original(path, "remote", "get-url", "origin").strip()
+                pushed.append(original(bare, "config", "--local", "--get", "maintenance.auto").strip())
+            return original(path, *arguments)
+
+        with mock.patch.object(register_service, "git", spying):
+            reconcile_repository(self.parent / "pushing")
+        self.assertEqual(pushed, ["false"])
+
+    def test_a_template_copy_drops_git_lock_files_of_the_working_copy_and_keeps_a_tracked_lockfile(self):
+        def build(parent, *, contract=False):
+            root = reconcile_repository(parent, contract=contract)
+            (root / "flake.lock").write_text("{}\n")
+            git(root, "add", "flake.lock")
+            git(root, "commit", "-q", "-m", "lockfile")
+            (root / ".git" / "index.lock").write_text("")
+            return root
+
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True), \
+                mock.patch.object(case_support, "reconcile_repository", build):
+            root = reconciled(self.parent / "locked")
+        self.assertFalse((root / ".git" / "index.lock").exists())
+        self.assertEqual((root / "flake.lock").read_text(), "{}\n")
+        git(root, "diff-index", "--quiet", "HEAD", "--")
 
     def test_a_lock_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
         reconciled(self.parent / "warm", contract=True)
