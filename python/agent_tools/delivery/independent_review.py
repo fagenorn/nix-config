@@ -16,8 +16,8 @@ reply is split before its verdict is computed: every critical or important findi
 `findings` for `held` (`calibrate`), and the verdict (`findings` when a remaining finding is critical or important,
 else `pass`; an `unavailable` reply keeps its verdict) and the detail read the remaining findings only. `held` is
 a list of findings, in the shape of `findings`, that every reply carries: `[]` unless something was held. The Codex
-reply a failed fallback returns is split as Codex's own; a Claude fallback's reply never is, its findings stay whole
-and its `held` is `[]`. `raw_summary` is not changed by the split.
+reply a failed fallback returns is split as Codex's own, and a Claude fallback's reply is split the same way (the
+fallback is asked to end each finding with its class). `raw_summary` is not changed by the split.
 
 The contract is `codex-collaboration`'s SKILL.md ("Direct configured review") and DIFF-REVIEW.md; the tail model and effort are the skill's, and a test pins them.
 
@@ -123,7 +123,9 @@ FALLBACK_LINE = "fallback: Claude reviewer; Codex unavailable: "
 FALLBACK_FORMAT = (
     "\n\nReply format, which replaces any other reply shape you were given: the `review` string is plain text "
     "with exactly these three lines as section headings, each alone on its line and in this order: `Critical`, "
-    "`Important`, `Minor`. Under each, one `- ` bullet per finding, or the single line `None.` when it has none.")
+    "`Important`, `Minor`. Under each, one `- ` bullet per finding, or the single line `None.` when it has none. "
+    "End each finding with its class (`class: fault` for a fault in the code, `class: rule <rule id or name>` for a "
+    "test or process rule, `class: style` for style or docs).")
 FALLBACK_SCHEMA = {"type": "object", "properties": {"review": {"type": "string"}}, "required": ["review"],
                    "additionalProperties": False}
 USAGE_LIMIT = re.compile(r"hit your usage limit|exceeded your (?:current )?quota|(?<!disk )quota exceeded|"
@@ -148,7 +150,7 @@ EXPECTED_SHAPE = f"expected {COMPANION} task [--fresh] --reviewer {OPERATION}"
 HEADINGS = ("Critical", "Important", "Minor")
 FILE_TOKEN = re.compile(r"[A-Za-z0-9_./-]+:[0-9]+")
 TOKEN_EDGES = "()[]{}<>`'\",.;"
-CLASS_TOKEN = re.compile(r"\bclass:\s*(fault|style|rule\b[^;]*)", re.I)
+CLASS_TOKEN = re.compile(r"(?:^|[;\s])class:\s*(fault|style|rule\b(?:(?!\bclass:)[^;])*)[\s.]*$", re.I)   # ends the finding
 RULE_EDGES = " .,`*_'\""
 STANDARDS = ("~/.agents/standards/the-bar.md", "~/.agents/standards/stacks/")
 
@@ -364,8 +366,8 @@ def parse_findings(raw: str) -> list[dict]:
             if FILE_TOKEN.fullmatch(token.strip(TOKEN_EDGES)):
                 finding["file"] = token.strip(TOKEN_EDGES)
                 break
-        classes = CLASS_TOKEN.findall(finding["summary"])
-        word, _, cited = classes[-1].partition(" ") if classes else ("fault", "", "")
+        ending = CLASS_TOKEN.search(finding["summary"])
+        word, _, cited = ending.group(1).partition(" ") if ending else ("fault", "", "")
         word, cited = word.lower(), cited.strip(RULE_EDGES)
         if word == "style" or (word == "rule" and cited):
             finding["class"], finding["rule"] = word, cited if word == "rule" else ""
@@ -569,11 +571,11 @@ def fall_back(args: argparse.Namespace, snapshot: Mapping, base: str, head: str,
                                   fallback_seconds(time.monotonic() - started))
     except (engine_session.RoleError, OSError) as error:
         return _fallback_failed(codex, str(error))
-    findings = parse_findings(review)
+    findings, held = calibrate(parse_findings(review), args.trials)
     blocking = any(finding["severity"] != "minor" for finding in findings)
     lines = ["scope: full", f"base {base} head {head}", FALLBACK_LINE + reason]
     return {**reply("findings" if blocking else "pass",
-                    f"{len(findings)} findings" if findings else "no findings", findings, "\n".join(lines)),
+                    f"{len(findings)} findings" if findings else "no findings", findings, "\n".join(lines), held),
             "fallback": {"reason": reason, "reviewer": "claude", "role": FALLBACK_ROLE}}
 
 

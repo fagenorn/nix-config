@@ -483,16 +483,26 @@ class CalibrationTest(ReviewCase):
         self.assertEqual(reply["findings"], [finding(FAULT, "fault")])
         self.assertEqual(reply["held"], [finding(STYLE, "style")])
 
-    def test_a_claude_fallbacks_findings_are_never_split(self):
-        self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {
-            "review": f"## Critical\nNone.\n## Important\n- {STYLE}\n## Minor\nNone.\n"}})
+    def test_a_claude_fallbacks_findings_are_split_like_codex_s_with_the_switch_on_and_kept_with_it_off(self):
+        review = {"independent-fallback": {
+            "review": f"## Critical\nNone.\n## Important\n- {STYLE}\n## Minor\nNone.\n"}}
+        for extra, verdict, kept, held in ((ON, "pass", [], [finding(STYLE, "style")]),
+                                           ([], "findings", [finding(STYLE, "style")], [])):
+            with self.subTest(extra=extra):
+                self.arrange([LIMIT, LIMIT], claude=review)
 
-        code, reply = self.run_review(*ON)
+                code, reply = self.run_review(*extra)
 
-        self.assertEqual((code, reply["verdict"]), (0, "findings"), reply)
-        self.assertEqual(reply["findings"], [finding(STYLE, "style")])
-        self.assertEqual(reply["held"], [])
-        self.assertIn("fallback", reply)
+                self.assertEqual((code, reply["verdict"]), (0, verdict), reply)
+                self.assertEqual((reply["findings"], reply["held"]), (kept, held))
+                self.assertIn("fallback", reply)
+
+    def test_the_fallback_is_asked_to_end_each_finding_with_its_class(self):
+        self.arrange([LIMIT, LIMIT], claude={"independent-fallback": {"review": CLEAN}})
+
+        self.run_review(*ON)
+
+        self.assertIn("class: style", json.dumps(self.launches()))
 
     def test_a_trials_value_that_is_not_a_json_map_of_bools_is_a_usage_error(self):
         self.arrange([CLEAN_ANSWER])
@@ -528,6 +538,21 @@ class ParseFindingsTest(unittest.TestCase):
             "I1 src/a.py:3 the name is vague. confidence: high; unknowns: none; class: style",
             "I2 src/b.py:4 no test pins it. confidence: high; unknowns: none; class: rule P17",
             "I3 src/c.py:5 add() drops the carry. confidence: high; unknowns: none"])
+
+    def test_only_a_class_that_ends_the_finding_counts_so_quoted_evidence_does_not_hold_a_fault(self):
+        raw = ("## Critical\nNone.\n## Important\n"
+               "- I1 src/a.py:3 the test quotes `class: style` as input. confidence: high; unknowns: none\n"
+               "- I2 src/b.py:4 drops the carry. class: rule P17 is cited in the doc; confidence: high; unknowns: none\n"
+               "- I3 src/c.py:5 drops the carry. confidence: high; unknowns: none; class: rule\n"
+               "- I4 src/d.py:6 drops the carry. confidence: high; unknowns: none; class: style.\n"
+               "- I5 src/e.py:7 quotes class: rule P1 then ends. confidence: high; unknowns: none; class: fault\n"
+               "## Minor\nNone.\n")
+
+        findings = independent_review.parse_findings(raw)
+
+        self.assertEqual([(f["file"], f["class"], f["rule"]) for f in findings], [
+            ("src/a.py:3", "fault", ""), ("src/b.py:4", "fault", ""), ("src/c.py:5", "fault", ""),
+            ("src/d.py:6", "style", ""), ("src/e.py:7", "fault", "")])
 
 
 class ContractTest(unittest.TestCase):
