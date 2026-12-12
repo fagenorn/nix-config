@@ -234,7 +234,7 @@ JSON, `{"messages": [{"id", "kind", "version", "text", "at"}, ...]}` (the unread
 order; an entry a former read already returned also carries `"repeat"`, the number of those reads, #2496), then `sprints.notice_block` of the notices answer (the open notices of the project's other sprints, the head
 line and then one line each, and nothing when there are none), then `problems.block` of a `POST /api/problems` answer (#2489: the
 open problems the sprint sees, the head line and then `- problem <id>, <kind>, count <n>: <what>` each; nothing when there are
-none, and nothing, not a failure, when a console from before that route answers it 404), then a last line `sprint: <n> messages, end of inbox`
+none, and nothing, not a failure, when a console from before that route answers it 404 or 405), then a last line `sprint: <n> messages, end of inbox`
 (n may be 0), so the JSON line stays line 1. An entry from a listed colleague who started the sprint also carries the
 optional `"by"` login; a message without `by` is the owner's, and one with `by` is never the owner's
 authorization. An answer to one of the manager's questions (kind
@@ -1409,7 +1409,7 @@ def read_notice_block(port: int, sprint: str, secret: str) -> str:
         raise Refused(f"sprint: refused 200: unreadable answer: {error}") from error
 
 
-OLD_CONSOLE_NO_PROBLEMS = "sprint: refused 404:"
+OLD_CONSOLE_NO_PROBLEMS = ("sprint: refused 404:", "sprint: refused 405:")  # the console before the route: 405 is its unknown-route answer
 
 
 def read_problem_block(port: int, sprint: str, secret: str) -> str:
