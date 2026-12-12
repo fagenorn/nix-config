@@ -55,6 +55,7 @@
         "python/agent_tools/delivery/procedures/design-*",
         "python/agent_tools/delivery/procedures/plan*",
         "python/agent_tools/delivery/outline_record.py",
+        "python/agent_tools/delivery/outline_builds.py",
         "python/agent_tools/delivery/outline_lanes.py",
         "tests/engine_outline_*",
         "tests/engine_plan_fixtures.py",
@@ -62,6 +63,7 @@
       ],
       "members": [
         "tests/test_engine_outline*.py",
+        "tests/test_engine_one_builder_on_dotnet.py",
         "tests/test_engine_stubbed_planned*.py",
         "tests/test_engine_plan_facts_on_dotnet.py",
         "tests/test_engine_step_problems.py"

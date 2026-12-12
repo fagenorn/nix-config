@@ -33,6 +33,10 @@ Per arm (`as_json`):
 - `spend_usd`, `turns`: `{median, mean}` over the issues of each issue's total (a step with no spend or no turns counts 0;
   `null` members when the arm holds no issue; means are rounded to 2 decimals);
 - `cut_sessions`: the agent steps (a step with a role) whose outcome is `out-of-bounds`: a session cut at a cap;
+- `build_sessions`, `build_spend_usd`, `build_cuts`: the one-builder trial's own measure, each `{total, per_issue}` (`per_issue`
+  the mean over the issues of the arm, rounded to 2 decimals, `null` when the arm holds no issue): the implementer build sessions
+  (a step with a role whose procedure and step are `BUILD_STEPS`, `outline-slice/build` or `outline-together/build-all`), their
+  spend in USD, and those of them whose outcome is `out-of-bounds` (cut at a cap);
 - `fix_round_spend_usd`: the spend of the steps named `*-fix` and `*-fix-review`, over the issues of the arm (mean per issue);
 - `owner_stops`: `{median, mean, total}` over the issues of the arm of each issue's owner-decision stops, read with the
   `owner_stops` reader (#2529) from the ledgers of the runs the issue's lines name: a stop counts in the run that reached
@@ -76,6 +80,7 @@ FAULT_DAYS = 7
 PLACEMENT_RULE = ("An issue is placed whole in one arm by its last run, its latest history line: a switch arm reads the "
                   "switch in that line's trials, a window arm holds it when that line ended inside the window, and every "
                   "run of the issue then counts there.")
+BUILD_STEPS = (("outline-slice", "build"), ("outline-together", "build-all"))
 FAULT_KINDS = ("revert", "follow-up")
 TRIAL_ARMS = ("trial", "control")
 # The files whose entries are the rules a lint or layout check enforces: the layout test's import table, the
@@ -251,7 +256,7 @@ def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict
     groups: dict[int, list[dict]] = defaultdict(list)
     for line in lines:
         groups[line["issue"]].append(line)
-        each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "merged": None, "stops": 0})
+        each = totals.setdefault(line["issue"], {"spend": 0.0, "turns": 0, "cut": 0, "fix": 0.0, "builds": 0, "build_spend": 0.0, "build_cuts": 0, "merged": None, "stops": 0})
         each["stops"] += stops.get(line["run"], 0)
         for step in line["steps"]:
             if not isinstance(step, dict):
@@ -261,6 +266,10 @@ def _issue_totals(lines: list[dict], stops: Mapping[str, int]) -> dict[int, dict
             each["turns"] += _count(step.get("turns"))
             if step.get("role") is not None and step.get("outcome") == OUT_OF_BOUNDS:
                 each["cut"] += 1
+            if step.get("role") is not None and (step.get("procedure"), step.get("step")) in BUILD_STEPS:
+                each["builds"] += 1
+                each["build_spend"] += spend
+                each["build_cuts"] += step.get("outcome") == OUT_OF_BOUNDS
             name = str(step.get("step"))
             if name.endswith("-fix") or name.endswith("-fix-review"):
                 each["fix"] += spend
@@ -274,6 +283,13 @@ def _statistics(values: list[float]) -> dict:
     if not values:
         return {"median": None, "mean": None}
     return {"median": round(statistics.median(values), 2), "mean": round(statistics.fmean(values), 2)}
+
+
+def _per_issue(totals: Mapping[int, dict], member: str, digits: int | None = None) -> dict:
+    """`{total, per_issue}` of one member over the issues: the sum and its mean per issue (`None` with no issue)."""
+    total = sum(each[member] for each in totals.values())
+    return {"total": round(total, 2) if digits else total,
+            "per_issue": round(total / len(totals), 2) if totals else None}
 
 
 def _loosened(path: Path) -> bool:
@@ -321,6 +337,9 @@ def _arm_report(arm: Arm, lines: list[dict], faults: list[tuple[int, datetime]] 
             "spend_usd": _statistics([each["spend"] for each in totals.values()]),
             "turns": _statistics([each["turns"] for each in totals.values()]),
             "cut_sessions": sum(each["cut"] for each in totals.values()),
+            "build_sessions": _per_issue(totals, "builds"),
+            "build_spend_usd": _per_issue(totals, "build_spend", 2),
+            "build_cuts": _per_issue(totals, "build_cuts"),
             "fix_round_spend_usd": (round(sum(each["fix"] for each in totals.values()) / len(totals), 2)
                                     if totals else None),
             "owner_stops": {**_statistics([each["stops"] for each in totals.values()]),

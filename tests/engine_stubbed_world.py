@@ -114,7 +114,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.claims import forge_markers
-from agent_tools.delivery import engine_ledger, engine_stop, issue_branch
+from agent_tools.delivery import engine_ledger, engine_stop, engine_trials, issue_branch
 from agent_tools.delivery.engine_guard import payload
 from tests.engine_fixture import AdoptedFixtures, FixtureProject
 from tests.engine_guards import script, standin_guard, write_settings
@@ -170,7 +170,7 @@ DEFAULT_BODY = ("Add a greet() function to the fixture module.\n\n"
                 "## Acceptance criteria\n\n- [ ] [code] greet() returns the greeting\n")
 PULL_FIELDS = "number,state,headRefName,closingIssuesReferences"
 DROPPED_ENV = ("AGENT_PLATFORM_ROOT", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_ACCOUNT",
-               "CLAUDE_CODE_SESSION_ID")
+               "CLAUDE_CODE_SESSION_ID", engine_trials.ENV)  # a scenario opts into a trial switch itself
 # The git configuration of a runner that guesses no author: `GIT_CONFIG_COUNT` entries still apply beside the suite's own.
 NO_GUESSED_AUTHOR = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.useConfigOnly", "GIT_CONFIG_VALUE_0": "true"}
 RUNNER_IDENTITY = {**NO_GUESSED_AUTHOR, "GIT_AUTHOR_NAME": "engine", "GIT_AUTHOR_EMAIL": "engine@example.invalid",
