@@ -18,7 +18,7 @@ TIER = "fast"
 
 # The classes a closed row may carry: the row, its head, the mark, the project and title, the label and the sentence.
 CLOSED_ROW = {"sprint", "sp-head", "sic", "sp-who", "sp-project", "title-line", "sprint-ball", "sp-now", "now-until", "until",
-              "sp-faults", "needs", "st-go", "st-wait", "st-dim", "sic-play", "sic-pause", "sic-dashed"}
+              "sp-faults", "sp-helper", "needs", "st-go", "st-wait", "st-dim", "sic-play", "sic-pause", "sic-dashed"}
 THRESHOLD = "2026-11-12T04:30:00+00:00"
 
 
@@ -292,6 +292,24 @@ class PageDeskRowsTest(unittest.TestCase):
                 self.assertEqual((shown_label, full(now)), (label, sentence))
                 self.assertEqual(now["title"], sentence)
                 self.assertIn(CARD_QUESTION, full(snap["inbox"]), "the owner's card is drawn beside the row")
+
+    def test_a_row_waiting_on_a_helper_draws_its_name_alive_or_gone_and_its_age(self) -> None:
+        name = "waiting on the check of the importer change"
+        for alive, drawn in ((True, "still running"), (False, "gone"), (None, "not seen yet")):
+            with self.subTest(alive=alive):
+                helper = {"kind": "delivery", "name": name, "alive": alive, "since": utc(0), "waited_text": "waited 12 min"}
+                sprint = row("a", "moving", "moving on its own", "waiting until", helper=helper)
+                (snap,) = render([START, {"frame": with_sprints([sprint])}, {"snapshot": True}])
+                (line,) = sprint_lines(snap)
+                (shown,) = [n for n in outside(line) if has_class(n, "sp-helper")]
+                self.assertEqual(full(shown), f"{name}: {drawn}, waited 12 min")
+                classes = {c for n in outside(line) for c in n["cls"].split()}
+                self.assertLessEqual(classes, CLOSED_ROW)
+        with self.subTest("a row with no helper"):
+            sprint = row("a", "moving", "moving on its own", "waiting until", helper=None)
+            (snap,) = render([START, {"frame": with_sprints([sprint])}, {"snapshot": True}])
+            (line,) = sprint_lines(snap)
+            self.assertEqual([n for n in nodes(line) if has_class(n, "sp-helper")], [])
 
     def test_a_closed_row_with_work_finished_since_its_card_shows_what_just_finished_beside_its_label(self) -> None:
         finished = "Just finished: \u201cResume the import\u201d"

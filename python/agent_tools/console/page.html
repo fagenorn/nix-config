@@ -292,6 +292,7 @@ summary { min-height: 24px; }
 .pip.pip-held { background: linear-gradient(90deg, var(--yellow) 0 3.5px, transparent 3.5px 5.5px, var(--yellow) 5.5px 9px); border-radius: 1.5px; }
 .sprint-ball { font-weight: 600; white-space: nowrap; }
 .sp-faults { grid-column: 2 / -1; margin: 0; color: var(--red); }
+.sp-helper { grid-column: 2 / -1; margin: 0; color: var(--sub0); overflow-wrap: anywhere; white-space: normal; }
 .st-go { color: var(--green); }
 .st-wait { color: var(--yellow); }
 .st-dim { color: var(--ov2); }
@@ -1385,6 +1386,13 @@ function drawSprint(item, entry, sprint) {
     : el("p", "sp-now", nowText);
   now.setAttribute("title", typeof sprint.now_until === "string" ? nowText + " " + timeWords("weekday", sprint.now_until) + (nowWhy || "") : nowText);
   head.appendChild(now);
+  // The helper a typed wait names (#2490): its name, whether it still runs (null is not seen yet, never gone), and the wait's age.
+  const helper = sprint.helper;
+  if (helper !== null && typeof helper === "object") {
+    const running = helper.alive === true ? "still running" : helper.alive === false ? "gone" : "not seen yet";
+    const aged = typeof helper.waited_text === "string" ? ", " + helper.waited_text : "";
+    head.appendChild(el("p", "sp-helper", helper.name + ": " + running + aged));
+  }
   if (typeof sprint.faults_text === "string") head.appendChild(el("p", "sp-faults", sprint.faults_text));
   const laned = laneFigures !== null && sprint.lane !== null && typeof sprint.lane === "object";
   if (laned) head.appendChild(drawLane(sprint.lane, Date.now(), wasOpen));
