@@ -102,8 +102,8 @@ lists a need with no `start` as missed at the start. The command sends it as giv
 
 `look` is optional and marks the question as the owner's look at a pull request before merge: the console
 checks it and records the owner's approval itself when that option is picked with no words typed beside it
-(see the manager contract). A question with a `look` must carry a picture marked `"pair": "before"` and one marked
-`"pair": "after"`, whatever its words say.
+(see the manager contract). A question with a `look` must carry a picture marked `"pair": "after"` and one marked `"pair":
+"before"` unless it is the shoot's new page state; `ask` reads a card with no `before` against that shoot (`look_card`, #2707).
 
 `needs_words` is optional and holds the exact text of each option that needs the owner's own words:
 the page refuses that option until the owner writes what to change, the console checks it
@@ -384,7 +384,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.console import (card_parts, limits, manager, own_reads, permit, project_question_hook,
+from agent_tools.console import (card_parts, limits, look_card, manager, own_reads, permit, project_question_hook,
                                  prompt_card, service, sprints)
 from agent_tools.console.console import port_number
 
@@ -442,8 +442,7 @@ class Unreadable(Exception):
     """An input the command cannot read; `str` is the stderr line."""
 
 
-class Refused(Exception):
-    """The console answered with something other than 200, or could not be reached."""
+Refused = look_card.Refused  # also what the console answered with other than 200, or could not be reached
 
 
 def sprint_id(text: str) -> str:
@@ -1201,12 +1200,12 @@ def with_ids(round_: dict, ids: dict[int, str]) -> dict:
 
 def send_round(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
-    round_ = read_object(args.round_file, "round")
+    round_ = look_card.checked_against_shoot(read_object(args.round_file, "round"), root=os.environ.get(manager.ROOT_ENV))
     members = round_pictures(round_)
     if members:
         named = with_ids(round_, {id(m): "0" * 64 for m in members})
         try:
-            sprints.checked_round(named)
+            sprints.checked_round(named, after_only=True)  # `checked_against_shoot` read the after-only cards
         except sprints.Refused as error:
             raise Refused(f"sprint: refused before sending: {error}") from error
         # An id is as long as its placeholder, so the whole request's size is known before a file is read.

@@ -34,9 +34,10 @@ class LedgerMaker:
         self.token = iter([f"{letter}111" for letter in "abcdefghijklmnopqrstuvwxyz"]
                           + [f"{number:04d}" for number in range(10000)])
 
-    def run_of(self, procedure: str, *, issue: int = 7, parent: Path | None = None) -> Path:
+    def run_of(self, procedure: str, *, issue: int = 7, parent: Path | None = None,
+               project: str = "example/project") -> Path:
         return engine_ledger.create_run(
-            project="example/project", issue=issue, procedure=procedure, procedures_dir=self.procedures,
+            project=project, issue=issue, procedure=procedure, procedures_dir=self.procedures,
             platform_revision="0" * 40, host="host-a", inputs={"holder": "host-a/x"}, now=NOW,
             token=next(self.token), parent=None if parent is None else parent.name,
             root=self.home / ".agents" / "state" / "engine" / "runs")

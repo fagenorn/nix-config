@@ -481,7 +481,7 @@ string fully matching `pictures.PICTURE_ID`), `PICTURE_MEMBER` for `line` (not a
 is also a key) `PICTURE_UNCHANGED` (`unchanged` present and not `true`: the picture is the same as the one the owner approved
 and the card's page entry shows it only as a count); after the loop `PAIR_TWICE` for the
 first `pair` given twice, then (#1260) `LOOK_PAIR` for a question with a `look` whose pictures lack a member marked
-`before` or one marked `after` (a card that approves a head shows the owner the pair, whatever its words say; a
+`before` or one marked `after` (#2707: with `after_only=True`, a caller that reads an after-only card against the engine's shoot, only `after` is needed and `before` is optional; a card that approves a head shows the owner the pair, whatever its words say; a
 round read back from the log or a check with `files_withheld=True` skips it), then (#1092) `LOOK_WITHOUT_PICTURE`
 for a question that has no picture while its ask or context matches `LOOK_WORDS` (the word screenshot or screenshots
 in any case, also written "screen shot", a `.png` file or a folder with a `screenshots` segment), naming the
@@ -1045,8 +1045,10 @@ LOOK_APPROVE_WORDS = ("question {n}'s look approve is also in its needs_words: c
 ACTIVATE_SHAPE = ('question {n}\'s activate is not an object of exactly merge, a 40-character lowercase '
                   'hex commit id')
 ACTIVATE_BESIDE = "question {n} has an activate beside a look or an action: a card names one thing it asks"
-LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "before" and one '
-             'marked "pair": "after": attach the pictures with pictures')
+LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "before" and one marked "pair": "after": '
+             'attach the pictures with pictures. Only the engine\'s shoot of a page state it took no picture of in the before run '
+             'stands without the before: mark the stop\'s `after` picture alone, attach its other pictures unmarked, and '
+             'leave out none the shoot took')
 REPLACES_SHAPE = "question {n}'s replaces is not an object of round and index"
 REPLACES_TWICE = "question {n} replaces a question another question of the round replaces"
 REPLACES_REFUSED = "question {n} cannot replace round {round} question {index}: {reason}"
@@ -2006,7 +2008,7 @@ CARD_PARTS = {"what": (True, MAX_WHAT_CHARS, WHAT_TOO_LONG),
               "after": (True, MAX_AFTER_CHARS, AFTER_TOO_LONG)}
 
 
-def _checked_question(n: int, question: object, limits: bool, files_withheld: bool) -> dict:
+def _checked_question(n: int, question: object, limits: bool, files_withheld: bool, after_only: bool) -> dict:
     if not isinstance(question, dict) or not set(question) <= {"question", "context", "blocks",
                                                                 "options", "recommended",
                                                                 "needs_words", "owner_only",
@@ -2097,8 +2099,8 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
     if "replaces" in question and not _replaces_mark(replaces):
         raise Refused(REPLACES_SHAPE.format(n=n))
     pictures = _checked_pictures(n, question["pictures"], limits) if "pictures" in question else []
-    if (limits and not files_withheld and "look" in question
-            and not is_look(member.get("pair") for member in pictures)):
+    marks = {member.get("pair") for member in pictures}
+    if limits and not files_withheld and "look" in question and not (is_look(marks) or after_only and "after" in marks):
         raise Refused(LOOK_PAIR.format(n=n))
     if (limits and not files_withheld and not pictures
             and any(LOOK_WORDS.search(part) for part in (text, context) if part)):
@@ -2245,7 +2247,7 @@ def round_pictures(checked: dict) -> list[str]:
                        for member in question.get("pictures", ()))
 
 
-def checked_round(round_: dict, *, limits: bool = True, files_withheld: bool = False) -> dict:
+def checked_round(round_: dict, *, limits: bool = True, files_withheld: bool = False, after_only: bool = False) -> dict:
     questions = round_.get("questions")
     if not isinstance(questions, list) or not questions:
         raise Refused(NO_QUESTIONS)
@@ -2254,7 +2256,7 @@ def checked_round(round_: dict, *, limits: bool = True, files_withheld: bool = F
     blocker = round_.get("blocker", False)
     if not isinstance(blocker, bool):
         raise Refused(BAD_BLOCKER)
-    checked = [_checked_question(n, question, limits, files_withheld)
+    checked = [_checked_question(n, question, limits, files_withheld, after_only)
                for n, question in enumerate(questions, 1)]
     marks = [(row["replaces"]["round"], row["replaces"]["index"]) if "replaces" in row else None
              for row in checked]

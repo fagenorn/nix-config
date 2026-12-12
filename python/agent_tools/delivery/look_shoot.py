@@ -5,9 +5,14 @@ A project that declares `bindings.workflow.screenshot` (`{command, output}`) nam
 prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `failed` and `none`,
 1 for `error`, 2 for usage.
 
-    look-shoot shoot --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path>
+    look-shoot shoot --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path> --states <a,b>
 
-1. With no screenshot binding, `shoot` prints `{"verdict": "none"}`.
+1. With no screenshot binding, or an empty or absent `--states`, `shoot` prints `{"verdict": "none"}` before any
+   checkout. `--states` (issue 2707) names the look's page states, issue order, comma-joined: one or two names
+   of the form `[a-z0-9][a-z0-9-]*`; a name that breaks the pattern, a repeated name or more than two names is a usage error
+   (exit 2). Both runs get `LOOK_STATES=<a,b>` in their environment, whether or not the entry's `env` declares
+   it. The recipe's side: it writes one `<state>-<width>.png` per state and width into `output`, exits 0, and
+   writes no picture for a state it does not know.
 2. Otherwise it runs the command twice, for `before` (the integration branch tip: `origin/<name>`
    when the remote-tracking ref exists, else the local branch) and then `after` (`--head`). Each run
    is in its own throwaway checkout, `<run-dir>/look/checkout-<sha>`, made with
@@ -21,21 +26,30 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    from the project root onto the checkout, stdin closed, only the environment variable names its
    entry declares (and `PATH`, `HOME`, `LANG`, `TMPDIR`) passed through, and `RUN_SECONDS` as its
    bound.
+   A before run that wrote no `.png` while the after run wrote some is no failure (issue 2707): the look is
+   after-only, `before/` is an empty folder, and there is no `before` item. Runs that both wrote pictures, no
+   file name in both, fail the shoot naming the files: no card can carry them, and none has its before.
 4. A run's pictures are the regular `*.png` files the run left in `output`, sorted by name. The
-   first of the before run is kind `before`, the first of the after run kind `after`, and every
-   other file kind `picture` (the before run's, then the after run's). They are copied, before the
+   pair is the first file name both runs wrote (a `<state>-<width>.png`, so one state at one width):
+   it is kind `before` in the before run and kind `after` in the after run, and every
+   other file kind `picture` (the before run's, then the after run's). With no name in common (issue 2707) there is no `before` item:
+   the after run's first file is kind `after` and every other file kind `picture`; the look is after-only, a state new at the head, and
+   `shoot` gives it only when the before run wrote none (else it fails). They are copied, before the
    checkout is removed, into `<run-dir>/look/<head>/{before,after}/`, which replaces any earlier
    `<run-dir>/look/<head>/` whole and never merges with it.
-5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
-   absolute (`shot_pictures(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
+5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path", "id"}]}}`, each path
+   absolute and each `id` (issue 2707) the sha256 of that picture's bytes, the id the console gives the file once uploaded, which
+   the console reads a look card's pictures against (`shot_pictures`(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`, with the ids `shoot` recorded in the folder's `ids.json`, never a hash of the files again: a file replaced since, or a folder with no record, is refused as `Replaced`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
    "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
-   command exits non-zero or times out, wrote no `.png`, wrote a `.png` the console would refuse
+   command exits non-zero or times out, the after run wrote no `.png` (or neither run did: "the before run wrote no PNG"), wrote a `.png` the console would refuse
    (`console.pictures.checked_png`) or over `MAX_BYTES`, left no readable `output`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
    tracked files at the commit. Every check runs before any copy, and no picture is dropped. A refusal of the contract or a git failure is
    `{"verdict": "error"}`.
 """
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -45,6 +59,7 @@ from pathlib import Path
 
 from agent_tools.console import pictures
 from agent_tools.delivery import never_rise
+from agent_tools.delivery.look_marker import STATE_NAME, STATES_LIMIT  # the grammar `look-lint` checks: one owner
 from agent_tools.hosts import build_slot
 from agent_tools.project_contract import resolve_project
 
@@ -56,10 +71,16 @@ MAX_BYTES = 2 * 1024 * 1024
 GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 HEAD = re.compile(r"[0-9a-f]{40}")
+STATES_ENV = "LOOK_STATES"
+IDS_FILE = "ids.json"  # the shoot's own record, beside `before/` and `after/`: run -> name -> id of the bytes it copied
 
 
 class ShootFailed(Exception):
     """A run that gave no picture; its message is the reason a look card shows."""
+
+
+class Replaced(Exception):
+    """A picture of a shoot's folder no longer has the id the shoot recorded for it (issue 2707)."""
 
 
 class ShootError(Exception):
@@ -92,9 +113,10 @@ def remove_checkout(root: Path, checkout: Path) -> None:
     shutil.rmtree(checkout, ignore_errors=True)
 
 
-def command_env(entry: dict) -> dict[str, str]:
+def command_env(entry: dict, states: str = "") -> dict[str, str]:
     names = (*KEPT_ENV, build_slot.ENV, build_slot.DIR_ENV, *entry.get("env", ()))
-    return {name: os.environ[name] for name in names if name in os.environ}
+    kept = {name: os.environ[name] for name in names if name in os.environ}
+    return {**kept, STATES_ENV: states} if states else kept
 
 
 def pictures_of(output: Path) -> list[Path]:
@@ -108,9 +130,10 @@ def too_many(count: int) -> ShootFailed:
 
 
 def read_pictures(run: str, found: list[Path]) -> list[tuple[str, bytes]]:
-    """The checked (name, bytes) of a run's pictures, sorted by name; nothing is dropped or copied."""
-    if not found:
-        raise ShootFailed(f"the {run} run wrote no PNG")
+    """The checked (name, bytes) of a run's pictures, sorted by name; nothing is dropped or copied.
+
+    A run with no picture reads as an empty list: `shoot` decides whether that fails.
+    """
     if len(found) > MAX_PICTURES:
         raise too_many(len(found))
     read = []
@@ -137,8 +160,8 @@ def confined(checkout: Path, output: str, run: str) -> Path:
 
 
 def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: str,
-                    run: str) -> list[tuple[str, bytes]]:
-    """Shoot `sha` in `checkout`; the run's pictures as (name, bytes), sorted by name, all checked."""
+                    run: str, states: str = "") -> list[tuple[str, bytes]]:
+    """Shoot `sha` in `checkout`; the run's pictures as (name, bytes), sorted by name, all checked; empty when it wrote none."""
     remove_checkout(root, checkout)
     git(root, "worktree", "add", "--detach", "--force", str(checkout), sha)
     try:
@@ -150,7 +173,7 @@ def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: s
         target.mkdir(parents=True)
         cwd = checkout / Path(entry["cwd"]).relative_to(root)
         try:
-            done = subprocess.run(entry["argv"], cwd=cwd, env=command_env(entry),
+            done = subprocess.run(entry["argv"], cwd=cwd, env=command_env(entry, states),
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.PIPE, timeout=RUN_SECONDS, check=False,
                                   pass_fds=build_slot.fds())
@@ -172,7 +195,9 @@ def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: s
         remove_checkout(root, checkout)
 
 
-def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str) -> dict:
+def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, states: str = "") -> dict:
+    if not states:
+        return {"verdict": "none"}
     snapshot = resolve_project.resolve(repo_root)
     screenshot = snapshot["bindings"]["workflow"].get("screenshot")
     if screenshot is None:
@@ -184,50 +209,115 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str) -> d
     shutil.rmtree(staging, ignore_errors=True)
     runs = (("before", tip_of(root, integration_branch)), ("after", head))
     read = {run: run_in_checkout(root, look / f"checkout-{sha}", sha, entry,
-                                 screenshot["output"], run)
+                                 screenshot["output"], run, states)
             for run, sha in runs}
+    if not read["after"]:
+        raise ShootFailed(f"the {'after' if read['before'] else 'before'} run wrote no PNG")
+    names = {run: [name for name, _data in found] for run, found in read.items()}
+    if names["before"] and not set(names["before"]) & set(names["after"]):
+        raise ShootFailed(f"the before run wrote {', '.join(names['before'])} and the after run {', '.join(names['after'])}: "
+                          "no picture name is in both runs, so no picture has its before "
+                          "(a recipe names a picture <state>-<width>.png and writes only the states in LOOK_STATES)")
     total = sum(len(found) for found in read.values())
     if total > MAX_PICTURES:
         raise too_many(total)
+    ids = {run: {name: hashlib.sha256(data).hexdigest() for name, data in found} for run, found in read.items()}
     try:
         for run, found in read.items():
             (staging / run).mkdir(parents=True)
             for name, data in found:
                 (staging / run / name).write_bytes(data)
+        (staging / IDS_FILE).write_text(json.dumps(ids), encoding="utf-8")
         shutil.rmtree(final, ignore_errors=True)
         staging.rename(final)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    items = listed(final, {run: [name for name, _data in found] for run, found in read.items()})
+    items = listed(final, names, ids)
     return {"verdict": "shot", "look": {"head": head, "pictures": items}}
 
 
-def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
-    """The look's pictures by kind: the first of `before` is kind `before`, the first of `after` kind `after`, every other `picture`.
+def listed(final: Path, names: dict[str, list[str]], ids: dict[str, dict[str, str]]) -> list[dict]:
+    """The look's pictures by kind: the pair, then every other picture as kind `picture`.
 
-    `names` maps a run to its picture file names, sorted; the others are the before run's, then the after run's.
+    `names` maps a run to its picture file names, sorted. The pair is the first name both runs wrote (a
+    recipe names a picture `<state>-<width>.png`, so it is one state at one width): that name in `before` is kind
+    `before`, in `after` kind `after`. The others are the before run's, then the after run's, each in name order.
+    With no name in common (issue 2707) there is no `before` item: the first `after` picture is kind `after` and every
+    before picture is a `picture`. The look is after-only, a state new at the head, only when the before run wrote none.
+    Each item carries `id` (issue 2707), the sha256 of that picture's bytes, which `ids` maps by run and name.
     """
-    runs = ("before", "after")
-    items = [{"kind": run, "path": str(final / run / names[run][0])} for run in runs]
-    items += [{"kind": "picture", "path": str(final / run / name)} for run in runs for name in names[run][1:]]
+    shared = sorted(set(names["before"]) & set(names["after"]))
+    paired = {"before": shared[:1], "after": shared[:1]} if shared else {"before": [], "after": names["after"][:1]}
+    items = [{"kind": run, "path": str(final / run / name), "id": ids[run][name]}
+             for run in ("before", "after") for name in paired[run]]
+    items += [{"kind": "picture", "path": str(final / run / name), "id": ids[run][name]}
+              for run in ("before", "after") for name in names[run] if name not in paired[run]]
     return items
 
 
 def shot_pictures(run_dir: str, head: str) -> list[dict]:
     """The pictures `shoot` left in `<run-dir>/look/<head>/`, listed as `shoot` prints them; none when it left no folder.
 
-    A run's pictures are its regular `*.png` files sorted by name. A folder that lacks `before` or `after`
-    pictures names none.
+    A run's pictures are its regular `*.png` files sorted by name. A folder that lacks `after` pictures, or
+    a `before` folder, names none; an empty `before` folder is an after-only look. Each `id` is the one `shoot` recorded in
+    `ids.json` when it copied the bytes (issue 2707), never a hash of the file as it is now: a file that no longer hashes to
+    its recorded id (or a name the record lacks) raises `Replaced`, and so does a folder with pictures and no record (one an older
+    `shoot` left, or one whose record was deleted): the files are never hashed to stand for the shoot's ids.
     """
     final = Path(os.path.abspath(run_dir)) / "look" / head
     names: dict[str, list[str]] = {}
+    ids: dict[str, dict[str, str]] = {}
     for run in ("before", "after"):
         try:
-            names[run] = [path.name for path in pictures_of(final / run)]
+            found = pictures_of(final / run)
+            ids[run] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in found}
         except OSError:
             return []
-    return listed(final, names) if all(names.values()) else []
+        names[run] = [path.name for path in found]
+    if not names["after"]:
+        return []
+    recorded = _recorded_ids(final)
+    for run in ids:
+        if ids[run] != recorded.get(run):
+            raise Replaced(f"a picture of {final} is not the one the shoot copied")
+        ids[run] = recorded[run]
+    return listed(final, names, ids)
+
+
+def _recorded_ids(final: Path) -> dict:
+    """The `ids.json` `shoot` wrote into `final`; `Replaced` when there is none or it cannot be read."""
+    try:
+        recorded = json.loads((final / IDS_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise Replaced(f"{final} has no {IDS_FILE}, so no shoot is known to have copied its pictures") from None
+    except (OSError, ValueError):
+        raise Replaced(f"{final / IDS_FILE} cannot be read") from None
+    if not (isinstance(recorded, dict) and all(isinstance(recorded.get(run), dict) for run in ("before", "after"))):
+        raise Replaced(f"{final / IDS_FILE} is not the shoot's record")
+    return recorded
+
+
+def before_ran(items: list[dict]) -> dict:
+    """`{"before_ran": [state, ...]}` when an after picture's state has no before picture, else `{}` (issue 2707).
+
+    A file named `<state>-<width>.png` is a picture of `<state>` (`desk-rows-390.png` is `desk-rows`); any other name is of no
+    state. A before run that took a picture of a state ran it, so the list names the states the stop can say the before run
+    ran; the shoot cannot tell whether it ran a state it took no picture of (an empty list: none of them).
+    """
+    seen: dict[str, set[str]] = {"before": set(), "after": set()}
+    for item in items:
+        if named := re.fullmatch(r"(.+)-[^-]+", Path(item["path"]).stem):
+            seen.setdefault(Path(item["path"]).parent.name, set()).add(named[1])
+    return {"before_ran": sorted(seen["before"])} if seen["after"] - seen["before"] else {}
+
+
+def states_of(text: str, parser: argparse.ArgumentParser) -> str:
+    """`text` as given when it is empty or one or two different comma-separated state names; a usage error otherwise."""
+    names = text.split(",") if text else []
+    if len(names) > STATES_LIMIT or len(set(names)) != len(names) or not all(STATE_NAME.fullmatch(name) for name in names):
+        parser.error(f"--states must be at most {STATES_LIMIT} different comma-separated names of the form {STATE_NAME.pattern}")
+    return text
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -239,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--integration-branch", required=True)
     sub.add_argument("--head", required=True, type=lambda text: text if HEAD.fullmatch(text)
                      else parser.error("--head must be 40 lowercase hex"))
+    sub.add_argument("--states", default="", type=lambda text: states_of(text, parser))
     sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
     return parser
 
@@ -246,7 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        result = shoot(args.repo_root, args.integration_branch, args.head, args.run_dir)
+        result = shoot(args.repo_root, args.integration_branch, args.head, args.run_dir, args.states)
     except resolve_project.ContractError as error:
         resolve_project.emit_json({"verdict": "error", "error": {
             "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})

@@ -174,18 +174,20 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    of a merged pull request.
 10. `keep` is the look procedure's step before a shoot (issue 2546): it takes no picture and writes nothing
    (issue 2673). It is one `status` read. Output keys, in order: `command`, `action`, `repo`, `issue`, `pr`, `head`,
-   `verdict`, `reason`, `rule`, `comment_id`. `verdict` is `approved` (status reads approved: the approval is exact
+   `verdict`, `reason`, `rule`, `comment_id`, `states` (issue 2707: `look_marker.read_look(body).states` of the
+   body that `status` read, comma-joined in issue order, or "" when the issue has no look states line; present on
+   every verdict). `verdict` is `approved` (status reads approved: the approval is exact
    or kept by a digest line; `comment_id` its marker), `needed` (`reason` `a shoot and rematch decide`; `rule` and
    `comment_id` null) or `unmarked`. Exit 0; a forge failure is the `status` forge error. A `needed` keep leads
    the procedure to shoot and rematch by digest; a host that cannot shoot gets `failed` or `none` from look-shoot,
    which leads to awaiting-look: it asks the owner.
 11. `rematch` is the look procedure's step after a shoot (issue 2546). `--run-dir` is the run's directory, where
    `look-shoot` keeps `<run-dir>/look/<head>/`; its pictures are read through `look_shoot.shot_pictures(run_dir, head)`, and
-   none, or one empty or unreadable, is a usage error before any `gh` call. Output keys, in order: those of `carry`
+   none, one empty or unreadable, or one that no longer hashes to the id `shoot` recorded (issue 2707), is a usage error before any `gh` call. Output keys, in order: those of `carry`
    (`command`, `action`, `repo`, `issue`, `pr`, `head`, `verdict`, `from`, `reason`, `rule`, `pictures`, `comment_id`;
    `pictures` the digest of the shot pictures, each with its role: `before` and `after` by kind, a `picture` with none),
    then `look` for `asked` and `needed`. `verdict`, decided in this order: `unmarked` (exit 0), `approved` (an exact
-   approved marker names `--head`; nothing written), `asked` with `look` {`head`, `pictures`: [{`kind`, `path`}]} when there
+   approved marker names `--head`; nothing written), `asked` with `look` {`head`, `pictures`: [{`kind`, `path`, `id`}], and `before_ran` (`look_shoot.before_ran`)} (issue 2707) when there
    is no approval to match (no candidate, or one that is not `approved` or has no digest), `moved` (exit 1) and `needed`
    with `reason` `not-merges` (and `look`) as `carry` decides them, then `carried` (the digest is the approval's: a
    picture-match line from the approved head to `--head` is written or reused, `rule` `picture-match`, nothing
@@ -384,6 +386,12 @@ def status(args: argparse.Namespace) -> int:
 
 def read_status(repo: str, issue: int, pr: int, head: str, merge_commit: str | None = None) -> dict[str, Any]:
     """The object `status` prints, computed and not printed; a forge failure is a `forge_api.ForgeError`."""
+    return _read_status_and_look(repo, issue, pr, head, merge_commit)[0]
+
+
+def _read_status_and_look(repo: str, issue: int, pr: int, head: str,
+                          merge_commit: str | None = None) -> tuple[dict[str, Any], lm.Look]:
+    """`read_status` with the `lm.Look` of the one issue body it read."""
     args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, merge_commit=merge_commit)
     body = _issue_body(args)
     comments = forge_markers.list_comments(args.repo, args.issue)
@@ -408,7 +416,7 @@ def read_status(repo: str, issue: int, pr: int, head: str, merge_commit: str | N
             verdict, answer, comment_id, kept_from = "approved", candidate.answer, candidate.comment_id, candidate.head
     return {"command": COMMAND, "action": "status", "repo": args.repo, "issue": args.issue, "pr": args.pr,
             "head": args.head, "verdict": verdict, "covers": list(look.covers), "answer": answer,
-            "words": words, "comment_id": comment_id, "kept_from": kept_from}
+            "words": words, "comment_id": comment_id, "kept_from": kept_from}, look
 
 
 def tick(args: argparse.Namespace) -> int:
@@ -586,11 +594,14 @@ def keep_result(repo: str, issue: int, pr: int, head: str) -> dict[str, Any]:
 
     `verdict` is `approved` (status reads approved: the approval is exact, a pictured one kept by a digest or
     picture-match line, or a pictureless one kept by the issue 1211 and 1597 file rules), `needed` (`reason` says a
-    shoot and rematch decide) or `unmarked`. A forge failure is a `forge_api.ForgeError`.
+    shoot and rematch decide) or `unmarked`. `states` is the issue's look states, comma-joined, or "". A forge
+    failure is a `forge_api.ForgeError`.
     """
     out: dict[str, Any] = {"command": COMMAND, "action": "keep", "repo": repo, "issue": issue, "pr": pr,
-                           "head": head, "verdict": None, "reason": None, "rule": None, "comment_id": None}
-    read = read_status(repo, issue, pr, head)
+                           "head": head, "verdict": None, "reason": None, "rule": None, "comment_id": None,
+                           "states": ""}
+    read, look = _read_status_and_look(repo, issue, pr, head)
+    out["states"] = ",".join(look.states)
     if read["verdict"] != "needed":
         return {**out, "verdict": read["verdict"], "comment_id": read["comment_id"]}
     return {**out, "verdict": "needed", "reason": "a shoot and rematch decide"}
@@ -603,15 +614,9 @@ def rematch(args: argparse.Namespace) -> int:
     return 1 if out["verdict"] in ("moved", "untrusted") else 0
 
 
-def _shot_bytes(shot: list[dict]) -> list[bytes]:
-    """The bytes of a listing's pictures, in order; OSError when one cannot be read."""
-    return [Path(item["path"]).read_bytes() for item in shot]
-
-
-def _shot_digest(shot: list[dict], data: list[bytes]) -> str:
-    """The digest of a listing's pictures: `before` and `after` keep their role, a `picture` has none."""
-    return lm.picture_digest([(item["kind"] if item["kind"] != "picture" else None, lm.picture_id(raw))
-                              for item, raw in zip(shot, data)])
+def _shot_digest(shot: list[dict]) -> str:
+    """The digest of a listing's pictures from the ids `shot_pictures` verified: `before` and `after` keep their role."""
+    return lm.picture_digest([(item["kind"] if item["kind"] != "picture" else None, item["id"]) for item in shot])
 
 
 def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> dict[str, Any]:
@@ -620,16 +625,15 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
     Returns the object `rematch` prints. The pictures are the `look_shoot.shot_pictures(run_dir, head)` listing;
     none, or one that cannot be read, is a `UsageError` before any `gh` call. A forge failure is a `forge_api.ForgeError`.
     """
-    shot = look_shoot.shot_pictures(run_dir, head)
+    try:
+        shot = look_shoot.shot_pictures(run_dir, head)
+    except look_shoot.Replaced as error:
+        raise UsageError(f"a shot picture is not the one the shoot took: {error}") from None
     if not shot:
         raise UsageError(f"{run_dir!r} holds no shot pictures of {head}")
-    try:
-        data = _shot_bytes(shot)
-    except OSError as error:
-        raise UsageError(f"a shot picture is unreadable: {error}") from None
-    if not all(data):
+    if lm.picture_id(b"") in {item["id"] for item in shot}:
         raise UsageError("a shot picture is empty")
-    digest = _shot_digest(shot, data)
+    digest = _shot_digest(shot)  # the ids `shot_pictures` verified: the files are not read a second time
     args = argparse.Namespace(repo=repo, issue=issue, pr=pr, head=head, from_head=None)
     body = _issue_body(args)
     state: dict[str, Any] = {"from": None, "reason": None, "rule": None, "comment_id": None, "look": None}
@@ -647,7 +651,7 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
     exact = lm.look_answer(comments, issue, pr, head)
     if exact is not None and exact.fields.get("answer") == "approved":
         return finish("approved")
-    look: dict[str, Any] = {"head": head, "pictures": shot}
+    look: dict[str, Any] = {"head": head, "pictures": shot, **look_shoot.before_ran(shot)}
     candidate = lm.carry_candidate(comments, issue, pr, head)
     if candidate is None or candidate.answer != "approved" or candidate.pictures is None:
         return finish("asked", look=look)
@@ -664,7 +668,7 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
             contents = read(lm.contents_path(base))
             changed = lm.picture_input_changed(args.from_head, head, _seen(args, base, read, True)) \
                 if contents is not None else None
-            return finish("asked", look={**look, "repeat": _repeat(candidate, shot, data, changed, run_dir)})
+            return finish("asked", look={**look, "repeat": _repeat(candidate, shot, changed, run_dir)})
     except lm.Unreadable as error:
         raise forge_api.ForgeError("payload_invalid", str(error)) from None
     state["rule"] = lm.PICTURE_MATCH_RULE
@@ -676,24 +680,22 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
     return finish(verdict, comment_id=written)
 
 
-def _repeat(candidate: lm.Candidate, shot: list[dict], data: list[bytes], changed: str | None,
-            run_dir: str) -> dict[str, Any]:
+def _repeat(candidate: lm.Candidate, shot: list[dict], changed: str | None, run_dir: str) -> dict[str, Any]:
     """The `repeat` member of a look asked again: the approved head, why, and the file that changed.
 
-    Marks `unchanged` each picture of `shot` whose bytes equal the same kind and position in the approved
+    Marks `unchanged` each picture of `shot` whose id equals the same kind and position in the approved
     head's shot folder, when that folder's digest is the approval's; otherwise none is marked and `why` says so.
     """
-    approved = look_shoot.shot_pictures(run_dir, candidate.head)
     try:
-        before = _shot_bytes(approved)
-    except OSError:
-        before = []
-    kept = bool(approved) and bool(before) and all(before) and _shot_digest(approved, before) == candidate.pictures
+        approved = look_shoot.shot_pictures(run_dir, candidate.head)
+    except look_shoot.Replaced:
+        approved = []
+    kept = bool(approved) and _shot_digest(approved) == candidate.pictures
     why = (f"{changed} changed and the pictures re-shot at the new head differ" if changed
            else "the pictures re-shot at the new head differ")
     if kept:
         for index, item in enumerate(shot):
-            if index < len(approved) and approved[index]["kind"] == item["kind"] and before[index] == data[index]:
+            if index < len(approved) and approved[index]["kind"] == item["kind"] and approved[index]["id"] == item["id"]:
                 item["unchanged"] = True
     else:
         why += "; the approved pictures are not kept to compare, so every picture is shown"

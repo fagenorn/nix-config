@@ -25,8 +25,8 @@ from agent_tools.delivery import engine_core, landing
 from agent_tools.delivery.engine_core import StartSession, Stop
 from agent_tools.system import forge_api
 from tests.engine_land_replay import H1, document, published
-from tests.engine_look_support import (FIRST_READ, HEAD, HOLDER, LOOK, PLACED, WORKTREE, edges_of, events_of, replayed,
-                                       sessions_along, step_argv)
+from tests.engine_look_support import (FIRST_READ, HEAD, HOLDER, LOOK, PICTURELESS, PLACED, WORKTREE, edges_of,
+    events_of, replayed, sessions_along, step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -62,7 +62,7 @@ def reread(answer: str, words: str | None) -> tuple:
     return "reread", "needed", {"answer": answer, "words": words}
 
 
-REKEEP = ("rekeep", "needed")
+REKEEP = ("rekeep", "needed", PICTURELESS)
 
 
 class Replayed(unittest.TestCase):

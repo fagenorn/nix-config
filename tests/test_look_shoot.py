@@ -7,6 +7,7 @@ the shoot.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -19,8 +20,8 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import pictures, sprints
-from agent_tools.delivery import look_shoot
-from tests.engine_fixture import PNG_SOURCE
+from agent_tools.delivery import look_marker, look_shoot
+from tests.engine_fixture import PNG_SOURCE, SCREENSHOTS
 
 TIER = "integration"
 
@@ -32,6 +33,13 @@ STUB = PNG_SOURCE + (
     "for name in ('a.png', 'b.png'):\n"
     "    (out / name).write_bytes(png((mark + name).encode()))\n"
 )
+
+
+def identified(items):
+    """`items` with the `id` the shoot records for each: the sha256 of the file's bytes now on disk (issue 2707)."""
+    return [{**item, "id": hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()} for item in items]
+
+
 GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
            "GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
            "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
@@ -52,12 +60,12 @@ def snapshot(root, screenshot):
 
 
 class LookShootTest(unittest.TestCase):
-    def shoot(self, root, run_dir, tip, head, resolved):
+    def shoot(self, root, run_dir, tip, head, resolved, states="desk-rows"):
         out = io.StringIO()
         with mock.patch.object(look_shoot.resolve_project, "resolve", return_value=resolved), \
                 contextlib.redirect_stdout(out):
             code = look_shoot.main(["shoot", "--repo-root", str(root), "--integration-branch", tip,
-                                    "--head", head, "--run-dir", str(run_dir)])
+                                    "--head", head, "--run-dir", str(run_dir), "--states", states])
         self.assertEqual(code, 0)
         return json.loads(out.getvalue())
 
@@ -92,11 +100,11 @@ class LookShootTest(unittest.TestCase):
 
             shot = look / head
             self.assertEqual(result["verdict"], "shot")
-            self.assertEqual(result["look"], {"head": head, "pictures": [
+            self.assertEqual(result["look"], {"head": head, "pictures": identified([
                 {"kind": "before", "path": str(shot / "before" / "a.png")},
                 {"kind": "after", "path": str(shot / "after" / "a.png")},
                 {"kind": "picture", "path": str(shot / "before" / "b.png")},
-                {"kind": "picture", "path": str(shot / "after" / "b.png")}]})
+                {"kind": "picture", "path": str(shot / "after" / "b.png")}])})
             for name, note in ((shot / "before" / "a.png", b"beforea.png"), (shot / "after" / "b.png", b"afterb.png")):
                 data = name.read_bytes()
                 pictures.checked_png(data)
@@ -217,6 +225,158 @@ class LookShootTest(unittest.TestCase):
             registered = git(root, "worktree", "list", "--porcelain")
             self.assertIn(str(other), registered)
             self.assertNotIn(str(leftover), registered)
+
+    def test_both_runs_receive_the_look_states_their_entry_does_not_declare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, head = self.repository(tmp, {"stub.py": SCREENSHOTS["states"]})
+            run_dir = Path(tmp).resolve() / "run"
+            resolved = snapshot(root, {"command": "shoot", "output": "shots"})
+            self.assertEqual(resolved["bindings"]["commands"]["shoot"]["env"], [])
+            result = self.shoot(root, run_dir, "main", head, resolved, "stopped-runs,desk-rows")
+            self.assertEqual(result["verdict"], "shot")
+            shot = run_dir / "look" / head
+            for run in ("before", "after"):
+                self.assertEqual(sorted(p.name for p in (shot / run).iterdir()),
+                                 ["desk-rows-w.png", "stopped-runs-w.png"])
+                for path in (shot / run).iterdir():
+                    self.assertIn(b"note\0stopped-runs,desk-rows", path.read_bytes())
+            shutil.rmtree(run_dir)
+            for states in ("", "Desk", "a,b,c", "a,,b"):
+                with self.subTest(states=states):
+                    if states:
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
+                            self.shoot(root, run_dir, "main", head, resolved, states)
+                        self.assertEqual(raised.exception.code, 2)
+                    else:
+                        self.assertEqual(self.shoot(root, run_dir, "main", head, resolved, states),
+                                         {"verdict": "none"})
+                    self.assertFalse((run_dir / "look").exists())
+
+
+    def test_a_state_new_at_the_head_gives_an_after_only_look(self):
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "if Path('new-state.txt').exists():\n"
+            "    (out / 'new-w.png').write_bytes(png(b'new'))\n"
+            "    (out / 'new-x.png').write_bytes(png(b'new'))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            run_dir = Path(tmp).resolve() / "run"
+            resolved = snapshot(root, {"command": "shoot", "output": "shots"})
+            result = self.shoot(root, run_dir, "main", head, resolved)
+            shot = run_dir / "look" / head
+            expected = identified([{"kind": "after", "path": str(shot / "after" / "new-w.png")},
+                                   {"kind": "picture", "path": str(shot / "after" / "new-x.png")}])
+            self.assertEqual(result, {"verdict": "shot", "look": {"head": head, "pictures": expected}})
+            self.assertEqual(list((shot / "before").iterdir()), [])
+            self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
+            self.assertEqual(look_shoot.before_ran(expected), {"before_ran": []})  # no picture at main: it cannot be told
+            (shot / "after" / "new-x.png").write_bytes(b"swapped after the shoot")  # issue 2707: the ids stay the shoot's
+            with self.assertRaises(look_shoot.Replaced):
+                look_shoot.shot_pictures(str(run_dir), head)
+        head, result = self.failure("pass\n")
+        self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the before run wrote no PNG"}})
+
+    def test_an_after_run_that_wrote_no_picture_while_the_before_run_did_fails_the_shoot(self):
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "if not Path('new-state.txt').exists():\n"
+            "    (out / 'old-w.png').write_bytes(png(b'old'))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            result = self.shoot(root, Path(tmp).resolve() / "run", "main", head,
+                                snapshot(root, {"command": "shoot", "output": "shots"}))
+        self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the after run wrote no PNG"}})
+
+    def test_runs_that_wrote_pictures_under_no_common_name_fail_the_shoot_with_the_names(self):
+        """No picture would have its before: a card could not carry them, so the shoot says so instead of stopping on them."""
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "name = 'new-w.png' if Path('new-state.txt').exists() else 'old-w.png'\n"
+            "(out / name).write_bytes(png(name.encode()))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            run_dir = Path(tmp).resolve() / "run"
+            result = self.shoot(root, run_dir, "main", head, snapshot(root, {"command": "shoot", "output": "shots"}))
+            self.assertFalse((run_dir / "look" / head).exists())
+        self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": (
+            "the before run wrote old-w.png and the after run new-w.png: no picture name is in both runs, so no picture has its before "
+            "(a recipe names a picture <state>-<width>.png and writes only the states in LOOK_STATES)")}})
+
+    def test_the_shoot_and_the_lint_accept_the_same_state_lists(self):
+        """Issue 2707: one grammar and one limit, so a list the lint passes is a list the shoot takes."""
+        for text in ("a", "a,b", "2up,b-2", "a,b,c", "a,,b", "a,a", "", "Desk", "-a", "a b", "a,b-", "a,\u00e9"):
+            with self.subTest(text=text):
+                line = f"- [ ] [human] before merge: the page — measured: the owner\n  look states: {text}\n"
+                linted = bool(text) and not look_marker.states_refusals(line)
+                parser = look_shoot.build_parser()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        look_shoot.states_of(text, parser)
+                        shot = True
+                    except SystemExit:
+                        shot = False
+                self.assertEqual(shot, linted or not text)
+
+    def test_a_new_state_is_never_paired_with_another_states_before_picture(self):
+        """Issue 2707: the pair is the first file name both runs wrote; a state only the head wrote stays unpaired."""
+        stub = PNG_SOURCE + (
+            "from pathlib import Path\n"
+            "out = Path('shots')\n"
+            "out.mkdir(exist_ok=True)\n"
+            "names = ['settings-390.png']\n"
+            "if Path('new-state.txt').exists():\n"
+            "    names.append('dashboard-390.png')\n"
+            "for name in names:\n"
+            "    (out / name).write_bytes(png(name.encode()))\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tip = self.repository(tmp, {"stub.py": stub})
+            git(root, "checkout", "-q", "-b", "issue")
+            (root / "new-state.txt").write_text("x", encoding="utf-8")
+            git(root, "add", "new-state.txt")
+            git(root, "commit", "-q", "-m", "head")
+            head = git(root, "rev-parse", "HEAD")
+            run_dir = Path(tmp).resolve() / "run"
+            resolved = snapshot(root, {"command": "shoot", "output": "shots"})
+            result = self.shoot(root, run_dir, "main", head, resolved)
+            shot = run_dir / "look" / head
+            expected = identified([{"kind": "before", "path": str(shot / "before" / "settings-390.png")},
+                                   {"kind": "after", "path": str(shot / "after" / "settings-390.png")},
+                                   {"kind": "picture", "path": str(shot / "after" / "dashboard-390.png")}])
+            self.assertEqual(result["look"]["pictures"], expected)
+            self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
+            # The stop says the before run ran `settings` (it took a picture) and names no other state.
+            self.assertEqual(look_shoot.before_ran(expected), {"before_ran": ["settings"]})
+
+    def test_a_listing_with_every_state_pictured_at_main_adds_no_before_ran(self):
+        items = [{"kind": "before", "path": "/r/look/h/before/desk-rows-390.png"},
+                 {"kind": "after", "path": "/r/look/h/after/desk-rows-390.png"}]
+        self.assertEqual(look_shoot.before_ran(items), {})
 
 
 if __name__ == "__main__":

@@ -42,8 +42,8 @@ from agent_tools.delivery import look_marker
 from agent_tools.delivery.engine_core import RunCommand, StartSession, Stop
 from agent_tools.delivery import landing
 from agent_tools.system import forge_api
-from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PLACED, WORKTREE, edges_of, in_order, replayed,
-                                       sessions_along, step_argv)
+from tests.engine_look_support import (FIRST_READ, HEAD, LOOK, PICTURELESS, PLACED, WORKTREE, edges_of, in_order,
+    replayed, sessions_along, step_argv)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 from tests.forge_world import ForgeWorld
@@ -65,8 +65,8 @@ WORDS = "greet in French too"
 FINDING = {"severity": "important", "file": "a.py:1", "failing_input": "f('')", "summary": "s", "kind": "other"}
 SHOT = ("shoot", "none")  # the look shot at the stop: this project declares no screenshot
 NEEDED = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD})
-KEEP = ("keep", "needed")  # the carry that finds nothing to keep before the shoot
-REKEEP = ("rekeep", "needed")
+KEEP = ("keep", "needed", PICTURELESS)  # the carry that finds nothing to keep before the shoot
+REKEEP = ("rekeep", "needed", PICTURELESS)
 MERGED = {"merge_commit": "d" * 40, "head": HEAD}  # what `merge-of` reports for a merge that needs a review
 CALLED = {"items": [{"end": "done"}]}  # what the `reverify` call step reports for its one child
 # a look run's steps from the prepare of a worktree to its pull request: the base of a sync, then the published head

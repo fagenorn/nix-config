@@ -433,6 +433,24 @@ class EventShapeTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertFalse(engine_ledger._is_look(look))
 
+    def test_a_stop_look_accepts_the_shoots_picture_ids_and_the_states_the_before_run_ran(self):
+        """Issue 2707: a picture carries a 64-hex sha256 `id`, and a look may name `before_ran` as a list of states."""
+        head, ident = "a" * 40, "0123456789abcdef" * 4
+        picture = {"kind": "after", "path": "/r/a.png"}
+        for name, look in (("an id", {"head": head, "pictures": [{**picture, "id": ident}]}),
+                           ("the states the before run ran", {"head": head, "pictures": [picture], "before_ran": ["settings"]}),
+                           ("none ran", {"head": head, "pictures": [picture], "before_ran": []})):
+            with self.subTest(name):
+                self.assertTrue(engine_ledger._is_look(look))
+        for name, look in (("a short id", {"head": head, "pictures": [{**picture, "id": ident[:63]}]}),
+                           ("an upper-case id", {"head": head, "pictures": [{**picture, "id": ident.upper()}]}),
+                           ("an id that is no string", {"head": head, "pictures": [{**picture, "id": 7}]}),
+                           ("states that are no list", {"head": head, "pictures": [picture], "before_ran": "settings"}),
+                           ("an empty state", {"head": head, "pictures": [picture], "before_ran": [""]}),
+                           ("states on a reason", {"head": head, "reason": "x", "before_ran": []})):
+            with self.subTest(name):
+                self.assertFalse(engine_ledger._is_look(look))
+
     def test_an_issue_read_holds_an_open_or_closed_state_and_a_sixteen_hex_digest(self):
         read = EXAMPLES["issue_read"]
         self.assertEqual(engine_ledger.validate_event({**read, "state": "closed"}), {**read, "state": "closed"})

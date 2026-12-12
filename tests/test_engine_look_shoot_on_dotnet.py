@@ -7,6 +7,7 @@ the `look` steps that shoot (`JUDGED`); the shoot itself is `tests/test_look_sho
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import unittest
 from pathlib import Path
@@ -15,7 +16,7 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_look_support import LookRun
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
+from tests.engine_stubbed_scenario import LOOK_BODY, LOOK_STATES_BODY, Scenario
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -41,6 +42,11 @@ def part_finished() -> None:
     STEPS.finish_part(sys.modules[__name__], Scenario)
 
 
+def identified(items: list[dict]) -> list[dict]:
+    """`items` with the `id` the shoot records for each: the sha256 of the file's bytes on disk (issue 2707)."""
+    return [{**item, "id": hashlib.sha256(Path(item["path"]).read_bytes()).hexdigest()} for item in items]
+
+
 class LookShootTest(LookRun):
     def stop(self, run: StubbedRun, procedures: Path) -> tuple[dict, dict, Path, str]:
         """Deliver to the `awaiting-look` stop: its line, its `stop_reached` event (of step `looking`), the root run
@@ -52,19 +58,19 @@ class LookShootTest(LookRun):
         return line, event, root, run.origin_tip(run.branch)
 
     def test_a_declared_screenshot_command_puts_its_pictures_on_the_look_stop(self):
-        run = self.stubbed(body=LOOK_BODY, screenshot="two")
+        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="two")
         line, event, root, head = self.stop(run, self.procedures(run))
         shot = root.resolve() / "look" / head
-        look = {"head": head, "pictures": [{"kind": "before", "path": str(shot / "before" / "a.png")},
-                                           {"kind": "after", "path": str(shot / "after" / "a.png")},
-                                           {"kind": "picture", "path": str(shot / "before" / "b.png")},
-                                           {"kind": "picture", "path": str(shot / "after" / "b.png")}]}
+        look = {"head": head, "pictures": identified([{"kind": "before", "path": str(shot / "before" / "a.png")},
+                                                      {"kind": "after", "path": str(shot / "after" / "a.png")},
+                                                      {"kind": "picture", "path": str(shot / "before" / "b.png")},
+                                                      {"kind": "picture", "path": str(shot / "after" / "b.png")}])}
         self.assertEqual((event["look"], line["look"]), (look, look))
         self.assertEqual(sorted(path.name for path in (shot / "before").iterdir()), ["a.png", "b.png"])
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "shot")
 
     def test_a_failing_screenshot_command_puts_its_reason_on_the_stop_and_no_pictures(self):
-        run = self.stubbed(body=LOOK_BODY, screenshot="fail")
+        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="fail")
         line, event, root, head = self.stop(run, self.procedures(run))
         look = {"head": head, "reason": "the before run exited 3: browser missing"}
         self.assertEqual((event["look"], line["look"]), (look, look))
@@ -72,7 +78,15 @@ class LookShootTest(LookRun):
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "failed")
 
     def test_a_project_with_no_screenshot_command_keeps_the_look_stop_it_had(self):
-        run = self.stubbed(body=LOOK_BODY)
+        run = self.stubbed(body=LOOK_STATES_BODY)
+        line, event, root, _ = self.stop(run, self.procedures(run))
+        self.assertNotIn("look", event)
+        self.assertEqual(set(line), {"detail", "end", "need", "run"})
+        self.assertFalse((root / "look").exists())
+        self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "none")
+
+    def test_a_look_with_no_states_line_runs_no_screenshot_command(self):
+        run = self.stubbed(body=LOOK_BODY, screenshot="states")
         line, event, root, _ = self.stop(run, self.procedures(run))
         self.assertNotIn("look", event)
         self.assertEqual(set(line), {"detail", "end", "need", "run"})
@@ -80,7 +94,7 @@ class LookShootTest(LookRun):
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "none")
 
     def test_a_picture_already_in_output_is_not_among_the_stop_items(self):
-        run = self.stubbed(body=LOOK_BODY, screenshot="one")
+        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="one")
         procedures = self.procedures(run)
         _, _, root, head = self.stop(run, procedures)
         # what a killed shoot left: a registered-looking checkout holding an older picture in `output`, and an
@@ -91,8 +105,8 @@ class LookShootTest(LookRun):
             (older / "old.png").write_bytes(b"old")
         line, event, _, _ = self.stop(run, procedures)
         shot = look / head
-        expected = {"head": head, "pictures": [{"kind": "before", "path": str(shot / "before" / "new.png")},
-                                               {"kind": "after", "path": str(shot / "after" / "new.png")}]}
+        expected = {"head": head, "pictures": identified([{"kind": "before", "path": str(shot / "before" / "new.png")},
+                                                          {"kind": "after", "path": str(shot / "after" / "new.png")}])}
         self.assertEqual((event["look"], line["look"]), (expected, expected))
         self.assertEqual(sorted(path.name for path in (shot / "before").iterdir()), ["new.png"])
         self.assertEqual([path.name for path in look.iterdir()], [head])
