@@ -42,35 +42,52 @@ def declared(body: str, prop: str) -> list[str]:
     return re.findall(rf"(?<![\w-]){re.escape(prop)}\s*:\s*([^;]+)", body)
 
 
-def environment_matches(at: tuple[str, ...], supported: bool, reduced: bool) -> bool:
-    """Whether every at-rule around a block holds in a browser that does (not) support the blur and does (not) ask for reduced transparency; any other at-rule (a width) is left out."""
+PHONE, DESK = 390, 1440  # the viewport widths the glass is read at
+
+
+REDUCED = "(prefers-reduced-transparency: reduce)"
+
+
+def width_holds(prelude: str, width: int) -> bool | None:
+    """Whether the `(max-width: Npx)` / `(min-width: Npx)` conditions of a `@media` prelude hold at `width`; None when the prelude holds anything else."""
+    conditions = re.findall(r"\(\s*(max|min)-width\s*:\s*([\d.]+)px\s*\)", prelude)
+    rest = re.sub(r"\(\s*(?:max|min)-width\s*:\s*[\d.]+px\s*\)|@media|\band\b|\s", "", prelude)
+    if not prelude.startswith("@media") or rest:
+        return None
+    return all(width <= float(px) if kind == "max" else width >= float(px) for kind, px in conditions)
+
+
+def environment_matches(at: tuple[str, ...], supported: bool, reduced: bool, width: int = DESK) -> bool:
+    """Whether every at-rule around a block holds in a browser `width` px wide that does (not) support the blur and does (not) ask for reduced transparency; any other at-rule is left out."""
     for prelude in at:
         if SUPPORTS_BLUR.match(prelude):
             if not supported:
                 return False
-        elif "prefers-reduced-transparency: reduce" in prelude:
-            if not reduced:
+        elif REDUCED in prelude:
+            if not reduced or width_holds(prelude.replace(REDUCED, ""), width) is False:
                 return False
-        else:
+        elif not width_holds(prelude, width):
             return False
     return True
 
 
-def cascaded(blocks_: list[tuple[tuple[str, ...], str, str]], selector: str, prop: str, supported: bool, reduced: bool) -> str | None:
+def cascaded(blocks_: list[tuple[tuple[str, ...], str, str]], selector: str, prop: str, supported: bool, reduced: bool, width: int = DESK) -> str | None:
     """The last value `prop` is given for `selector` in that environment (source order, the rules here share one specificity), or None."""
     value = None
     for at, sel, body in blocks_:
-        if selector in {s.strip() for s in sel.split(",")} and environment_matches(at, supported, reduced) and (found := declared(body, prop)):
+        if selector in {s.strip() for s in sel.split(",")} and environment_matches(at, supported, reduced, width) and (found := declared(body, prop)):
             value = found[-1].strip()
     return value
 
 
-def resolved(value: str, blocks_: list[tuple[tuple[str, ...], str, str]], supported: bool, reduced: bool) -> str:
-    """`value` with each var(--token) replaced by the :root token's cascaded value in that environment."""
+def resolved(value: str, blocks_: list[tuple[tuple[str, ...], str, str]], supported: bool, reduced: bool, width: int = DESK, chain: tuple[str, ...] = ()) -> str:
+    """`value` with each var(--token) replaced by the :root token's cascaded value in that environment; a token that reaches itself fails with the cycle."""
     while match := re.search(r"var\(\s*(--[\w-]+)\s*\)", value):
-        token = cascaded(blocks_, ":root", match.group(1), supported, reduced)
-        assert token is not None, f"{match.group(1)} is not declared on :root"
-        value = value[:match.start()] + token + value[match.end():]
+        name = match.group(1)
+        assert name not in chain, f"{' -> '.join((*chain, name))} is a cycle"
+        token = cascaded(blocks_, ":root", name, supported, reduced, width)
+        assert token is not None, f"{name} is not declared on :root"
+        value = value[:match.start()] + resolved(token, blocks_, supported, reduced, width, (*chain, name)) + value[match.end():]
     return value
 
 
@@ -101,24 +118,40 @@ class GlassStyleTest(unittest.TestCase):
         fields = [body for sel, body in reduced if "body::before" in sel]
         self.assertTrue(fields and all(declared(b, "display") == ["none"] for b in fields), "colour field layer stays shown")
 
-    def test_each_blurred_panel_computes_a_real_blur_and_a_translucent_fill_where_supported_and_none_and_a_solid_fill_otherwise(self) -> None:
-        # A `--glass-blur: none` or an opaque `--glass-fill` keeps every token and reference the test above reads, and so would pass it with the glass gone.
+    def test_each_blurred_panel_computes_a_real_blur_and_a_translucent_fill_where_supported_and_none_and_a_solid_fill_otherwise_at_a_phone_and_a_desk_width(self) -> None:
+        # A `--glass-blur: none` or an opaque `--glass-fill` keeps every token and reference the test above reads, and so would pass it with the glass gone;
+        # a width condition on the reduced-transparency block would leave the phone translucent while the desk reads solid.
         for panel in BLURRED:
             fill_prop = "background"
-            for supported, reduced in ((True, False), (False, False), (True, True), (False, True)):
-                with self.subTest(panel=panel, supported=supported, reduced=reduced):
-                    blur = cascaded(self.blocks, panel, "backdrop-filter", supported, reduced)
-                    raw_fill = cascaded(self.blocks, panel, fill_prop, supported, reduced)
-                    self.assertIsNotNone(raw_fill, f"{panel} has no fill")
-                    fill = parse_colour(resolved(raw_fill, self.blocks, supported, reduced), {})
-                    if supported and not reduced:
-                        self.assertIsNotNone(blur, f"{panel} does not blur where supported")
-                        match = re.search(r"blur\(\s*([\d.]+)px\s*\)", resolved(blur, self.blocks, supported, reduced))
-                        self.assertTrue(match and float(match.group(1)) > 0, f"{panel} computes no blur: {blur}")
-                        self.assertLess(fill[3], 1, f"{panel}'s fill is opaque where the blur shows through")
-                    else:
-                        self.assertIn(blur and resolved(blur, self.blocks, supported, reduced), (None, "none"), f"{panel} blurs")
-                        self.assertEqual(fill[3], 1, f"{panel}'s fill is not solid")
+            for width in (PHONE, DESK):
+                for supported, reduced in ((True, False), (False, False), (True, True), (False, True)):
+                    with self.subTest(panel=panel, width=width, supported=supported, reduced=reduced):
+                        blur = cascaded(self.blocks, panel, "backdrop-filter", supported, reduced, width)
+                        raw_fill = cascaded(self.blocks, panel, fill_prop, supported, reduced, width)
+                        self.assertIsNotNone(raw_fill, f"{panel} has no fill")
+                        fill = parse_colour(resolved(raw_fill, self.blocks, supported, reduced, width), {})
+                        if supported and not reduced:
+                            self.assertIsNotNone(blur, f"{panel} does not blur where supported")
+                            match = re.search(r"blur\(\s*([\d.]+)px\s*\)", resolved(blur, self.blocks, supported, reduced, width))
+                            self.assertTrue(match and float(match.group(1)) > 0, f"{panel} computes no blur: {blur}")
+                            self.assertLess(fill[3], 1, f"{panel}'s fill is opaque where the blur shows through")
+                        else:
+                            self.assertIn(blur and resolved(blur, self.blocks, supported, reduced, width), (None, "none"), f"{panel} blurs")
+                            self.assertEqual(fill[3], 1, f"{panel}'s fill is not solid")
+
+    def test_a_width_condition_on_the_reduced_transparency_block_is_read_as_leaving_the_phone_translucent(self) -> None:
+        # The check above is only as good as its reading of the at-rules around a block; a phone is not inside a desk-only block.
+        css = ":root { --glass-fill: rgba(30, 32, 48, .82); } @media (prefers-reduced-transparency: reduce) and (min-width: 1200px) { :root { --glass-fill: #1e2030; } }"
+        found = blocks(css)
+        self.assertEqual(cascaded(found, ":root", "--glass-fill", True, True, PHONE), "rgba(30, 32, 48, .82)")
+        self.assertEqual(cascaded(found, ":root", "--glass-fill", True, True, DESK), "#1e2030")
+
+    def test_a_token_that_refers_to_itself_fails_with_its_cycle_instead_of_hanging(self) -> None:
+        found = blocks(":root { --glass-fill: var(--glass-fill); --a: var(--b); --b: var(--a); --c: #000000; }")
+        for token in ("--glass-fill", "--a"):
+            with self.assertRaisesRegex(AssertionError, "cycle"):
+                resolved(f"var({token})", found, True, False)
+        self.assertEqual(resolved("var(--c) var(--c)", found, True, False), "#000000 #000000")
 
 
 # --- contrast (#2627, the project lead's 4.5:1 condition) -------------------------------------------------------
@@ -216,6 +249,18 @@ class GlassContrastTest(unittest.TestCase):
                 got = ratio(over(parse_colour(f"var({name})", tokens), fill), fill)
                 if got < MIN_RATIO:
                     failures.append(f"{name} on {panel} over a white screenshot reads {got:.2f}:1")
+        # An expanded chat thread lays its hover tint over the chat's fill; the text the row holds reads on both (GL-01).
+        chat = over(parse_colour(resolved("var(--glass-fill-bar)", self.blocks, True, False), tokens), white)
+        tint = cascaded(self.blocks, '.chat-thread[aria-expanded="true"]', "background", True, False)
+        self.assertIsNotNone(tint, "an expanded chat thread has no tint")
+        expanded = over(parse_colour(tint, tokens), chat)
+        for selector in (".chat-thread-first", ".chat-thread-project", ".chat-thread-age"):
+            text = cascaded(self.blocks, selector, "color", True, False)
+            self.assertIsNotNone(text, f"{selector} has no colour")
+            for layer, fill in (("the chat's fill", chat), ("an expanded thread's tint", expanded)):
+                got = ratio(over(parse_colour(text, tokens), fill), fill)
+                if got < MIN_RATIO:
+                    failures.append(f"{selector} ({text}) on {layer} over a white screenshot reads {got:.2f}:1")
         self.assertEqual(failures, [], f"under {MIN_RATIO}:1:\n" + "\n".join(failures))
 
     def test_main_stacks_above_the_side_column_so_the_goal_box_hanging_below_a_short_main_is_not_covered(self) -> None:

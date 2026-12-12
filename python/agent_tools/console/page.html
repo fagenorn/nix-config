@@ -435,7 +435,7 @@ summary { min-height: 24px; }
 .chat-thread { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; width: 100%; min-height: 32px; padding: 4px 8px; text-align: left; }
 .chat-thread[aria-expanded="true"] { background: var(--hover); }
 .chat-thread-first { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lav); }
-.chat-thread-project, .chat-thread-age { font-size: .8125rem; color: var(--ov2); overflow-wrap: anywhere; }
+.chat-thread-project, .chat-thread-age { font-size: .8125rem; color: var(--sub0); /* --ov2 reads 4.31:1 on an expanded thread's tint over a white screenshot */ overflow-wrap: anywhere; }
 .chat-conversation { display: flex; flex-direction: column; gap: 8px; }
 .chat-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: .8125rem; color: var(--ov2); }
 .chat-head-project { min-width: 0; overflow-wrap: anywhere; font-weight: 600; color: var(--sub0); }
