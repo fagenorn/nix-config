@@ -287,6 +287,42 @@ class EventShapeTest(unittest.TestCase):
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "until": None})
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "wait": "checks"})
 
+    def test_an_event_table_file_with_a_missing_or_wrong_member_is_refused_when_loaded(self):
+        shipped = DELIVERY / "ledger_events.json"
+        members, optional = engine_ledger.load_events(shipped)
+        self.assertEqual(set(members), set(EXAMPLES))
+        self.assertTrue(all(isinstance(v, frozenset) for v in (*members.values(), *optional.values())))
+        self.assertEqual((members, optional), (EVENT_MEMBERS, engine_ledger.EVENT_OPTIONAL))
+        good = {"members": {"a": ["x", "y"], "b": []}, "optional": {"a": ["z"]}}
+        bad = {"no optional": {"members": good["members"]},
+               "extra member": {**good, "more": {}},
+               "type not a name": {**good, "members": {"A b": []}, "optional": {}},
+               "members not a list": {**good, "members": {"a": "x", "b": []}},
+               "non-string member": {**good, "members": {"a": ["x", 1], "b": []}},
+               "empty member": {**good, "members": {"a": [""], "b": []}},
+               "duplicate member": {**good, "members": {"a": ["x", "x"], "b": []}},
+               "optional type unknown": {**good, "optional": {"c": ["z"]}},
+               "optional also required": {**good, "optional": {"a": ["x"]}},
+               "not an object": ["members", "optional"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.json"
+            path.write_text(json.dumps(good), encoding="utf-8")
+            self.assertEqual(engine_ledger.load_events(path),
+                             ({"a": frozenset(("x", "y")), "b": frozenset()}, {"a": frozenset(("z",))}))
+            for label, document in bad.items():
+                with self.subTest(label):
+                    path.write_text(json.dumps(document), encoding="utf-8")
+                    with self.assertRaises(LedgerError):
+                        engine_ledger.load_events(path)
+            path.write_text('{"members": {}, "optional": {}, "members": {}}', encoding="utf-8")
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(path)
+            path.write_text("{", encoding="utf-8")
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(path)
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(Path(tmp) / "absent.json")
+
     def test_a_review_round_holds_a_list_of_findings(self):
         round_ = EXAMPLES["review_round"]
         self.assertEqual(engine_ledger.validate_event({**round_, "findings": []}),
