@@ -488,7 +488,7 @@ class AnswerReadersTest(unittest.TestCase):
                                    or (name, stop_name) in LAND_ANSWER_STOPS)
                                   and spec["need"] == "owner-decision")
                 declared += spec.get("answerable") is False
-        self.assertEqual(declared, 115)  # 107 and the eight landing-round stops (issue 2573): LAND_ANSWER_STOPS and the child's claim-lost and unreleased-lock
+        self.assertEqual(declared, 117)  # 107, the eight landing-round stops (issue 2573): LAND_ANSWER_STOPS and the child's claim-lost and unreleased-lock, and outline-together's setup and claim-lost (issue 2483)
 
     def test_an_answer_at_a_composite_verify_stop_is_read_by_the_spent_round(self):
         steps = {each["id"]: each for each in _load(PROCEDURES)["verify"]["steps"]}

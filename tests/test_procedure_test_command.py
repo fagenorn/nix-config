@@ -17,7 +17,7 @@ TIER = "fast"
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROCEDURES = REPO_ROOT / "python/agent_tools/delivery/procedures"
 BUILDER_PROCEDURES = ("direct-implement", "outline-slice", "direct-fix-lite", "direct-fix-full",
-                      "direct-fix-escalated", "verify-fix")
+                      "direct-fix-escalated", "verify-fix", "outline-together")
 
 
 def read(name: str) -> str:
