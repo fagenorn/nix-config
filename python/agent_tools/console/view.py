@@ -1090,7 +1090,7 @@ from pathlib import PurePosixPath
 from types import MappingProxyType
 
 from agent_tools.console import (
-    card_entries, card_parts, clock_due, contract_draft, engine_runs as engine_runs_module, held_checks, inbox,
+    card_entries, card_parts, clock_due, contract_draft, cpu_parts, engine_runs as engine_runs_module, held_checks, inbox,
     project_question, question_records, spend as spend_module)
 from agent_tools.console import deliveries as work_words
 from agent_tools.console.activation import Activation
@@ -3426,6 +3426,7 @@ def derive_view(
     owner_view: bool = True, room: Collection[str] = (), unmoved: Collection[str] = (), gone_sprints: Collection[str] = (), no_room: Collection[str] = (), activity: ActivityFold = NO_ACTIVITY,
     console_faults: Iterable[Mapping] = (), steps: Mapping[str, OpenStep] | None = None,
 ) -> dict:
+    lap = cpu_parts.laps("draw")  # charges each section below to the hourly line's drawing parts; a no-op with no meter (#2723)
     states = list(states)
     sessions = list(sessions)
     # A stale-check prompt addresses nobody (`inbox.addresses_nobody`): a restored or past one reaches no reader below.
@@ -3464,6 +3465,7 @@ def derive_view(
         else:
             card_entries_coming.append({**built, "not_ready": {
                 "text": _with_colleague_text(card), "issues": [], "elsewhere": []}})
+    lap("held_checks")
     waiting_items = [r for r in shown if is_waiting(r.item)]
     answered = sorted((r for r in shown if r.item["answered"]),
                       key=lambda r: (r.waiting_since, r.item["key"], r.item["project_id"]))
@@ -3486,6 +3488,7 @@ def derive_view(
                     key=lambda s: (s.stalled_at, s.sprint_id))
     progress = {s.sprint_id: sprint_progress(s, activity, deliveries or {}, engine_states, engine_events or {}, now_ms)
                 for group in drafted.values() for s in group if s.no_progress_at is not None}
+    lap("progress")
     unwakeable = sorted(((since, s) for group in drafted.values() for s in group
                          if (since := unwakeable_since(s)) is not None),
                         key=lambda pair: (pair[0], pair[1].sprint_id))
@@ -3631,6 +3634,7 @@ def derive_view(
     prompt_cards = [address(card) for card in prompts]
     approved = card_entries.approved_pictures((sprints or {}).values())
     question_cards = [address(_question_entry(s, q, approved)) for s, q in asked]
+    lap("cards")
     # A run stopped for the owner's look reads "needs you" only while a card for its issue is open for the viewer: a
     # tracker card, a check on the daily card, or a look question (`engine_runs.who`).
     carded: dict[str, set[int]] = {}
@@ -3650,6 +3654,7 @@ def derive_view(
             lines[project_id] = kept
         else:
             lines.pop(project_id, None)
+    lap("engine_lines")
     active = _order(s for s in states if is_active(s))
     quiet = _order(s for s in states if not is_active(s))
     # A sprint whose every card is addressed to its starter reads "waits on <login>" (`turns.sprint_turn`, #2402); the
@@ -3685,6 +3690,7 @@ def derive_view(
                                     suite_time=(suite_time or {}).get(s.project_id),
                                     working_managers=working_managers, colleague_of=colleague_of)
                      for s in quiet]
+    lap("entries")
     held = [address(card) for card in card_entries.held_cards(entries, SENTENCE_STOPS)]
     sprint_cards = (*brief_cards, *stall_cards, *start_cards, *progress_cards, *unwakeable_cards, *held, *prompt_cards, *question_cards)
     colleague_cards = [_waiting_on_colleague(card) for card in sprint_cards if theirs(card)]
@@ -3696,9 +3702,11 @@ def derive_view(
                               *question_cards), [*shown, *gone], check_sprint)
     sprint_lanes, time_entry = lanes((s for group in drafted.values() for s in group), [*owned_records, *owned_gone],
                                      engine_states, engine_events or {}, now_ms, engine_roots or {}, closed_runs, activity, waited)
+    lap("lanes")
     host_spans = host_time((s for group in (*drafted.values(), *finished.values()) for s in group),
                            [*owned_records, *owned_gone], [*engine_states, *engine_earlier], engine_events or {}, now_ms, registered,
                            engine_roots or {}, closed_runs, activity, waited)
+    lap("host_time")
     for project in entries:
         for sprint in project["sprints"]:
             sprint["lane"] = sprint_lanes.get(sprint["sprint_id"])
@@ -3802,6 +3810,7 @@ def derive_view(
     # The owner's count line counts under "wait on you" what waits on the owner: a sprint whose cards are a colleague's waits
     # on them and is counted as waiting, not on you, never dropped (#2402). A colleague's view is counted by its page.
     counted = count_line(running, elsewhere=owner_view)
+    lap("statement")
     return {
         "statement": {"inbox_items": open_count, "headline": headline,
                       "sentence": sentence, "stale": bool(stale_projects)},
