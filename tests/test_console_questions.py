@@ -726,7 +726,7 @@ class QuestionWithdrawTest(QuestionRouteTest):
             return svc._checked_ask(sid, secret, {"questions": [card]}, uploading=frozenset(i for i, _ in members))[1]
 
         with mock.patch.object(look_card, "engine_run_dirs", lambda issue: [run] if issue == 7 else []):
-            self.assertEqual(dry((ids["after.png"], "after")), (200, b'{"questions":1}'))
+            self.assertEqual(dry((ids["after.png"], "after")), refused)  # it leaves out the stop's detail picture
             self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), (200, b'{"questions":1}'))
             self.assertEqual(dry(("1" * 64, "after")), refused)  # a hand-made picture with the sentence typed in
             self.assertEqual(dry((ids["after.png"], "after"), ("1" * 64, None)), refused)  # another file beside it
@@ -738,8 +738,9 @@ class QuestionWithdrawTest(QuestionRouteTest):
             (shot / "after.png").write_bytes(b"overwritten after the shoot")
             overwritten = hashlib.sha256(b"overwritten after the shoot").hexdigest()
             self.assertEqual(dry((overwritten, "after")), refused)
-            self.assertEqual(dry((ids["after.png"], "after")), (200, b'{"questions":1}'))  # the id the shoot recorded
-        self.assertEqual(dry((ids["after.png"], "after")), refused)  # a run the ledger does not name
+            # the id the shoot recorded
+            self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), (200, b'{"questions":1}'))
+        self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), refused)  # a run the ledger does not name
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
         svc = self.open()
