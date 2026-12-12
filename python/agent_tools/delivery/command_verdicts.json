@@ -343,6 +343,7 @@
   "run-rerun": {
     "verdicts": []
   },
+  "run-retire": null,
   "ruff-lint": null,
   "size-lint": null,
   "skill-lint": null,

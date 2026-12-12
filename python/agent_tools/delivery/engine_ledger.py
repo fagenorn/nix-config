@@ -37,7 +37,7 @@ findings (a re-review finding that restates an earlier one, `engine_graders.rest
 those of its child runs' stops. `stop_reached` may also carry `look` (issue 2169), the pictures or the reason a look stop shows: `{head, pictures}` (a non-empty list of
 `{kind, path}`) or `{head, reason}`, `head` a 40-hex commit id; the fold puts it on `RunState.stop`. It may carry `repeated` too, the integer `REPEAT_ENTRIES`, when the stop is
 the third build entry in a row to reach the same owner-decision stop naming nothing new (`engine_rounds.repeated_stop`); no other value is accepted. `fault` is the one line of
-the error that ended the walk, on the stop `engine-fault` (`record_fault`; the fold puts it on `RunState.stop`). `answerable: false` is carried when the procedure declares the stop not answerable (issue 2331); no other value is accepted. `echoes` (issue 2529) is the run id of the child run whose stop a call step's stop repeats (`engine_shell._walk`: the first child run of the call visit that did not end `done`); a stop reached alone carries none, and `owner_stops` counts an echo not at all.
+the error that ended the walk, on the stop `engine-fault` (`record_fault`; the fold puts it on `RunState.stop`). `answerable: false` is carried when the procedure declares the stop not answerable (issue 2331); no other value is accepted. `retired` (issue 2607) is the reason (`closed`, `superseded` or `abandoned`) a run was retired by `run-retire`, on its `superseded` stop (need `nothing`); the fold puts it on `RunState.stop`. `echoes` (issue 2529) is the run id of the child run whose stop a call step's stop repeats (`engine_shell._walk`: the first child run of the call visit that did not end `done`); a stop reached alone carries none, and `owner_stops` counts an echo not at all.
 `review_round` records the `findings` (a list of objects) of the round stop `stop` that the engine continued itself (`engine_rounds`). `run_continued` names the `step` a
 continued run re-enters and, when it rewinds, the `visit` it rewinds to; one without a `step` is refused when read and when appended. It carries
 `answer`, a non-empty string, when the owner's `engine deliver --answer` made the continue (`engine_rounds`), and `carry` `{step, child, seen}` when it carries the stopped child
@@ -130,7 +130,7 @@ EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
     "result_stored": frozenset(("outcome", "startup_seconds")),
     "transition_taken": frozenset(("dropped", "named")),
     "process_started": frozenset(("answered", "cwd")),
-    "stop_reached": frozenset(("named", "look", "head", "repeated", "fault", "answerable", "echoes")),
+    "stop_reached": frozenset(("named", "look", "head", "repeated", "fault", "answerable", "echoes", "retired")),
     "run_continued": frozenset(("visit", "answer", "carry", "grant")),
 }
 GRANTERS = ("lead", "owner")  # who may give a landing grant (`run_continued.grant.by`)
@@ -490,6 +490,9 @@ def _check_member(event: Mapping[str, object], key: str) -> None:
     elif key == "repeated":
         if not _is_int(value) or value != REPEAT_ENTRIES:
             raise LedgerError("repeated is the repeat count")
+    elif key == "retired":
+        if value not in ("closed", "superseded", "abandoned"):
+            raise LedgerError("retired is closed, superseded or abandoned")
     elif key == "answerable":
         if value is not False:
             raise LedgerError("answerable is only false")
@@ -971,7 +974,7 @@ def fold(run: Mapping[str, object], events: Sequence[Mapping[str, object]],
         elif kind == "stop_reached":
             last_stop = event["stop"]
             stop = {"name": event["stop"], "need": event["need"],
-                    **{k: event[k] for k in ("look", "fault") if k in event},
+                    **{k: event[k] for k in ("look", "fault", "retired") if k in event},
                     **({"answerable": False} if "answerable" in event else {})}
         elif kind == "answer_unread":
             answer_unread = event["stop"]

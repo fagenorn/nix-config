@@ -610,7 +610,7 @@ def _hold_activation(directory: Path) -> int | None:
     return marker
 
 
-def _activation_held(directory: Path) -> bool:
+def activation_held(directory: Path) -> bool:
     """Whether a process holds `ACTIVATION_MARKER`: a shared probe that its exclusive lock refuses."""
     try:
         marker = os.open(directory / ACTIVATION_MARKER, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -794,7 +794,7 @@ def try_admit(directory: Path, count: int, waiting: Waiting,
                 return None
             activations = True
         else:
-            activations = not _activation_held(directory)
+            activations = not activation_held(directory)
         try:
             now = time.time()
             queue = verify_queue.waiters(directory, ticket, now)
@@ -914,7 +914,7 @@ def line() -> list[verify_queue.Waiter]:
         finally:
             os.close(descriptor)
     ordered = verify_queue.service_order(waiters)
-    if any(waiter.activation for waiter in ordered) and _activation_held(directory):
+    if any(waiter.activation for waiter in ordered) and activation_held(directory):
         # `try_admit` leaves a waiting activation out of the order while another holds the marker: it is shown last.
         ordered = [*(w for w in ordered if not w.activation), *(w for w in ordered if w.activation)]
     return ordered
