@@ -39,13 +39,15 @@ class GroundedFactsTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = repo(tmp.name)
         write(self.root, "src/greet.py", "print('hello')\n")
+        write(self.root, "justfile", "default:\n")
         commit_all(self.root)
         self.landed = mark_base(self.root)
 
     def test_a_commit_of_the_branch_or_a_file_at_its_tip_is_grounded(self):
         for label, facts in (("a short commit", f"already landed by commit {self.landed[:10]}."),
                              ("a full commit", f"landed in ({self.landed})"),
-                             ("a file with a line", "`src/greet.py:3` already returns it.")):
+                             ("a file with a line", "`src/greet.py:3` already returns it."),
+                             ("a file with no slash or extension", "the justfile already has it")):
             with self.subTest(label):
                 self.assertEqual(ask(facts, self.root), (0, {"verdict": "grounded"}))
 
@@ -57,7 +59,8 @@ class GroundedFactsTest(unittest.TestCase):
                              ("a commit that is not on the branch", f"landed by {later[:10]}"),
                              ("a file that is not at its tip", "src/later.py has it"),
                              ("no commit or path at all", "it was fixed a while ago"),
-                             ("a path out of the tree", "../outside.py and ../../etc/passwd")):
+                             ("a path out of the tree", "../outside.py and ../../etc/passwd"),
+                             ("a directory is no file", "see src and src/ and `src/.`")):
             with self.subTest(label):
                 self.assertEqual(ask(facts, self.root), (1, {"verdict": "ungrounded"}))
 
