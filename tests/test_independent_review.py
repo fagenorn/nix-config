@@ -643,10 +643,21 @@ class UnreadSectionTest(unittest.TestCase):
         self.assertEqual(caught.exception.kind, "schema")
         self.assertEqual(independent_review.unread_sections(raw), ["Important"])
 
-    def test_a_numbered_finding_after_a_bullet_is_a_continuation_and_is_read(self):
-        raw = "## Critical\nNone.\n## Important\n- " + FINDING + "\n  more detail\nnext line\n## Minor\nNone.\n"
+    def test_a_plain_or_indented_line_after_a_bullet_is_a_continuation_and_is_read(self):
+        raw = ("## Critical\nNone.\n## Important\n- " + FINDING +
+               "\n  more detail\n  2. an indented step\nnext line\n## Minor\nNone.\n")
 
         self.assertEqual(independent_review.unread_sections(raw), [])
+
+    def test_a_numbered_finding_after_a_bullet_is_a_schema_failure_not_a_style_class_given_to_a_fault(self):
+        raw = ("## Critical\nNone.\n## Important\n- I1 src/a.py:3 drops the carry. class: fault\n"
+               "2. I2 src/b.py:4 the name is vague. class: style\n## Minor\nNone.\n")
+
+        with self.assertRaises(independent_review.Failure) as caught:
+            independent_review.validate(self.done(raw))
+
+        self.assertEqual(caught.exception.kind, "schema")
+        self.assertEqual(independent_review.unread_sections(raw), ["Important"])
 
     def test_the_sections_with_text_and_no_finding_are_named(self):
         raw = "## Critical\nNone.\n## Important\n1. I1 src/a.py:3 drops the carry.\n## Minor\nNone.\n"

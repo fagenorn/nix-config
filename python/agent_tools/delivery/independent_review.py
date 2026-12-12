@@ -64,7 +64,7 @@ a mismatched field) or `schema` (a heading missing), the message the payload's `
 a string, else the last non-blank stderr line (a description of the failure when there is neither).
 
 A finding is a bullet (`- ` or `* `) under a heading, continued by the non-bullet lines after it;
-a section whose text is `None.` has none; the severity is the heading in lower case; `file` is the
+a section whose text is `None.` has none; a section with text before its first bullet, or a top-level numbered line (`2. `) after one, is a `schema` failure; the severity is the heading in lower case; `file` is the
 first token shaped `path:line`, else empty.
 
 `findings` is every completed slice's findings in slice order, after the split above. The verdict is
@@ -155,6 +155,7 @@ FILE_TOKEN = re.compile(r"[A-Za-z0-9_./-]+:[0-9]+")
 TOKEN_EDGES = "()[]{}<>`'\",.;"
 CLASS_TOKEN = re.compile(r"(?:^|[;\s])class:\s*(fault|style|rule(?:\s+[^\s;]+)?)[\s.]*$", re.I)   # ends the finding
 RULE_EDGES = " .,`*_'\""
+NUMBERED = re.compile(r"[0-9]+[.)]\s")   # a top-level numbered list item, as `2. ` at the start of a line
 STANDARDS = ("~/.agents/standards/the-bar.md", "~/.agents/standards/stacks/")
 
 READ_ONLY_RULES = (
@@ -393,7 +394,9 @@ def unread_sections(raw: str) -> list[str]:
     """The headings, in order, of the sections with text other than `None.` before their first `- ` bullet finding.
 
     `parse_findings` reads only bullets: text before a section's first bullet is a finding it would drop, so a section
-    that also has a later bullet is refused too."""
+    that also has a later bullet is refused too. A top-level numbered line (`2. `) after a bullet is refused as well: it
+    is a second finding written in the other list style, and read as a continuation it would take the first finding's
+    class (`parse_findings`); an indented one is a continuation."""
     bulleted: set[str] = set()
     texts: set[str] = set()
     heading = None
@@ -405,6 +408,8 @@ def unread_sections(raw: str) -> list[str]:
             if line.startswith(("- ", "* ")):
                 bulleted.add(heading)
             elif heading not in bulleted and line.strip().rstrip(".").lower() != "none":
+                texts.add(heading)
+            elif NUMBERED.match(line):
                 texts.add(heading)
     return [name for name in HEADINGS if name in texts]
 
