@@ -5701,6 +5701,7 @@ class ConsoleService(ActionPermit):
             self._signin_runs.named = lambda profile: profile not in self._account_owners
         self._published = threading.Condition()
         self._view = b""
+        self._reserved_roots: tuple[str, ...] = ()  # checkouts of registry entries named `project_question.ALL_PROJECTS`
         self._view_at: float | None = None  # the clock of the pass that built `_view` (set under `_published`)
         self._version = 0
         self._delivered = -1
@@ -6862,6 +6863,11 @@ class ConsoleService(ActionPermit):
             entries = register.read_fleet(self.registry)
             if entries is None:
                 return []
+            reserved = [entry for entry in entries if entry["project_id"] == project_question.ALL_PROJECTS]
+            for entry in reserved:
+                self._warn_once(f"reserved {entry['root']}", f"console: reserved_project_id {entry['root']}")
+            self._reserved_roots = tuple(dict.fromkeys(entry["root"] for entry in reserved))
+            entries = [entry for entry in entries if entry not in reserved]
             appended = self.log.append(registry_changes(self._states, entries))
             if appended:
                 self._fold(appended)
@@ -7608,7 +7614,8 @@ class ConsoleService(ActionPermit):
     def _every_checkout(self) -> tuple[str, ...]:
         """The checkout of every registered project: a whole-console session may read none of them (ADR-console-137)."""
         with self._ingest:
-            return tuple(dict.fromkeys(state.root for state in self._states.values()))
+            return tuple(dict.fromkeys(
+                [state.root for state in self._states.values()] + list(self._reserved_roots)))
 
     def _console_records(self, guest_login: str | None = None) -> str:
         """The encoded records of a whole-console question: every listed project's sections in one document (ADR-console-137).

@@ -3371,6 +3371,35 @@ class QuestionRecordsServiceTest(QuestionCase):
         self.assertEqual([q["question"] for t in shown["threads"] for q in t["questions"]],
                          ["what are the sprints doing right now?"])
 
+    def test_a_registry_entry_named_like_all_projects_is_never_listed_and_its_checkout_stays_unreadable(self):
+        svc = self.arrange()
+        support.write_registry(
+            self.registry, [*support.entries(2), {"project_id": project_question.ALL_PROJECTS, "root": "/srv/star"}])
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            svc.refresh()
+        self.assertIn("console: reserved_project_id /srv/star", errors.getvalue())
+        shown = json.loads(svc.view_bytes)
+        self.assertEqual(sorted(p["project_id"] for p in _project_entries(shown)), ["owner/p00", "owner/p01"])
+        self.assertNotIn("*", svc._states)
+
+        own = svc.ask_project_question(WHY, "what costs the most?")
+        thread = svc.ask_project_question(project_question.ALL_PROJECTS, "what are the sprints doing?")
+        ask, _cancel = self.asked[-1]
+        records = json.loads(ask.records)
+        self.assertEqual((ask.console, ask.roots), (True, ()))
+        for name in question_records.CONSOLE_SECTIONS:
+            with self.subTest(name):
+                self.assertEqual({e["project_id"] for e in records[name]} - {WHY, "owner/p00"}, set())
+        self.assertNotIn("/srv/star", ask.records)
+        self.assertEqual(sorted(ask.unlisted), ["/srv/p00", "/srv/p01", "/srv/star"])
+
+        svc.delete_question_thread(project_question.ALL_PROJECTS, thread)
+        self.assertEqual([(row[0], row[1]) for row in self.question_rows() if row[0] in (ASKED, ANSWERED_KIND)],
+                         [(ASKED, WHY), (ANSWERED_KIND, WHY)])
+        self.assertEqual(json.loads(svc.view_bytes)["console_questions"], None)
+        self.assertTrue(own)
+
     def test_the_events_are_read_under_the_lock_that_guards_the_folded_state(self):
         svc = self.arrange()
         real = svc.log.events
