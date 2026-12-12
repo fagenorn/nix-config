@@ -133,3 +133,60 @@ def pass_parts_line(hour: int, draw_parts: Mapping[str, float], draw: float, pla
 
     return (f"console: passes_cpu {stamp} draw {group(draw_parts, draw)} plan {group(plan_parts, plan)}"
             f" outside {group(outside_parts, outside)} meter {meter:.2f} timings {timings}")
+
+
+@dataclasses.dataclass
+class PlanTally:
+    """The processor seconds of the rebuild plans, by half and by key, and how the passes ended (#2778); pure, nothing read from a clock.
+
+    `add_plan` charges one timed plan: `gather` and `pack` are its two halves, `key` is `first` (a plan at the last redraw's clock,
+    made to compare) or `second` (the plan at the real clock), whose seconds and count it adds to; `meter` is what the measuring
+    cost and `timings` the clock reads it took. `end` counts one pass by its ending: `drew`, `first_key` or `signature`. `merge`
+    adds another tally into this one, so a pass's tally commits to the hour's."""
+    gather: float = 0.0
+    pack: float = 0.0
+    first: float = 0.0
+    first_count: int = 0
+    second: float = 0.0
+    second_count: int = 0
+    drew: int = 0
+    first_key: int = 0
+    signature: int = 0
+    meter: float = 0.0
+    timings: int = 0
+
+    def add_plan(self, key: str, gather: float, pack: float, meter: float = 0.0, timings: int = 0) -> None:
+        if key not in ("first", "second"):
+            raise ValueError(f"unknown plan key: {key!r}")
+        self.gather += gather
+        self.pack += pack
+        if key == "first":
+            self.first += gather + pack
+            self.first_count += 1
+        else:
+            self.second += gather + pack
+            self.second_count += 1
+        self.meter += meter
+        self.timings += timings
+
+    def end(self, ending: str) -> None:
+        if ending not in ("drew", "first_key", "signature"):
+            raise ValueError(f"unknown pass ending: {ending!r}")
+        setattr(self, ending, getattr(self, ending) + 1)
+
+    def merge(self, other: "PlanTally") -> None:
+        for field in dataclasses.fields(self):
+            setattr(self, field.name, getattr(self, field.name) + getattr(other, field.name))
+
+
+def plan_cpu_line(hour: int, tally: PlanTally) -> str:
+    """The third stderr line for one UTC hour (#2778), after `pass_parts_line`'s: `console: plan_cpu <hour> gather=<s> pack=<s>
+    first=<s>/<n> second=<s>/<n> drew=<n> first_key=<n> signature=<n> meter <s> timings <n>`, `hour` as there, seconds with two decimals.
+
+    `gather` and `pack` are the processor seconds of the plans' two halves; `first` and `second` the seconds and count of the plans
+    at each key. `drew`, `first_key` and `signature` count the passes by how they ended. It starts `console: plan_cpu`, not
+    `console: passes`, so a filter on the latter still sees two lines an hour."""
+    stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
+    return (f"console: plan_cpu {stamp} gather={tally.gather:.2f} pack={tally.pack:.2f} first={tally.first:.2f}/{tally.first_count}"
+            f" second={tally.second:.2f}/{tally.second_count} drew={tally.drew} first_key={tally.first_key} signature={tally.signature}"
+            f" meter {tally.meter:.2f} timings {tally.timings}")
