@@ -3770,8 +3770,9 @@ function renderReading(view) {
   const head = el("div", "reading-head");
   head.appendChild(el("span", "reading-project", projectId));
   head.appendChild(timeEl("ago", thread.questions[0].asked_at, "ask-age"));
-  const deletion = deleteControls(projectId, thread);
-  head.appendChild(deletion.button);
+  // A guest never deletes a thread (the console refuses it), so the panel offers them neither Delete nor its confirmation.
+  const deletion = guestDoor ? { button: null, box: null } : deleteControls(projectId, thread);
+  if (deletion.button !== null) head.appendChild(deletion.button);
   head.appendChild(actionButton("reading-close btn-quiet", "Close", closeReading));
   const heading = el("h2", "reading-question", thread.questions[0].question);
   heading.setAttribute("tabindex", "-1");
