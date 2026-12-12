@@ -473,7 +473,7 @@ string fully matching `pictures.PICTURE_ID`), `PICTURE_MEMBER` for `line` (not a
 is also a key) `PICTURE_UNCHANGED` (`unchanged` present and not `true`: the picture is the same as the one the owner approved
 and the card's page entry shows it only as a count); after the loop `PAIR_TWICE` for the
 first `pair` given twice, then (#1260) `LOOK_PAIR` for a question with a `look` whose pictures lack a member marked
-`before` or one marked `after` (a card that approves a head shows the owner the pair, whatever its words say; a
+`after` (#2707: a member marked `before` is optional, a page state new at the head has none; a card that approves a head shows the owner the pair, whatever its words say; a
 round read back from the log or a check with `files_withheld=True` skips it), then (#1092) `LOOK_WITHOUT_PICTURE`
 for a question that has no picture while its ask or context matches `LOOK_WORDS` (the word screenshot or screenshots
 in any case, also written "screen shot", a `.png` file or a folder with a `screenshots` segment), naming the
@@ -1030,8 +1030,8 @@ LOOK_APPROVE_WORDS = ("question {n}'s look approve is also in its needs_words: c
 ACTIVATE_SHAPE = ('question {n}\'s activate is not an object of exactly merge, a 40-character lowercase '
                   'hex commit id')
 ACTIVATE_BESIDE = "question {n} has an activate beside a look or an action: a card names one thing it asks"
-LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "before" and one '
-             'marked "pair": "after": attach the pictures with pictures')
+LOOK_PAIR = ('question {n} is a look card and needs a picture marked "pair": "after", with one '
+             'marked "pair": "before" unless the page state is new at the head: attach the pictures with pictures')
 REPLACES_SHAPE = "question {n}'s replaces is not an object of round and index"
 REPLACES_TWICE = "question {n} replaces a question another question of the round replaces"
 REPLACES_REFUSED = "question {n} cannot replace round {round} question {index}: {reason}"
@@ -2069,7 +2069,7 @@ def _checked_question(n: int, question: object, limits: bool, files_withheld: bo
         raise Refused(REPLACES_SHAPE.format(n=n))
     pictures = _checked_pictures(n, question["pictures"], limits) if "pictures" in question else []
     if (limits and not files_withheld and "look" in question
-            and not is_look(member.get("pair") for member in pictures)):
+            and "after" not in (member.get("pair") for member in pictures)):
         raise Refused(LOOK_PAIR.format(n=n))
     if (limits and not files_withheld and not pictures
             and any(LOOK_WORDS.search(part) for part in (text, context) if part)):

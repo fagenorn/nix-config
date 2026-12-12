@@ -1082,7 +1082,7 @@ uploading)` passes them to `_checked_ask`, which skips the ownership check (`PIC
 `PICTURE_UNKNOWN`) for exactly those ids, the ones the command is about to upload; every other picture is
 checked as above. The round's picture rule (#1092), `Refused(LOOK_WITHOUT_PICTURE)`
 for the first question whose ask or context names screenshots, a `.png` file or a screenshots folder
-and carries no picture, and `LOOK_PAIR` for a look card without its before/after pair, are `sprints.checked_round`'s; a dry
+and carries no picture, and `LOOK_PAIR` for a look card without its after picture, are `sprints.checked_round`'s; a dry
 run passes `files_withheld` and skips them only without `uploading` (a body whose round has its `file` members left out,
 which `sprint ask` has already judged whole); with `uploading`, even empty, the round is whole and both rules apply.
 `answer_question(project_id, sprint_id, round_id, index, choice, text)`, under the lock, raises

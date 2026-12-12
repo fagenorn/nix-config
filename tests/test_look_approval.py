@@ -773,7 +773,7 @@ class CarryVerbTest(unittest.TestCase):
                                    "recommended": "Approve this version", "look": {"issue": 7, "pr": 12, "head": HEAD, "approve": "Approve this version"}, "pictures": members}]}
         kept = sprints.checked_round(card(("before", "before"), ("after", "after"), ("detail", None)))["questions"][0]["pictures"]
         self.assertEqual([m.get("pair") for m in kept], ["before", "after", None])
-        for name, pairs, refusal in (("one after", [("after", "after"), ("detail", None)], sprints.LOOK_PAIR.format(n=1)),
+        for name, pairs, refusal in (("one detail", [("detail", None)], sprints.LOOK_PAIR.format(n=1)),
                                      ("two afters", [("before", "before"), ("after", "after"), ("again", "after")], sprints.PAIR_TWICE.format(n=1, pair="after"))):
             with self.subTest(name), self.assertRaises(sprints.Refused) as caught:
                 sprints.checked_round(card(*pairs))

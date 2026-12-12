@@ -676,9 +676,10 @@ class QuestionWithdrawTest(QuestionRouteTest):
 
         refused = (409, sprints.LOOK_PAIR.format(n=1).encode() + b"\n")
         self.assertEqual(dry(None, None), (200, b'{"questions":1}'))
-        # A supplied list, even an empty one, says the round is whole: a look card without its pair is refused.
+        # A supplied list, even an empty one, says the round is whole: a look card without its after picture is refused.
         self.assertEqual(dry(None, []), refused)
-        self.assertEqual(dry(lone, ["1" * 64]), refused)
+        self.assertEqual(dry(lone, ["1" * 64]), (200, b'{"questions":1}'))  # issue 2707: an after-only look
+        self.assertEqual(dry([{"picture": "1" * 64, "line": "unmarked"}], ["1" * 64]), refused)
         self.assertEqual(dry(pair, ["1" * 64, "2" * 64]), (200, b'{"questions":1}'))
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
