@@ -223,7 +223,7 @@ summary { min-height: 24px; }
 .goal-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .goal-hint { font-size: .8125rem; color: var(--sub0); }
 .turn-count { margin: 12px 0 0; color: var(--sub0); }
-.lane-what { display: none; margin: 8px 0 0; font-size: .875rem; color: var(--sub0); } /* phone only (#2635) */
+.side h2 .lane-what { display: none; } /* phone only: one short line on the heading's row (#2635) */
 .lane-top { margin-top: 12px; }
 .lane-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 0; padding: 0; font-size: .75rem; color: var(--sub0); }
 .lane-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
@@ -624,8 +624,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   #digest { margin-top: 24px; }
   .side { margin-top: 24px; }
   .turn-count { margin-top: 8px; font-size: .875rem; }
-  .lane-what { display: block; }
-  .lane-what a { color: inherit; text-decoration: underline; display: inline-block; min-height: 24px; }
+  .side h2 .lane-what { display: block; flex: none; margin-left: auto; white-space: nowrap; font-size: .75rem; color: var(--sub0); }
+  .lane-what a { color: inherit; text-decoration: underline; padding: 5px 4px; margin: 0 -4px; } /* an inline link's padding is tap area but no line height: a 24 px target that adds nothing to the heading's row */
   .lane-tick:not(.lane-mark-first):not(.lane-mark-middle):not(.lane-mark-last) { display: none; }
   .sp-head .sp-lane { min-width: 0; }
   .pic-pair { flex-direction: column; align-items: stretch; }
@@ -1257,11 +1257,13 @@ function laneMarks(now) {
 }
 // The legend, the shared axis and the biggest-wait sentence, which sit above the rows.
 const LANE_LEGEND_ID = "lane-legend";
-// The phone's line above the first row (#2635): what a bar covers, and a link to the key a phone draws under the rows.
+// The phone's one short line on the Work heading's row, above the first row (#2635): what a bar covers, and a link to the key a phone draws under the rows.
 function drawLaneWhat() {
-  const link = el("a", "", ownerWords("the colours are explained below"));
+  const link = el("a", "", "key");
   link.setAttribute("href", "#" + LANE_LEGEND_ID);
-  return phrase("p", "lane-what", ownerWords("Each bar is the last " + LANE_HOURS + " hours; "), link, ".");
+  const line = el("span", "lane-what", "Bars: last " + LANE_HOURS + " h · ");
+  line.appendChild(link);
+  return line;
 }
 function drawLaneTop(time, now) {
   const top = el("div", "lane-top");
@@ -6496,7 +6498,7 @@ function drawProjects(view) {
     const countLine = view.turns ? turnCountText(view.turns.text, running) : "";
     if (countLine !== "") section.appendChild(phrase("p", "turn-count", countLine + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
     if (laneFigures !== null) {
-      section.appendChild(drawLaneWhat());
+      heading.appendChild(drawLaneWhat());
       section.appendChild(drawLaneTop(laneFigures, Date.now()));
     }
     const blocks = el("ul", "sprint-blocks");

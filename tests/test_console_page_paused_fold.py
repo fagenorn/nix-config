@@ -80,7 +80,7 @@ class LaneWhatTest(unittest.TestCase):
     def test_the_phone_line_reads_its_hours_from_the_lane_window_constant(self) -> None:
         (snap,) = render([LANE_START, {"frame": {**frame(), "time": TIME}}, {"snapshot": True}])
         (line,) = [n for n in nodes(snap["projects"]) if has_class(n, "lane-what")]
-        self.assertEqual(full(line), "Each bar is the last 24 hours; the colours are explained below.")
+        self.assertEqual(full(line), "Bars: last 24 h · key")
         page = PAGE.read_text(encoding="utf-8")
         draw = page[page.index("function drawLaneWhat()"):page.index("function drawLaneTop(")]
         self.assertIn("LANE_HOURS", draw, "the hours are the window's constant, not a second copy of 24")
