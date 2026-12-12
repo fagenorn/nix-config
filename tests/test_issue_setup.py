@@ -1109,6 +1109,46 @@ class OutlineCommandsTest(unittest.TestCase):
         self.assertEqual(self.command("outline-lanes", *self.holder_issue()), (0, report))
         self.assertEqual(git(path, "rev-parse", "HEAD").strip(), head)
 
+    def root_run_recording(self, trials):
+        """A root run whose `run_started` recorded `trials`, holding the outline note of `self.record`: its holder."""
+        root = self.tree.run("outline", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, trials=trials)
+        self.tree.result(root, "outline-note", 1, self.record)
+        return f"host-a/{root.name}"
+
+    def test_outline_lanes_answers_together_and_makes_no_lane_when_the_run_recorded_one_builder_on(self):
+        git = self.world.git
+        slices = [OUTLINE_SLICES[0], {**OUTLINE_SLICES[1], "depends": []}]  # disjoint files: two lanes
+        self.record = {**self.record, "outline": {**REPLY, "slices": slices}}
+
+        code, report = self.command("outline-lanes", *self.holder_issue(self.root_run_recording({"one-builder": True})))
+
+        self.assertEqual((code, report), (0, {"verdict": "together"}))
+        self.assertNotIn("-lane-", git(self.root, "worktree", "list"))
+        self.assertEqual(git(self.root, "branch", "--list", f"{OUTLINE_BRANCH}-lane-*").strip(), "")
+
+        code, report = self.command("outline-lanes", *self.holder_issue(self.root_run_recording({"one-builder": False})))
+
+        self.assertEqual((code, report), (0, {"verdict": "several", "lanes": [1, 2]}))
+
+    def test_outline_together_reads_the_unbuilt_slices_once_and_answers_built_when_none_is_left(self):
+        self.built_parents = []
+        self.store_note()
+        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
+        self.assertEqual((code, report["verdict"]), (0, "read"), report)
+        self.assertEqual(report["slices"], OUTLINE_SLICES)
+        self.assertEqual((report["worktree_path"], report["branch"], report["digest"]),
+                         (str(self.worktree), OUTLINE_BRANCH, "d"))
+        self.assertIn("fixture/one.txt", report["diff"])
+        self.assertEqual(report["fail_proof"], "builder")
+        build = {"status": "done", "start_head": "s", "commit": "c", "holds": "h", "notes": "", "tests": [],
+                 "acceptance": [{"id": "AC1"}], "sensitive": False, "ineligible": False}
+        self.build_slice(1, build)
+        code, report = self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root))
+        self.assertEqual([s["n"] for s in report["slices"]], [2])
+        self.build_slice(2, build)
+        self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
+                         (0, {"verdict": "built"}))
+
     def push_main_file(self, name, text):
         """One new commit on origin's main that writes `name`, pushed from another clone."""
         git = self.world.git

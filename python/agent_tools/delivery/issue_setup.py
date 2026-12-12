@@ -107,7 +107,7 @@ records the comment's id, the digest and `<h>` in `approved.json` beside the pla
 path), never as an argument, so no word in it reaches the lifecycle guard.
 
 The outline route (D6) keeps the outline in the run store of the root run, never in the worktree, so each of
-`outline-read`, `outline-note`, `outline-preflight`, `outline-slice` and `outline-built` takes `--holder <h>` and
+`outline-read`, `outline-note`, `outline-preflight`, `outline-slice`, `outline-together` and `outline-built` takes `--holder <h>` and
 `--issue <n>` (and nothing longer): no outline or setup text is put on a command line. A holder or issue that names no
 such root run is `error` `run_unknown`; a store lacking what the command reads is `error` `plan_missing`.
 
@@ -127,7 +127,10 @@ record when the run's own comment of this outline exists, else `{verdict: "absen
 slices, digest}` (`base` as `preflight`'s), `slices` the approved slices' numbers in order and `digest` the approved outline's. The location is the
 approved record's, never derived again.
 
-`outline-lanes --holder <h> --issue <n>` splits the approved slices into lanes (`outline_lanes.lanes`). One lane is
+`outline-lanes --holder <h> --issue <n>` first reads the trial switches the root run recorded on its first `run_started`
+event (`engine_trials.recorded`: a continue keeps the arm whatever the host sets later): with `one-builder` on it prints
+`{verdict: "together"}`, makes no lane worktree or branch and does none of the fetch or merge below. With it off it splits the
+approved slices into lanes (`outline_lanes.lanes`). One lane is
 `{verdict: "one"}`: the slices build one after another in the issue worktree. Several are `{verdict: "several", lanes}`,
 `lanes` each lane's first slice number in order, after it made, or found, a worktree and a branch for each lane: the
 worktree `<worktree>-lane-<digest8>-<k>` (a sibling of the issue worktree) on the branch `<branch>-lane-<digest8>-<k>`,
@@ -179,6 +182,13 @@ issue branch with the merge base of HEAD and origin/<integration> (where the lan
 issue branch's own head is not used, for it may have taken in main since the lane forked): a lane that took no newer main gets the tree it forked
 from, and a lane that merged main shows no main change. When that merge-tree conflicts, `diff` is the patches
 of the lane's own non-merge commits.
+
+`outline-together --holder <h> --issue <n> [--repo-root <path>]` is the read of the one session the `one-builder` switch
+gives the build: `{verdict: "built"}` when every approved slice is in `outline_record.built` under the approved digest
+(and has an entry for each criterion assigned to it, as for `outline-slice`), else `{verdict: "read", digest,
+worktree_path, branch, integration_branch, slices, outline, merged_refs, routed, route_detail, reads, diff, commits,
+fail_proof}`: `slices` the unbuilt approved slices in outline order, the rest as `outline-slice`'s single-lane read of the
+issue worktree.
 
 `open-findings --holder <h> --issue <n>` prints `{verdict: "read", findings, text?}` for the revise step of a plan or outline
 route: `findings` those of the run's latest review (a first review or a re-review), `[]` when it has none, and, on an
@@ -254,7 +264,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, engine_trials, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -1079,8 +1089,13 @@ def _sync_issue_branch(record: Mapping) -> dict | None:
 
 
 def outline_lane_worktrees(args: argparse.Namespace) -> dict:
-    """Split the approved slices into lanes and make the worktree of each lane that still has a slice to build."""
+    """Split the approved slices into lanes and make the worktree of each lane that still has a slice to build.
+
+    A root run that recorded the `one-builder` switch on gets `together` first: one session builds every slice in the
+    issue worktree, so no lane is made and main is neither fetched nor merged."""
     run = outline_record.root_run(args.holder, args.issue)
+    if engine_trials.recorded(run).get("one-builder"):
+        return {"verdict": "together"}
     record = outline_record.approved(run)
     lanes = outline_lanes.lanes(record["outline"]["slices"])
     if len(lanes) < 2:
@@ -1158,15 +1173,38 @@ def outline_slice(args: argparse.Namespace) -> dict:
         path, branch = _lane_names(record, _lane_of(lanes, args.item))
         diff, commits = _lane_view(path, record["branch"], f"origin/{integration}")
     else:
-        base = own_base(args.holder, path, integration)  # a stacked run's blocker change is not this slice's
-        diff = _git(path, "diff", f"{base}...HEAD").stdout
-        commits = _branch_commits(path, integration, base if run_stack(args.holder) else None)[1]
+        diff, commits = _issue_view(args, path, integration)
+    return {**_setup_facts(args, record, path, branch, diff, commits), "slice": chosen}
+
+
+def _issue_view(args: argparse.Namespace, path: str, integration: str) -> tuple[str, list[dict]]:
+    """(diff, commits) of the issue worktree `path` beyond its base: the single-lane read of a slice."""
+    base = own_base(args.holder, path, integration)  # a stacked run's blocker change is not this slice's
+    diff = _git(path, "diff", f"{base}...HEAD").stdout
+    return diff, _branch_commits(path, integration, base if run_stack(args.holder) else None)[1]
+
+
+def _setup_facts(args: argparse.Namespace, record: Mapping, path: str, branch: str, diff: str, commits: list) -> dict:
+    """The members a build step reads from the approved record, whichever slice or slices it builds."""
     return {"verdict": "read", "digest": record["digest"], "worktree_path": path, "branch": branch,
-            "integration_branch": integration, "slice": chosen, "outline": record["text"],
+            "integration_branch": record["integration_branch"], "outline": record["text"],
             "details": record.get("details", ""),  # only for procedure copies stored before #2478; drop once none is in flight
             "merged_refs": record["merged_refs"], "routed": record["routed"],
             "route_detail": record["route_detail"], "reads": record["reads"], "diff": diff,
             "commits": commits, "fail_proof": fail_proof(_resolve(args.repo_root or str(Path.cwd())))}
+
+
+def outline_together(args: argparse.Namespace) -> dict:
+    """The unbuilt approved slices, in outline order, for the one session of the one-builder switch to build."""
+    run = outline_record.root_run(args.holder, args.issue)
+    record = outline_record.approved(run)
+    built = outline_record.built(run, record["digest"])
+    unbuilt = [s for s in record["outline"]["slices"] if not _is_built(record, built, s["n"])]
+    if not unbuilt:
+        return {"verdict": "built"}
+    path, integration = record["worktree_path"], record["integration_branch"]
+    diff, commits = _issue_view(args, path, integration)
+    return {**_setup_facts(args, record, path, record["branch"], diff, commits), "slices": unbuilt}
 
 
 def _contains(path: str, commit: str) -> bool:
@@ -1489,7 +1527,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--digest", required=True)
     sub.add_argument("--task-numbers", required=True, type=task_numbers)
     for name in ("outline-read", "outline-note", "outline-note-check", "outline-preflight", "outline-lanes", "outline-lane",
-                 "outline-slice", "outline-merge", "outline-built", "open-findings"):
+                 "outline-slice", "outline-together", "outline-merge", "outline-built", "open-findings"):
         sub = commands.add_parser(name)
         sub.add_argument("--holder", required=True)
         sub.add_argument("--issue", required=True, type=number)
@@ -1498,7 +1536,7 @@ def build_parser() -> argparse.ArgumentParser:
             sub.add_argument("--digest", required=True)
         if name in ("outline-slice", "outline-lane"):
             sub.add_argument("--item", required=True, type=number)
-        if name == "outline-slice":
+        if name in ("outline-slice", "outline-together"):
             sub.add_argument("--repo-root", default=None)  # a staged run's procedure passes none: the command's own working directory is the project root
     sub = commands.add_parser("read")
     sub.add_argument("--repo-root", required=True)
@@ -1529,6 +1567,7 @@ COMMANDS = {"preflight": preflight, "plan-preflight": plan_preflight, "stack-syn
             "outline-note": outline_note, "outline-note-check": outline_note_check,
             "outline-preflight": outline_preflight, "open-findings": open_findings,
             "outline-lanes": outline_lane_worktrees, "outline-lane": outline_lane, "outline-slice": outline_slice,
+            "outline-together": outline_together,
             "outline-merge": outline_merge, "outline-built": outline_built, "rereview-brief": rereview_brief_check,
             "branch-head": branch_head}
 
