@@ -6514,16 +6514,19 @@ function drawProjects(view) {
     }
     // The paused rows go behind one closed fold, kept open across a redraw by its key like every other fold; a row that waits on
     // the owner or moves is never folded. An overlap line follows its later row, so it sits in the fold when that row is paused.
+    // A card wait (turn paused, label "<n> card(s) open") is not folded: the count line counts it apart, as "waiting, not on you".
+    const folded = ({ sprint }) => sprint.turn === "paused" && !String(sprint.turn_text).endsWith(CARD_OPEN_SUFFIX);
     const pausedList = el("ul", "paused-list");
-    for (const { entry, sprint } of running) {
-      const into = sprint.turn === "paused" ? pausedList : blocks;
+    for (const row of running) {
+      const { entry, sprint } = row;
+      const into = folded(row) ? pausedList : blocks;
       const item = el("li", "sprint");
       fillSprint(item, entry, sprint);
       into.appendChild(item);
       for (const overlap of after.get(sprint.sprint_id) || []) into.appendChild(overlapLine(overlap));
     }
     section.appendChild(blocks);
-    const pausedCount = running.filter(({ sprint }) => sprint.turn === "paused").length;
+    const pausedCount = running.filter(folded).length;
     if (pausedCount > 0) {
       const pausedFold = el("details", "paused-fold");
       pausedFold.dataset.key = "paused";
@@ -7601,6 +7604,7 @@ function ownerSays(text) {
 }
 // A colleague's count line names "you" only for the owner-turn rows that are theirs to answer, as each row does (`steersHere`); every other owner-turn row, the owner's or another colleague's, is counted in the "waiting, not on you" part (#2402), never dropped.
 const WAITING_NOT_YOU = "waiting, not on you";
+const CARD_OPEN_SUFFIX = " open"; // the label of a card wait ("1 card open", `CARD_OPEN_SUFFIX` in turns.py)
 function turnCountText(text, running) {
   // "waiting, not on you" is true of every reader, so no reading of "you" as the owner touches it.
   const words = (part) => part.split(WAITING_NOT_YOU).map((piece) => ownerWords(piece)).join(WAITING_NOT_YOU);

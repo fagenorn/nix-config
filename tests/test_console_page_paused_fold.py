@@ -14,6 +14,7 @@ TIER = "fast"
 OWNER = ("owner", "waits on you", "waiting for your answer: which host?")
 MOVING = ("moving", "moving on its own", "two slices are building")
 PAUSED = ("paused", "paused", "paused: the lead paused it")
+CARD_WAIT = ("paused", "1 card open", "waiting for a card nobody has answered")  # the count line counts it apart, not as paused
 
 
 def row(name: str, shape: tuple) -> dict:
@@ -22,11 +23,12 @@ def row(name: str, shape: tuple) -> dict:
             "now_text": now_text, "ball": "owner" if turn == "owner" else "manager"}
 
 
-# Thirteen running sprints in the order the view sends: 1 waits on the owner, 7 move, 5 are paused.
+# Fourteen running sprints in the order the view sends: 1 waits on the owner, 7 move, 5 are paused, 1 is a card wait.
 OWNER_ROWS = [row("o1", OWNER)]
 MOVING_ROWS = [row(f"m{i}", MOVING) for i in range(1, 8)]
 PAUSED_ROWS = [row(f"p{i}", PAUSED) for i in range(1, 6)]
-RUNNING = OWNER_ROWS + MOVING_ROWS + PAUSED_ROWS
+CARD_ROWS = [row("c1", CARD_WAIT)]
+RUNNING = OWNER_ROWS + MOVING_ROWS + PAUSED_ROWS + CARD_ROWS
 
 
 def frame() -> dict:
@@ -55,8 +57,10 @@ class PausedFoldTest(unittest.TestCase):
         self.assertEqual(len([n for n in nodes(fold) if n["tag"] == "li" and has_class(n, "sprint")]), 5)
         (blocks,) = [n for n in nodes(shown["projects"]) if n["tag"] == "ul" and has_class(n, "sprint-blocks")]
         outside = [full(n) for n in nodes(blocks) if has_class(n, "title-line")]
-        self.assertEqual(outside, ["Sprint o1"] + [f"Sprint m{i}" for i in range(1, 8)],
-                         "the owner and moving rows stay outside the fold, in turn order")
+        self.assertEqual(outside, ["Sprint o1"] + [f"Sprint m{i}" for i in range(1, 8)] + ["Sprint c1"],
+                         "the owner, moving and card-wait rows stay outside the fold, in turn order")
+        (count,) = [n for n in nodes(shown["projects"]) if has_class(n, "turn-count")]
+        self.assertIn("1 waiting, not on you, 5 paused", full(count), "the summary's number is the count line's paused part")
         (open_fold,) = paused_folds(reopened)
         self.assertTrue(open_fold["open"], "an open fold is still open after the frame is sent again")
 
