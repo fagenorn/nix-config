@@ -8,8 +8,8 @@ from agent_tools.console.sprints import LOOK_POSTING, NOW_DECISION_TEXT, Questio
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from .console_desk_moments import (
-    CARD_QUESTION, COLLEAGUE, STATED_UNTIL, TITLES, WAIT_REASON, deaf_only, folded_sprint, moment_1, moment_2, moment_3, moment_4,
-    moment_5, moment_6, moment_8)
+    CARD_QUESTION, COLLEAGUE, HELPER_REASON, STATED_UNTIL, TITLES, WAIT_REASON, deaf_only, folded_sprint, moment_1, moment_2, moment_3, moment_4,
+    moment_5, moment_6, moment_8, moment_9, moment_10)
 from .test_console_engine_runs import LIVE
 from .test_console_sprint_engine import engine_state
 from .test_console_view import (
@@ -144,3 +144,15 @@ class DeskMomentsTest(unittest.TestCase):
         self.assertIn("waits on " + COLLEAGUE, rows)
         self.assertEqual(shown["turns"]["text"], "1 waits on you, 1 may be stuck, 1 waiting, not on you",
                          "the colleague's row is counted as waiting, not on you, never dropped")
+
+
+class DeskMomentsViewTest(unittest.TestCase):
+    def test_the_helper_wait_moments_read_the_helper_alive_then_gone_with_its_age(self):
+        alive = entry(moment_9())
+        self.assertEqual(alive["helper"], {"kind": "delivery", "name": HELPER_REASON, "alive": True,
+                                           "since": iso(R), "waited_text": "waited 12 min"})
+        gone = entry(moment_10())
+        self.assertEqual(gone["helper"], {"kind": "delivery", "name": HELPER_REASON, "alive": False,
+                                          "since": iso(R), "waited_text": "waited 12 min"})
+        self.assertNotEqual(gone["now_text"], "waiting until")
+        self.assertNotEqual(gone["ball"], "waiting")
