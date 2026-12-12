@@ -334,6 +334,55 @@ class LowAllowanceTest(IdleCase):
         self.poll(svc, later + 600)
         self.assert_moved(svc)
 
+    def test_a_reading_above_15_percent_ends_the_period_of_a_warning_with_no_reset_time_within_the_week(self):
+        """14 percent at T, 100 at T+1d, 14 at T+5d: the second period gets its own warning W2, and the move waits for W2's
+        report or ten minutes after W2 (W1 is five days old, so it made the move due at once and silenced W2)."""
+        day = 86400
+        svc, sid = self.started(home=0.40, stopper=self.stopper)
+        self.listed["s-1"] = self.observed(sid=sid)
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, 10)
+        self.assertEqual(len(self.warnings()), 1)
+        self.append(svc, [("sprint.read", "owner/p01", {  # the manager read W1, so no unread wake stops it
+            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.read(svc, 0.0, 0.40, reset=None)
+        self.poll(svc, day)
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, 5 * day)
+        self.assertEqual(len(self.warnings()), 2)
+        self.assertEqual(self.stops, [])
+        self.append(svc, [("sprint.read", "owner/p01", {
+            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.poll(svc, 5 * day + 540)
+        self.assertEqual(self.stops, [])
+        self.poll(svc, 5 * day + 600)
+        self.assert_moved(svc)
+
+    def test_a_called_off_early_move_does_not_hold_the_next_period_of_an_account_with_no_reset_time(self):
+        day = 86400
+        svc, sid = self.started(home=0.40, stopper=self.stopper, listing=self.hooked_listing())
+        self.sid = sid
+        self.listed["s-1"] = self.observed(sid=sid)
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, 10)
+        self.append(svc, [("sprint.read", "owner/p01", {
+            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.on_listing = lambda: svc.set_exclusion("home", True)  # the only target loses its room before the stop
+        self.poll(svc, 10 + 600)
+        self.assertEqual(self.stops, [])
+        self.assertEqual(svc._sprints[sid].low_cancelled, ("work@unknown",))
+        svc.set_exclusion("home", False)
+        self.read(svc, 0.0, 0.40, reset=None)
+        self.poll(svc, day)
+        self.assertEqual(svc._sprints[sid].low_cancelled, ())
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, 5 * day)
+        self.assertEqual(len(self.warnings()), 2)
+        self.append(svc, [("sprint.read", "owner/p01", {
+            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.poll(svc, 5 * day + 600)
+        self.assert_moved(svc)
+
     def test_a_called_off_early_move_of_an_unknown_week_reset_is_forgotten_by_the_next_weeks_warning(self):
         svc, sid = self.started(home=0.40)
         key = "work@unknown"

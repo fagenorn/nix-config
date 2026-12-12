@@ -4979,6 +4979,7 @@ class _ListedMoveReservation(_TakeoverReservation):
 
 
 LOW_MOVE_CALLED_OFF = "the early move for a low allowance no longer holds"
+LOW_PERIOD_ENDED = "the account reads more than 15 percent left again, so its low-allowance period has ended"
 MOVE_NOT_STARTED = "the manager could not be started again after its account was signed out or removed"
 
 
@@ -11215,8 +11216,14 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
                     or sprints.ended_at(sprint) is not None or (profile := self._manager_profile(sprint)) is None):
                 continue
             view = view or capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
+            entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
+            account_id = capacity.move_account(view, self._capacity, self._signins, profile)[1]
+            for key in low_allowance.ended_keys(entry, account_id):  # a reading above 15 percent ends the period of a key with no reset time
+                if low_allowance.find(sprint, (key,)) is not None or key in sprint.low_cancelled:
+                    rows.append((MANAGER_HELD, sprint.project_id, {
+                        "sprint_id": sprint.sprint_id, "goal": sprint.goal, "reason": LOW_PERIOD_ENDED, sprints.LOW_ENDED: key}))
             keys = self._low_keys(view, profile)
-            if keys and low_allowance.find(sprint, keys, self._clock()) is None:
+            if keys and low_allowance.find(sprint, keys) is None:
                 rows.append((SPRINT_MESSAGED, sprint.project_id, {
                     "sprint_id": sprint.sprint_id, "goal": sprint.goal, "text": low_allowance.WARNING_TEXT,
                     sprints.LOW_ALLOWANCE: keys[0]}))
@@ -11224,7 +11231,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
             return []
         self._apply(self.log.append(rows))
         return [row[2]["sprint_id"] for row in rows
-                if self._manager_listed(self._sprints[row[2]["sprint_id"]]) and self._reserve_nudge(row[2]["sprint_id"])]
+                if row[0] == SPRINT_MESSAGED and self._manager_listed(self._sprints[row[2]["sprint_id"]])
+                and self._reserve_nudge(row[2]["sprint_id"])]
 
     def _dispatch_wake(self, sprint_id: str) -> None:
         """Hand a reserved sprint's wake to the dispatcher; one that cannot start is a failed wake."""

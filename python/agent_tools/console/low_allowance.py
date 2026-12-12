@@ -5,8 +5,9 @@ reads `WARN_LEFT` percent or less of its weekly allowance left and is not out, t
 row carrying `WARNING_TEXT` and a `low_allowance` key (`warning_keys`), and nudges the manager as it does for any message.
 A sprint that already holds a message with that key (`find`) gets no second one, so the warning goes out once per
 account and week reset period, across polls and restarts, because the event log is the record. A new week reset or
-another account is a new key. A week with no reset time reads `unknown`, a key no one tells apart from the next week's, so a
-warning under it lasts `UNKNOWN_PERIOD_SECONDS` (one week) and no longer silences, triggers or holds a move after that. It goes whether or not another account has room.
+another account is a new key. A week with no reset time reads `unknown`, a key that does not tell one week from the next, so
+its period ends when a reading above `WARN_LEFT` percent follows (`ended_keys`, the service's `manager.held` row with `low_ended`):
+a warning or a called-off move from before it is no longer counted (`find`, `SprintState.low_ended`, `low_cancelled`). It goes whether or not another account has room.
 
 The early move (`move_due`, `room`) follows it: after the manager's next report, or `REPORT_WAIT_SECONDS` after the warning
 with none, the console moves the manager to an account that still has more than `WARN_LEFT` percent left, before its
@@ -19,7 +20,6 @@ from agent_tools.console.sprints import Message, SprintState
 
 WARN_LEFT = 15
 REPORT_WAIT_SECONDS = 600
-UNKNOWN_PERIOD_SECONDS = 7 * 86400
 
 WARNING_TEXT = (
     "Low-allowance warning: the account this session runs under is about to run out of its weekly allowance. "
@@ -46,14 +46,22 @@ def warning_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ..
     return tuple(f"{name}@{reset}" for name in names)
 
 
-def find(sprint: SprintState, keys: tuple[str, ...], now: float) -> Message | None:
-    """The sprint's newest warning message carrying one of `keys` that is still of its period at `now` (epoch seconds), else None.
+def ended_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ...]:
+    """The keys with no reset time (`<account identity>@unknown`) whose period the capacity-view `entry` ends: all of the
+    entry's identities (as in `warning_keys`) when it has no week reset and reads more than `WARN_LEFT` percent left, else `()`."""
+    if entry is None or entry.get("week_reset") or not room(entry):
+        return ()
+    return tuple(f"{name}@unknown" for name in dict.fromkeys(
+        name for name in (entry.get("account"), account_id, entry["profile"]) if name))
 
-    A key with an `unknown` week reset names no period, so its warning is of the period only for `UNKNOWN_PERIOD_SECONDS`
-    after it was sent: a later week's warning is a new one, and `SprintState.low_cancelled` forgets the old one's called-off mark."""
-    live = [message for message in sprint.messages if message.low_allowance in keys and (
-        not message.low_allowance.endswith("@unknown")
-        or now < datetime.fromisoformat(message.at).timestamp() + UNKNOWN_PERIOD_SECONDS)]
+
+def find(sprint: SprintState, keys: tuple[str, ...]) -> Message | None:
+    """The sprint's newest warning message carrying one of `keys` that is of its key's current period, else None.
+
+    A warning from before the row that ended its key's period (`SprintState.low_ended`) belongs to that earlier period."""
+    ended = dict(sprint.low_ended)
+    live = [message for message in sprint.messages
+            if message.low_allowance in keys and message.message_id > ended.get(message.low_allowance, -1)]
     return live[-1] if live else None
 
 
@@ -62,7 +70,7 @@ def move_due(sprint: SprintState, keys: tuple[str, ...], now: float) -> str | No
 
     It is due when the sprint's report is newer than the warning, or `REPORT_WAIT_SECONDS` have passed since the warning.
     """
-    warning = find(sprint, keys, now)
+    warning = find(sprint, keys)
     if warning is None:
         return None
     since = datetime.fromisoformat(warning.at)
