@@ -1,6 +1,6 @@
 """What a machine looks like at a moment: its load, its disk rates, its held slots and the switch-on marker (issue 2716).
 
-Runs `agent_tools.hosts.bound_state` in-process against temporary slot directories and a fixture program standing in for
+Runs `agent_tools.delivery.bound_state` in-process against temporary slot directories and a fixture program standing in for
 the machine readers (`VERIFY_SLOT_MACHINE`).
 Run: just agent-workflow-tests
 """
@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import verify_queue
-from agent_tools.hosts import bound_state, build_slot, slot_ancestry
+from agent_tools.delivery import bound_state, verify_queue
+from agent_tools.hosts import build_slot, slot_ancestry
 
 TIER = "fast"
 

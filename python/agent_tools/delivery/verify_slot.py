@@ -134,7 +134,7 @@ null when it wrote none. To know it, a bounded child's stdout and stderr that ar
 stream that is a terminal is inherited as before and gives no line. The group is reaped and the relays joined (a short
 timeout) before the line is made, and a run that ends within its bound joins them too, so it loses no output. A run
 that passes has no `at_bound`.
-`at_bound` also names the machine at the bound (`agent_tools.hosts.bound_state`): `load_1min`, the 1-minute load;
+`at_bound` also names the machine at the bound (`agent_tools.delivery.bound_state`): `load_1min`, the 1-minute load;
 `disk_read_bytes_per_second` and `disk_write_bytes_per_second`, the disk rates over the last `DISK_WINDOW_SECONDS` of the
 run (or since the child started, for a shorter bound), each null when either of its two counter readings is missing;
 `held_slots`, `[{"slot": "verify-long" | "verify-short" | "build", "kind"}]` of every slot held then, the run's own
@@ -276,8 +276,10 @@ import subprocess
 import sys
 import time
 
-from agent_tools.delivery import bound_doing, host_admission, output_tail, verify_history, verify_queue, verify_tree
-from agent_tools.hosts import bound_state, build_slot
+from agent_tools.delivery import (
+    bound_doing, bound_state, host_admission, output_tail, verify_history, verify_queue, verify_tree,
+)
+from agent_tools.hosts import build_slot
 from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
 

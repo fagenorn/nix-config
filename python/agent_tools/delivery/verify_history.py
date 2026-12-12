@@ -61,8 +61,8 @@ an object with `seconds` (the bound), `member`, `lock` and `build` (the doing lo
 `agent_tools.delivery.bound_doing.doing`) and `last_output`, the last non-empty line the command wrote to stdout or
 stderr, cut to 200 characters, or null when it wrote none or its output went to a terminal
 (`agent_tools.delivery.output_tail`). The file is readable by every account, so the line is stored as the watch alerts show
-a command (`agent_tools.hosts.omlx_census_unread.shown_words`): the value of a `NAME=value` word, a credential option, an
-`Authorization:` header or a bearer scheme and the password of a `://user:password@` address are `<redacted>`. It holds the machine at the bound too (`agent_tools.hosts.bound_state`): `load_1min`,
+a command (`agent_tools.system.shown_words`): the value of a `NAME=value` word, a credential option, an
+`Authorization:` header or a bearer scheme and the password of a `://user:password@` address are `<redacted>`. It holds the machine at the bound too (`agent_tools.delivery.bound_state`): `load_1min`,
 the 1-minute load; `disk_read_bytes_per_second` and `disk_write_bytes_per_second`, the disk rates over the last seconds of
 the run; `held_slots`, a list of `{"slot": "verify-long" | "verify-short" | "build", "kind"}` for the slots held then (the
 run's own included); and `switch_on`, whether the build slots' activation marker was held. Each is null when it could not
@@ -129,7 +129,7 @@ import stat
 import statistics
 
 from agent_tools import canonical
-from agent_tools.hosts import omlx_census_unread
+from agent_tools.system import shown_words
 
 HISTORY_FILE = "history.jsonl"
 COMMAND_WORDS = 3
@@ -161,7 +161,7 @@ def _shown_output(at_bound: Mapping[str, object]) -> dict:
     """`at_bound` with its `last_output` line redacted as the watch alerts show a command: the file is world-readable."""
     shown = dict(at_bound)
     if isinstance(shown.get("last_output"), str):
-        shown["last_output"] = " ".join(omlx_census_unread.shown_words(shown["last_output"].split()))
+        shown["last_output"] = " ".join(shown_words.shown_words(shown["last_output"].split()))
     return shown
 
 
