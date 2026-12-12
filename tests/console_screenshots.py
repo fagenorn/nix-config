@@ -799,9 +799,17 @@ _HAIR = "rgba(202, 211, 245, 0.09)"
 _HOVER = "rgba(202, 211, 245, 0.05)"
 _CLEAR = "rgba(0, 0, 0, 0)"
 _NO_STATE_COLOURS = ("--peach", "--green", "--yellow", "--red")
+# The glass tokens (#2627): colours the tokens row compares, and the rest (a blur, a shadow, radii).
+_GLASS_COLOURS = {
+    "--glass-fill": "rgba(30, 32, 48, 0.7)", "--glass-edge": "rgba(202, 211, 245, 0.14)",
+    "--glass-edge-top": "rgba(202, 211, 245, 0.22)", "--field-peach": "rgba(245, 169, 127, 0.22)",
+    "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
+    "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
+}
+_GLASS_TOKENS = (*_GLASS_COLOURS, "--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm")
 _DESK_TOKENS = ("--base", "--crust", "--display", "--green", "--hair", "--hover", "--lav", "--mantle",
                 "--ov2", "--peach", "--red", "--s0", "--s1", "--s2", "--sub0", "--sub1", "--text",
-                "--ui", "--yellow")
+                "--ui", "--yellow", *_GLASS_TOKENS)
 _SPEND_PALETTE = {k: v for k, v in PALETTE.items() if k not in _NO_STATE_COLOURS}
 # The lists the whole-page want kinds compare with, named by a row's `value`. The desk literals
 # are the only colour literals of the desk page's style block besides its tokens.
@@ -811,15 +819,15 @@ STYLE_LISTS = {
     "palette": {
         "desk": [*PALETTE.values(), "rgb(248, 187, 152)", "rgba(183, 189, 248, 0.1)", _HOVER, _HAIR,
                  "rgba(24, 25, 38, 0.22)", "rgba(24, 25, 38, 0.28)", "rgba(8, 9, 16, 0.45)",
-                 "rgba(8, 9, 16, 0.9)", _CLEAR],
+                 "rgba(8, 9, 16, 0.9)", _CLEAR, *(v for k, v in _GLASS_COLOURS.items() if not k.startswith("--field-"))],
         "spend": [*_SPEND_PALETTE.values(), _HOVER, _HAIR, _CLEAR],
         "notices": [PALETTE[k] for k in ("--text", "--sub1", "--sub0", "--ov2", "--s0", "--s1",
                                          "--s2", "--base", "--mantle")] + [_HAIR, _HOVER, _CLEAR],
     },
     "tokens": {
         "desk": {"names": list(_DESK_TOKENS),
-                 "colours": {**PALETTE, "--hair": _HAIR, "--hover": _HOVER}},
-        "spend": {"names": [n for n in _DESK_TOKENS if n not in _NO_STATE_COLOURS],
+                 "colours": {**PALETTE, "--hair": _HAIR, "--hover": _HOVER, **_GLASS_COLOURS}},
+        "spend": {"names": [n for n in _DESK_TOKENS if n not in _NO_STATE_COLOURS and n not in _GLASS_TOKENS],
                   "colours": {**_SPEND_PALETTE, "--hair": _HAIR, "--hover": _HOVER}},
     },
 }

@@ -17,6 +17,16 @@
   --green: #a6da95; --yellow: #eed49f; --red: #ed8796;
   --hair: rgba(202, 211, 245, .09);
   --hover: rgba(202, 211, 245, .05);
+  /* Glass: solid mantle by default; the @supports block below thins it and adds the blur, and reduced transparency turns it solid again. */
+  --glass-fill: var(--mantle);
+  --glass-blur: blur(20px) saturate(1.4);
+  --glass-edge: rgba(202, 211, 245, .14);
+  --glass-edge-top: rgba(202, 211, 245, .22);
+  --glass-shadow: 0 24px 48px -24px rgba(8, 9, 16, .9), inset 0 1px 0 var(--glass-edge-top);
+  --glass-radius: 22px; --glass-radius-sm: 12px;
+  --field-peach: rgba(245, 169, 127, .22); --field-violet: rgba(198, 160, 246, .16);
+  --field-teal: rgba(139, 213, 202, .14); --field-blue: rgba(138, 173, 244, .16);
+  --field-green: rgba(166, 218, 149, .08);
   --ui: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter Variable", "Inter", system-ui, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   --display: "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter Display", "Inter Variable", "Inter", system-ui, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
   color-scheme: dark;
@@ -24,7 +34,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 html { background: var(--base); scrollbar-color: var(--s1) transparent; scrollbar-width: thin; -webkit-text-size-adjust: 100%; }
 body {
-  margin: 0; background: var(--base); color: var(--text);
+  margin: 0; background: var(--base); color: var(--text); isolation: isolate;
   font: 400 .9375rem/1.5 var(--ui); font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
@@ -67,7 +77,7 @@ summary { min-height: 24px; }
 .btn-option.keyless { grid-template-columns: minmax(0, 1fr) auto; }
 /* end controls: desk */
 
-.top { position: sticky; top: 0; z-index: 10; background: var(--base); border-bottom: 1px solid var(--hair); }
+.top { position: sticky; top: 0; z-index: 10; }
 .top-in { max-width: 1360px; margin: 0 auto; padding: 8px 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 28px; min-height: 56px; }
 .top-in > [hidden] { display: none; }
 .top-who { color: var(--sub0); font-size: .8125rem; }
@@ -623,10 +633,36 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 .viewer-bar button { white-space: nowrap; }
 .viewer-bar .viewer-close { margin-left: auto; }
 
+/* glass: the three large containers carry the fill, edge and shadow; only they blur (rows inside get no fill or blur of their own) */
+main, aside.side { background: var(--glass-fill); border: 1px solid var(--glass-edge); border-radius: var(--glass-radius); box-shadow: var(--glass-shadow); }
+main { padding: 32px 40px 40px; }
+aside.side { padding: 24px 28px 32px; }
+.top { background: var(--glass-fill); border-bottom: 1px solid var(--glass-edge); border-radius: 0 0 var(--glass-radius-sm) var(--glass-radius-sm); box-shadow: var(--glass-shadow); }
+/* the colour fields: five radial gradients over --base, still, with no image to load; shown only where the blur is */
+body::before { content: ""; display: none; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(60vmax 45vmax at 88% 6%, var(--field-peach), transparent 70%),
+    radial-gradient(55vmax 45vmax at 8% 12%, var(--field-violet), transparent 70%),
+    radial-gradient(50vmax 40vmax at 14% 92%, var(--field-teal), transparent 70%),
+    radial-gradient(55vmax 45vmax at 92% 85%, var(--field-blue), transparent 70%),
+    radial-gradient(40vmax 35vmax at 50% 55%, var(--field-green), transparent 70%); }
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root { --glass-fill: rgba(30, 32, 48, .7); }
+  body::before { display: block; }
+  main, aside.side, .top { -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root { --glass-fill: var(--mantle); }
+  main, aside.side, .top { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  body::before { display: none; }
+}
+
 @media (max-width: 1180px) {
   .desk-grid { grid-template-columns: minmax(0, 1fr) 400px; column-gap: 56px; }
 }
 @media (max-width: 900px) {
+  main { padding: 24px 16px 32px; }
+  aside.side { padding: 20px 16px 24px; }
   .card.lead { margin: 0 -8px; padding: 20px 16px; }
   /* The lead card bleeds 8px past the inbox's edges; the inbox's own padding holds that bleed, so it is inside the inbox and does not scroll it sideways. */
   #inbox { margin-inline: -8px; padding-inline: 8px; max-width: calc(44rem + 16px); }
