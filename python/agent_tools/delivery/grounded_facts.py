@@ -1,20 +1,29 @@
-"""Whether the facts of a `no-longer-applies` answer name something real (issue 2524).
+"""`grounded-facts`: whether the facts of a `no-longer-applies` answer name something real (issue 2524).
 
-`names_real(text, worktree, branch)` is True when `text` names a commit that is an ancestor of `origin/<branch>` or a file at
-the tip of `origin/<branch>`, read with git in `worktree` on every call (nothing is cached). A commit is a token of 7 to 40
-hex digits, checked with `git merge-base --is-ancestor <token>^{commit} origin/<branch>`. A file is a path-shaped token (word
-characters, `.` and `-` in `/`-separated parts, with a `/` or an extension), with surrounding backticks, quotes and brackets,
-trailing punctuation and a `:line[:column]` suffix removed, checked with `git cat-file -e origin/<branch>:<path>`. A git
+`grounded-facts --worktree <path> --branch <branch> --facts <text>` prints one JSON line, `{"verdict": "grounded"}` and exit 0
+when the facts name a commit that is an ancestor of `origin/<branch>` or a file at the tip of `origin/<branch>`, else
+`{"verdict": "ungrounded"}` and exit 1. A usage error is exit 2 with a message on stderr. The facts are model text, so the engine
+passes them with `--stdin-args` (`stdin_args`). Git is read in `worktree` on every call (nothing is cached). A commit is a token
+of 7 to 40 hex digits, checked with `git merge-base --is-ancestor <token>^{commit} origin/<branch>`. A file is a path-shaped
+token (word characters, `.` and `-` in `/`-separated parts, with a `/` or an extension), with surrounding backticks, quotes and
+brackets, trailing punctuation and a `:line[:column]` suffix removed, checked with `git cat-file -e origin/<branch>:<path>`. A git
 failure of any kind (no such ref, no git, a timeout) counts as naming nothing, so the answer is unusable: it fails closed.
-The engine passes this function to `engine_reply.reply_problem` for a step's `grounded` rule, which keeps the engine free of git.
+
+The delivery engine asks this command through its command table (`engine_commands.run`) and imports none of it, so the engine
+package, whose size `size_caps` caps, holds no git reading.
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import re
 import subprocess
 
+from agent_tools.delivery import stdin_args
+
+COMMAND = "grounded-facts"
 GIT_SECONDS = 30
 MAX_TOKENS = 100  # candidates read from one text; a longer list is not read further
 COMMIT = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
@@ -60,3 +69,18 @@ def _git_ok(worktree: str, *words: str) -> bool:
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
     return done.returncode == 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog=COMMAND)
+    parser.add_argument("--worktree", required=True)
+    parser.add_argument("--branch", required=True)
+    parser.add_argument("--facts", required=True)
+    args = parser.parse_args(stdin_args.expand(argv, parser))
+    grounded = names_real(args.facts, args.worktree, args.branch)
+    print(json.dumps({"verdict": "grounded" if grounded else "ungrounded"}))
+    return 0 if grounded else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -206,7 +206,7 @@ from agent_tools.delivery import (
     brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
-    obsolete_facts, procedure_terms, rule_reader, session_spend, stacked_branch,
+    procedure_terms, rule_reader, session_spend, stacked_branch,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -887,7 +887,7 @@ def _walk(run_dir: Path, table: CommandTable, scope: _Scope,
                 if lost is not None:
                     return lost
             if isinstance(action, engine_core.StartSession):
-                stopped = _visit_session(run_dir, table.root, steps[action.step], action, scope,
+                stopped = _visit_session(run_dir, table, steps[action.step], action, scope,
                                          resumed=engine_resume.resumed(run_dir, ledger, action.step, action.visit))
                 if stopped is not None:
                     return stopped
@@ -1155,7 +1155,7 @@ def _member(run_dir: Path, table: CommandTable, step: dict,
             action: engine_core.RunCommand | engine_core.StartSession, scope: _Scope) -> None:
     try:
         if isinstance(action, engine_core.StartSession):
-            if (stopped := _visit_session(run_dir, table.root, step, action, scope, member=True)) is not None:
+            if (stopped := _visit_session(run_dir, table, step, action, scope, member=True)) is not None:
                 line = stopped[1]
                 raise engine_session.EngineStop(line["end"], line["need"], line["detail"], step["id"])
         else:
@@ -1355,7 +1355,16 @@ def _call(run_dir: Path, table: CommandTable, run: dict, step: dict,
     _graded(run_dir, step, action.visit, outcome)
 
 
-def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.StartSession,
+def _grounded(table: CommandTable, stop: Callable[[], bool]) -> Callable[[object, object, object], bool]:
+    """`engine_reply`'s checker of a `grounded` rule: the `grounded-facts` command asked through the command table."""
+    def names_real(facts: object, worktree: object, branch: object) -> bool:
+        args = (("grounded.worktree", worktree), ("grounded.branch", branch), ("grounded.facts", facts))
+        return engine_commands.run(table, "grounded-facts", None, args, guard=_guard(), on_start=lambda pid: None, stop=stop,
+                                   timeout=table.wall_seconds("grounded-facts"), model=frozenset({"grounded.facts"})).outcome == "grounded"
+    return names_real
+
+
+def _visit_session(run_dir: Path, table: CommandTable, step: dict, action: engine_core.StartSession,
                    scope: _Scope, member: bool = False,
                    resumed: engine_resume.Resumed | None = None) -> tuple[int, dict] | None:
     """Run the step's session to its result; the `quota-wait` stop when no account can answer.
@@ -1363,6 +1372,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     With `resumed` the visit is already entered and its session recorded: neither is recorded
     again, and the session is launched under `resumed.attempt`."""
     name, visit = action.step, action.visit
+    root, names_real = table.root, _grounded(table, scope.stop)
     role = engine_session.read_role(engine_session.roles_dir(os.environ), step["role"])
     w, args = step.get("worktree"), dict(action.args)
 
@@ -1405,7 +1415,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                     account=os.environ.get("CLAUDE_ACCOUNT") or "console")
         launched, reading, stopped, no_reply = _launch_until_answered(
             run_dir, session_dir, (name, visit, session), prompt, (role, schema, system, step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
-                                             step.get("grounded"), obsolete_facts.names_real), scope.stop,
+                                             step.get("grounded"), names_real), scope.stop,
             defer=member, resumed=resumed, answered=answered, worktree=w is not None, hold=lambda stop: build_slot.heavy(
                 build_slot.session_holds(scope.repo), key=scope.root.name, kind=build_slot.session_kind(scope.repo), stop=stop, ending=engine_session.ending, stopped=engine_stop.Stopped, record=lambda event, **fields: _record(scope.root, event, **fields)))
     if stopped is not None:
@@ -1431,7 +1441,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         raise Fault(f"step {name} gave no structured reply, exit {launched.exit_code}"
                     + (f": {reason}" if reason else ""))
     problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"], step.get("refuse"), args,
-                                         step.get("grounded"), obsolete_facts.names_real)
+                                         step.get("grounded"), names_real)
     if problem is None and engine_reply.cites_rules(reply):
         blanked = engine_reply.without_unknown_rules(reply, rule_reader.known_ids(
             agent_platform.standards_dir(), Path(root) / rule_reader.PROJECT_STANDARDS))

@@ -45,7 +45,7 @@ handled as a blank `nonblank` member, asked once more on the same session, then 
 `reply.<outcome_from> '<outcome>' is refused: <path> is set` kept in the launch record) and optional `grounded` (a non-empty
 object of outcome -> an object of exactly `member`, `worktree` and `branch`: such an outcome is no usable reply unless the text of
 its reply `member` names a commit that is an ancestor of `origin/<branch>` or a file at its tip, read with git in `worktree`
-(`obsolete_facts.names_real`; a git failure names nothing); `worktree` and `branch` are paths among the step's `in`, `member` a
+(the `grounded-facts` command; a git failure names nothing); `worktree` and `branch` are paths among the step's `in`, `member` a
 required string property of its reply; it is checked after `nonblank` and handled like it, the problem
 `reply.<member> names neither a commit of origin/<branch> nor a file at its tip` kept in the launch record); `decide`: `grader`; `group`: `members`, a non-empty list of
 objects with exactly `step` and `pass` (distinct strings); `call`: `procedure`,

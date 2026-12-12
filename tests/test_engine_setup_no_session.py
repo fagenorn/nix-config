@@ -205,7 +205,8 @@ class GoneStopAnswerTest(unittest.TestCase):
                 ("issue-setup", "plan-preflight"): {"verdict": "clear", "issue_text": "t", "worktree_path": "",
                                                     "branch": "issue-2478-x", "integration_branch": "main", "routed": [],
                                                     "route_detail": "", "adopted": None},
-                ("issue-setup", "note"): {"verdict": "posted"}}
+                ("issue-setup", "note"): {"verdict": "posted"},
+                ("grounded-facts", None): {"verdict": "grounded"}}
 
     def test_an_answer_at_the_gone_stop_relaunches_the_outline_planner_with_it_and_enters_outline_mapped(self):
         project = EngineProject(self)
