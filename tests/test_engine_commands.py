@@ -551,6 +551,7 @@ class SpawnSiteTest(unittest.TestCase):
                     ("engine_strays.py", "_lsof", "subprocess.run"),
                     ("engine_strays.py", "_table", "subprocess.run"),
                     ("issue_branch.py", "_git", "subprocess.run"),  # stacked_branch imports it (#2239)
+                    ("issue_branch.py", "retired_branches", "subprocess.run"),  # reads the retire marks (#2607)
                     ("stacked_branch.py", "_git", "subprocess.run")]
         self.assertEqual(spawn_sites(sources), expected)
         self.assertEqual(unguarded_in(sources), {})
