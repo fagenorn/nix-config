@@ -738,9 +738,11 @@ and a `closing` object whose keys are a subset of `CLOSING_MEMBERS`; anything el
 `checked_closing(closing, reported)` refuses with `Refused(...)` at the first failure, in
 this order. `summary` is a string whose strip is non-empty and at most `MAX_CLOSING_CHARS` code
 points and whose `first_line` is at most `MAX_LINE_CHARS`, else `CLOSING_MEMBER` for `summary`; the
-first line matching `#` and a digit is `SUMMARY_NUMBER`. `issues` is a list of at most
-`MAX_REPORT_ISSUES` objects of exactly `issue` (an int, not a bool, at least 1) and `stage` (one of
-`CLOSING_STAGES`), no issue twice, possibly empty, else `CLOSING_MEMBER` for `issues`.
+first line matching `#` and a digit is `SUMMARY_NUMBER`. `issues` is a list of objects of exactly
+`issue` (an int, not a bool, at least 1) and `stage` (one of `CLOSING_STAGES`), no issue twice,
+possibly empty, else `CLOSING_MEMBER` for `issues`; right after a valid list, more than
+`MAX_REPORT_ISSUES` of them in a stage outside `LANDED_STAGES` is `TOO_MANY_CLOSING_ISSUES` (the
+report's bound, so a long sprint can close; landed issues do not count against it).
 `differently` is like `summary` without the first-line rules. Every number of
 `reported` must be an `issue` of the closing (landed, held or dropped), else `NOT_ENDED`. It returns
 `{"summary", "issues" (sorted by issue, new dicts), "differently"}` with the texts stripped.
@@ -1000,6 +1002,8 @@ WAIT_NO_REASON = "the report's wait_until needs a wait_reason: one line saying w
 WAIT_REASON_ALONE = "the report's wait_reason needs a wait_until"
 WAIT_REASON_NUMBER = "the wait reason names an issue number"
 CLOSING_MEMBER = "the closing report has no valid {member}"
+TOO_MANY_CLOSING_ISSUES = ("the closing report names {count} issues not landed, more than the bound of "
+                           "{bound}; landed issues (landed, held) do not count against it")
 SUMMARY_NUMBER = "the summary's first line names an issue number"
 NOT_ENDED = "an issue of this sprint is neither landed nor dropped"
 ENDED = "this sprint has ended"
@@ -2350,12 +2354,15 @@ def checked_closing(closing: dict, reported: Iterable[int]) -> dict:
         raise Refused(CLOSING_MEMBER.format(member="summary"))
     if re.search(r"#\d", first_line(summary)):
         raise Refused(SUMMARY_NUMBER)
-    if not (isinstance(issues, list) and len(issues) <= MAX_REPORT_ISSUES
+    if not (isinstance(issues, list)
             and all(isinstance(row, dict) and set(row) == {"issue", "stage"}
                     and _number(row["issue"]) and row["stage"] in CLOSING_STAGES
                     for row in issues)
             and len({row["issue"] for row in issues}) == len(issues)):
         raise Refused(CLOSING_MEMBER.format(member="issues"))
+    if _not_landed(issues) > MAX_REPORT_ISSUES:
+        raise Refused(TOO_MANY_CLOSING_ISSUES.format(count=_not_landed(issues),
+                                                     bound=MAX_REPORT_ISSUES))
     differently = closing.get("differently")
     if not _closing_text_ok(differently):
         raise Refused(CLOSING_MEMBER.format(member="differently"))
