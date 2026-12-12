@@ -824,6 +824,22 @@ class QuestionSessionsTest(unittest.TestCase):
         self.assertEqual(got, {"q0": "p1", "q2": "work"})
         self.assertEqual(known, {"q0": "p1"})
 
+    def test_a_deleted_thread_keeps_its_sessions_questions_attribution_and_scope_from_its_deletion_record(self):
+        deleted = Event(3, "2026-11-16T10:05:00+00:00", "project_question.deleted", "*", {
+            "question_ids": ["a" * 16, "b" * 16], "thread_id": "a" * 16, "asked": [
+                {"question_id": "a" * 16, "asked_at": "2026-11-16T10:00:00+00:00", "session_id": "q1"},
+                {"question_id": "b" * 16, "asked_at": "2026-11-16T10:01:00+00:00"}]})
+        live = self.event(1, "project_question.asked", question_id="c" * 16, question="why?",
+                          profile="work", session_id="q2")
+        # a restart reads the deletion record alone (the asked rows are gone); a running service read the asked row first
+        self.assertEqual(spend.question_sessions([deleted]), {"q1": spend.UNATTRIBUTED})
+        self.assertEqual(spend.question_scopes([deleted]), {"q1": "*"})
+        asked = Event(2, "2026-11-16T10:00:00+00:00", "project_question.asked", "*", {
+            "question_id": "a" * 16, "question": "x", "profile": "work", "session_id": "q1"})
+        self.assertEqual(spend.question_sessions([asked, deleted]), {"q1": "work"})
+        self.assertEqual(spend.question_scopes([asked, deleted]), {"q1": "*"})
+        self.assertEqual(spend.question_sessions([live, deleted]), {"q2": "work", "q1": spend.UNATTRIBUTED})
+
 
 SHARE_LABELS = {"setup": "setup", "plan": "plan", "plan review": "plan-review",
                 "plan revise": "plan-revise", "implement": "impl-1", "task review": "review-1",

@@ -71,7 +71,7 @@ Contract:
   sent, which is the before picture (the question is seeded without `needs_words` where the service
   does not keep it, `NEEDS_WORDS_KEPT`), while a page with neither shows no question card at all, which
   fails; `action-question` is two owner-only action questions with long commands, `owner/web`'s as the lead card and `owner/api`'s as an inbox row (`console_screenshot_actions`); `look-card` is a look card on an approved `owner/web`
-  sprint, open, with its three options and the before and after pictures every look card carries (#1260); `look-moved` is that card after an approval found
+  sprint, open, with its three options and the before and after pictures every look card carries (#1260), and one answered All projects question (`ALL_PROJECTS_QUESTION`, asked under the reserved scope id "*", #2626), which the picture shows open in the chat box (the box closes again before the style reads); `look-moved` is that card after an approval found
   the pull request at another head, so its line says nothing was recorded and that the manager will send the new pictures, the options still there;
   `look-failed` is that card answered with the approval and its tracker post failed, so the card holds the headline, the reason and a Retry button and no options;
   `repeat-look-hidden`, `repeat-look-unmatched` and `repeat-look-both` (#2674, tests/console_screenshot_repeat_look.py) are a look card that asks again about a head the owner approved, each shot at 1440 and 390 px: two pictures rightly marked unchanged and hidden with the line counting them, a picture marked unchanged that the console cannot match and so shows, and a card with both; `look-words-refused` is `look-card` with Approve this version picked, `LOOK_WORDS` typed in the words box and the one send clicked
@@ -440,6 +440,10 @@ MILESTONES = {"Add resumable uploads": "the upload form",
               "Try a new cache": "the cache layer", **DESK_MILESTONES}
 OPEN_TELL = (True, "Send", TELL_MINUTE_TEXT, True)
 ASK_ANSWERED_QUESTION = "What does the build check?"
+# The All projects question the look card's console also holds (#2626, ADR-console-138): asked under the reserved scope id "*", which a base console folds as no project's.
+ALL_PROJECTS_QUESTION = "What are the sprints doing right now?"
+ALL_PROJECTS_ANSWER = ("Answer: One sprint is running, Fix the settings page, and it waits on your look at its pictures.\n"
+                       "Read: the console's records (sprints, cards)\nRan: none\nCould not find out: none\nQuestion for you: none")
 ASK_WORKING_QUESTION = "Is the importer deployed on this host?"
 ASK_READ_LINE = "Read: flake.nix, lib/helpers.nix"
 # Short on purpose: the open goal field shows three 22 px lines, so the filled question, a blank
@@ -2665,6 +2669,12 @@ def _seed_state(seed: _Seed, state: str, web_root: str = "", read: tuple[str, st
     elif state in ("look-card", "look-moved", "look-failed", "look-words-refused"):
         sid, goal = seed.sprint(web, "Fix the settings page", started=30 * MINUTE, report=6 * MINUTE)
         seed.look(web, sid, goal, moved=state == "look-moved", failed=state == "look-failed")
+        if state == "look-card":
+            seed.put(5 * MINUTE, event_log.PROJECT_QUESTION_ASKED, "*", {
+                "question_id": "2626a1", "question": ALL_PROJECTS_QUESTION, "profile": "work-main",
+                "session_id": "7c2d9e41-3b5a-4f68-a1d0-9e8b7c6d5a4f"})
+            seed.put(4 * MINUTE, event_log.PROJECT_QUESTION_ANSWERED, "*", {
+                "question_id": "2626a1", "outcome": "answered", "answer": ALL_PROJECTS_ANSWER})
     elif state in REPEAT_LOOK_STATES:
         seed_repeat_look(seed, web, state)
     elif state in ("question-words", "question-refused"):
@@ -3408,6 +3418,7 @@ TELL_READING = """(() => {
 })()"""
 
 CHAT_ANSWERED_THREAD = f'#chat button.chat-thread:has(.chat-thread-first:text-is({json.dumps(ASK_ANSWERED_QUESTION)}))'
+CHAT_ALL_THREAD = f'#chat button.chat-thread:has(.chat-thread-first:text-is({json.dumps(ALL_PROJECTS_QUESTION)}))'
 CHAT_ANSWER = "#chat li.ask p.ask-read"
 # The Read line sits in the answer's sources disclosure, which opens closed: the driver opens each in the box before it waits for the line.
 CHAT_SOURCES_OPEN = "document.querySelectorAll('#chat details.ask-sources').forEach((fold) => { fold.open = true; })"
@@ -3768,7 +3779,16 @@ def _shoot(browser, url: str, state: str, width: int, out: Path, *, question: st
         small = tuple(page.evaluate(SMALL_TARGETS))
         acts = tuple(page.evaluate(ACTS_ROW))
         path = out / f"{state}-{width}.png"
+        opened = state == "look-card" and page.query_selector("#chat-ask") is not None
+        if opened:  # the page is read with the box closed; the picture shows the All projects answer in the open box, which a missing answer fails by timeout
+            page.click("#chat-ask")
+            page.wait_for_selector(ASK_FIELD)
+            page.click(CHAT_ALL_THREAD)
+            page.evaluate(CHAT_SOURCES_OPEN)
+            page.wait_for_selector(CHAT_ANSWER)
         shot_clock.screenshot(page, path)
+        if opened:
+            page.click(CHAT_OVERLAY)
         style: tuple[str, ...] = ()
         checked: tuple[str, ...] = ()
         broke: tuple[str, ...] = ()

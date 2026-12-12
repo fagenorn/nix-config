@@ -1466,6 +1466,96 @@ class DeepLaunchTest(RecordsLaunchTest):
         self.assertNotIn("transcripts", self.calls[-1][0][-1])
 
 
+class ConsoleLaunchTest(RecordsLaunchTest):
+    """The whole-console session (#2626, ADR-console-138): its records only, no command, no checkout."""
+
+    def setUp(self):
+        super().setUp()
+        self.checkout = self.t / "srv" / "p02"
+        self.checkout.mkdir(parents=True)
+        (self.checkout / "README.md").write_text("x\n")
+        self.sections = ("sprints", "cards", "notices", "deliveries", "held_checks", "activations")
+        self.console_records = question_records.encode({
+            "written_at": "2026-11-17T08:00:30+00:00", "view_at": None,
+            **{name: None if name in ("cards", "notices") else [] for name in self.sections}})
+        self.console = project_question.new_ask(
+            "a" * 16, project_question.ALL_PROJECTS, str(self.root), "what are the sprints doing?",
+            "work", (), self.settings_dir, session_id=SESSION_ID, records=self.console_records,
+            console=True, unlisted=(str(self.root), str(self.checkout)))
+
+    def decision(self, rest, name, tool_input):
+        document = {"tool_name": name, "tool_input": tool_input, "cwd": self.console.root}
+        environ = {"HOME": str(self.t / "home"), "PATH": "/bin"}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(document))), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(hook.main(list(rest)), 0)
+        wire = json.loads(out.getvalue())["hookSpecificOutput"]
+        return wire["permissionDecision"], wire["permissionDecisionReason"]
+
+    def test_the_whole_console_session_reads_only_its_records_and_runs_no_command(self):
+        outcome = self.start(self.fake(), ask=self.console)
+        argv, _timeout, _cancel, kwargs = self.calls[0]
+        self.assertEqual(argv[argv.index("--tools") + 1], "Read,Grep,Glob")
+        cwd = Path(kwargs["cwd"])
+        self.assertEqual(cwd, self.settings_dir.parent / project_question.CONSOLE_DIR)
+        self.assertEqual((cwd.stat().st_mode & 0o777, list(cwd.iterdir())), (0o700, []))
+
+        document = json.loads(self.settings["text"])
+        permissions = document["permissions"]
+        self.assertEqual(permissions["allow"], ["Read", "Grep", "Glob"])
+        for denied in ("Bash", "Edit", "Write"):
+            self.assertIn(denied, permissions["deny"])
+        self.assertIn("Read(**/.env)", permissions["deny"])
+
+        records = project_question.records_path(self.console)
+        words = self.hook_words(document)
+        rest = words[len(siblings.sibling_argv(project_question.HOOK_MODULE)):]
+        self.assertEqual(rest[:2], ["[]", ""])
+        self.assertEqual(rest[2:4], [str(self.state), str(records)])
+        self.assertEqual(json.loads(rest[4]), [])
+        self.assertEqual(sorted(json.loads(rest[5])), sorted([str(self.root), str(self.checkout)]))
+        outside = hook.OUTSIDE_ROOT.format(roots="", records=os.path.realpath(records))
+        rows = (
+            ("the records file", "Read", {"file_path": str(records)}, ("allow", hook.ALLOWED)),
+            ("a checkout file", "Read", {"file_path": str(self.checkout / "README.md")},
+             ("deny", outside)),
+            ("a grep of a checkout", "Grep", {"pattern": "x", "path": str(self.checkout)},
+             ("deny", outside)),
+            ("a git read of a checkout", "Bash", {"command": f"git -C {self.checkout} log"},
+             ("deny", outside)),
+            ("a write", "Write", {"file_path": str(cwd / "x"), "content": "x"},
+             ("deny", hook.WRITE_DENIED.format(tool="Write"))),
+        )
+        for label, name, tool_input, expected in rows:
+            with self.subTest(label):
+                self.assertEqual(self.decision(rest, name, tool_input), expected)
+
+        prompt = argv[-1]
+        for line in ("When view_at is null", "unknown", "never that nothing waits"):
+            self.assertIn(line, prompt)
+        for name in self.sections:
+            offset, limit = question_records.section_lines(
+                self.console_records, question_records.CONSOLE_SECTIONS)[name]
+            self.assertIn(f"{name} offset {offset} limit {limit}", prompt)
+        for absent in ("Commands you may run", "declares no read-only command", "git log",
+                       "gh cannot be used"):
+            self.assertNotIn(absent, prompt)
+        self.assertIn(project_question.QUESTION_IS_DATA_TEXT, prompt)
+        self.assertIn("Answer: <the answer in plain words>", prompt)
+        self.assertTrue(prompt.endswith(project_question.QUESTION_MARK + self.console.question))
+        self.assertEqual(outcome, project_question.Outcome(
+            "answered", answer="Answer: it builds the hosts."))
+        self.assertEqual(records.stat().st_mode & 0o777, 0o600)
+        self.start(self.fake(), ask=self.console)
+        self.assertEqual(list(cwd.iterdir()), [])
+        with self.assertRaises(ValueError):
+            project_question.new_ask(
+                "b" * 16, project_question.ALL_PROJECTS, str(self.root), "q", "work", (),
+                self.settings_dir, session_id=SESSION_ID, console=True)
+
+
 class DeepHookTest(unittest.TestCase):
     """The deeper session's generated hook reads its checkout and its records only (#1274)."""
 
@@ -3169,6 +3259,64 @@ def question_threads():
     return [t for t in threading.enumerate() if t.name == service.PROJECT_QUESTION_THREAD]
 
 
+class QuestionScopeSpendServiceTest(QuestionCase):
+    """The questions spend breaks down by the asked row's project column, derived at every view (#2626, ADR-console-138)."""
+
+    NOW = 1_800_000_000.0
+    ALL_SESSION = "11111111-1111-4111-8111-111111111111"
+    ONE_SESSION = "22222222-2222-4222-8222-222222222222"
+    BARE_SESSION = "33333333-3333-4333-8333-333333333333"
+
+    def transcript(self, sessions, session_id, tokens):
+        today = datetime.fromtimestamp(self.NOW, timezone.utc).date().isoformat()
+        path = sessions.parent / "projects" / "-srv-p01" / f"{session_id}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = {"type": "assistant", "sessionId": session_id, "cwd": "/srv/p01",
+                "timestamp": f"{today}T10:00:00.000Z",
+                "message": {"id": "msg_" + session_id[:4], "model": "claude-sonnet-4-6",
+                            "usage": {"input_tokens": tokens}}}
+        path.write_text(json.dumps(line) + "\n")
+        os.utime(path, (self.NOW, self.NOW))
+
+    def day(self, svc):
+        return json.loads(svc.view_bytes)["spend"]["days"][-1]
+
+    def test_an_all_projects_questions_spend_is_its_own_row_under_questions_and_a_resumed_record_reads_the_same(self):
+        sessions = self.store.parent.parent / "sessions"
+        svc = self.start(session_dirs=[sessions], clock=lambda: self.NOW)
+        for session_id, project in ((self.ALL_SESSION, project_question.ALL_PROJECTS), (self.ONE_SESSION, WHY)):
+            project_question.new_session_id.return_value = session_id
+            svc.ask_project_question(project, "what runs?")
+        with svc._ingest:  # an asked row written before #2625 has no project column
+            svc._fold(svc.log.append([(ASKED, None, {
+                "question_id": "q0", "question": "old?", "profile": "work", "session_id": self.BARE_SESSION})]))
+        for session_id, tokens in ((self.ALL_SESSION, 40), (self.ONE_SESSION, 7), (self.BARE_SESSION, 3)):
+            self.transcript(sessions, session_id, tokens)
+        svc.poll_spend()
+        day = self.day(svc)
+        self.assertEqual({k: t["input"] for k, t in day["aspect"].items()}, {"questions": 50})
+        self.assertEqual({k: t["input"] for k, t in day["question_scope"].items()}, {"*": 40, WHY: 7})
+        self.assertEqual(day["question_scope"]["*"], day["session"][self.ALL_SESSION])
+        first = day["question_scope"]
+        svc.close()
+
+        class Counting:
+            opened = []
+
+            def __call__(self, path):
+                self.opened.append(path)
+                return open(path, "rb")
+
+        counting, real = Counting(), spend.SpendReader
+        with mock.patch.object(spend, "SpendReader", lambda **kw: real(opener=counting, **kw)):
+            resumed = self.start(session_dirs=[sessions], clock=lambda: self.NOW)
+            resumed.poll_spend()
+        self.assertEqual(counting.opened, [])
+        again = self.day(resumed)
+        self.assertEqual(again["question_scope"], first)
+        self.assertEqual({k: t["input"] for k, t in again["aspect"].items()}, {"questions": 50})
+
+
 class QuestionRecordsServiceTest(QuestionCase):
     """The job gathers the asked project's own records once per accepted question (ADR-console-089)."""
 
@@ -3181,6 +3329,7 @@ class QuestionRecordsServiceTest(QuestionCase):
                  "issues": [{"issue": 9, "stage": "queued", "task": None, "tasks": None,
                              "locking": False}]}
         entries = [("project.registered", "owner/p01", {"root": "/srv/p01"}),
+                   ("project.registered", "owner/p00", {"root": "/srv/p00"}),
                    (deliveries.DELIVERY_SEEN, "owner/p01", run),
                    (deliveries.DELIVERY_SEEN, "owner/p00", other)]
         for root, commit in (("/srv/p01", "c" * 40), ("/srv/p00", "d" * 40)):
@@ -3242,6 +3391,72 @@ class QuestionRecordsServiceTest(QuestionCase):
             self.assertNotIn(other, ask.records)
         self.assertEqual([r[0] for r in self.question_rows()][rows_before:], [ASKED, ANSWERED_KIND])
         self.assertEqual(len(self.question_rows()), rows_before + 2)
+
+    def test_an_all_projects_question_reads_every_projects_records_and_stores_no_work(self):
+        svc = self.arrange()
+        other = "owner/p00"
+        svc._owner_notices = {
+            WHY: (sprints.Notice(1, "2026-11-17T08:00:03+00:00", "heads-up", "p01 is paused"),),
+            other: (sprints.Notice(2, "2026-11-17T08:00:04+00:00", "heads-up", "p00 note"),)}
+        for project, issue in ((WHY, 5), (other, 6)):
+            svc._inbox[(project, f"{project}#{issue}/1")] = view.InboxRecord(
+                {"key": f"{project}#{issue}/1", "project_id": project, "repo": project, "issue": issue,
+                 "comment_id": 11, "url": "https://example.test/x", "reason": "question", "question": "Which one?",
+                 "questions": [], "items": [], "answered": False, "held_work": 1},
+                "2026-11-17T08:00:00+00:00", "2026-11-17T08:00:00+00:00")
+        svc._publish()
+        before = support.log_rows(self.store)
+        svc.ask_project_question(project_question.ALL_PROJECTS, "what are the sprints doing right now?")
+        ask, _cancel = self.asked[-1]
+        records = json.loads(ask.records)
+        sections = question_records.CONSOLE_SECTIONS
+        self.assertEqual((ask.console, ask.project_id, ask.roots), (True, "*", ()))
+        self.assertEqual(sorted(ask.unlisted), ["/srv/p00", "/srv/p01"])
+        self.assertEqual(set(records), {"written_at", "view_at", *sections})
+        self.assertIsNotNone(records["view_at"])
+        for name in sections:
+            with self.subTest(name):
+                self.assertEqual({e["project_id"] for e in records[name]}, {WHY, other})
+        self.assertEqual({e["text"] for e in records["notices"]}, {"p01 is paused", "p00 note"})
+        self.assertEqual({e["goal"] for e in records["sprints"]}, {"g1. More.", "g0. More."})
+        self.assertEqual({e["commit"] for e in records["activations"]}, {"c" * 40, "d" * 40})
+        self.assertEqual({e["run_id"] for e in records["deliveries"]}, {"wf_a", "wf_b"})
+        self.assertEqual({e["issue"] for e in records["held_checks"]}, {7, 9})
+        added = support.log_rows(self.store)[len(before):]
+        self.assertEqual([(row[2], row[3]) for row in added], [(ASKED, "*"), (ANSWERED_KIND, "*")])
+        shown = json.loads(svc.view_bytes)["console_questions"]
+        self.assertEqual(shown["count"], 1)
+        self.assertEqual([q["question"] for t in shown["threads"] for q in t["questions"]],
+                         ["what are the sprints doing right now?"])
+
+    def test_a_registry_entry_named_like_all_projects_is_never_listed_and_its_checkout_stays_unreadable(self):
+        svc = self.arrange()
+        support.write_registry(
+            self.registry, [*support.entries(2), {"project_id": project_question.ALL_PROJECTS, "root": "/srv/star"}])
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            svc.refresh()
+        self.assertIn("console: reserved_project_id /srv/star", errors.getvalue())
+        shown = json.loads(svc.view_bytes)
+        self.assertEqual(sorted(p["project_id"] for p in _project_entries(shown)), ["owner/p00", "owner/p01"])
+        self.assertNotIn("*", svc._states)
+
+        own = svc.ask_project_question(WHY, "what costs the most?")
+        thread = svc.ask_project_question(project_question.ALL_PROJECTS, "what are the sprints doing?")
+        ask, _cancel = self.asked[-1]
+        records = json.loads(ask.records)
+        self.assertEqual((ask.console, ask.roots), (True, ()))
+        for name in question_records.CONSOLE_SECTIONS:
+            with self.subTest(name):
+                self.assertEqual({e["project_id"] for e in records[name]} - {WHY, "owner/p00"}, set())
+        self.assertNotIn("/srv/star", ask.records)
+        self.assertEqual(sorted(ask.unlisted), ["/srv/p00", "/srv/p01", "/srv/star"])
+
+        svc.delete_question_thread(project_question.ALL_PROJECTS, thread)
+        self.assertEqual([(row[0], row[1]) for row in self.question_rows() if row[0] in (ASKED, ANSWERED_KIND)],
+                         [(ASKED, WHY), (ANSWERED_KIND, WHY)])
+        self.assertEqual(json.loads(svc.view_bytes)["console_questions"], None)
+        self.assertTrue(own)
 
     def test_the_events_are_read_under_the_lock_that_guards_the_folded_state(self):
         svc = self.arrange()

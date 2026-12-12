@@ -2283,6 +2283,41 @@ from agent_tools.project_contract import agent_platform
 from agent_tools.system.forge_api import ForgeError
 from agent_tools.verification import verify_answer
 
+
+def _waits_on(item: Mapping) -> str:
+    """Who an open card waits on: a held-checks card the people its checks are addressed to (each check's `to`, None the owner), else its `to`, else the owner."""
+    if item.get("reason") == held_checks.REASON and item.get("checks"):
+        return " and ".join(dict.fromkeys(check.get("to") or "owner" for check in item["checks"]))
+    return item.get("to") or "owner"
+
+
+def _view_cards_and_notices(shown: bytes, listed: Collection[str]) -> tuple[dict | None, dict | None]:
+    """The open cards and notices of a published view, by listed project id, for a whole-console question (ADR-console-138).
+
+    A card is an open `inbox.open` entry naming a listed project (`reason`, `headline`, `waiting_since`, and `waits_on`:
+    the colleague it is with, for a held-checks card the people its checks are with, else the owner); a notice is one of a project entry's open notices (the poster as `title`,
+    `text`, `at`). A view that cannot be read gives (None, None), unknown and never empty.
+    """
+    try:
+        document = json.loads(shown)
+        cards: dict[str, list[dict]] = {pid: [] for pid in listed}
+        notices: dict[str, list[dict]] = {pid: [] for pid in listed}
+        for item in document["inbox"]["open"]:
+            if item.get("project_id") in cards and not item.get("answered"):
+                cards[item["project_id"]].append({
+                    "reason": item.get("reason"), "headline": item.get("headline"),
+                    "waiting_since": item.get("waiting_since"), "waits_on": _waits_on(item)})
+        for entry in document["entries"]:
+            for project in entry["projects"] if entry.get("type") == "quiet_group" else (entry,):
+                if project.get("project_id") in notices:
+                    notices[project["project_id"]].extend(
+                        {"title": note.get("poster"), "text": note.get("text"), "at": note.get("at")}
+                        for note in project.get("notices") or ())
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None, None
+    return cards, notices
+
+
 def _by(actor: "guest.GuestActor | None") -> dict:
     """The `by` member a guest's row carries; an owner's row carries none."""
     return {} if actor is None else {"by": actor.login}
@@ -5511,6 +5546,7 @@ class ConsoleService(ActionPermit):
         self._spend_lock = threading.Lock()
         self._spend_profiles: dict[str, str] = {}
         self._spend_questions: dict[str, str] = {}
+        self._spend_scopes: dict[str, str] = {}  # session id -> the project column of its asked row (`spend.question_scopes`)
         self._absent: frozenset[str] = frozenset()
         self._deliveries: dict[tuple[str, str], deliveries.DeliveryState] = {}
         self._reader = deliveries.JournalReader()
@@ -5675,6 +5711,9 @@ class ConsoleService(ActionPermit):
             self._signin_runs.named = lambda profile: profile not in self._account_owners
         self._published = threading.Condition()
         self._view = b""
+        self._reserved_roots: tuple[str, ...] = ()  # checkouts of registry entries named `project_question.ALL_PROJECTS`
+        self._view_at: float | None = None  # the clock of the pass that built `_view` (set under `_published`)
+        self._guest_view_at: float | None = None  # the clock of the pass that derived the guests' cached views (an owner-only pass leaves it)
         self._version = 0
         self._delivered = -1
         # The key of the failed commit's evidence card in the view and the first version that carried it.
@@ -5718,6 +5757,7 @@ class ConsoleService(ActionPermit):
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._spend_questions = spend.question_sessions(events)
+                self._spend_scopes = spend.question_scopes(events)
                 self._inbox = inbox_records(events)
                 self._inbox_past = inbox_past(events, {})
                 self._health = read_states(events)
@@ -6679,6 +6719,7 @@ class ConsoleService(ActionPermit):
         """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
         view, views, seen_pictures = derived
         with self._published:
+            self._view_at = plan.at
             before_version = self._version
             if not guests:
                 if view != self._view:
@@ -6698,6 +6739,7 @@ class ConsoleService(ActionPermit):
                 self._view = view
                 self._guest = guest.Snapshot(
                     guest.Policy(plan.access, plan.name, tailnet), views, seen_pictures, revoked, epoch)
+                self._guest_view_at = plan.at
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
@@ -6835,6 +6877,11 @@ class ConsoleService(ActionPermit):
             entries = register.read_fleet(self.registry)
             if entries is None:
                 return []
+            reserved = [entry for entry in entries if entry["project_id"] == project_question.ALL_PROJECTS]
+            for entry in reserved:
+                self._warn_once(f"reserved {entry['root']}", f"console: reserved_project_id {entry['root']}")
+            self._reserved_roots = tuple(dict.fromkeys(entry["root"] for entry in reserved))
+            entries = [entry for entry in entries if entry not in reserved]
             appended = self.log.append(registry_changes(self._states, entries))
             if appended:
                 self._fold(appended)
@@ -7360,7 +7407,8 @@ class ConsoleService(ActionPermit):
         `question_limits.rate_refusal` runs after the question's own checks and before the profile choice
         (#2625, ADR-console-136), so a refused question appends nothing and starts no session. A follow-up continues
         only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
-        refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
+        refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`; `ALL_PROJECTS` is admitted
+        when they have a listed project, and its records are `_console_records(login)`, ADR-console-138), takes
         the profile of `_session_choice` with their login as `starter` (their own account with room first, ahead of the owner's pin,
         ADR-console-087 and -135; with none, the pin or the pool's best), and
         its session's roots are their listed projects' checkouts (`_question_roots`) and its records file is the
@@ -7379,7 +7427,8 @@ class ConsoleService(ActionPermit):
                 raise project_question.Refused(project_question.UNAVAILABLE_TEXT)
             if self._stop.is_set():
                 raise project_question.Refused(project_question.STOPPING)
-            if project_id not in self._states:
+            console = project_id == project_question.ALL_PROJECTS
+            if not (self._states if console else project_id in self._states):
                 raise project_question.Refused(project_question.UNREGISTERED)
             text = project_question.checked_question(text)
             if request_key is not None:
@@ -7391,7 +7440,8 @@ class ConsoleService(ActionPermit):
             thread = () if thread_id is None else (
                 project_question.deep_follow_up if deep else project_question.follow_up)(
                     self._project_questions.get(project_id, ()), thread_id, text,
-                    None if by is None else by.login)
+                    None if by is None else by.login,
+                    self._console_projects(by.login) if console and by is not None else None)
             limited = question_limits.rate_refusal(
                 self._every_question(),
                 self._project_questions_running, None if by is None else by.login, self._now(), deep,
@@ -7410,7 +7460,7 @@ class ConsoleService(ActionPermit):
                 self._read_profiles(), starter=None if by is None else by.login, own_first=by is not None)
             if profile is None:
                 raise project_question.Refused(project_question.NO_PROFILE)
-            root = self._states[project_id].root
+            root = "" if console else self._states[project_id].root
             question_id = project_question.new_question_id()
             session_id = project_question.new_session_id()
             payload = {"question_id": question_id, "question": text, "profile": profile,
@@ -7421,6 +7471,8 @@ class ConsoleService(ActionPermit):
                 payload["request_key"] = request_key
             if deep:
                 payload["deep"] = True
+            if console:  # the projects the answer's records hold: a guest whose access narrows later no longer reads this thread
+                payload["covers"] = sorted(self._console_projects(None if by is None else by.login))
             payload.update(_by(by))
             rows = [(PROJECT_QUESTION_ASKED, project_id, payload)]
             if request_key is not None:
@@ -7452,7 +7504,7 @@ class ConsoleService(ActionPermit):
         thread. It starts no session and reads no tracker.
         """
         with self._ingest:
-            if project_id not in self._states:
+            if project_id != project_question.ALL_PROJECTS and project_id not in self._states:
                 raise project_question.Refused(project_question.UNREGISTERED)
             ids = project_question.thread_question_ids(
                 self._project_questions.get(project_id, ()), thread_id)
@@ -7472,6 +7524,7 @@ class ConsoleService(ActionPermit):
         revoked since admission, while the job waited, ends it as a failed answer with `guest.REVOKED_TEXT`.
         """
         guest_login = None if by is None else by.login
+        console = project_id == project_question.ALL_PROJECTS
         outcome = None
         try:
             if self._stop.is_set():
@@ -7479,7 +7532,7 @@ class ConsoleService(ActionPermit):
                     project_question.FAILED, reason=project_question.STOPPED_TEXT)
             else:
                 try:
-                    reach = self._project_reach(root)
+                    reach = project_question.Reach((), None) if console else self._project_reach(root)
                 except Exception as error:
                     print(f"console: project_question_contract_failed {question_id} "
                           f"{type(error).__name__}: {error}", file=sys.stderr)
@@ -7489,7 +7542,8 @@ class ConsoleService(ActionPermit):
                             detail=f"{type(error).__name__}: {error}"))
                 else:
                     try:
-                        records = self._question_records(project_id, root, deep, guest_login is not None)
+                        records = (self._console_records(guest_login) if console else
+                                   self._question_records(project_id, root, deep, guest_login is not None))
                     except Exception as error:
                         print(f"console: project_question_records_failed {question_id} "
                               f"{type(error).__name__}: {error}", file=sys.stderr)
@@ -7504,7 +7558,7 @@ class ConsoleService(ActionPermit):
                                     outcome = project_question.Outcome(
                                         project_question.FAILED,
                                         reason=project_question.PROFILE_GONE.format(profile=profile))
-                                elif not self._holds_checkout(project_id, root):
+                                elif not console and not self._holds_checkout(project_id, root):
                                     outcome = project_question.Outcome(
                                         project_question.FAILED,
                                         reason=project_question.CHECKOUT_MOVED)
@@ -7518,7 +7572,9 @@ class ConsoleService(ActionPermit):
                                         session_id=session_id, thread=thread, repo=reach.repo,
                                         unset=reach.unset, records=records, deep=deep,
                                         roots=self._question_roots(guest_login),
-                                        unlisted=self._question_unlisted(guest_login))
+                                        unlisted=(self._every_checkout() if console
+                                                  else self._question_unlisted(guest_login)),
+                                        console=console)
                                     try:
                                         outcome = self._project_asker(ask, self._stop)
                                     except Exception as error:
@@ -7572,6 +7628,47 @@ class ConsoleService(ActionPermit):
             held = [state.root for project, state in self._states.items() if project not in listed]
             roots = {state.root for project, state in self._states.items() if project in listed}
         return tuple(root for root in dict.fromkeys(held) if root not in roots)
+
+    def _every_checkout(self) -> tuple[str, ...]:
+        """The checkout of every registered project: a whole-console session may read none of them (ADR-console-138)."""
+        with self._ingest:
+            return tuple(dict.fromkeys(
+                [state.root for state in self._states.values()] + list(self._reserved_roots)))
+
+    def _console_projects(self, guest_login: str | None = None) -> frozenset[str]:
+        """Under the ingest lock: the registered projects a whole-console question reads: the owner's every one, a guest's those listed for them now."""
+        listed = (frozenset(self._states) if guest_login is None
+                  else self._access.colleagues.get(guest_login, frozenset()))
+        return frozenset(pid for pid in self._states if pid in listed)
+
+    def _console_records(self, guest_login: str | None = None) -> str:
+        """The encoded records of a whole-console question: every listed project's sections in one document (ADR-console-138).
+
+        Under the ingest lock it reads the listed projects' roots, the events, the live runs, the sprints and the inbox
+        (the owner's every registered project, a guest's the projects listed for them now). Cards, notices and the build
+        time are those of the view the asker's page shows (the owner's last published view, a guest's own), read under
+        `_published` as it stands; while none is built they are None and `view_at` is null, which says unknown. The spend
+        is never read.
+        """
+        with self._ingest:
+            listed = (frozenset(self._states) if guest_login is None
+                      else self._access.colleagues.get(guest_login, frozenset()))
+            projects = [(pid, state.root) for pid, state in self._states.items() if pid in listed]
+            events = self.log.events()
+            sprint_states, inbox = self._sprints, self._inbox
+            live_runs = {
+                key for key in self._deliveries
+                if (held := self._sessions.get(key[0])) is not None and held.state != sessions.ENDED
+                and held.repo is not None and project_for(held.repo, self._states) in listed}
+        with self._published:
+            shown = self._view if guest_login is None else self._guest.views.get(guest_login)
+            built = self._view_at if guest_login is None else self._guest_view_at
+        cards, notices = _view_cards_and_notices(shown, listed) if shown and built is not None else (None, None)
+        return question_records.encode(question_records.console_records(
+            projects, events=events, live_runs=live_runs, sprint_states=sprint_states, inbox=inbox,
+            cards=cards, notices=notices,
+            view_at=None if cards is None else datetime.fromtimestamp(built, timezone.utc).isoformat(timespec="seconds"),
+            written_at=self._now().isoformat(timespec="seconds"), guest=guest_login is not None))
 
     def _question_spend_unread(self) -> bool:
         """Under the ingest lock: whether a question session ended after the read that built the spend view began (ADR-console-136).
@@ -13327,6 +13424,7 @@ class ConsoleService(ActionPermit):
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
+        self._spend_scopes = spend.question_scopes(appended, self._spend_scopes)
         self._inbox_past = inbox_past(appended, self._inbox, self._inbox_past)
         self._inbox = inbox_records(appended, self._inbox)
         self._health = read_states(appended, self._health)
@@ -13469,7 +13567,8 @@ class ConsoleService(ActionPermit):
             self._spend_view = spend.spend_view(
                 snapshot, today=today.isoformat(),
                 project_of=lambda repo: project_for(repo, self._states),
-                profiles=self._spend_profiles, questions=self._spend_questions)
+                profiles=self._spend_profiles, questions=self._spend_questions,
+                scopes=self._spend_scopes)
             self._spend_state = "read"
             self._spend_partial = self._spend.some_root_unreadable
             if not self._spend.some_root_unreadable:  # a view re-drawn from stale totals, or lacking one root's sessions, does not cover the sessions that ended since

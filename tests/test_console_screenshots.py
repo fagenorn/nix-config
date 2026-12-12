@@ -2523,6 +2523,19 @@ class ScreenshotFixtureTest(unittest.TestCase):
                 self.assertEqual(shot.style, ())
                 self.assertEqual(shot.checked, (row.name,))
 
+    def test_the_look_card_is_shot_with_the_all_projects_answer_open_in_the_chat_box_and_the_box_closed_after(self) -> None:
+        for present, opened in (({"#chat-ask"}, True), (set(), False)):
+            with self.subTest(opened=opened), tempfile.TemporaryDirectory() as tmp:
+                browser, page = fake_browser(present)
+                trail, click, screenshot = [], page.click, page.screenshot
+                page.click = lambda selector, click=click: (trail.append(selector), click(selector))[1]
+                page.screenshot = lambda path, full_page, **o: (trail.append("screenshot"), screenshot(path, full_page, **o))[1]
+                shots._shoot(browser, "http://console.test/", "look-card", 1440, Path(tmp))
+                self.assertEqual(trail, ["#chat-ask", shots.CHAT_ALL_THREAD, "screenshot", shots.CHAT_OVERLAY] if opened
+                                 else ["screenshot"])
+                self.assertEqual(shots.CHAT_ANSWER in page.waits, opened)
+                self.assertEqual(shots.ASK_FIELD in page.waits, opened)
+
     def test_a_forced_row_forces_its_pseudo_class_settles_and_releases_it(self) -> None:
         browser, page = fake_browser(set())
         forced = ("CSS.forcePseudoState", {"nodeId": 2, "forcedPseudoClasses": ["hover"]})

@@ -125,6 +125,22 @@ else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when no rout
 `asker_for(platform)` is `run_question` on Linux and macOS (what `manager.supported` admits), else None
 (ADR-console-058: a project question runs wherever a manager does).
 
+Whole console (#2626, ADR-console-138). `ALL_PROJECTS` ("*") is the reserved scope id of a question about
+every listed project, and `new_ask(..., console=True)` is its `Ask`: no routes, no repo, and records it must
+carry (`ValueError(CONSOLE_NEEDS_RECORDS)` otherwise, because only records give the hook its confinement). Its
+`--tools` are `CONSOLE_TOOLS` (`Read,Grep,Glob`, no Bash), its settings allow `READ_RULES` only and deny
+`Bash` beside `DENIED_RULES` and the secret rules, its hook is given no allowed argv and no roots with every
+registered checkout as `unlisted`, so only the records file is readable, and its cwd is `ask.root`, an empty
+0700 directory `CONSOLE_DIR` beside `SETTINGS_DIR` that `run_question` creates once. Its prompt is
+`CONSOLE_LEAD` (a direct answer first, projects and sprints named by title, `ANSWER_RULES`, the heading shape),
+then `CONSOLE_RECORDS_TEXT` with the `question_records.CONSOLE_SECTIONS` offsets and the view line (while
+`view_at` is null, cards and notices are unknown and the answer says so, never that nothing waits), the
+thread text and the question, with no routes paragraph and no reads paragraph. `answer_text` adds no
+production line to its answer. A light ask's argv, prompt and settings are byte-identical to before.
+Its asked row carries `covers`, the projects its records held (`AskedQuestion.covers`); a guest's page shows
+and a guest's follow-up continues (`follow_up(..., listed=)`, else `THREAD_UNKNOWN`) an All projects thread only
+while every project it covered is still listed for them (`covered_by`).
+
 Fold and answer shape (#1177). `asked_questions(events, known)` folds the two row kinds into each
 project's questions, a tuple of `AskedQuestion` in ascending `seq`. An asked row counts only with
 a string project column, a non-empty string `question_id` not already folded for that project and
@@ -202,7 +218,7 @@ import threading
 import time
 import uuid
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -228,6 +244,9 @@ SETTINGS_SUFFIX = ".settings.json"
 RECORDS_SUFFIX = ".records.json"
 RECORDS_KEPT_SECONDS = 90 * 24 * 3600
 HOOK_MODULE = "console.project_question_hook"
+ALL_PROJECTS = "*"
+CONSOLE_DIR = "project-question-console"
+CONSOLE_TOOLS = "Read,Grep,Glob"
 GIT_REPOSITORY_ENV = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX")
@@ -285,6 +304,7 @@ DEEP_TEXT = (
 RECORDS_FAILED = "the console's records could not be gathered: {detail}"
 CHECKOUT_MOVED = "the project no longer holds the checkout the question was asked in"
 DEEP_NEEDS_RECORDS = "a deeper question needs the console's records: it carries the checkout confinement"
+CONSOLE_NEEDS_RECORDS = "a whole-console question needs the console's records: it carries the path confinement"
 CONTRACT_UNREADABLE = "the project's contract could not be resolved, so no session was started: {detail}"
 UNAVAILABLE_TEXT = "questions are not available on this host yet"
 UNREGISTERED = "this project is not registered"
@@ -325,11 +345,7 @@ ANSWER_RULES = (
     + QUESTION_IS_DATA_TEXT
 )
 
-LEAD = (
-    "You answer one question about this project for its owner, started by the console. You only "
-    "read: a step you are refused stays refused. A step that would cost money or needs a "
-    "credential you lack is never attempted: put it in your answer as a question for the owner. "
-    + ANSWER_RULES +
+HEADING_SHAPE = (
     "Reply in exactly this shape, one heading per line:\n"
     "Answer: <the answer in plain words>\n"
     "Read: <the files you read, or none>\n"
@@ -338,6 +354,34 @@ LEAD = (
     "Question for you: <a step that needs money or a credential, or a choice only the owner can "
     "make, then its two to five answers, each on its own line starting with \"- \", or none>\n\n"
 )
+
+LEAD = (
+    "You answer one question about this project for its owner, started by the console. You only "
+    "read: a step you are refused stays refused. A step that would cost money or needs a "
+    "credential you lack is never attempted: put it in your answer as a question for the owner. "
+    + ANSWER_RULES + HEADING_SHAPE
+)
+
+CONSOLE_LEAD = (
+    "You answer one question about the whole console for its owner, started by the console: every "
+    "project listed for the asker, not one project. You only read: a step you are refused stays "
+    "refused, and you run no command. A step that would cost money or needs a credential you lack "
+    "is never attempted: put it in your answer as a question for the owner. Lead with the direct "
+    "answer, and name each project and sprint by its title, never by its id. "
+    + ANSWER_RULES + HEADING_SHAPE
+)
+
+CONSOLE_RECORDS_TEXT = (
+    "The console's own records of every listed project are in the file {path}: its sprints with "
+    "their goal, latest report and issue stages; its open cards and who each waits on; its open "
+    "notices; its delivery runs with each issue's stage; its held checks; and this host's "
+    "activation runs with how each ended and why. Every entry names its project_id. Read it with "
+    "Read, or Grep it for an issue number, a run id or a commit, and name it under Read with the "
+    "parts you read, in parentheses right after the file name, for example {path} (sprints). "
+    "{sections}When view_at is null the console has built no view yet, so cards and "
+    "notices are null, which is unknown and not empty: say that what waits on the owner is "
+    "unknown, never that nothing waits. The console's other files are not readable from this "
+    "session.\n\n")
 
 THREAD_LEAD = (
     "This question follows up earlier questions of the same thread, oldest first, each with the "
@@ -644,6 +688,7 @@ class Ask:
     deep: bool = False
     roots: tuple[str, ...] = ()
     unlisted: tuple[str, ...] = ()
+    console: bool = False
 
 
 @dataclass(frozen=True)
@@ -720,12 +765,16 @@ def new_ask(question_id: str, project_id: str, root: str, question: str, profile
             routes: Sequence[Route], settings_dir: Path, *, session_id: str,
             thread: Sequence[Turn] = (), repo: str | None = None,
             unset: Sequence[str] = (), records: str | None = None, deep: bool = False,
-            roots: Sequence[str] = (), unlisted: Sequence[str] = ()) -> Ask:
+            roots: Sequence[str] = (), unlisted: Sequence[str] = (), console: bool = False) -> Ask:
     if deep and records is None:
         raise ValueError(DEEP_NEEDS_RECORDS)
+    if console:
+        if records is None:
+            raise ValueError(CONSOLE_NEEDS_RECORDS)
+        root, routes, repo, roots = str(Path(settings_dir).parent / CONSOLE_DIR), (), None, ()
     return Ask(question_id, project_id, root, question, profile, tuple(routes),
                Path(settings_dir) / (question_id + SETTINGS_SUFFIX), session_id, tuple(thread), repo,
-               tuple(unset), records, deep, tuple(roots), tuple(unlisted))
+               tuple(unset), records, deep, tuple(roots), tuple(unlisted), console)
 
 
 def model_of(ask: Ask) -> str:
@@ -835,7 +884,14 @@ def reads_paragraph(repo: str | None) -> str:
 
 def prompt(question: str, routes: Sequence[Route], thread: Sequence[Turn] = (), *,
            repo: str | None = None, records: str | None = None,
-           sections: Mapping[str, tuple[int, int]] | None = None, deep: bool = False) -> str:
+           sections: Mapping[str, tuple[int, int]] | None = None, deep: bool = False,
+           console: bool = False) -> str:
+    if console:
+        parts = "; ".join(f"{name} offset {sections[name][0]} limit {sections[name][1]}"
+                          for name in question_records.CONSOLE_SECTIONS if name in (sections or {}))
+        return (CONSOLE_LEAD + CONSOLE_RECORDS_TEXT.format(
+            path=records, sections=SECTIONS_TEXT.format(parts=parts) if parts else "")
+            + thread_text(thread) + QUESTION_MARK + question)
     if routes:
         paragraph = ("Commands you may run, each exactly as written and alone: "
                      + ", ".join(shlex.join(route.argv) for route in routes) + ".\n\n")
@@ -853,8 +909,8 @@ def prompt(question: str, routes: Sequence[Route], thread: Sequence[Turn] = (), 
             + question)
 
 
-def tools(routes: Sequence[Route]) -> str:
-    return "Read,Grep,Glob,Bash"
+def tools(routes: Sequence[Route], console: bool = False) -> str:
+    return CONSOLE_TOOLS if console else "Read,Grep,Glob,Bash"
 
 
 def hook_command(routes: Sequence[Route], repo: str | None = None,
@@ -892,13 +948,15 @@ def secret_rules(private: str, environ: Mapping[str, str] | None = None) -> tupl
 
 def settings_document(routes: Sequence[Route], repo: str | None = None,
                       confinement: tuple[str, ...] | None = None,
-                      environ: Mapping[str, str] | None = None) -> dict:
+                      environ: Mapping[str, str] | None = None, console: bool = False) -> dict:
     return {
         "permissions": {
             "defaultMode": PERMISSION_MODE,
-            "allow": [*READ_RULES, *(f"Bash({' '.join(route.argv)})" for route in routes),
-                      *GIT_READ_RULES, *(GH_READ_RULES if repo else ())],
-            "deny": [*DENIED_RULES, *(secret_rules(confinement[0], environ) if confinement else ())],
+            "allow": list(READ_RULES) if console else [
+                *READ_RULES, *(f"Bash({' '.join(route.argv)})" for route in routes),
+                *GIT_READ_RULES, *(GH_READ_RULES if repo else ())],
+            "deny": [*(("Bash",) if console else ()), *DENIED_RULES,
+                     *(secret_rules(confinement[0], environ) if confinement else ())],
         },
         "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [{
             "type": "command", "command": hook_command(routes, repo, confinement),
@@ -911,19 +969,20 @@ def launch_command(ask: Ask, platform: str) -> list[str] | None:
     if not manager.supported(platform):
         return None
     return ["claude-account", "run", "-p", "--model", model_of(ask), "--session-id", ask.session_id,
-            "--permission-mode", PERMISSION_MODE, "--setting-sources", "", "--strict-mcp-config", "--tools", tools(ask.routes),
+            "--permission-mode", PERMISSION_MODE, "--setting-sources", "", "--strict-mcp-config", "--tools", tools(ask.routes, ask.console),
             "--output-format", "json", "--settings", str(ask.settings),
             prompt(ask.question, ask.routes, ask.thread, repo=ask.repo,
                    records=str(records_path(ask)) if ask.records is not None else None,
                    sections=(question_records.section_lines(
-                       ask.records, question_records.DEEP_SECTIONS if ask.deep else question_records.SECTIONS)
+                       ask.records, question_records.CONSOLE_SECTIONS if ask.console
+                       else question_records.DEEP_SECTIONS if ask.deep else question_records.SECTIONS)
                              if ask.records is not None else None),
-                   deep=ask.deep)]
+                   deep=ask.deep, console=ask.console)]
 
 
-def answer_text(result: str, routes: Sequence[Route]) -> str:
+def answer_text(result: str, routes: Sequence[Route], console: bool = False) -> str:
     text = result.strip()
-    return text if routes else text + "\n" + NO_PRODUCTION_LINE
+    return text if routes or console else text + "\n" + NO_PRODUCTION_LINE
 
 
 def session_environment(ask: Ask, environ: Mapping[str, str]) -> dict[str, str]:
@@ -935,7 +994,8 @@ def session_environment(ask: Ask, environ: Mapping[str, str]) -> dict[str, str]:
 
 
 def _write_settings(ask: Ask) -> None:
-    roots = json.dumps(list(dict.fromkeys((ask.root, *ask.roots))), separators=(",", ":"))
+    roots = json.dumps(list(dict.fromkeys(ask.roots if ask.console else (ask.root, *ask.roots))),
+                       separators=(",", ":"))
     unlisted = (json.dumps(list(ask.unlisted), separators=(",", ":")),) if ask.unlisted else ()
     confinement = ((str(private_dir(ask)), str(records_path(ask)), roots, *unlisted)
                    if ask.records is not None else None)
@@ -945,7 +1005,7 @@ def _write_settings(ask: Ask) -> None:
     descriptor, temporary = tempfile.mkstemp(dir=directory, suffix=".tmp")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(settings_document(ask.routes, ask.repo, confinement), handle)
+            json.dump(settings_document(ask.routes, ask.repo, confinement, console=ask.console), handle)
         os.chmod(temporary, 0o600)
         os.replace(temporary, ask.settings)
     except BaseException:
@@ -980,6 +1040,12 @@ def _write_records(ask: Ask) -> None:
         raise
 
 
+def _ensure_console_dir(ask: Ask) -> None:
+    """The whole-console session's empty working directory, made once beside the settings directory."""
+    Path(ask.root).mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(ask.root, 0o700)
+
+
 def _last_line(stderr) -> str | None:
     stderr.seek(0)
     lines = [line.strip() for line in stderr.read().decode("utf-8", "replace").splitlines()]
@@ -995,6 +1061,11 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
     argv = launch_command(ask, platform)
     if argv is None:
         return Outcome(FAILED, reason=UNAVAILABLE_TEXT)
+    if ask.console:
+        try:
+            _ensure_console_dir(ask)
+        except OSError as error:
+            return Outcome(FAILED, reason=f"cannot make the question's folder: {error.strerror or error}")
     if not os.path.isdir(ask.root):
         return Outcome(FAILED, reason=f"the project root {ask.root} is not a directory")
     try:
@@ -1024,7 +1095,7 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             if done.returncode != 0:
                 return Outcome(FAILED, reason=_last_line(stderr)
                                or f"the session exited {done.returncode}")
-        outcome = _outcome_of(done.stdout, ask.routes)
+        outcome = _outcome_of(done.stdout, ask.routes, ask.console)
         kept = outcome.outcome == ANSWERED and ask.records is not None
         return outcome
     finally:
@@ -1033,7 +1104,7 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             records_path(ask).unlink(missing_ok=True)
 
 
-def _outcome_of(stdout: bytes | None, routes: Sequence[Route]) -> Outcome:
+def _outcome_of(stdout: bytes | None, routes: Sequence[Route], console: bool = False) -> Outcome:
     try:
         value = json.loads((stdout or b"").decode("utf-8"))
     except (ValueError, RecursionError):
@@ -1043,7 +1114,7 @@ def _outcome_of(stdout: bytes | None, routes: Sequence[Route]) -> Outcome:
     result = value["result"]
     if value.get("is_error") is True:
         return Outcome(FAILED, reason=result.strip() or "the session ended with an error")
-    return Outcome(ANSWERED, answer=answer_text(result, routes))
+    return Outcome(ANSWERED, answer=answer_text(result, routes, console))
 
 
 def asker_for(platform: str) -> Callable[[Ask, threading.Event | None], Outcome] | None:
@@ -1076,6 +1147,7 @@ class AskedQuestion:
     deep: bool = False
     session_id: str | None = None
     by: str | None = None
+    covers: tuple[str, ...] | None = None
 
 
 def _part(lines: list[str], key: str) -> str | None:
@@ -1156,7 +1228,9 @@ def asked_questions(events: Iterable[Event],
                     request_key=key if isinstance(key, str) and REQUEST_KEY.fullmatch(key) else None,
                     deep=payload.get("deep") is True,
                     session_id=session if isinstance(session, str) and session else None,
-                    by=payload.get("by") if isinstance(payload.get("by"), str) and payload.get("by") else None))
+                    by=payload.get("by") if isinstance(payload.get("by"), str) and payload.get("by") else None,
+                    covers=(tuple(sorted({name for name in covered if isinstance(name, str)}))
+                            if isinstance(covered := payload.get("covers"), list) else None)))
         elif event.kind == PROJECT_QUESTION_ANSWERED:
             if index is not None and items[index].state == WORKING:
                 items[index] = _answered(items[index], event)
@@ -1242,9 +1316,21 @@ def thread_question_ids(questions: Sequence[AskedQuestion], thread_id: str) -> t
     return tuple(q.question_id for q in _thread_of(questions, thread_id))
 
 
+def covered_by(thread: Sequence[AskedQuestion], listed: Collection[str]) -> bool:
+    """Whether every question of an All projects `thread` was answered from records of `listed` projects only (ADR-console-138).
+
+    The asked row of a whole-console question names the projects its records held (`covers`); a guest whose access has
+    narrowed since sees and continues no thread that covered a project they no longer have. A question with no `covers`
+    is covered by nothing (fail closed).
+    """
+    return all(item.covers is not None and set(item.covers) <= set(listed) for item in thread)
+
+
 def follow_up(questions: Sequence[AskedQuestion], thread_id: str, question: str,
-              by: str | None = None) -> tuple[Turn, ...]:
+              by: str | None = None, listed: Collection[str] | None = None) -> tuple[Turn, ...]:
     thread = _thread_of(questions, thread_id)
+    if listed is not None and not covered_by(thread, listed):
+        raise Refused(THREAD_UNKNOWN)  # an All projects thread the asker no longer has every project of (a guest's access narrowed)
     if thread[0].by != by:
         raise Refused(THREAD_NOT_YOURS)
     if thread[-1].state != ANSWERED:
@@ -1258,9 +1344,10 @@ def follow_up(questions: Sequence[AskedQuestion], thread_id: str, question: str,
 
 
 def deep_follow_up(questions: Sequence[AskedQuestion], thread_id: str,
-                   question: str, by: str | None = None) -> tuple[Turn, ...]:
+                   question: str, by: str | None = None,
+                   listed: Collection[str] | None = None) -> tuple[Turn, ...]:
     """`follow_up`, honoured only for a Dig deeper of the thread's last light answer with this text."""
-    turns = follow_up(questions, thread_id, question, by)
+    turns = follow_up(questions, thread_id, question, by, listed)
     last = _thread_of(questions, thread_id)[-1]
     if last.deep or last.question != question:
         raise Refused(DEEP_STALE)
