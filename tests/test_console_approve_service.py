@@ -1653,10 +1653,10 @@ class PlanApproveCloseTest(ApproveCase):
         closing = threading.Thread(target=self.svc.close)
         closing.start()
         self.assertTrue(self.svc._stop.wait(30))
+        self.assertTrue(self.svc._closed)  # before the apply is released, as the poll on _closed it replaces
         gate.set()
         closing.join(30)
         self.assertFalse(closing.is_alive())
-        self.assertTrue(self.svc._closed)
         self.assertEqual(self.pusher.calls, [])
         self.assertEqual(self.steps(), ["applied"])
         self.restart()
@@ -1681,8 +1681,17 @@ class PlanApproveCloseTest(ApproveCase):
                 alive_in_write.append(self.approval_threads())
             return write(end, *args)
 
-        with mock.patch.object(self.svc._start, "write", releasing):
+        stop_set = self.svc._stop.set
+        closed_at_stop = []
+
+        def stopping():
+            closed_at_stop.append(self.svc._closed)
+            stop_set()
+
+        with mock.patch.object(self.svc._start, "write", releasing), \
+                mock.patch.object(self.svc._stop, "set", stopping):
             self.svc.close()
+        self.assertEqual(closed_at_stop, [True])  # a worker the stop wakes finds the service closed
         self.assertEqual(alive_in_write, [[]])  # the apply ended inside the write, after the stop was set
         self.assertEqual(self.approval_threads(), [])
         self.assertEqual(self.pusher.calls, [])
