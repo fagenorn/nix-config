@@ -803,6 +803,69 @@ class PassCountTest(Case):
         parts = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside \S+ meter 0\.00 timings [1-9]\d*", lines[1]).group(2)
         self.assertEqual(parts, "plan=1.00,copy=0.50,signature=0.38,compare=0.25,rest=0.00")
 
+    def test_the_hourly_parts_line_splits_the_seconds_outside_passes_by_named_part(self):
+        support.write_registry(self.registry, support.entries(2))
+        now, thread, process = [self.START], [0.0], [0.0]
+        calls = {}
+
+        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first, counting its calls
+            original = getattr(owner, name)
+
+            def call(*args, **kwargs):
+                calls[name] = calls.get(name, 0) + 1
+                thread[0] += seconds
+                return original(*args, **kwargs)
+            return call
+
+        def peer_read(client, server):
+            calls["peer"] = calls.get("peer", 0) + 1
+            thread[0] += 0.25
+            return support.OWNER_PEER(client, server)
+
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False, peer_reader=peer_read,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: process[0])
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc.cpu_meter.take()  # what the set-up passes and reads charged is not the hour under test
+        calls.clear()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(view, "lanes", stepped(view, "lanes", 0.5)), \
+                mock.patch.object(svc, "_poll_spend", stepped(svc, "_poll_spend", 2.0)), \
+                mock.patch.object(svc, "poll_sessions", stepped(svc, "poll_sessions", 4.0)), \
+                mock.patch.object(svc, "need_view", stepped(svc, "need_view", 1.0)):
+            svc._due_ms = 0  # the round's `poll_due` is due: it runs a pass inline, which its part must not count again
+            svc._poll_round()
+            svc._spend_step()
+            connection = http.client.HTTPConnection(*svc.address, timeout=5)
+            try:
+                connection.request("GET", "/api/state")
+                response = connection.getresponse()
+                response.read()
+                self.assertEqual(response.status, 200)
+            finally:
+                connection.close()
+            now[0] = self.START + self.HOUR
+            process[0] = 40.0
+            svc.poll_pass_counts()
+        self.assertEqual((calls["peer"], calls["_poll_spend"], calls["poll_sessions"], calls["need_view"]), (1, 1, 1, 1))
+        inside = 0.5 * calls["lanes"]
+        self.assertGreater(inside, 0.0)
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], rf" cpu process=40\.00 inside={inside:.2f} ")
+        amounts = {"spend": 2.0, "session_poll": 4.0, "peer": 0.25, "door_get": 1.0,  # the door's own seconds leave out its peer's
+                   **dict.fromkeys(("delivery_poll", "engine_poll", "renudge", "stop_poll", "revive", "idle_nudge", "retry",
+                                    "due_poll", "pass_counts_poll"), 0.0)}  # due_poll: its pass is inside, counted in no part
+        expected = ",".join(f"{name}={seconds:.2f}" for name, seconds in sorted(amounts.items(), key=lambda item: (-item[1], item[0])))
+        rest = 40.0 - inside - sum(amounts.values())
+        group = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw \S+ plan \S+ outside (\S+) meter 0\.00 timings [1-9]\d*", lines[1]).group(1)
+        self.assertEqual(group, f"{expected},rest={rest:.2f}")
+
     def test_the_hourly_line_carries_the_state_reads_processor_seconds_count_and_count_at_the_bound(self):
         support.write_registry(self.registry, support.entries(2))
         now, thread = [self.START], [0.0]
