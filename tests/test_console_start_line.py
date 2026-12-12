@@ -115,3 +115,39 @@ class StartLineTest(Case):
             f" meter 0.00 timings {spied[0][4]}"])
         self.assertGreater(spied[0][4], 0)
         self.assertEqual(len(reads), 4)
+
+    def test_one_line_a_start_and_none_after_whether_it_reaches_two_minutes_or_closes_sooner(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [1000.0]
+
+        def started():
+            err = io.StringIO()
+            svc = self.start(monotonic=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+            return svc, err
+
+        def lines_of(err):
+            return [line for line in err.getvalue().splitlines() if line.startswith("console: start ")]
+
+        # Case A: closed at 30 s, before the poll step is due: the close path writes the one line.
+        now[0] = 1000.0
+        svc, err = started()
+        with contextlib.redirect_stderr(err):
+            now[0] = 1030.0
+            svc._poll_round()  # not yet two minutes old
+            svc.close()
+            svc.close()  # a second close writes nothing
+            now[0] = 1300.0
+            svc._poll_round()  # nor does a round after the close
+        [line] = lines_of(err)
+        self.assertRegex(line, r"^console: start closed at=30\.00 ")
+
+        # Case B: the poll rounds at 120, 125 and 300 s write the one line, and the close after them none.
+        now[0] = 2000.0
+        svc, err = started()
+        with contextlib.redirect_stderr(err):
+            for age in (120.0, 125.0, 300.0):
+                now[0] = 2000.0 + age
+                svc._poll_round()
+            svc.close()
+        [line] = lines_of(err)
+        self.assertRegex(line, r"^console: start two_minutes at=120\.00 ")

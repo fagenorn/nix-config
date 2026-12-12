@@ -119,7 +119,9 @@ published version bump (`_publish_derived`, so the first view `__init__` builds)
 bytes once; a mark not reached reads `-`. `cpu process` is `process_cpu_clock`, and the steps are `boot` (`process_cpu_clock` when construction
 begins), `store`, `fold` and `first_polls` (parts of `cpu_meter`'s `start` group timed in `__init__`), `first_view` (the inside seconds of the first pass),
 `passes` (the inside seconds after it, until the line) and the meter's `outside` parts of `cpu_meter.first()`, which the hourly `take` does not clear. The
-line names the four largest steps and the `rest`. `boot`, `first_view`, `passes` and the record live in memory from construction until the line is
+line names the four largest steps and the `rest`. A console that closes before it is two minutes old writes the line first thing in `close()`, with
+`end=closed` and the age and memory read then; the poll step and `close()` write one line between them, also when they race, and a later round or
+a second `close()` writes none. `boot`, `first_view`, `passes` and the record live in memory from construction until the line is
 written, after which `passes` stops counting and no mark reads memory; a restart starts them again and nothing is persisted.
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
@@ -13032,9 +13034,17 @@ class ConsoleService(ActionPermit):
         Its steps are `boot` (the process seconds before construction), `first_view` and `passes` (the inside seconds of the first
         view and of the passes since), and the parts of `cpu_meter.first()`: the `start` group (`store`, `fold`, `first_polls`)
         and the `outside` group, each under its own name. The process seconds are `process_cpu_clock`, since the process began.
-        The record's once-only flag and `_start_open` make every later call, and a second line, none."""
+        The record's once-only flag and `_start_open` make every later call, and a second line, none; `close()` writes the same line
+        with `end=closed` when it comes first."""
         if self._monotonic() - self._started < START_LINE_SECONDS:
             return
+        self._write_start_line("two_minutes")
+
+    def _write_start_line(self, end: str) -> None:
+        """Write the start line to stderr with `end=<end>` unless it is written: the one place the two writers, the poll step and `close()`, meet.
+
+        `_start_open` is taken under `_pass_counts_lock` and the record's own flag is set once, so whichever gets here first writes
+        and the other, or a later call, writes nothing."""
         with self._pass_counts_lock:
             if not self._start_open:
                 return
@@ -13044,7 +13054,7 @@ class ConsoleService(ActionPermit):
         for group in ("start", "outside"):
             for name, seconds in first.totals.get(group, {}).items():
                 steps[name] = steps.get(name, 0.0) + seconds
-        line = self._start.close("two_minutes", self.process_cpu_clock(), steps, first.cost, first.count)
+        line = self._start.close(end, self.process_cpu_clock(), steps, first.cost, first.count)
         if line is not None:
             print(line, file=sys.stderr)
 
@@ -14324,6 +14334,7 @@ class ConsoleService(ActionPermit):
         if self._closed:
             return
         self._closed = True
+        self._write_start_line("closed")  # first thing, when the poll step has not written it: the age and memory are those of the close (#2728)
         self._stop.set()
         with self._published:
             self._closing = True
