@@ -552,6 +552,26 @@ class BuildSlotTest(unittest.TestCase):
         with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
             self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [True])
 
+    def test_a_reading_stamped_ahead_by_a_clock_step_is_taken_no_later_than_its_stamp_less_5_s_when_it_is_settled(self) -> None:
+        self.budget_host(available_gib=12.0)
+        with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):
+            pass  # a holder came and went
+        ended = lambda seconds_ago: [os.utime(path, (time.time() - seconds_ago,) * 2)  # noqa: E731
+                                     for path in build_slot.slot_dir().glob("slot-*.lock")]
+        # the holder ended 1 s ago; the reading's stamp is 3 s ahead of now (a clock step), so it may have been taken 2 s ago, before
+        # that end: clamping it to now would make it look newer than the end and start the 8 GiB session alone on memory that
+        # holder has since freed
+        ended(1)
+        self.read_floor(12.0, seconds_ago=-3.0)
+        said: list[str] = []
+        self.wait_in_vain(said)
+        self.assertTrue(said[0].endswith("only 2.0 GiB is free above the floor"), said[0])
+        self.assertEqual(build_slot.held_claims(build_slot.slot_dir(), 12), [])
+        ended(10)  # the same stamp is after an end 10 s ago, whatever the step: the reading settles and the 8 GiB runs alone
+        self.read_floor(12.0, seconds_ago=-3.0)
+        with build_slot.take(12, kind="unmeasured", on_wait=lambda: None, on_waited=lambda: None, wait_limit=1.0):
+            self.assertEqual([claim.alone for claim in build_slot.held_claims(build_slot.slot_dir(), 12)], [True])
+
     def test_a_reading_taken_while_a_holder_runs_is_older_than_the_end_of_that_holder(self) -> None:
         self.budget_host(available_gib=43.0)
         with build_slot.take(12, kind="earlier", on_wait=lambda: None, on_waited=lambda: None):

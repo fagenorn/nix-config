@@ -345,6 +345,7 @@ class FallbackTest(unittest.TestCase):
                 self.assertIsNotNone(admission.floor)
                 self.assertEqual(admission.floor.available_at, NOW.timestamp())  # clamped to now
                 self.assertEqual(admission.floor.since, NOW.timestamp() + ahead - build_budget.FLOOR_AHEAD_SECONDS)  # not to now
+                self.assertEqual(admission.floor.sampled, NOW.timestamp() + ahead - build_budget.FLOOR_AHEAD_SECONDS)  # nor is it settled by now
                 self.assertEqual(self.decide(11, 1), (0, ""))  # by memory: the twelfth job starts
 
         for ahead in (5.5, 30):

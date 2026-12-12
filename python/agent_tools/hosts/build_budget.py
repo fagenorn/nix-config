@@ -65,7 +65,8 @@ and is never starved.
 and `now` is taken from it after both reads, the history first and then the floor record's fields: a record the watcher rewrites
 while the history is read is stamped no later than that `now`, so a slow read cannot make a fresh record look future-stamped. A stamp
 at most `FLOOR_AHEAD_SECONDS` (5 s) ahead of that `now`, which only a clock step can produce, is read as fresh and its `available_at`
-is clamped to `now`; one further ahead is refused as stamped in the future. Whatever `now` is, a reading's `counted_from` is its stamp
+is clamped to `now`, but `settled` is judged on the stamp less 5 s (`FloorReading.sampled`), as the sample may have been taken that much
+earlier, before a holder ended; one further ahead is refused as stamped in the future. Whatever `now` is, a reading's `counted_from` is its stamp
 less `FLOOR_AHEAD_SECONDS`, a time fixed by the sample: the holders admitted at or after it are `admitted`, and an alone claim fits
 only on a reading whose `counted_from` is after the claim's start, so the clock step is on the cautious side and two readers of one
 sample never drop a charge between them. It answers None for a host that states no `memory_budget_gib` (both counts stay as
@@ -123,18 +124,25 @@ _fallback_said = False
 
 class FloorReading(NamedTuple):
     """A fresh reading of the floor record: available memory, the floor, the epoch second the available memory was read, and
-    whether it was read after the last holder ended (`settled`; one read before shows memory those holders have since freed)."""
+    whether it was read after the last holder ended (`settled`, judged on `sampled`; one read before shows memory those holders have since freed)."""
 
     available_bytes: int
     floor_bytes: int
     available_at: float
     settled: bool = True
     counted_from: float | None = None  # the time the admitted charges count from, fixed by the sample; None: `available_at`
+    sampled_from: float | None = None  # the earliest time the sample can have been taken; None: `available_at`
 
     @property
     def since(self) -> float:
         """The time from which holders' admissions are not yet in the reading's available memory."""
         return self.available_at if self.counted_from is None else self.counted_from
+
+    @property
+    def sampled(self) -> float:
+        """The time the sample is surely no earlier than, against which `settled` is judged. A stamp ahead of the reader's `now` may be
+        a clock step, the sample having been taken up to `FLOOR_AHEAD_SECONDS` before its stamp, so then it is the stamp less that."""
+        return self.available_at if self.sampled_from is None else self.sampled_from
 
 
 def record_start(record: Mapping) -> float:
@@ -461,7 +469,8 @@ def _judge_floor(fields: tuple[int, int, float], now: float) -> FloorReading:
     sampled = min(sampled, now)  # a stamp up to FLOOR_AHEAD_SECONDS ahead is clamped: every comparison stays on times no later than now
     if now - sampled > FLOOR_STALE_SECONDS:
         raise Unread("floor record", "stale")
-    return FloorReading(available, floor, sampled, True, stamp - FLOOR_AHEAD_SECONDS)
+    earliest = stamp - FLOOR_AHEAD_SECONDS
+    return FloorReading(available, floor, sampled, True, earliest, earliest if stamp > now else None)
 
 
 def fallback(name: str, why: str) -> Admission:
