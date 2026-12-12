@@ -166,6 +166,34 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual(message["id"], seq)
         self.assertTrue(all(call["token_visible"] is False for call in self.world.calls()))
 
+    def test_a_fix_answer_posts_the_fix_marker_with_the_owners_words(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        self.store_comments()
+        self.pull()
+        words = "  make the heading bold  "
+        status = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1, text=words))[0]
+        self.assertEqual(status, 204)
+        (answered,) = self.rows("question.answered")
+        seq = answered["seq"]
+        self.assertEqual((answered["chosen"], answered["words"]), ("Approve with one fix", words))
+        self.assertEqual(answered["look"], {"issue": ISSUE, "pr": PR, "head": HEAD, "repo": SLUG})
+        (comment,) = self.world.stored()
+        self.assertEqual(comment["body"], look_marker.approval_body(
+            ISSUE, PR, HEAD, "fix", str(seq), words))
+        (recorded,) = self.rows("look.recorded")
+        self.assertEqual((recorded["outcome"], recorded["message"], recorded["comment_id"]),
+                         ("posted", seq, comment["id"]))
+        (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
+        self.assertEqual((message["id"], message["words"]), (seq, words))
+        self.assertEqual([i for i in view_of(svc)["inbox"]["open"] if i["reason"] == "question"], [])
+
     def test_an_approval_names_the_digest_of_the_cards_pictures(self):
         svc = self.open()
         sid, round_id = self.asked(svc)

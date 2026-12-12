@@ -120,12 +120,13 @@ Approved = Mapping[tuple[str, int, int, str], frozenset[str]]
 
 def approved_pictures(sprints: Iterable[SprintState]) -> Approved:
     """The pictures the owner approved, by card: `(project_id, issue, pr, head)` to the ids of the pictures on every look
-    question whose `look_state` is `posted` (the owner approved it and the console recorded the approval)."""
+    question whose `look_state` is `posted` and whose chosen option is `look.approve` (the owner approved it and the
+    console recorded the approval; a fix answer (#2754) approves no picture)."""
     approved: dict[tuple[str, int, int, str], frozenset[str]] = {}
     for sprint in sprints:
         for question in sprint.questions:
             look = question.look
-            if look is None or question.look_state != "posted":
+            if look is None or question.look_state != "posted" or question.chosen != look.approve:
                 continue
             key = (sprint.project_id, look.issue, look.pr, look.head)
             approved[key] = approved.get(key, frozenset()) | {picture.picture for picture in question.pictures}
