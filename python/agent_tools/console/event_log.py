@@ -61,7 +61,7 @@ Two kinds record a manager's live faults (#1432): `FAULT_DECLARED` (`fault.decla
 `FAULT_WITHDRAWN` (`fault.withdrawn`), both in `KEPT_KINDS` like the notice rows, so the retention
 pass never drops an open declaration and a withdrawal is never lost (ADR-console-099).
 
-Two kinds record a problem a manager or a step agent met (#2489, ADR-console-137): `PROBLEM_REPORTED`
+Two kinds record a problem a manager or a step agent met (#2489, ADR-console-138): `PROBLEM_REPORTED`
 (`problem.reported`, `{sprint_id, goal, problem: {kind, what, evidence}}`, one row per report) and `PROBLEM_CLOSED`
 (`problem.closed`, `{sprint_id, goal, problem: <id>}`), both in `KEPT_KINDS`, so the retention pass never drops an
 open problem and a close is never lost. No card, view or sprint fold reads them; `problems.fold` counts them per key.

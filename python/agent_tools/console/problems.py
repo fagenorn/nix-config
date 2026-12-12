@@ -1,4 +1,4 @@
-"""`problems`: the problems a manager or a step agent met, one counted entry per key (#2489, ADR-console-137).
+"""`problems`: the problems a manager or a step agent met, one counted entry per key (#2489, ADR-console-138).
 
 A problem is something that went wrong around the work, not in it: a `kind` (`environment`, `tool`, `task` or
 `credential`), a `what` line that names it and `evidence` that shows it. `sprint problem` appends exactly one

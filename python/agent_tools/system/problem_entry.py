@@ -4,7 +4,7 @@ A problem is `{kind, what, evidence}`: `kind` one of `KINDS`; `what` one non-bla
 (its whitespace collapsed to single spaces); `evidence` a non-blank string of at most `MAX_EVIDENCE` characters
 (stripped). `checked` returns the entry as stored, or raises a `ValueError` carrying the reason. It lives in the shared
 `system` package because both `console.problems` (the store) and `delivery.step_problems` (a step's reply) apply it, and
-an area may not import another area (ADR-console-137).
+an area may not import another area (ADR-console-138).
 """
 
 KINDS = ("environment", "tool", "task", "credential")

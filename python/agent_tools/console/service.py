@@ -1152,7 +1152,7 @@ then `sprints.withdrawable_notice` (first against one `_reads` snapshot without 
 of the project, and appends and publishes nothing. None of the three nudges anybody, and none calls `tick`,
 `owner_path` or any other tracker writer; a refusal appends and publishes nothing.
 
-Problems (#2489, ADR-console-137): `POST /api/problem` is a manager write dispatched like `/api/live-fault`, before
+Problems (#2489, ADR-console-138): `POST /api/problem` is a manager write dispatched like `/api/live-fault`, before
 `PAGE_WRITES`, through `_checked_length(MAX_PROBLEM_BYTES)` (16384: any `Origin` 403 `origin refused`, 415, 411, 413
 `too large`). A body `problems.parse_request` does not accept (`{"sprint_id", "secret", "problem": {kind, what,
 evidence}}` or `{"sprint_id", "secret", "closed": <id>}`, a kind outside `problems.KINDS`, a bad `what` or `evidence`) is
@@ -2283,7 +2283,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox, low_allowance,
-    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, guest, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, problems, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -3707,7 +3707,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             sort_keys=True, separators=(",", ":")).encode())
 
     def _problem_request(self):
-        """The manager's route: one problem reported or closed, with the sprint's secret (ADR-console-137)."""
+        """The manager's route: one problem reported or closed, with the sprint's secret (ADR-console-138)."""
         length = self._checked_length(MAX_PROBLEM_BYTES)
         if length is None:
             return
@@ -3734,7 +3734,7 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
         self._send(200, "application/json", json.dumps(answer, sort_keys=True, separators=(",", ":")).encode())
 
     def _problems_request(self):
-        """The manager's route: the open problems the sprint sees, read with its secret (ADR-console-137)."""
+        """The manager's route: the open problems the sprint sees, read with its secret (ADR-console-138)."""
         length = self._checked_length(MAX_PROBLEMS_BYTES)
         if length is None:
             return
@@ -5713,7 +5713,7 @@ class ConsoleService(ActionPermit):
         self._watcher: threading.Thread | None = None
         self._signature = None
         self.log: EventLog | None = None
-        self._problems = problems.EMPTY  # the counted problem entries (`problems.fold`); no view reads them (ADR-console-137)
+        self._problems = problems.EMPTY  # the counted problem entries (`problems.fold`); no view reads them (ADR-console-138)
         # What a write marks and a pass clears, all set under `_ingest` and lost on restart (ADR-console-125).
         self._stale: list | None = None  # [first cause, guests, forced] since the last plan
         self._rebuilding = False  # a pass is pending or running
@@ -5748,6 +5748,7 @@ class ConsoleService(ActionPermit):
         self._state_reads = self._state_reads_at_bound = 0  # the hour's state reads, and those that reached `state_wait` (#2712)
         self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
+        self._hours_keep = hours_keep.HoursKeep()  # the owner's hours summary's past days, in memory only: empty at every start, rebuilt from the record by the first pass (#2750, ADR-console-137); no `VIEW_INPUTS` member
         self.cpu_meter = cpu_parts.Meter(thread_cpu_clock)  # the hour's seconds by named part; `poll_pass_counts` takes and clears it (#2723)
         self._start = start_cost.Start(started, monotonic, memory_reader, thread_cpu_clock, boot)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
@@ -6733,7 +6734,8 @@ class ConsoleService(ActionPermit):
             with clock_due.collecting() as due, cpu_parts.active(meter) as held:  # `derive_view` laps its sections to `held` (#2723)
                 began = clock()
                 try:
-                    derived = derive_view(**owner)
+                    with hours_keep.keeping(self._hours_keep):  # the owner's only: a guest's view carries no ledger, so no host time
+                        derived = derive_view(**owner)
                 finally:
                     drawn = clock()
                     draw = drawn - began  # counted before the encode, so one that raises leaves no drawing's parts without it
@@ -12261,7 +12263,7 @@ class ConsoleService(ActionPermit):
 
     def report_problem(self, sprint_id: str, secret: str, problem: dict,
                        key: str | None = None) -> tuple[int, int]:
-        """Append one `problem.reported` event; the id of the key's open entry and its count (ADR-console-137).
+        """Append one `problem.reported` event; the id of the key's open entry and its count (ADR-console-138).
 
         A `key` the sprint already sent appends nothing and answers the entry that report counted into."""
         with request_timing.timed(self._ingest):
@@ -12278,7 +12280,7 @@ class ConsoleService(ActionPermit):
             return entry.problem_id, entry.count
 
     def close_problem(self, sprint_id: str, secret: str, problem_id: int) -> int:
-        """Append one `problem.closed` event for an open problem the sprint may see; its id (ADR-console-137)."""
+        """Append one `problem.closed` event for an open problem the sprint may see; its id (ADR-console-138)."""
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             problems.closable(self._problems, problem_id, sprint_id)
@@ -12368,7 +12370,7 @@ class ConsoleService(ActionPermit):
             return notice_id
 
     def list_problems(self, sprint_id: str, secret: str) -> list[dict]:
-        """The open problems the sprint sees, oldest first; appends and publishes nothing (ADR-console-137)."""
+        """The open problems the sprint sees, oldest first; appends and publishes nothing (ADR-console-138)."""
         reads = self._reads  # one snapshot, no `_ingest` (ADR-console-121)
         self._manager_sprint(sprint_id, secret, reads.sprints)
         return problems.listing(problems.visible_entries(reads.problems, sprint_id))

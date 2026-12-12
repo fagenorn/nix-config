@@ -1,4 +1,4 @@
-"""`step_problems`: post the problems an agent step's reply reports to the console (#2489, ADR-console-137).
+"""`step_problems`: post the problems an agent step's reply reports to the console (#2489, ADR-console-138).
 
 A shipped `*.reply.json` carries an optional `problems` member: a list of `{kind, what, evidence}` objects, `kind` one
 of `environment`, `tool`, `task` or `credential`. It is stored with the step's result like any other member. It is not

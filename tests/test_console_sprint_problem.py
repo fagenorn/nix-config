@@ -1,4 +1,4 @@
-"""`sprint problem` reports a problem as one counted key, never a card (#2489, ADR-console-137).
+"""`sprint problem` reports a problem as one counted key, never a card (#2489, ADR-console-138).
 
 Run: just agent-workflow-tests
 """
@@ -122,7 +122,7 @@ class SprintProblemTransportTest(ProblemCase):
 
 
 class SprintProblemInboxTest(ProblemCase):
-    """Every manager's inbox lists the host's open problems (#2489, ADR-console-137)."""
+    """Every manager's inbox lists the host's open problems (#2489, ADR-console-138)."""
 
     def inbox(self, svc, sid):
         return run_sprint("inbox", "--sprint", sid, "--secret-file", self.secret_file(sid),
