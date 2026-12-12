@@ -28,8 +28,8 @@ Arrival order (issue 2492, ADR-delivery-042, applying ADR-delivery-022). Waiters
 arrived, because a first-free-poller-wins race passed a waiter for 30 minutes on 8 Dec: a waiter that polled just
 after each release was always beaten by a later one whose poll fell right after it. A waiter first `announce`s its
 arrival (an exclusively locked `arriving-<rank>-<stamp>-<pid>.lock`, taken without `queue.lock`, the stamp being the
-host's monotonic clock; a file removed under its creator is announced again under its first stamp) and then `join`s
-the line: under `queue.lock` it takes a numbered `ticket-<12 digits>.lock`
+host's monotonic clock; a file removed under its creator is announced again under its first stamp, at the next poll)
+and then `join`s the line: under `queue.lock` it takes a numbered `ticket-<12 digits>.lock`
 (`verify_queue.join`; the content is its `key`, the caller's identity, by default its pid, its `live` flag and its
 arrival stamp) and holds an exclusive `flock` on it while it waits, so a ticket whose holder died is no waiter and the
 next queue read removes it (a queue read probes with a shared lock, so a status reader's own shared probe never makes a
@@ -662,34 +662,33 @@ def _rank(live: bool, activation: bool) -> int:
     return ACTIVATION_RANK if activation else LIVE_RANK if live else ORDINARY_RANK
 
 
-def announce(directory: Path, arrived: int, live: bool, activation: bool = False) -> tuple[Path, int]:
-    """Publish an arrival before any attempt to join: `(file, descriptor)` of an exclusively locked
+def announce(directory: Path, arrived: int, live: bool, activation: bool = False) -> tuple[Path, int] | None:
+    """Publish an arrival before any attempt to join, once: `(file, descriptor)` of an exclusively locked
     `arriving-<rank>-<stamp>-<pid>.lock` (rank 2 an activation, 1 a live waiter, 0 an ordinary one), taken without
     `queue.lock`, so a waiter that has not yet got a ticket is still ahead of every later arrival (`_announced_ahead`).
-    A file removed under its creator (a prober unlinks an unlocked one as dead, between the creation and the lock, so the
-    open finds it nameless: `EINVAL`, and the path now missing or a plain file again) is announced again under the same
-    path, so under the waiter's first stamp; any other refusal of the open is raised."""
+    None when the file was taken from under its creator: a prober unlinks an unlocked one as dead, between the creation
+    and the lock, so the open finds it nameless (`EINVAL`, the path then missing or a plain file again), or it was
+    removed after the open, or another probe holds it. The caller polls and announces again, which names the same path,
+    so the waiter's first stamp, while it still sees its stop and its limit; any other refusal of the open is raised."""
     path = directory / ARRIVING.format(rank=_rank(live, activation), stamp=arrived, pid=os.getpid())
-    while True:
-        try:
-            descriptor = verify_queue.open_shared(path)
-        except OSError as error:
-            if error.errno != errno.EINVAL or not _removed_or_plain(path):
-                raise
-            time.sleep(QUEUE_RETRY_SECONDS)
-            continue
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            named, held = os.stat(path), os.fstat(descriptor)
-            if (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino):
-                return path, descriptor
-        except (BlockingIOError, FileNotFoundError):  # a probe of the new file, or its removal as a dead one: again
-            pass
-        except BaseException:
-            os.close(descriptor)
+    try:
+        descriptor = verify_queue.open_shared(path)
+    except OSError as error:
+        if error.errno != errno.EINVAL or not _removed_or_plain(path):
             raise
+        return None
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        named, held = os.stat(path), os.fstat(descriptor)
+        if (named.st_dev, named.st_ino) == (held.st_dev, held.st_ino):
+            return path, descriptor
+    except (BlockingIOError, FileNotFoundError):  # a probe of the new file, or its removal as a dead one: again
+        pass
+    except BaseException:
         os.close(descriptor)
-        time.sleep(QUEUE_RETRY_SECONDS)
+        raise
+    os.close(descriptor)
+    return None
 
 
 def _removed_or_plain(path: Path) -> bool:
@@ -1055,9 +1054,10 @@ def take(count: int | None, *, on_wait: Callable[[], None], on_waited: Callable[
     announced = None
     arrived = arrival_stamp()
     try:
-        announced = announce(directory, arrived, live, activation)
         while True:
-            if waiting is None:
+            if announced is None and waiting is None:
+                announced = announce(directory, arrived, live, activation)  # None: polled below, under the stop and the limit
+            if announced is not None and waiting is None:
                 charge = None if admission is None else admission.charge(kind or "")
                 waiting = join(directory, str(os.getpid()) if key is None else key, live, arrived, charge, kind, activation)
                 if waiting is not None:

@@ -16,6 +16,7 @@ import threading
 import time
 import types
 import unittest
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -1247,6 +1248,7 @@ class BuildSlotTest(unittest.TestCase):
 
     def test_a_waiter_that_never_gets_a_slot_has_ended_when_its_test_ends(self) -> None:
         started: list[threading.Thread] = []
+        gots: list[threading.Event] = []
 
         class Inner(BuildSlotTest):
             def test_waiter_behind_the_only_slot(inner) -> None:
@@ -1256,6 +1258,7 @@ class BuildSlotTest(unittest.TestCase):
                 events: list[str] = []
                 release = threading.Event()
                 got = inner.start_waiter("a", events, release)
+                gots.append(got)
                 started.extend(set(threading.enumerate()) - before)
                 inner.assertFalse(got.wait(0.5))
 
@@ -1264,12 +1267,27 @@ class BuildSlotTest(unittest.TestCase):
         self.assertTrue(outcome.wasSuccessful(), outcome.errors + outcome.failures)
         self.assertEqual(len(started), 1)
         self.assertFalse(started[0].is_alive())
+        self.assertFalse(gots[0].is_set(), "the waiter took the slot once the test's cleanup freed it: it was not stopped")
+
+    @staticmethod
+    def closing(stack: contextlib.ExitStack, descriptor: int) -> Callable[[], None]:
+        """Close `descriptor` when `stack` unwinds, or earlier when the returned function is called; once either way."""
+        pending = [descriptor]
+
+        def close() -> None:
+            if pending:
+                os.close(pending.pop())
+
+        stack.callback(close)
+        return close
 
     def place_scenario(self, folder: str, unlocked_for: float = 0.0) -> None:
         """A waiter that found the queue lock taken keeps its place ahead of two later arrivals, in a fresh slot folder.
 
-        With `unlocked_for`, the new ticket of the waiter's thread stays unlocked that long after its creation."""
-        real_open = build_slot.verify_queue.open_shared
+        With `unlocked_for`, the new ticket of the waiter's thread stays unlocked that long after its creation, and then
+        stays locked but empty that long before its record is written."""
+        real_open, real_write = build_slot.verify_queue.open_shared, build_slot.verify_queue._write
+        written = threading.Event()  # set once the waiter's thread has written its ticket's record
 
         def open_shared(path: Path) -> int:
             created = "ticket-" in path.name and not path.exists() and threading.current_thread() is not main
@@ -1278,14 +1296,23 @@ class BuildSlotTest(unittest.TestCase):
                 time.sleep(unlocked_for)
             return descriptor
 
+        def write(descriptor: int, data: bytes) -> None:
+            if threading.current_thread() is main:
+                return real_write(descriptor, data)
+            time.sleep(unlocked_for)
+            real_write(descriptor, data)
+            written.set()
+
         main = threading.current_thread()
         before = set(threading.enumerate())
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.dict(os.environ, {build_slot.DIR_ENV: str(self.tmp / folder)}))
             directory = build_slot.slot_dir()
-            occupant = build_slot._take(directory, 1)
+            occupied = build_slot._take(directory, 1)
+            release_occupant = self.closing(stack, occupied[1])
             lock = build_slot.verify_queue.lock_queue(directory)
             self.assertIsNotNone(lock)
+            release_lock = self.closing(stack, lock)
             events: list[str] = []
             release = threading.Event()
             stack.callback(release.set)
@@ -1293,9 +1320,10 @@ class BuildSlotTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(build_slot, "POLL_SECONDS", 0.02))
             stack.enter_context(mock.patch.object(build_slot, "budget_admission", lambda: None))  # the count decides here
             stack.enter_context(mock.patch.object(build_slot.verify_queue, "open_shared", open_shared))
+            stack.enter_context(mock.patch.object(build_slot.verify_queue, "_write", write))
             got = self.start_waiter("a", events, release)
             self.wait_for(lambda: any(directory.glob("arriving-*.lock")), "A never arrived")
-            os.close(lock)
+            release_lock()
             line = {}
             for name in ("b", "c"):
                 stamp = build_slot.arrival_stamp()
@@ -1303,10 +1331,11 @@ class BuildSlotTest(unittest.TestCase):
                               f"{name} never joined")  # A may hold queue.lock for a moment
                 stack.callback(build_slot.leave, line[name])
             held = lambda: [path for path in directory.glob("ticket-*.lock") if build_slot.verify_queue.held(path)]
+            self.wait_for(written.is_set, "A never wrote its ticket")  # a locked ticket without its record is no place in line
             self.wait_for(lambda: len(held()) == 3, "A never held its ticket")  # a file alone is no place in line
             self.assertEqual(build_slot.place("a"), 1)
             self.assertEqual([build_slot.place(name) for name in ("b", "c")], [2, 3])
-            os.close(occupant[1])
+            release_occupant()
             self.assertIsNone(build_slot.try_admit(directory, 1, line["c"]))
             self.assertIsNone(build_slot.try_admit(directory, 1, line["b"]))
             self.assertTrue(got.wait(30))
@@ -1414,6 +1443,34 @@ class BuildSlotTest(unittest.TestCase):
             self.assertEqual(opened[0], opened[1])
             self.assertEqual(events, ["a"])
             self.assertEqual(len(build_slot.held_claims(directory, 1)), 1)
+
+    def test_a_waiter_whose_arrival_file_keeps_being_removed_still_ends_at_its_limit_and_at_a_stop(self) -> None:
+        real_open = build_slot.verify_queue.open_shared
+        calls = [0]
+
+        def open_shared(path: Path) -> int:
+            if not path.name.startswith("arriving-"):
+                return real_open(path)
+            calls[0] += 1
+            if calls[0] > 300:  # only so that a wait that ignores its limit and its stop ends the test, with a slot taken
+                return real_open(path)
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)  # the new file, then its removal
+            path.unlink()
+            return build_slot.verify_history.regular_descriptor(descriptor, path)  # the real EINVAL of a nameless file
+
+        def wait(**options) -> None:
+            calls[0] = 0
+            with build_slot.hold(1, on_wait=lambda: None, on_waited=lambda: None, **options):
+                self.fail("a waiter took the free slot though its arrival file was never held")
+
+        with mock.patch.object(build_slot, "QUEUE_RETRY_SECONDS", 0.001), \
+                mock.patch.object(build_slot, "budget_admission", lambda: None), \
+                mock.patch.object(build_slot.verify_queue, "open_shared", open_shared):
+            with self.assertRaises(build_slot.NoBuildSlot):
+                wait(wait_limit=0.05)
+            with self.assertRaises(build_slot.WaitStopped):
+                wait(stop=lambda: calls[0] > 3)
+        self.assertEqual(list(self.slots.glob("arriving-*.lock")), [])
 
     def test_an_arrival_file_nobody_holds_is_removed_by_the_admission_pass_and_holds_back_no_one(self) -> None:
         directory = build_slot.slot_dir()
