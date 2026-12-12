@@ -40,7 +40,12 @@ from before `session_starting` to the end of its last launch, waiting with `wait
 `session_starting` is on disk before the process is spawned, and a session that ends normally is graded only by the
 `outcome_from` member of its structured reply, so neither the prose nor the exit code selects an outcome. A stored
 reply's finding whose `rule` names no id of the platform or project standards layer is stored with `rule` blank when the
-step's schema admits the blank, and the outcome is unchanged. A reading with no usable reply (none, or one that breaks
+step's schema admits the blank, and the outcome is unchanged. Every shipped reply schema carries an optional `problems` member
+(a list of `{kind, what, evidence}` of the problems the step met around its work, #2489), stored with the rest of the reply;
+right after a fresh `store` of a reply with no schema problem, `step_problems.post` runs `sprint problem` once per entry
+when the environment holds `CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET`, never for an adopted or resumed stored result,
+and a refused or failed post is one stderr line, never a `Fault`. That member is not the verify round's `round.problems`.
+A reading with no usable reply (none, or one that breaks
 the schema, the step's `nonblank` rule or its `refuse` rule, so a blank or a refused answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
 (`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
 measurements the sums of both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any other
@@ -206,7 +211,7 @@ from agent_tools.delivery import (
     cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
     engine_session, engine_slots, engine_standards, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
-    procedure_terms, rule_reader, session_spend, stacked_branch,
+    procedure_terms, rule_reader, session_spend, stacked_branch, step_problems,
 )
 from agent_tools.delivery.engine_admission import Admission
 from agent_tools.delivery.engine_commands import CommandTable, UnknownCommand
@@ -1436,6 +1441,8 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
             reply = blanked
     outcome = reply.get(step["outcome_from"])
     store(reply, outcome if problem is None and isinstance(outcome, str) else None)
+    if problem is None:  # only a fresh store posts: an adopted result is stored by `engine_resume`, never here
+        step_problems.post(reply.get("problems"), os.environ)
     if problem is not None:
         raise Fault(f"step {name} gave a reply that breaks its schema or rule: {problem}")
     if not isinstance(outcome, str):
