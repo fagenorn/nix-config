@@ -118,34 +118,43 @@ def _strict_load(path: Path) -> object:
         raise LedgerError(f"cannot read {path.name}: {error}") from error
 
 
-# The members of each event type that this module and the modules reading the ledger take without a default
-# (`validate_event`, `fold`, `reports`, the resume, round and tally readers): a table lacking one of these types or
-# members is refused when loaded. `step` is listed for every type that may carry a `visit`, since `fold` reads it
-# whenever a `visit` is present.
-READ_BY_CODE: Mapping[str, frozenset[str]] = {
-    "step_entered": frozenset(("step", "visit", "stage")),
-    "session_starting": frozenset(("step", "visit", "session", "role", "account")),
-    "process_started": frozenset(("step", "visit", "pid", "started")),
-    "process_stopped": frozenset(("step", "visit")),
-    "session_resuming": frozenset(("step", "visit", "session", "attempt")),
-    "session_answered": frozenset(("step", "visit", "session", "account")),
-    "result_stored": frozenset(("step", "visit", "result", "wall_seconds", "turns", "tokens", "spend_usd")),
-    "outcome_graded": frozenset(("step", "visit", "outcome")),
-    "transition_taken": frozenset(("step", "visit", "outcome")),
-    "wait_started": frozenset(("wait", "until")),
-    "wait_ended": frozenset(("wait",)),
-    "stop_reached": frozenset(("step", "stop", "need")),
-    "call": frozenset(("step", "visit", "child", "index", "items")),
-    "keep_alive_ran": frozenset(("step", "visit")),
-    "run_continued": frozenset(("step",)),
-    "procedure_reentered": frozenset(("step",)),
-    "engine_reloading": frozenset(("from",)),
-    "run_reloaded": frozenset(),
-    "review_round": frozenset(("stop",)),
-    "answer_unread": frozenset(("stop",)),
-    "run_done": frozenset(),
-    "run_started": frozenset(("trials",)),
-}
+# What the code takes of each event type: the members every event of the type carries, which `validate_event`,
+# `fold`, `reports` and the resume, round, migrate, run and tally readers take without a default, and the members a
+# writer may add (`OPTIONAL_BY_CODE`). A table whose members of a type differ from `READ_BY_CODE`, or that lacks an
+# optional member or a type listed here, is refused when loaded.
+READ_BY_CODE: Mapping[str, frozenset[str]] = {kind: frozenset(read.split()) for kind, read in {
+    "step_entered": "step visit stage",
+    "session_starting": "step visit session role account",
+    "process_started": "step visit pid started",
+    "process_stopped": "step visit cause ended",
+    "session_resuming": "step visit session attempt",
+    "session_answered": "step visit session attempt account",
+    "result_stored": "step visit result wall_seconds turns tokens spend_usd",
+    "outcome_graded": "step visit outcome",
+    "transition_taken": "step visit outcome to",
+    "wait_started": "wait until",
+    "wait_ended": "wait",
+    "stop_reached": "step stop need",
+    "call": "step visit child index items",
+    "keep_alive_ran": "step visit attempt verdict",
+    "run_continued": "step",
+    "procedure_migrated": "from to changed",
+    "procedure_reentered": "from to step stood",
+    "engine_reloading": "from to",
+    "run_reloaded": "from to",
+    "review_round": "stop findings",
+    "issue_read": "state digest",
+    "answer_unread": "stop",
+    "run_done": "",
+    "run_started": "trials",
+}.items()}
+OPTIONAL_BY_CODE: Mapping[str, frozenset[str]] = {kind: frozenset(written.split()) for kind, written in {
+    "result_stored": "outcome startup_seconds",
+    "transition_taken": "dropped named",
+    "process_started": "answered cwd",
+    "stop_reached": "named look head repeated fault answerable echoes retired",
+    "run_continued": "visit answer carry grant",
+}.items()}
 
 
 def _member_lists(table: object, label: str) -> dict[str, frozenset[str]]:
@@ -162,13 +171,15 @@ def _member_lists(table: object, label: str) -> dict[str, frozenset[str]]:
     return lists
 
 
-def load_events(path: Path, needed: Mapping[str, frozenset[str]]) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+def load_events(path: Path, needed: Mapping[str, frozenset[str]], written: Mapping[str, frozenset[str]]
+                ) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
     """The event table in `path` as (required members, optional members) per event type.
 
     The file is `{"members": {type: [member]}, "optional": {type: [member]}}`. A file that cannot be
     read, repeats a key, lacks or adds a top-level member, names an `optional` type absent from
-    `members`, lists an optional member that is also required, or lacks an event type of `needed` or one of
-    its members is a `LedgerError`: no shape is defaulted."""
+    `members`, lists an optional member that is also required, lacks an event type of `needed`, differs
+    from `needed` in the required members of a type, or lacks an optional member of `written` is a
+    `LedgerError`: no shape is defaulted."""
     document = _strict_load(path)
     if not isinstance(document, dict) or set(document) != {"members", "optional"}:
         raise LedgerError(f"{path.name} does not have exactly the members and optional tables")
@@ -182,14 +193,17 @@ def load_events(path: Path, needed: Mapping[str, frozenset[str]]) -> tuple[dict[
     for kind, read in needed.items():
         if kind not in members:
             raise LedgerError(f"members: the event type {kind} is missing")
-        if not read <= members[kind]:
-            raise LedgerError(f"members: {kind} lacks {sorted(read - members[kind])}")
+        if members[kind] != read:
+            raise LedgerError(f"members: {kind} lacks {sorted(read - members[kind])} and adds {sorted(members[kind] - read)}")
+    for kind, put in written.items():
+        if not put <= optional.get(kind, frozenset()):
+            raise LedgerError(f"optional: {kind} lacks {sorted(put - optional.get(kind, frozenset()))}")
     return members, optional
 
 
 # Per event type, the members besides `event` and `at` (`EVENT_MEMBERS`) and the ones it may also carry
 # (`EVENT_OPTIONAL`), read from the shipped file at import.
-EVENT_MEMBERS, EVENT_OPTIONAL = load_events(Path(__file__).with_name("ledger_events.json"), READ_BY_CODE)
+EVENT_MEMBERS, EVENT_OPTIONAL = load_events(Path(__file__).with_name("ledger_events.json"), READ_BY_CODE, OPTIONAL_BY_CODE)
 
 
 def runs_root() -> Path:
