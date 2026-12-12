@@ -199,13 +199,18 @@ class GlassContrastTest(unittest.TestCase):
                         failures.append(f"{name} on {surface} over the {point} reads {got:.2f}:1")
         self.assertEqual(failures, [], f"under {MIN_RATIO}:1:\n" + "\n".join(failures))
 
-    def test_the_floating_panels_read_at_4_5_over_a_white_screenshot_because_they_take_the_thick_fill(self) -> None:
+    def test_the_floating_panels_take_the_thick_glass_fill_token_which_is_translucent_over_the_blurred_page_and_reads_at_4_5_over_a_white_screenshot(self) -> None:
+        # Today's solid mantle panels read at 4.5:1 too, so the fill each panel names and the token's thickness are what this checks (#2627).
         tokens = root_tokens(self.blocks, supported=True)
+        thin, thick = (parse_colour(tokens[name], tokens) for name in ("--glass-fill", "--glass-fill-bar"))
+        self.assertLess(thick[3], 1, "the thick fill is opaque where the blur shows through")
+        self.assertGreater(thick[3], thin[3], "the thick fill is not thicker than the columns' fill")
         white = (255.0, 255.0, 255.0, 1.0)  # the chat, the account panels and the goal box float over whatever the page shows, a white screenshot included
         failures = []
         for panel in (".chat", ".acct-panel", ".goal-box"):
             raw = cascaded(self.blocks, panel, "background", True, False)
-            self.assertIsNotNone(raw, f"{panel} has no fill")
+            self.assertEqual(raw, "var(--glass-fill-bar)", f"{panel} does not take the thick glass fill")
+            self.assertEqual(parse_colour(resolved(raw, self.blocks, False, False), {})[3], 1, f"{panel}'s fill is not solid where the blur is unsupported")
             fill = over(parse_colour(resolved(raw, self.blocks, True, False), tokens), white)
             for name in dict.fromkeys((*STATE_COLOURS, *TEXT_COLOURS)):
                 got = ratio(over(parse_colour(f"var({name})", tokens), fill), fill)
