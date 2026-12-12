@@ -446,19 +446,20 @@ class DocsTreeTest(unittest.TestCase):
         self.assertEqual(len(parts), 2)
         self.assertLessEqual(len(data), 1973)
 
-    def test_delivery_records_042_and_051_cite_issue_2766_and_grow_no_larger_than_before_it(self):
+    def test_delivery_records_042_and_051_cite_their_issues_and_grow_no_larger_than_on_main(self):
         directory = REPO_ROOT / "docs/areas/delivery/adr"
-        # byte counts and violation rules of the two records on origin/main before issue 2766: each is over the cap (B21), none breaks the form
-        before = {"042": 16854, "051": 13076}
+        # byte counts of the two records on origin/main after #2767 (each is over the cap, B21, and none breaks the form), and the issues each must cite
+        before = {"042": 16854, "051": 13084}
+        issues = {"042": {"2766"}, "051": {"2755", "2766", "2767", "2768"}}
         cites, sizes, rules = {}, {}, {}
         for number in before:
             records = sorted(directory.glob(f"{number}-*.md"))
             self.assertEqual(len(records), 1)
             data = records[0].read_bytes()
-            cites[number] = re.search(r"\b2766\b", data.decode("utf-8")) is not None
+            cites[number] = {issue for issue in issues[number] if re.search(rf"\b{issue}\b", data.decode("utf-8"))}
             sizes[number] = len(data)
             rules[number] = [violation.rule for violation in record_violations(records[0].relative_to(REPO_ROOT).as_posix(), data)]
-        self.assertEqual(cites, {"042": True, "051": True})
+        self.assertEqual(cites, issues)
         self.assertEqual({number: size <= before[number] for number, size in sizes.items()}, {"042": True, "051": True})
         self.assertEqual(rules, {"042": ["B21"], "051": ["B21"]})
 
