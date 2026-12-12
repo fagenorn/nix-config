@@ -6,12 +6,13 @@ row carrying `WARNING_TEXT` and a `low_allowance` key (`warning_keys`), and nudg
 A sprint that already holds a message with that key (`find`) gets no second one, so the warning goes out once per
 account and week reset period, across polls and restarts, because the event log is the record. A new week reset or
 another account is a new key. A week with no reset time reads `unknown`, a key that does not tell one week from the next, so
-its period ends when a reading above `WARN_LEFT` percent of that account follows, whichever account the manager is on then (`ended_keys`, the service's `manager.held` row with `low_ended`):
-a warning or a called-off move from before it is no longer counted (`find`, `SprintState.low_ended`, `low_cancelled`). It goes whether or not another account has room.
+it is warned once per drop: its period ends when a reading of the manager's own profile above `WARN_LEFT` percent follows
+(`ended_keys`, the service's `manager.held` row with `low_ended`), and a warning from before it is no longer counted (`find`,
+`SprintState.low_ended`); no other profile's reading, of the same account id or not, ends it. It goes whether or not another account has room.
 
 The early move (`move_due`, `room`) follows it: after the manager's next report, or `REPORT_WAIT_SECONDS` after the warning
 with none, the console moves the manager to an account that still has more than `WARN_LEFT` percent left, before its
-own account is out. The service wires it in `_low_move`, with the same reservation as the page's Move.
+own account is out; a warning with no reset time has no early move, only the account being out moves the manager. The service wires it in `_low_move`, with the same reservation as the page's Move.
 """
 from collections.abc import Mapping
 from datetime import datetime
@@ -19,6 +20,7 @@ from datetime import datetime
 from agent_tools.console.sprints import Message, SprintState
 
 WARN_LEFT = 15
+UNKNOWN = "unknown"  # the reset part of a key whose reading carries no week reset
 REPORT_WAIT_SECONDS = 600
 
 WARNING_TEXT = (
@@ -41,7 +43,7 @@ def warning_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ..
     left = entry.get("week_left")
     if not isinstance(left, int) or isinstance(left, bool) or left > WARN_LEFT:
         return ()
-    reset = entry.get("week_reset") or "unknown"
+    reset = entry.get("week_reset") or UNKNOWN
     names = dict.fromkeys(name for name in (entry.get("account"), account_id, entry["profile"]) if name)
     return tuple(f"{name}@{reset}" for name in names)
 
@@ -51,7 +53,7 @@ def ended_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ...]
     entry's identities (as in `warning_keys`) when it has no week reset and reads more than `WARN_LEFT` percent left, else `()`."""
     if entry is None or entry.get("week_reset") or not room(entry):
         return ()
-    return tuple(f"{name}@unknown" for name in dict.fromkeys(
+    return tuple(f"{name}@{UNKNOWN}" for name in dict.fromkeys(
         name for name in (entry.get("account"), account_id, entry["profile"]) if name))
 
 
@@ -69,9 +71,10 @@ def move_due(sprint: SprintState, keys: tuple[str, ...], now: float) -> str | No
     """The key of the sprint's warning among `keys` when its early move is due at `now` (epoch seconds), else None.
 
     It is due when the sprint's report is newer than the warning, or `REPORT_WAIT_SECONDS` have passed since the warning.
+    A key with no reset time is never due: only its account being out moves the manager.
     """
     warning = find(sprint, keys)
-    if warning is None:
+    if warning is None or warning.low_allowance.endswith("@" + UNKNOWN):
         return None
     since = datetime.fromisoformat(warning.at)
     due = ((sprint.report is not None and datetime.fromisoformat(sprint.report.at) > since)
