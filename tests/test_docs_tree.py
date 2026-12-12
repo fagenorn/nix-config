@@ -427,6 +427,25 @@ class DocsTreeTest(unittest.TestCase):
         self.assertEqual([violation.text() for violation in found], [])
         self.assertEqual(cited, {2, 3, 5})
 
+    def test_delivery_record_052_keeps_the_record_form_and_041_names_it_as_superseding_it_in_part(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        records = sorted(directory.glob("052-*.md"))
+        found = [
+            violation.text()
+            for path in records
+            for violation in record_violations(path.relative_to(REPO_ROOT).as_posix(), path.read_bytes())]
+        forty_one = sorted(directory.glob("041-*.md"))
+        self.assertEqual(len(forty_one), 1)
+        data = forty_one[0].read_bytes()
+        text = data.decode("utf-8")
+        parts = [part for part in text.split("\n\n") if part.strip()]
+        self.assertEqual(len(records), 1)
+        self.assertEqual(found, [])
+        cited = {int(number) for number in re.findall(r"ADR-delivery-(\d{3})", text)} - {41}
+        self.assertEqual(cited, {52})
+        self.assertEqual(len(parts), 2)
+        self.assertLessEqual(len(data), 1973)
+
     def test_system_002_003_and_005_name_007_as_superseding_them(self):
         directory = REPO_ROOT / "docs/areas/system/adr"
         names = (

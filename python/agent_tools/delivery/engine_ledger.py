@@ -97,42 +97,6 @@ def last_decisive(events: Sequence[Mapping]) -> Mapping | None:
     """The last of `events` not in `NOT_DECISIVE` and not a `host-build` wait, or None."""
     return next((e for e in reversed(events) if e["event"] not in NOT_DECISIVE and e.get("wait") != BUILD_WAIT), None)
 
-# The members of each event type besides `event` and `at`.
-EVENT_MEMBERS: Mapping[str, frozenset[str]] = {
-    "step_entered": frozenset(("step", "visit", "stage")),
-    "session_starting": frozenset(("step", "visit", "session", "role", "account")),
-    "process_started": frozenset(("step", "visit", "pid", "started")),
-    "process_stopped": frozenset(("step", "visit", "cause", "ended")),
-    "session_resuming": frozenset(("step", "visit", "session", "attempt")),
-    "session_answered": frozenset(("step", "visit", "session", "attempt", "account")),
-    "result_stored": frozenset(("step", "visit", "result", "wall_seconds", "turns",
-                                "tokens", "spend_usd")),
-    "outcome_graded": frozenset(("step", "visit", "outcome")),
-    "transition_taken": frozenset(("step", "visit", "outcome", "to")),
-    "wait_started": frozenset(("wait", "until")),
-    "wait_ended": frozenset(("wait",)),
-    "stop_reached": frozenset(("step", "stop", "need")),
-    "call": frozenset(("step", "visit", "child", "index", "items")),
-    "keep_alive_ran": frozenset(("step", "visit", "attempt", "verdict")),
-    "run_continued": frozenset(("step",)),
-    "procedure_migrated": frozenset(("from", "to", "changed")),
-    "procedure_reentered": frozenset(("from", "to", "step", "stood")),
-    "engine_reloading": frozenset(("from", "to")),
-    "run_reloaded": frozenset(("from", "to")),
-    "review_round": frozenset(("stop", "findings")),
-    "issue_read": frozenset(("state", "digest")),
-    "answer_unread": frozenset(("stop",)),
-    "run_done": frozenset(),
-    "run_started": frozenset(("trials",)),
-}
-# Members an event may carry besides `EVENT_MEMBERS`.
-EVENT_OPTIONAL: Mapping[str, frozenset[str]] = {
-    "result_stored": frozenset(("outcome", "startup_seconds")),
-    "transition_taken": frozenset(("dropped", "named")),
-    "process_started": frozenset(("answered", "cwd")),
-    "stop_reached": frozenset(("named", "look", "head", "repeated", "fault", "answerable", "echoes", "retired")),
-    "run_continued": frozenset(("visit", "answer", "carry", "grant")),
-}
 GRANTERS = ("lead", "owner")  # who may give a landing grant (`run_continued.grant.by`)
 REPEAT_ENTRIES = 3  # the build entries in a row at one stop that make it repeated (`stop_reached.repeated`)
 HEAD_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -143,6 +107,103 @@ DROPPED_FINDING_RE = re.compile(r"^[a-z][a-z0-9-]*:[1-9][0-9]*$")
 
 class LedgerError(Exception):
     """A run or an event the ledger refuses."""
+
+
+def _strict_load(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"),
+                          object_pairs_hook=reject_duplicate_keys,
+                          parse_constant=reject_nonfinite_literal)
+    except (OSError, ValueError, RecursionError) as error:
+        raise LedgerError(f"cannot read {path.name}: {error}") from error
+
+
+# What the code takes of each event type: the members every event of the type carries, which `validate_event`,
+# `fold`, `reports` and the resume, round, migrate, run and tally readers take without a default, and the members a
+# writer may add (`OPTIONAL_BY_CODE`). A table whose members of a type differ from `READ_BY_CODE`, or that lacks an
+# optional member or a type listed here, is refused when loaded.
+READ_BY_CODE: Mapping[str, frozenset[str]] = {kind: frozenset(read.split()) for kind, read in {
+    "step_entered": "step visit stage",
+    "session_starting": "step visit session role account",
+    "process_started": "step visit pid started",
+    "process_stopped": "step visit cause ended",
+    "session_resuming": "step visit session attempt",
+    "session_answered": "step visit session attempt account",
+    "result_stored": "step visit result wall_seconds turns tokens spend_usd",
+    "outcome_graded": "step visit outcome",
+    "transition_taken": "step visit outcome to",
+    "wait_started": "wait until",
+    "wait_ended": "wait",
+    "stop_reached": "step stop need",
+    "call": "step visit child index items",
+    "keep_alive_ran": "step visit attempt verdict",
+    "run_continued": "step",
+    "procedure_migrated": "from to changed",
+    "procedure_reentered": "from to step stood",
+    "engine_reloading": "from to",
+    "run_reloaded": "from to",
+    "review_round": "stop findings",
+    "issue_read": "state digest",
+    "answer_unread": "stop",
+    "run_done": "",
+    "run_started": "trials",
+}.items()}
+OPTIONAL_BY_CODE: Mapping[str, frozenset[str]] = {kind: frozenset(written.split()) for kind, written in {
+    "result_stored": "outcome startup_seconds",
+    "transition_taken": "dropped named",
+    "process_started": "answered cwd",
+    "stop_reached": "named look head repeated fault answerable echoes retired",
+    "run_continued": "visit answer carry grant",
+}.items()}
+
+
+def _member_lists(table: object, label: str) -> dict[str, frozenset[str]]:
+    if not isinstance(table, dict):
+        raise LedgerError(f"{label} is not an object")
+    lists: dict[str, frozenset[str]] = {}
+    for kind, value in table.items():
+        if not INPUT_RE.fullmatch(kind):
+            raise LedgerError(f"{label}: {kind!r} is not an event type name")
+        if (not isinstance(value, list) or not all(isinstance(item, str) and item for item in value)
+                or len(set(value)) != len(value)):
+            raise LedgerError(f"{label}: {kind} members are distinct non-empty strings")
+        lists[kind] = frozenset(value)
+    return lists
+
+
+def load_events(path: Path, needed: Mapping[str, frozenset[str]], written: Mapping[str, frozenset[str]]
+                ) -> tuple[dict[str, frozenset[str]], dict[str, frozenset[str]]]:
+    """The event table in `path` as (required members, optional members) per event type.
+
+    The file is `{"members": {type: [member]}, "optional": {type: [member]}}`. A file that cannot be
+    read, repeats a key, lacks or adds a top-level member, names an `optional` type absent from
+    `members`, lists an optional member that is also required, lacks an event type of `needed`, differs
+    from `needed` in the required members of a type, or lacks an optional member of `written` is a
+    `LedgerError`: no shape is defaulted."""
+    document = _strict_load(path)
+    if not isinstance(document, dict) or set(document) != {"members", "optional"}:
+        raise LedgerError(f"{path.name} does not have exactly the members and optional tables")
+    members = _member_lists(document["members"], "members")
+    optional = _member_lists(document["optional"], "optional")
+    for kind, extra in optional.items():
+        if kind not in members:
+            raise LedgerError(f"optional: {kind} is not an event type in members")
+        if extra & members[kind]:
+            raise LedgerError(f"optional: {kind} lists a required member as optional")
+    for kind, read in needed.items():
+        if kind not in members:
+            raise LedgerError(f"members: the event type {kind} is missing")
+        if members[kind] != read:
+            raise LedgerError(f"members: {kind} lacks {sorted(read - members[kind])} and adds {sorted(members[kind] - read)}")
+    for kind, put in written.items():
+        if not put <= optional.get(kind, frozenset()):
+            raise LedgerError(f"optional: {kind} lacks {sorted(put - optional.get(kind, frozenset()))}")
+    return members, optional
+
+
+# Per event type, the members besides `event` and `at` (`EVENT_MEMBERS`) and the ones it may also carry
+# (`EVENT_OPTIONAL`), read from the shipped file at import.
+EVENT_MEMBERS, EVENT_OPTIONAL = load_events(Path(__file__).with_name("ledger_events.json"), READ_BY_CODE, OPTIONAL_BY_CODE)
 
 
 def runs_root() -> Path:
@@ -307,15 +368,6 @@ def create_run(*, project: str, issue: int, procedure: str, procedures_dir: Path
         shutil.rmtree(temporary, ignore_errors=True)
         raise
     return final
-
-
-def _strict_load(path: Path) -> object:
-    try:
-        return json.loads(path.read_text(encoding="utf-8"),
-                          object_pairs_hook=reject_duplicate_keys,
-                          parse_constant=reject_nonfinite_literal)
-    except (OSError, ValueError, RecursionError) as error:
-        raise LedgerError(f"cannot read {path.name}: {error}") from error
 
 
 def read_run(run_dir: Path) -> dict:

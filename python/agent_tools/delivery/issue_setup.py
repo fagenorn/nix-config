@@ -8,7 +8,7 @@ error is exit 2 with `error` `usage`.
 `preflight --repo-root <path> --issue <n> [--holder <h>]` prints `{verdict, branch, worktree_path,
 integration_branch, base, issue_text, plan, pr, published, detail}`. `base` is the revision the issue's own work is measured from
 (`git diff <base>...HEAD` is that work): `origin/<integration>`, or, for a run whose `stack.json` the holder names, the
-blocker's current tip, else the recorded blocker head when it is dropped (`stacked_branch.own_base`),
+blocker's current tip, else the recorded blocker head when it is dropped (`blocker_reading.own_base`),
 so no review reads the blocker's change as the issue's. The branch is `issue-branch`'s (it fetches
 origin). The verdict is the first gate that refuses, in this order: `closed` (the issue is
 not open), `parked` (it carries the label `needs-verification` or `parked`), `duplicate` (a
@@ -50,7 +50,7 @@ It never resets, cleans, restores, stashes or deletes.
 
 `stack-sync --holder <h> --issue <n> --worktree-path <p>` brings a stacked run's blocker up to date in the worktree
 (ADR-delivery-040), at a stage boundary. The run `<h>` names has no `stack.json`: `free`. The tip is the blocker
-branch's, or, once the blocker has landed (`stacked_branch.blocker_state`), `origin/<integration>`'s commit, which holds
+branch's, or, once the blocker has landed (`blocker_reading.blocker_state`), `origin/<integration>`'s commit, which holds
 all its work. HEAD already holds the tip: `current`. Else `git merge --no-ff <tip>` with the message `Merge #<blocker> head
 into <branch>` (`Merge origin/<integration> into <branch>` once landed): `merged` with `head`; a conflict aborts the merge
 and is `conflict` with the unmerged `files`, so a resolver is given the tip to merge in either state. A merge already in
@@ -58,12 +58,12 @@ progress in the worktree is never aborted: it is `error`. Every answer but `free
 the `tip`. Which tip the run last took in is read from git ancestry each time, never
 stored, so a run cut between the merge and its result answers `current` on its next visit. A blocker branch that is
 gone, or reset so that it no longer holds the recorded head, while the blocker is unlanded is `dropped`, with the `blocker`,
-its `branch` and a detail that names `#<blocker>` and the reason (`stacked_branch.blocker_state`'s text); a merge git
+its `branch` and a detail that names `#<blocker>` and the reason (`blocker_reading.blocker_state`'s text); a merge git
 refuses for another reason is `error`.
 
 `stack-landed --holder <h> --issue <n> --worktree-path <p>` is the landing gate of a stacked run (ADR-delivery-040), after
 `git fetch origin`: the run `<h>` names has no `stack.json`: `free`. Its blocker is live and unlanded: `waiting`, with the
-blocker's `tip`. Its blocker has landed (`stacked_branch.blocker_state`) and HEAD already holds `origin/<integration>`:
+blocker's `tip`. Its blocker has landed (`blocker_reading.blocker_state`) and HEAD already holds `origin/<integration>`:
 `landed`; else `git merge --no-ff origin/<integration>`, which holds the blocker: `merged` with `head`, or, once the merge is
 aborted, `conflict` with the unmerged `files`. A blocker that was dropped is `dropped`, naming `#<blocker>`; a git failure is
 `error`.
@@ -254,7 +254,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from agent_tools.claims import issue_body
-from agent_tools.delivery import (engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
+from agent_tools.delivery import (blocker_reading, engine_graders, engine_ledger, holding, issue_branch,issue_reads, land_tally, lane_rule, look_marker, outline_lanes,
                                   outline_record, planner_reads, rereview_brief, router, session_spend, stacked_branch, stdin_args)
 from agent_tools.delivery import fail_proof as proof  # `fail_proof` is this module's own function
 from agent_tools.project_contract import agent_platform, resolve_project
@@ -432,7 +432,7 @@ def stack_sync(args: argparse.Namespace) -> dict:
     path = args.worktree_path
     integration = _resolve(path)["bindings"]["vcs"]["integration_branch"]
     try:
-        reading = stacked_branch.blocker_state(stack, Path(path), integration)
+        reading = blocker_reading.blocker_state(stack, Path(path), integration)
     except stacked_branch.StackError as error:
         raise Failure("git_failed", str(error)) from None
     if reading.state == "dropped":
@@ -477,7 +477,7 @@ def stack_landed(args: argparse.Namespace) -> dict:
     except issue_branch.BranchRefusal as refusal:
         raise _refusal(refusal) from None
     try:
-        reading = stacked_branch.blocker_state(stack, Path(path), integration)
+        reading = blocker_reading.blocker_state(stack, Path(path), integration)
     except stacked_branch.StackError as error:
         raise Failure("git_failed", str(error)) from None
     out = {"blocker": stack.blocker, "branch": stack.branch}
@@ -540,11 +540,11 @@ def integration_sync(args: argparse.Namespace) -> dict:
 
 def own_base(holder: str | None, repo_root: str, integration: str) -> str:
     """The revision the run's own work is measured from: `origin/<integration>`, or for a stacked run its blocker's
-    current tip (`stacked_branch.own_base`), so no review shows the blocker's change."""
+    current tip (`blocker_reading.own_base`), so no review shows the blocker's change."""
     stack = run_stack(holder)
     if stack is None:
         return f"origin/{integration}"
-    return stacked_branch.own_base(stack, Path(repo_root), integration)
+    return blocker_reading.own_base(stack, Path(repo_root), integration)
 
 
 def _commit_list(path: str, *span: str) -> list[dict] | None:

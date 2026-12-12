@@ -346,11 +346,7 @@
   "run-rerun": {
     "verdicts": []
   },
-  "run-retire": {
-    "subcommands": {
-      "retire": ["retired", "planned", "refused", "error"]
-    }
-  },
+  "run-retire": null,
   "ruff-lint": null,
   "size-lint": null,
   "skill-lint": null,

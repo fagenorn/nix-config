@@ -287,6 +287,120 @@ class EventShapeTest(unittest.TestCase):
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "until": None})
         engine_ledger.validate_event({**EXAMPLES["wait_started"], "wait": "checks"})
 
+    def test_an_event_table_file_with_a_missing_or_wrong_member_is_refused_when_loaded(self):
+        shipped = DELIVERY / "ledger_events.json"
+        read, written = engine_ledger.READ_BY_CODE, engine_ledger.OPTIONAL_BY_CODE
+        members, optional = engine_ledger.load_events(shipped, read, written)
+        self.assertEqual(set(members), set(EXAMPLES))
+        self.assertTrue(all(isinstance(v, frozenset) for v in (*members.values(), *optional.values())))
+        self.assertEqual((members, optional), (EVENT_MEMBERS, engine_ledger.EVENT_OPTIONAL))
+        good = {"members": {"a": ["x", "y"], "b": []}, "optional": {"a": ["z"]}}
+        bad = {"no optional": {"members": good["members"]},
+               "extra member": {**good, "more": {}},
+               "type not a name": {**good, "members": {"A b": []}, "optional": {}},
+               "members not a list": {**good, "members": {"a": "x", "b": []}},
+               "non-string member": {**good, "members": {"a": ["x", 1], "b": []}},
+               "empty member": {**good, "members": {"a": [""], "b": []}},
+               "duplicate member": {**good, "members": {"a": ["x", "x"], "b": []}},
+               "optional type unknown": {**good, "optional": {"c": ["z"]}},
+               "optional also required": {**good, "optional": {"a": ["x"]}},
+               "not an object": ["members", "optional"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.json"
+            path.write_text(json.dumps(good), encoding="utf-8")
+            path.with_name("good.json").write_text(json.dumps(good), encoding="utf-8")
+            self.assertEqual(engine_ledger.load_events(path, {}, {}),
+                             ({"a": frozenset(("x", "y")), "b": frozenset()}, {"a": frozenset(("z",))}))
+            for label, document in bad.items():
+                with self.subTest(label):
+                    path.write_text(json.dumps(document), encoding="utf-8")
+                    with self.assertRaises(LedgerError):
+                        engine_ledger.load_events(path, {}, {})
+            expected = {"missing type": ({"c": frozenset()}, {}), "missing member": ({"a": frozenset(("w",))}, {}),
+                        "extra member": ({"a": frozenset(("x",))}, {}),
+                        "missing optional member": ({}, {"a": frozenset(("z", "v"))}),
+                        "missing optional type": ({}, {"b": frozenset(("v",))})}
+            for label, (needed, put) in expected.items():
+                with self.subTest(label), self.assertRaises(LedgerError):
+                    engine_ledger.load_events(path.with_name("good.json"), needed, put)
+            path.write_text('{"members": {}, "optional": {}, "members": {}}', encoding="utf-8")
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(path, {}, {})
+            path.write_text("{", encoding="utf-8")
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(path, {}, {})
+            with self.assertRaises(LedgerError):
+                engine_ledger.load_events(Path(tmp) / "absent.json", {}, {})
+
+    def test_the_code_expects_each_event_type_to_carry_exactly_the_members_a_well_formed_event_of_it_holds(self):
+        """Expected values from `EXAMPLES`, this file's own event per type, not from `READ_BY_CODE`."""
+        read = engine_ledger.READ_BY_CODE
+        self.assertEqual(set(read), set(EXAMPLES))
+        for kind, example in EXAMPLES.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(read[kind], frozenset(example) - {"event", "at"})
+        self.assertEqual(set(engine_ledger.OPTIONAL_BY_CODE),
+                         {"result_stored", "transition_taken", "process_started", "stop_reached", "run_continued"})
+        self.assertIn("retired", engine_ledger.OPTIONAL_BY_CODE["stop_reached"])  # `run_retire` writes it
+
+    def test_a_table_differing_from_what_the_code_expects_is_refused_when_loaded(self):
+        """Every damaged copy of the shipped file (a type, a required member or an optional member removed, a
+        required member added) is refused, whatever `READ_BY_CODE` holds: the cases come from the file itself."""
+        shipped = json.loads((DELIVERY / "ledger_events.json").read_text(encoding="utf-8"))
+        read, written = engine_ledger.READ_BY_CODE, engine_ledger.OPTIONAL_BY_CODE
+
+        def damaged(change):
+            table = json.loads(json.dumps(shipped))
+            change(table)
+            return table
+
+        cases = {}
+        for kind, listed in shipped["members"].items():
+            cases[f"{kind} removed"] = damaged(lambda t, k=kind: (t["members"].pop(k), t["optional"].pop(k, None)))
+            cases[f"{kind} member added"] = damaged(lambda t, k=kind: t["members"][k].append("surplus"))
+            for member in listed:
+                cases[f"{kind} lacks {member}"] = damaged(lambda t, k=kind, m=member: t["members"][k].remove(m))
+        for kind, listed in shipped["optional"].items():
+            cases[f"{kind} optional removed"] = damaged(lambda t, k=kind: t["optional"].pop(k))
+            for member in listed:
+                cases[f"{kind} optional lacks {member}"] = damaged(lambda t, k=kind, m=member: t["optional"][k].remove(m))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.json"
+            for label, table in cases.items():
+                with self.subTest(label):
+                    path.write_text(json.dumps(table), encoding="utf-8")
+                    with self.assertRaises(LedgerError):
+                        engine_ledger.load_events(path, read, written)
+        self.assertGreater(len(cases), 100)
+
+    def test_read_by_code_names_every_member_the_readers_of_the_ledger_take_without_a_guard(self):
+        """Each `event["member"]` subscript in a module that reads the ledger (a literal key on a variable bound to
+        an event) is a member some event type carries, so a reader added later cannot take a member the table need not
+        hold. A member read only under `"m" in event` or `.get` must be an optional one."""
+        events = {"engine_ledger": {"event", "e", "last", "entered"}, "engine_migrate": {"last", "e"},
+                  "engine_runs": {"ledger", "e"}, "engine_rounds": {"event", "e", "last", "held"},
+                  "engine_resume": {"event", "e", "last"}}
+        not_events = {"engine_resume": {"end"}}  # `ends`, a call's done events
+        universal = {"event", "at"}  # every event carries these (`validate_event`)
+        known = set().union(*engine_ledger.READ_BY_CODE.values(), *engine_ledger.OPTIONAL_BY_CODE.values())
+        found = set()
+        for module, names in events.items():
+            tree = ast.parse((DELIVERY / f"{module}.py").read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
+                        and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)):
+                    continue
+                holder = node.value
+                if (isinstance(holder, ast.Subscript) and isinstance(holder.value, ast.Name)
+                        and isinstance(holder.slice, ast.Constant) and isinstance(holder.slice.value, int)):
+                    holder = holder.value  # `ledger[0]["state"]`
+                if isinstance(holder, ast.Name) and holder.id in names and node.slice.value not in not_events.get(module, ()):
+                    found.add(node.slice.value)
+                    self.assertTrue(node.slice.value in known | universal,
+                                    f"{module}:{node.lineno} reads {node.slice.value!r}, which no event type names")
+        self.assertTrue({"step", "visit", "pid", "wall_seconds", "child", "need", "state", "digest", "findings", "to",
+                         "from"} <= found)  # the scan found the reads of each module
+
     def test_a_review_round_holds_a_list_of_findings(self):
         round_ = EXAMPLES["review_round"]
         self.assertEqual(engine_ledger.validate_event({**round_, "findings": []}),

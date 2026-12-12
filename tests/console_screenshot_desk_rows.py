@@ -51,6 +51,11 @@ run moving under `fixture.engine_runs` (`PAUSED_DELIVERY_RUNS`, one `step_entere
 it draws the play icon: the branch's picture. A base console reads the same rows and draws the pause icon beside the same words: the before picture. The shot is the desk page
 at 1440 and 390 px with the row closed, as its icon is on the row's head.
 
+`desk-many-rows` (#2635) is thirteen running sprints in `owner/web`, the seed for any change to the Work list: one with an open question card (it waits on
+the owner), seven moving (a report minutes old, a building issue each) and five whose report states a pause (`PAUSED_ROWS`), which the phone page folds into one
+"5 paused" line (ADR-console-134). `desk-many-rows-open` is the same rows with that fold tapped (`PAUSED_FOLD_SUMMARY`) at 390 px before the picture. A base
+console draws the same thirteen rows with no fold: the before picture. One run (`MANY_ROWS_RUNS`, issue 102, a moving row) gives the view its `time`, so the lanes and the phone's lane line are drawn. Every row is one a base console also understands.
+
 `FIT_READING` is the page's layout reading the fit test takes at each width.
 """
 from __future__ import annotations
@@ -76,6 +81,9 @@ DESK_LANES_STATE = "desk-lanes"
 DESK_BUSY_IDLE_STATE = "desk-busy-idle"
 DESK_LANE_PAUSES_STATE = "desk-lane-pauses"
 DESK_PAUSED_DELIVERY_STATE = "desk-paused-delivery"
+DESK_MANY_ROWS_STATE = "desk-many-rows"
+DESK_MANY_ROWS_OPEN_STATE = "desk-many-rows-open"
+PAUSED_FOLD_SUMMARY = "#projects details.paused-fold > summary"  # the phone's one line for the paused rows (#2635)
 PAUSED_DELIVERY_TITLE = "Keep the importer fast"
 PAUSED_MANAGER = "5a1b2c3d-0000-4000-8000-0000000000b2"
 DESK_BUSY_TITLE = "Keep the importer fast"
@@ -83,8 +91,13 @@ DESK_IDLE_TITLE = "Try a new cache"
 BUSY_MANAGER = "5a1b2c3d-0000-4000-8000-0000000000b1"
 SPRINT_COUNT = 7
 WAIT_AHEAD = 2 * 3600.0
+MANY_OWNER = 1
+MANY_MOVING = 7
+MANY_PAUSED = 5
+MANY_TITLES = [f"Sprint {n:02d} of the many" for n in range(1, MANY_OWNER + MANY_MOVING + MANY_PAUSED + 1)]
 DESK_MILESTONES = {"Speed up the nightly build": "the cached build",
-                   "Tidy the release notes": "the notes page"}
+                   "Tidy the release notes": "the notes page",
+                   **{title: f"part {n}" for n, title in enumerate(MANY_TITLES, 1)}}
 _REFUSED = "merge refused: the checks failed"
 _QUIET = 45 * MINUTE
 LONG_AGO = 10 * 3600.0  # past the digest's eight hours
@@ -258,6 +271,13 @@ def row_open_misses(reading: dict) -> tuple[str, ...]:
     return tuple(misses)
 
 
+def open_paused_fold(page) -> None:
+    """Tap the phone's paused fold when its summary is drawn, so the paused rows' summaries can be tapped; a wide page draws no summary (ADR-console-134)."""
+    summary = page.locator(PAUSED_FOLD_SUMMARY)
+    if summary.count() > 0 and summary.first.is_visible():
+        summary.first.click()
+
+
 def whole_rows(rows: list[dict], floor: float, screen: float) -> list[dict]:
     """The `FIT_READING` rows drawn in full between `floor` and `screen`: shown, with a positive width and height."""
     return [r for r in rows if r["shown"] and r["width"] > 0 and r["bottom"] > r["top"]
@@ -281,6 +301,21 @@ def seed_desk_rows(seed: _Seed, web: str) -> None:
                 report_extra={"wait_until": datetime.fromtimestamp(seed.now_s + WAIT_AHEAD, timezone.utc).isoformat(
                     timespec="microseconds"), "wait_reason": "the daily verification workflow"},
                 issues=[{"issue": 71, "stage": "building"}])
+
+
+def seed_desk_many_rows(seed: _Seed, web: str) -> None:
+    """Thirteen sprints, each reporting an issue of its own (101 to 113): one with an open question card, seven moving, five paused."""
+    owner, moving, paused = (MANY_TITLES[:MANY_OWNER], MANY_TITLES[MANY_OWNER:MANY_OWNER + MANY_MOVING],
+                             MANY_TITLES[MANY_OWNER + MANY_MOVING:])
+    for n, title in enumerate(MANY_TITLES, 101):
+        issues = [{"issue": n, "stage": "building"}]
+        if title in owner:
+            seed.sprint(web, title, started=LONG_AGO, report=4 * MINUTE, asks=True, issues=issues)
+        elif title in moving:
+            seed.sprint(web, title, started=LONG_AGO, report=4 * MINUTE, issues=issues)
+        else:
+            seed.sprint(web, title, started=LONG_AGO, report=LONG_AGO - 3600,
+                        report_extra={"paused": "the lead freed its account for a release"}, issues=issues)
 
 
 def seed_desk_row_open(seed: _Seed, web: str) -> None:
@@ -328,6 +363,8 @@ BUSY_IDLE_RUNS = {31: [(10, _BUILD), (8, _STOP)], 32: [(9, _BUILD), (7, _STOP)],
 
 # The `desk-paused-delivery` run, by issue, in hours before now: issue 31's build is under way (no stop, no wait), so it moves.
 PAUSED_DELIVERY_RUNS = {31: [(0.2, _BUILD)]}
+# The `desk-many-rows` run: issue 102's build, under way for three hours, so the view carries `time` and the phone page draws the lane line (#2635).
+MANY_ROWS_RUNS = {102: [(3, _BUILD)]}
 
 
 _WAIT = {"event": "wait_started", "wait": "usage-limit"}

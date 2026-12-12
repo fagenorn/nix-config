@@ -37,7 +37,8 @@ its CI cannot deadlock against that job. The engine's verify step holds a slot a
 The memory budget (issue 2638, ADR-delivery-051). On a host whose declaration states `memory_budget_gib`, a long-lane run of any account but a
 `_github-runner-*` one is admitted by the pool of `build_slot`, whether or not `--build` was given: it takes its kind's
 charge through `build_slot.hold` once, then one of its repository's locks as below, and takes no verify slot and no
-`verify_memory` wait, so it is counted in no verify slot count. A `_github-runner-*` run keeps the `verify_slots` count and
+`verify_memory` wait, so it is counted in no verify slot count. The run's sampler (`verify_tree.TreePeak`) publishes each tree reading as the `used` of the claim of the
+pool slot the run took (`build_slot.publish_use`), never of an inherited slot, and a run with no pool slot publishes nothing. A `_github-runner-*` run keeps the `verify_slots` count and
 the `verify_memory` gate (that count then holds only CI runs, so CI never queues behind a session) and takes no build slot,
 `--build` or not, so a CI job never waits on the sessions that wait for it. The repository lock is shared by both paths, so a
 repository's limit holds across them. The short lane and a host without the member are unchanged.
@@ -127,6 +128,25 @@ file that cannot be made leaves the variable unset. An unbounded child's environ
 removed. At the bound the run reads the file before it signals the group and prints `SHORT_DOING_LINE` after
 `SHORT_BOUND_LINE`: the last member and the lock still waited on or the build still running, or that nothing was
 recorded. `--report` then carries the same fold as `"doing"` (`member`, `lock` and `build`, each a string or null).
+The run also writes the fold to its history line, in `at_bound` (issue 2716): `seconds` (the bound), `member`, `lock`
+and `build`, and `last_output`, the last non-empty line the command wrote to stdout or stderr, cut to 200 characters,
+null when it wrote none. To know it, a bounded child's stdout and stderr that are not terminals go through pipes that
+`agent_tools.delivery.output_tail` relays, byte for byte, to this process's own stdout and stderr in daemon threads; a
+stream that is a terminal is inherited as before and gives no line. The group is reaped and the relays joined (a short
+timeout) before the line is made, and a run that ends within its bound joins them too, so it loses no output. A run
+that passes has no `at_bound`.
+`at_bound` also names the machine at the bound (`agent_tools.delivery.bound_state`): `load_1min`, the 1-minute load;
+`disk_read_bytes_per_second` and `disk_write_bytes_per_second`, the disk rates over the last `DISK_WINDOW_SECONDS` of the
+run (or since the child started, for a shorter bound), each null when either of its two counter readings is missing;
+`held_slots`, `[{"slot": "verify-long" | "verify-short" | "build", "kind"}]` of every slot held then, the run's own
+included, the build slots counted by the host's declaration (none read without one), null when unreadable; and
+`switch_on`, whether a process holds the build slots' activation marker (the console's switch-on does through its
+platform rebuild; a hand `just switch` does not). The first counters reading is taken in `_wait_bounded` at the later of
+the child's start and `DISK_WINDOW_SECONDS` before the bound, so a run that ends sooner pays for none and is held in
+memory for the one run; the second, `held_slots` and `switch_on` are read right after the doing log and before the group
+is signalled, each reader with a short timeout. `VERIFY_SLOT_MACHINE`, a program that prints `{"load_1min",
+"read_bytes", "written_bytes"}`, replaces the load and disk readers, a test seam beside `VERIFY_SLOT_FOOTPRINT`. None of
+it changes the bound, the exit code or the lines printed.
 The file is removed when the run ends; a run killed by SIGKILL leaves it, and since its name carries the pid and the
 start time no later run reads it.
 
@@ -165,6 +185,11 @@ when the command never started, the run was shorter than the first read at 5 s o
 One sampler reads a tree: the run exports `AGENT_TREE_SAMPLED=<its pid>` to its command, and a run whose environment
 carries that variable naming a live pid starts no sampler, as an outer run's already reads its tree; it writes null
 peak keys and `tree_peak_outer` true (false otherwise, and in `--report` too). A dead pid is ignored and the run samples.
+A short run that had a declared prepare (see Prepare) that ended 0 also carries `prepare_started`, the UTC instant the
+prepare began (as `started`), and `prepare_seconds`, its run time to one decimal, timed on the monotonic clock around
+`_prepare`, on a run that passed and on one ended at its bound alike; a run with no prepare has neither key, nor does a
+line of an older generation, and a prepare that failed or was signalled records no line at all.
+A short run ended at its bound also carries `at_bound` (see Doing log); a run that passed, and an older line, has none.
 A setup or usage error records nothing.
 A failed append prints `HISTORY_FAILED_LINE` once and leaves the exit code alone. `--report PATH`
 writes the run's history entry, the same JSON object as its `history.jsonl` line, to PATH, plus
@@ -252,7 +277,9 @@ import subprocess
 import sys
 import time
 
-from agent_tools.delivery import bound_doing, host_admission, verify_history, verify_queue, verify_tree
+from agent_tools.delivery import (
+    bound_doing, bound_state, host_admission, output_tail, verify_history, verify_queue, verify_tree,
+)
 from agent_tools.hosts import build_slot
 from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
@@ -295,6 +322,7 @@ PREPARE_FAILED_LINE = "verify-slot: the prepare {argv} failed with exit {code}"
 BOUND_ENV = "VERIFY_SLOT_BOUND_SECONDS"
 BOUND_EXIT = 124
 SHORT_GRACE_SECONDS = 5.0
+DISK_WINDOW_SECONDS = 5.0  # the disk rates at the bound are those of at most this many last seconds
 
 _open_slot = verify_queue.open_shared
 _held = verify_queue.held
@@ -411,6 +439,9 @@ class _Run:
         self.bound_ended: int | None = None  # the bound a short command reached and was ended at
         self.doing_path: str | None = None  # the bounded child's doing log, removed when the run ends
         self.doing: dict[str, str | None] | None = None  # its fold, read at the bound before the group is signalled
+        self.relay: output_tail.Relay | None = None  # relays the bounded child's non-terminal output, keeping its last line
+        self.at_bound: dict | None = None  # what the run knew at the bound, written to its history line
+        self.first_reading: bound_state.Reading | None = None  # the disk counters read a few seconds before the bound
 
     def handle(self, signum: int, _frame: object) -> None:
         self.received = signum
@@ -836,6 +867,10 @@ def _end_group(child: subprocess.Popen, bound: int, run: _Run) -> int:
     """End a short child's whole group past its bound; the doing log is read and the group told before the report."""
     run.bound_ended = bound
     run.doing = bound_doing.doing(run.doing_path) if run.doing_path else {"member": None, "lock": None, "build": None}
+    reading = bound_state.counters()  # the machine at the bound, read before the group is told
+    read_rate, write_rate = bound_state.rates(run.first_reading, reading)
+    held = bound_state.held_slots(slot_dir(), build_slot.slot_dir(), _build_count())
+    switch = bound_state.switch_on(build_slot.slot_dir())
     _kill_group(child.pid, signal.SIGTERM)
     try:
         _say(SHORT_BOUND_LINE.format(bound=bound))
@@ -843,17 +878,35 @@ def _end_group(child: subprocess.Popen, bound: int, run: _Run) -> int:
     except OSError:  # a caller that closed its stderr still gets the group ended and its slot held
         os.dup2(os.open(os.devnull, os.O_WRONLY), 2)  # the unwritten text must not fail the exit flush
     _reap_group(child)
+    if run.relay is not None:
+        run.relay.join()
+    run.at_bound = {"seconds": bound, **run.doing,
+                    "last_output": run.relay.last_output() if run.relay is not None else None,
+                    "load_1min": reading.load_1min, "disk_read_bytes_per_second": read_rate,
+                    "disk_write_bytes_per_second": write_rate, "held_slots": held, "switch_on": switch}
     return BOUND_EXIT
+
+
+def _build_count() -> int | None:
+    """The host's declared build slot count, `None` without a declaration or when it cannot be read."""
+    try:
+        return build_slot.declared()
+    except Exception:  # a value that cannot be read costs the line that value and nothing else
+        return None
 
 
 def _wait_bounded(child: subprocess.Popen, bound: int, run: _Run) -> int:
     """The child's code, or `BOUND_EXIT` once it ran `bound` seconds and its group was ended."""
     end = time.monotonic() + bound
+    first = max(time.monotonic(), end - DISK_WINDOW_SECONDS)  # the disk counters are read here, so a short run pays nothing
     while (remaining := end - time.monotonic()) > 0:
         try:
+            if run.first_reading is None:
+                return child.wait(timeout=max(0.0, min(remaining, first - time.monotonic())))
             return child.wait(timeout=remaining)
         except subprocess.TimeoutExpired:
-            pass
+            if run.first_reading is None and time.monotonic() >= first:
+                run.first_reading = bound_state.counters()
     return _end_group(child, bound, run)
 
 
@@ -915,7 +968,8 @@ def _prepare(argv: list[str], run: _Run) -> int | None:
     return code or None
 
 
-def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: Path | None = None) -> int:
+def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: Path | None = None,
+               slot: build_slot.Slot | None = None) -> int:
     if run.received is not None:
         return 128 + run.received
     interactive = bound is not None and _owns_terminal()
@@ -936,13 +990,17 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
             env = verify_tree.sampled_env(env, os.getpid())  # a run inside the command starts no sampler of its own
         if bound is None:
             child = subprocess.Popen(argv, pass_fds=slots, env=env)
-        elif interactive:
-            # Its own group, made the terminal's foreground before it runs, so a read of stdin does not stop it.
-            child = subprocess.Popen(
-                argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()), pass_fds=slots,
-                env=env)
         else:
-            child = subprocess.Popen(argv, process_group=0, pass_fds=slots, env=env)
+            run.relay = output_tail.Relay()  # a stream that is not a terminal goes through it to the caller's own
+            out, err = run.relay.streams()
+            if interactive:
+                # Its own group, made the terminal's foreground before it runs, so a read of stdin does not stop it.
+                child = subprocess.Popen(
+                    argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()), pass_fds=slots,
+                    env=env, stdout=out, stderr=err)
+            else:
+                child = subprocess.Popen(argv, process_group=0, pass_fds=slots, env=env, stdout=out, stderr=err)
+            run.relay.start(child)
     except OSError as error:
         _say(f"verify-slot: cannot start {argv[0]}: {error}")
         return CANNOT_START_EXIT
@@ -953,7 +1011,8 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
     if run.received is not None:
         run.handle(run.received, None)
     first, interval = verify_tree.schedule()
-    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval)
+    publish = None if slot is None or slot.inherited else (lambda used: build_slot.publish_use(slot, used))  # the claim of the slot this run took
+    sampler = None if outer else verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval, on_reading=publish)
     if sampler is not None:
         sampler.start()
     try:
@@ -963,6 +1022,11 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
             # interrupt goes to the child's foreground group alone, so the wrapper never learns of it.
             _reap_group(child)
     finally:
+        if run.relay is not None:
+            if run.bound_ended is not None or interactive or run.received is not None:
+                run.relay.join()  # the group was ended, so a command that ended loses none of its output
+            else:
+                run.relay.finish()  # a passing command's background member keeps its output, and is not waited for
         if sampler is not None:
             run.tree = sampler.stop()
         if interactive:
@@ -1039,21 +1103,27 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
     waited, held_seconds = 0.0, None
     revision: tuple[str | None, str | None, str | None] | None = None
     build_held = contextlib.ExitStack()
+    pool_slot = None
     remaining = wait_limit
+    prepare_started: datetime | None = None
+    prepare_seconds: float | None = None
     try:
-        if short is not None and short[2] is not None and (prepared := _prepare(short[2], run)) is not None:
-            return prepared
         if short is not None and short[2] is not None:
+            prepare_started, prepare_begin = datetime.now(timezone.utc), time.monotonic()
+            if (prepared := _prepare(short[2], run)) is not None:
+                return prepared  # a prepare that failed or was signalled records nothing
             # The prepare is no history entry's wait or hold: the run starts when it has ended.
-            started = datetime.now(timezone.utc)
             begin = taken = time.monotonic()
+            prepare_seconds = begin - prepare_begin
+            started = datetime.now(timezone.utc)
         try:
             if (build and short is None and (pooled or not budgeted)) or pooled:
-                build_held.enter_context(build_slot.hold(
+                taken_slot = build_held.enter_context(build_slot.hold(
                     None if declaration is None else build_slot.count(declaration),
                     on_wait=lambda: None if budgeted else _say(BUILD_WAITING_LINE.format(count=build_slot.count(declaration))),
                     on_waited=lambda: None, wait_limit=wait_limit, stop=lambda: run.received is not None, live=live,
                     kind=verify_history.job_kind(group, argv), say=lambda text: _say(f"verify-slot: {text}")))
+                pool_slot = taken_slot if pooled else None  # only the pool's own slot carries a claim of this run
                 remaining = None if wait_limit is None else max(0.0, wait_limit - (time.monotonic() - begin))
         except (build_slot.NoBuildSlot, build_slot.WaitStopped) as error:
             acquired = True
@@ -1080,7 +1150,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
         if held is None:
             return code
         revision = repository_revision(Path.cwd())
-        code = _run_child(argv, run, bound, directory)
+        code = _run_child(argv, run, bound, directory, pool_slot)
         return code
     finally:
         if held is not None:
@@ -1105,6 +1175,8 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                                          tree_peak_outer=run.tree_outer,
                                          head=head, tree=tree, directory=subdirectory,
                                          account=account,
+                                         prepare_started=prepare_started, prepare_seconds=prepare_seconds,
+                                         at_bound=run.at_bound,
                                          selection={name: os.environ[name] for name in
                                                     (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV,
                                                      *verified_tree.SELECTION_ENVIRONMENT)

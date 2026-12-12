@@ -13,6 +13,8 @@ import io
 import json
 import os
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -20,7 +22,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, issue_branch, run_retire
-from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.guard_policy_world import REPO_ROOT, install_platform_manifest_in_environ
 from tests.test_engine_deliver_on_dotnet import EngineProject
 
 TIER = "integration"  # the branch state is read through git in a project with an origin
@@ -335,6 +337,64 @@ class ClaimFailureTest(BranchWorldCase):
         self.assertIn("could not be ended", said["reason"])
         self.assertEqual((run / "events.jsonl").read_bytes(), before)
 
+    def test_a_timeout_taking_the_mark_back_keeps_the_cause_and_names_the_mark(self):
+        run = self.seed(2607)
+        self.stand_in("#!/bin/sh\necho '{\"verdict\":\"failed\"}'\n")
+        before = (run / "events.jsonl").read_bytes()
+        real = run_retire._git
+
+        def git(root, *words):
+            if "--unset" in words:
+                raise subprocess.TimeoutExpired(["git"], run_retire.GIT_SECONDS)
+            return real(root, *words)
+
+        with mock.patch.object(run_retire, "_git", git):
+            code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        said = json.loads(out)
+        self.assertEqual(said["verdict"], "error")
+        self.assertIn("could not be ended", said["reason"])
+        self.assertIn(f"git could not take the mark of {BRANCH} back", said["reason"])
+        self.assertIn("timed out", said["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+
+    def test_a_mark_that_git_cannot_write_is_reported_and_the_run_is_left_unchanged(self):
+        run = self.seed(2607)
+        git_dir = Path(self.project.world.git(self.project.root, "rev-parse", "--absolute-git-dir").strip())
+        (git_dir / "config.lock").write_text("", encoding="utf-8")  # git cannot write the mark while this exists
+        before = (run / "events.jsonl").read_bytes()
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        said = json.loads(out)
+        self.assertEqual(said["verdict"], "error")
+        self.assertIn(f"git could not mark {BRANCH} retired", said["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+        self.assertFalse(self.claims.exists())
+        self.assertEqual(issue_branch.retired_branches(str(self.project.root)), set())
+        with self.project.inside():
+            self.assertFalse(engine_housekeeping.history_path().exists())
+
+
+class GitTimeoutTest(BranchWorldCase):
+    def test_a_git_timeout_prints_one_error_line_and_no_traceback(self):
+        run = self.seed(2607)
+        before = (run / "events.jsonl").read_bytes()
+        timeout = subprocess.TimeoutExpired(["git"], run_retire.GIT_SECONDS)
+
+        with mock.patch.object(run_retire, "_git", side_effect=timeout):
+            code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 1, out)
+        self.assertEqual(json.loads(lines[0])["verdict"], "error")
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+
 
 class DryRunTest(BranchWorldCase):
     def snapshot(self, run: Path) -> dict:
@@ -375,3 +435,13 @@ class DryRunTest(BranchWorldCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.status(2607)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
         self.assertNotEqual((run / "events.jsonl").read_bytes(), before["run"]["events.jsonl"])
+
+
+class ImportTest(unittest.TestCase):
+    def test_run_retire_imports_in_a_fresh_interpreter_with_no_import_loop_through_issue_branch(self):
+        with tempfile.TemporaryDirectory() as empty:
+            done = subprocess.run([sys.executable, "-c", "import agent_tools.delivery.run_retire"], cwd=empty,
+                                  env={"PYTHONPATH": str(REPO_ROOT / "python"), "PATH": os.environ["PATH"]},
+                                  capture_output=True, text=True, timeout=60, check=False)
+
+        self.assertEqual((done.returncode, done.stderr), (0, ""))

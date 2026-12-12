@@ -29,7 +29,7 @@ JUSTFILE = Path(__file__).resolve().parents[1] / "justfile"
 STATES_RUN = '-m tests.console_screenshots --out "$dir" || code=$?'
 MOMENTS_RUN = '-m tests.console_screenshot_desk_moments --out "$dir" || code=$?'
 PHONE_RUN = ('-m tests.console_screenshots --out "$dir" --states desk-rows,desk-row-open,stopped-runs --widths 390 || code=$?')
-LANES_RUN = '-m tests.console_screenshots --out "$dir" --states desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery --widths 1440,390 || code=$?'
+LANES_RUN = '-m tests.console_screenshots --out "$dir" --states desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery,desk-many-rows,desk-many-rows-open --widths 1440,390 || code=$?'
 ACTIVATION_RUN = '-m tests.console_screenshots --out "$dir" --states activation-cards-open,activation-cards --widths 1440,390 || code=$?'
 STEP_RUN = '-m tests.console_screenshots --out "$dir" --states manager-in-step,manager-step-read --widths 1440,390 || code=$?'
 UP_TO_DATE_RUN = '-m tests.console_screenshot_not_up_to_date --out "$dir" || code=$?'
@@ -132,7 +132,7 @@ class DeskMomentsCommandTest(unittest.TestCase):
 
     def test_the_recipe_exits_with_the_status_of_whichever_command_failed_and_runs_every_command(self):
         ran = ["tests.console_screenshots", "tests.console_screenshot_desk_moments",
-               "tests.console_screenshots desk-rows,desk-row-open,stopped-runs 390", "tests.console_screenshots desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery 1440,390",
+               "tests.console_screenshots desk-rows,desk-row-open,stopped-runs 390", "tests.console_screenshots desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery,desk-many-rows,desk-many-rows-open 1440,390",
                "tests.console_screenshots activation-cards-open,activation-cards 1440,390",
                "tests.console_screenshots manager-in-step,manager-step-read 1440,390",
                "tests.console_screenshot_not_up_to_date",

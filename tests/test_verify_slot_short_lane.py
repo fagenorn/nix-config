@@ -21,7 +21,8 @@ from io import StringIO
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import verify_queue, verify_slot
+from agent_tools.delivery import verify_history, verify_queue, verify_slot
+from agent_tools.hosts import build_slot, slot_ancestry
 from agent_tools.delivery.verify_slot import (
     DEFERRING_LINE, QUEUED_LINE, REPORT_SKIPPED_LINE, SAME_REPOSITORY_LINE, SLOT_DIR_ENV,
     WAITING_LINE)
@@ -468,7 +469,24 @@ if mode == "lock":
         fcntl.flock(handle, fcntl.LOCK_EX)
 else:
     bound_doing.note("build", "fixture#build", "running")
+    for line in ("first line", "last words before the stall"):
+        print(line, file=sys.stderr, flush=True)
     time.sleep(60)
+"""
+
+
+# A machine reader whose counters grow on each call, standing in for `VERIFY_SLOT_MACHINE`.
+GROWING_MACHINE = """#!{python}
+import json, sys
+path = {counter!r}
+try:
+    with open(path) as handle:
+        calls = int(handle.read() or 0)
+except FileNotFoundError:
+    calls = 0
+with open(path, "w") as handle:
+    handle.write(str(calls + 1))
+print(json.dumps({{"load_1min": 2.5, "read_bytes": 1000 + calls * 8000000, "written_bytes": 2000 + calls * 20000000}}))
 """
 
 
@@ -480,27 +498,70 @@ class DoingTest(SlotHarness, unittest.TestCase):
         self.assertEqual(code, verify_slot.BOUND_EXIT, err)
         lines = err.splitlines()
         (bound,) = [at for at, line in enumerate(lines) if "ran past its 1s bound" in line]
+        self.before = lines[:bound]
         return lines[bound + 1:], json.loads(report.read_text())
 
     def test_a_command_ended_at_its_bound_names_its_member_and_the_lock_it_waited_on_or_the_build_it_ran(self):
         lock = Path(self.home) / "fixture.lock"
         lock.write_text("")
         waits, builds = ([sys.executable, "-c", NOTING_CHILD, mode, str(lock)] for mode in ("lock", "build"))
-        self.declare(verify_short_lane={
-            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [waits, builds]}})
+        quick = [sys.executable, "-c", "import sys; open(sys.argv[1] + '/built', 'w').close()", str(self.marks)]
+        self.declare(build_slots=1, verify_short_lane={
+            "slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [waits, {"argv": builds, "prepare": quick}]}})
         alpha = self.repository("alpha", "git@github.com:example/alpha.git")
-        with open(lock) as held:
+        machine = Path(self.home) / "machine"
+        machine.write_text(GROWING_MACHINE.format(python=sys.executable, counter=str(Path(self.home) / "machine-calls")))
+        machine.chmod(0o755)
+        build_directory = Path(self.home) / "build-slots"
+        build_directory.mkdir()
+        slot = os.open(build_directory / slot_ancestry.SLOT_FILE.format(index=0), os.O_RDWR | os.O_CREAT, 0o666)
+        self.addCleanup(os.close, slot)
+        fcntl.flock(slot, fcntl.LOCK_EX)
+        build_slot._write(slot, build_slot._claim_bytes(build_slot.Claim("example/beta just build", 1, time.time())))
+        marker = build_slot._hold_activation(build_directory)
+        self.addCleanup(os.close, marker)
+        with mock.patch.dict(os.environ, {"VERIFY_SLOT_MACHINE": str(machine)}), open(lock) as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             after, report = self.ended_at_its_bound(waits, alpha)
         self.assertTrue(after[0].startswith("verify-slot:"), after)
         self.assertIn("fixture-member", after[0])
         self.assertIn(str(lock), after[0])
         self.assertEqual(report["doing"], {"member": "fixture-member", "lock": str(lock), "build": None})
-        after, report = self.ended_at_its_bound(builds, alpha)
+        with mock.patch.dict(os.environ, {"VERIFY_SLOT_MACHINE": str(machine)}):
+            after, report = self.ended_at_its_bound(builds, alpha)
         self.assertIn("fixture-member", after[0])
         self.assertIn("fixture#build", after[0])
         self.assertEqual(report["doing"], {"member": "fixture-member", "lock": None, "build": "fixture#build"})
+        self.assertEqual(self.before[-2:], ["first line", "last words before the stall"],
+                         "the caller's stderr lacks the child's lines before the bound line")
         self.assertEqual(list(self.slots.glob("*doing*")), [])
+        killed_waits, killed_builds = self.history()
+        doing_keys = ("member", "lock", "build", "last_output")
+        self.assertEqual({key: value for key, value in killed_builds.get("at_bound", {}).items() if key in doing_keys},
+                         {"member": "fixture-member", "lock": None, "build": "fixture#build",
+                          "last_output": "last words before the stall"}, "the builds line lacks its at_bound")
+        self.assertEqual(killed_builds["at_bound"]["seconds"], 1)
+        self.assertEqual({key: value for key, value in killed_waits.get("at_bound", {}).items() if key in doing_keys},
+                         {"member": "fixture-member", "lock": str(lock), "build": None, "last_output": None},
+                         "the waits line lacks its at_bound")
+        self.assertEqual(report["at_bound"], killed_builds["at_bound"])
+        self.assertTrue((self.marks / "built").exists())
+        self.assertIn("prepare_seconds", killed_builds, "the killed run's history line lacks its prepare")
+        self.assertIsInstance(killed_builds["prepare_seconds"], float)
+        self.assertLessEqual(killed_builds["prepare_started"], killed_builds["started"])
+        self.assertEqual(killed_builds["exit"], verify_slot.BOUND_EXIT)
+        self.assertNotIn("prepare_seconds", killed_waits)
+        self.assertNotIn("prepare_started", killed_waits)
+        state = killed_builds["at_bound"]
+        self.assertEqual(state.get("load_1min"), 2.5, "the builds line lacks the machine's load at the bound")
+        self.assertGreater(state.get("disk_read_bytes_per_second") or 0, 0, "the machine's read rate is missing")
+        self.assertGreater(state.get("disk_write_bytes_per_second") or 0, 0, "the machine's write rate is missing")
+        held_slots = state.get("held_slots") or []
+        self.assertIn({"slot": "build", "kind": "example/beta just build"}, held_slots, "the held build slot is missing")
+        self.assertIn({"slot": "verify-short", "kind": killed_builds["kind"]}, held_slots,
+                      "the run's own verify slot is missing or lacks its kind")
+        self.assertTrue(killed_builds["kind"])
+        self.assertIs(state.get("switch_on"), True, "the switch-on marker is not seen")
 
 
 PREPARED_COMMAND = """
@@ -534,13 +595,116 @@ class PrepareTest(SlotHarness, unittest.TestCase):
     def test_a_prepare_run_time_is_not_the_commands_wait(self):
         command = [sys.executable, "-c", PREPARED_COMMAND, str(self.marks)]
         slow = [sys.executable, "-c", SLOW_PREPARE, str(self.marks)]
+        plain = [sys.executable, "-c", "pass"]
         self.declare(verify_short_lane={"slots": 1, "bound_seconds": 1, "commands": {"example/alpha": [
-            {"argv": command, "prepare": slow}]}})
+            {"argv": command, "prepare": slow}, plain]}})
         alpha = self.repository("alpha", "git@github.com:example/alpha.git")
         report = self.marks / "prepare-report.json"
         code, err = self.finish(self.start("prepared", "--report", str(report), argv=command, cwd=alpha), timeout=20)
         self.assertEqual(code, 0, err)
         self.assertLess(json.loads(report.read_text())["waited_seconds"], 1.0)  # the prepare took 2 s
+        code, err = self.finish(self.start("plain", argv=plain, cwd=alpha), timeout=20)
+        self.assertEqual(code, 0, err)
+        prepared, unprepared = self.history()
+        self.assertGreaterEqual(prepared["prepare_seconds"], 2.0)
+        self.assertLessEqual(prepared["prepare_started"], prepared["started"])
+        # The entry keys before the prepare fields (verify_history's docstring): a passing run gains only these two.
+        before = {"ci", "command", "command_digest", "ended_micros", "exit", "head", "held_seconds", "kind", "lane",
+                  "owner", "place", "repository", "started", "started_micros", "tree", "tree_peak_at",
+                  "tree_peak_bytes", "tree_peak_outer", "waited_seconds"}
+        self.assertEqual(set(prepared), before | {"prepare_started", "prepare_seconds"})
+        self.assertEqual(set(unprepared), before)
+
+
+ALTERNATING_CHILD = """
+import sys
+for number in range(1500):
+    sys.stdout.write(f"out {number}\\n")
+    sys.stdout.flush()
+    sys.stderr.write(f"err {number}\\n")
+    sys.stderr.flush()
+sys.stdout.write("out unfinished")
+sys.stderr.write("err unfinished")
+"""
+
+
+class RelayTest(SlotHarness, unittest.TestCase):
+    """A command that passes within its bound gives its caller all its output, through the relay (issue 2716)."""
+
+    def run_passing(self, **streams):
+        """Run ALTERNATING_CHILD as a short command with the given stdout and stderr; its child lines, per stream."""
+        argv = [sys.executable, "-c", ALTERNATING_CHILD]
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": 30, "commands": {"example/alpha": [argv]}})
+        alpha = self.repository("alpha", "git@github.com:example/alpha.git")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", *argv],
+            env=self.env(), cwd=alpha, text=True, **streams)
+        self.procs.append(proc)
+        out, err = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0, err)
+        mine = lambda text: [line for line in (text or "").split("\n") if not line.startswith("verify-slot:")]
+        return mine(out), mine(err)
+
+    def test_a_passing_command_gives_its_caller_all_its_stdout_and_stderr_complete(self):
+        out, err = self.run_passing(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(out, [*(f"out {number}" for number in range(1500)), "out unfinished"])
+        self.assertEqual(err, [*(f"err {number}" for number in range(1500)), "err unfinished"])
+
+    def test_a_caller_that_merged_the_streams_gets_them_in_the_order_the_command_wrote_them(self):
+        merged, _ = self.run_passing(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        expected = [line for number in range(1500) for line in (f"out {number}", f"err {number}")]
+        self.assertEqual(merged, expected + ["out unfinishederr unfinished"])
+
+    def declared(self, argv, bound=30):
+        self.declare(verify_short_lane={"slots": 1, "bound_seconds": bound, "commands": {"example/alpha": [argv]}})
+        return self.repository("alpha", "git@github.com:example/alpha.git")
+
+    def test_a_passing_command_that_leaves_a_member_holding_its_output_is_not_waited_for_and_keeps_that_output(self):
+        go = self.marks / "go"
+        self.addCleanup(go.touch)  # the background member ends with the test
+        script = f"(while [ ! -e {shlex.quote(str(go))} ]; do sleep 0.05; done; echo late; echo late-err >&2) & echo first"
+        argv = ["sh", "-c", script]
+        alpha = self.declared(argv)
+        # The run's relay waits up to a minute for a pipe to close, so a run that waits for the member's pipe is seen at once.
+        runner = ("import sys; from agent_tools.delivery import output_tail, verify_slot; "
+                  "output_tail.JOIN_SECONDS = 60.0; sys.exit(verify_slot.main(sys.argv[1:]))")
+        proc = subprocess.Popen([sys.executable, "-c", runner, "run", "--", *argv], env=self.env(), cwd=alpha,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.procs.append(proc)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.stderr.close)
+        self.assertEqual(proc.stdout.readline(), "first\n")
+        self.assertEqual(proc.wait(timeout=15), 0, "the run waited for the background member's pipe")
+        go.touch()
+        self.assertEqual(proc.stdout.read(), "late\n", "the member's later stdout was cut off")
+        self.assertIn("late-err\n", proc.stderr.read(), "the member's later stderr was cut off")
+
+    def test_a_caller_whose_reader_has_gone_ends_the_command_as_a_write_to_it_would_have(self):
+        argv = ["sh", "-c", "while :; do echo line; sleep 0.05; done"]
+        alpha = self.declared(argv, bound=20)
+        proc = subprocess.Popen([sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", *argv],
+                                env=self.env(), cwd=alpha, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.procs.append(proc)
+        proc.stdout.close()  # the reader of `verify-slot run ... | head -1` is gone
+        self.assertEqual(proc.wait(timeout=15), 128 + signal.SIGPIPE)
+
+
+class HistoryRedactionTest(unittest.TestCase):
+    """The history file is readable by every account, so a credential in the last output line is not stored (issue 2716)."""
+
+    def test_the_last_output_line_is_stored_with_its_credentials_redacted(self):
+        started = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        lines = {"curl --token s3cret-one https://x.invalid": "curl --token <redacted> https://x.invalid",
+                 "GITHUB_TOKEN=s3cret-two build": "GITHUB_TOKEN=<redacted> build",
+                 "clone https://bot:s3cret-three@host.invalid/r.git": "clone https://bot:<redacted>@host.invalid/r.git",
+                 "compiling unit 4 of 9": "compiling unit 4 of 9"}
+        for last, stored in lines.items():
+            line = verify_history.entry("example/alpha", ["just", "check"], started, 0.0, 1.0, 124, None,
+                                        at_bound={"seconds": 1, "last_output": last})
+            self.assertEqual(line["at_bound"]["last_output"], stored)
+        line = verify_history.entry("example/alpha", ["just", "check"], started, 0.0, 1.0, 124, None,
+                                    at_bound={"seconds": 1, "last_output": None})
+        self.assertIsNone(line["at_bound"]["last_output"])
 
 
 class _OffsetClock:

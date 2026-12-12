@@ -24,7 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.delivery import (
-    brief_evidence, engine, engine_ledger, engine_session, engine_shell, engine_stop, procedure_check,
+    engine, engine_ledger, engine_session, engine_shell, engine_standards, engine_stop, procedure_check,
 )
 from agent_tools.delivery.engine_session import (
     NOT_STARTED, ROLE_BOUNDS, Answer, Bounds, Reading, Role, RoleError, diagnostic, launch,
@@ -656,7 +656,7 @@ def standards_suffix(project: EngineProject) -> str:
     standards paths, each resolved under the project's real root."""
     paths = json.loads((project.root / ".agents/project.json").read_text("utf-8"))["bindings"]["paths"]["standards"]
     root = os.path.realpath(project.root)
-    return "\n\n" + brief_evidence.standards_section([os.path.join(root, path) for path in paths])
+    return "\n\n" + engine_standards.standards_section([os.path.join(root, path) for path in paths])
 
 
 def install_stub(project: EngineProject, canned: Path | bytes, exit: int | str = 0,

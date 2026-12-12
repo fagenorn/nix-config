@@ -26,7 +26,13 @@ does not overlap it.
 `effective_budget(declared_gib, records, now)` is the declared `memory_budget_gib` less the 7-day `ci_held_peak`, never under
 `MIN_CHARGE_BYTES`. Nothing is counted as already within the declared figure: the 04:24 derivation of the figure held no CI line.
 
-`next_start(held, line, budget, floor, admitted, passed, alone, waited)` answers which waiter of `line` may start now, as its index, or
+`most_free`, `never_fits`, `runs_alone`, `reserver` and `next_start` (and the `Admission` methods of those names) take `freeing`, the
+memory each holder frees when it ends, in the order of `held` (`held` itself when none is given). The caller works it out per holder:
+the holder's measured use while that use is fresh (written within `FLOOR_STALE_SECONDS`, and not ahead of now), else its charge, so a
+holder that samples nothing counts at its charge. The never-fits judgement counts `freeing`; the budget sum and the `admitted` and
+`passed` charges stay on charges. A use under a charge makes a job that fits only beside the charge a never-fit one.
+
+`next_start(held, line, budget, floor, admitted, passed, alone, waited, freeing)` answers which waiter of `line` may start now, as its index, or
 None. `held` is the charge of each running holder, `line` the charges of the waiters in service order, `floor` a `FloorReading`,
 `admitted` the charges of the holders admitted at or after the reading's `available_at`, `passed` the charges of the holders that
 arrived after the reserving waiter (the ones that started past it), `alone` whether a holder runs alone and `waited` the seconds the
@@ -38,7 +44,7 @@ starving. Nothing starts while `alone` is true. A waiter may start when
 - and, for a waiter after the reserving one, the reserving waiter's charge, which it reserves because that waiter cannot start, fits
   beside its own and beside the `passed` charges. The reserving waiter is the first whose charge can ever fit (`never_fits`): it is
   the first waiter, unless that one's charge is more than the most that can be free above the floor even with every holder ended
-  (`most_free`, the reading less the floor plus the held charges). Only it reserves. The holders it waits on are not added to
+  (`most_free`, the reading less the floor plus what the holders free once they end: the `freeing` of each, below). Only it reserves. The holders it waits on are not added to
   that sum, as it does not fit beside them and no later job could ever pass; the `passed` ones are, so the jobs that start past it
   never hold more than the budget less its charge, and it starts once the holders ahead of it end, however many small jobs follow.
   It also fits in free memory (the reading less the floor and the `admitted` charges) beside that charge, so a stream of small jobs
@@ -59,7 +65,7 @@ and is never starved.
 stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
 `FLOOR_STALE_SECONDS` old, or ahead of `now`, as `verify_slot.memory_wait` reads it), the `Admission` is a count: `FALLBACK_COUNT` (four)
 holders at once, never unlimited and never by memory, and never while a holder runs alone: a held alone claim admits nothing on
-this count either. It writes one stderr line naming the input that failed, once per process
+this count either. The `Admission` records the failed input's name in `unread`, for the waiting words. It writes one stderr line naming the input that failed, once per process
 (`_fallback_said`, which lives as long as the process), however many decisions follow.
 """
 
@@ -202,38 +208,40 @@ def effective_budget(declared_gib: float, records: Iterable[Mapping], now: float
     return max(MIN_CHARGE_BYTES, round(declared_gib * GIB) - ci_held_peak(records, now - WINDOW_SECONDS, now))
 
 
-def most_free(held: Sequence[int], floor: FloorReading) -> int:
-    """The most memory that can be free above the floor: the reading less the floor, plus what the holders hold, which is free
-    once they end."""
-    return floor.available_bytes - floor.floor_bytes + sum(held)
+def most_free(held: Sequence[int], floor: FloorReading, freeing: Sequence[int] | None = None) -> int:
+    """The most memory that can be free above the floor: the reading less the floor, plus what the holders free once they end.
+    `freeing` is that per holder (`held` when None): a holder's measured use while its reading is fresh, else its charge."""
+    return floor.available_bytes - floor.floor_bytes + sum(held if freeing is None else freeing)
 
 
-def never_fits(charge: int, held: Sequence[int], floor: FloorReading) -> bool:
+def never_fits(charge: int, held: Sequence[int], floor: FloorReading, freeing: Sequence[int] | None = None) -> bool:
     """True when `charge` is more than `most_free`, so no ending of the holders can make room for it; never on a reading that is not
     `settled`, which may not show the memory a holder that ended since has freed."""
-    return floor.settled and charge > most_free(held, floor)
+    return floor.settled and charge > most_free(held, floor, freeing)
 
 
-def runs_alone(charge: int, held: Sequence[int], floor: FloorReading) -> bool:
+def runs_alone(charge: int, held: Sequence[int], floor: FloorReading, freeing: Sequence[int] | None = None) -> bool:
     """True when a first waiter charged `charge` starts alone: nothing is held and its charge never fits the floor."""
-    return not held and never_fits(charge, held, floor)
+    return not held and never_fits(charge, held, floor, freeing)
 
 
-def reserver(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading) -> int | None:
+def reserver(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading,
+             freeing: Sequence[int] | None = None) -> int | None:
     """The index in `line` of the waiter that reserves when none starts: the first whose charge can ever fit, else None."""
     for index, raw in enumerate(line):
-        if not never_fits(min(raw, budget), held, floor):
+        if not never_fits(min(raw, budget), held, floor, freeing):
             return index
     return None
 
 
 def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: FloorReading, admitted: Sequence[int],
-               passed: Sequence[int] = (), alone: bool = False, waited: float = 0.0) -> int | None:
+               passed: Sequence[int] = (), alone: bool = False, waited: float = 0.0,
+               freeing: Sequence[int] | None = None) -> int | None:
     """The index in `line` of the first waiter that may start now, or None (see the module docstring)."""
     if alone or len(held) >= MAX_HOLDERS:
         return None
-    if line and never_fits(min(line[0], budget), held, floor):  # the first waiter runs alone
-        if runs_alone(min(line[0], budget), held, floor):
+    if line and never_fits(min(line[0], budget), held, floor, freeing):  # the first waiter runs alone
+        if runs_alone(min(line[0], budget), held, floor, freeing):
             return 0
         if waited >= ALONE_PASS_SECONDS:
             return None  # the line drains for it
@@ -246,7 +254,7 @@ def next_start(held: Sequence[int], line: Sequence[int], budget: int, floor: Flo
         if (taken + charge <= budget and charge <= free
                 and (reserved is None or (reserved + behind + charge <= budget and reserved + charge <= free))):
             return index
-        if reserved is None and not never_fits(charge, held, floor):
+        if reserved is None and not never_fits(charge, held, floor, freeing):
             reserved = charge
     return None
 
@@ -266,6 +274,7 @@ class Admission:
     budget: int | None
     table: Mapping[str, int] = field(default_factory=dict)
     floor: FloorReading | None = None
+    unread: str | None = None  # on the count fallback, the name of the input that failed (`fallback`)
 
     def charge(self, kind: str) -> int:
         """The bytes `kind` is charged, `UNMEASURED_BYTES` for a kind the history does not measure, capped at the budget."""
@@ -273,13 +282,14 @@ class Admission:
         return raw if self.budget is None else min(raw, self.budget)
 
     def next_start(self, held: Sequence[int], line: Sequence[int], admitted: Sequence[int] = (),
-                   passed: Sequence[int] = (), alone: bool = False, waited: float = 0.0) -> int | None:
+                   passed: Sequence[int] = (), alone: bool = False, waited: float = 0.0,
+                   freeing: Sequence[int] | None = None) -> int | None:
         """The index in `line` of the waiter that may start now, or None (`next_start` by memory, else the count)."""
         if alone:
             return None  # nothing is admitted while a holder runs alone, by memory or by the count
         if self.budget is None or self.floor is None:
             return 0 if line and len(held) < FALLBACK_COUNT else None
-        return next_start(held, line, self.budget, self.floor, admitted, passed, alone, waited)
+        return next_start(held, line, self.budget, self.floor, admitted, passed, alone, waited, freeing)
 
     def alone_fits(self, charge: int, since: float | None) -> bool:
         """True when a claim that runs alone, charged `charge` and admitted at `since`, would now fit as an ordinary job: a reading
@@ -287,15 +297,15 @@ class Admission:
         return (self.budget is not None and self.floor is not None and since is not None and self.floor.available_at > since
                 and min(charge, self.budget) <= self.floor.available_bytes - self.floor.floor_bytes)
 
-    def reserver(self, held: Sequence[int], line: Sequence[int]) -> int | None:
+    def reserver(self, held: Sequence[int], line: Sequence[int], freeing: Sequence[int] | None = None) -> int | None:
         """The index in `line` of the waiter that reserves (`reserver`); the first when the count decides."""
         if self.budget is None or self.floor is None:
             return 0 if line else None
-        return reserver(held, line, self.budget, self.floor)
+        return reserver(held, line, self.budget, self.floor, freeing)
 
-    def runs_alone(self, held: Sequence[int], charge: int) -> bool:
+    def runs_alone(self, held: Sequence[int], charge: int, freeing: Sequence[int] | None = None) -> bool:
         """True when a first waiter charged `charge` starts alone (`runs_alone`); never on a count."""
-        return self.budget is not None and self.floor is not None and runs_alone(min(charge, self.budget), held, self.floor)
+        return self.budget is not None and self.floor is not None and runs_alone(min(charge, self.budget), held, self.floor, freeing)
 
 
 def _read_history(directory: Path) -> list[dict]:
@@ -345,7 +355,7 @@ def fallback(name: str, why: str) -> Admission:
     if not _fallback_said:
         _fallback_said = True
         print(FALLBACK_LINE.format(name=name, why=why, count="four"), file=sys.stderr)
-    return Admission(None)
+    return Admission(None, unread=name)
 
 
 def inputs(declaration: dict, directory: Path, now: float) -> Admission | None:
