@@ -1,5 +1,6 @@
 """The spend record (#2619): the SQLite store under the spend reader."""
 
+import json
 import os
 import sqlite3
 import stat
@@ -7,8 +8,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agent_tools.console import spend_record
-from agent_tools.console.spend import Key, Tokens
+from agent_tools.console import spend, spend_record
+from agent_tools.console.spend import SESSION, Key, Tokens
 
 TIER = "fast"
 
@@ -122,6 +123,62 @@ class RecordStoreTest(unittest.TestCase):
         self.assertEqual(record.delete_file("/t/a.jsonl"), ["new"])
         self.assertEqual((record.files(), record.lookup_parts(["new"])), ({}, {}))
         record.close()
+
+
+def assistant(mid, sid, input):
+    line = {"type": "assistant", "sessionId": sid, "timestamp": f"{DAY}T10:00:00.000Z",
+            "message": {"id": mid, "model": "claude-sonnet-4-6", "usage": {"input_tokens": input}}}
+    return (json.dumps(line) + "\n").encode()
+
+
+def priced_input(count):
+    return spend.priced("claude-sonnet-4-6", {"input_tokens": count})
+
+
+class RecordReaderTest(unittest.TestCase):
+    FILES, IDS = 4, 50
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.tmp = Path(folder.name)
+        slug = self.tmp / "projects" / "-srv-p00"
+        slug.mkdir(parents=True)
+        # File k holds 49 ids of its own (input n each) and the id SHARED, whose usage grows with k.
+        for k in range(1, self.FILES + 1):
+            lines = [assistant(f"M{k}-{n}", f"s{k}", n) for n in range(1, self.IDS)]
+            (slug / f"s{k}.jsonl").write_bytes(b"".join(lines + [assistant("SHARED", f"s{k}", 10 * k)]))
+
+    def expected(self):
+        """Each id once, from the data; SHARED under the first file's key at its largest usage."""
+        totals = {Key(DAY, f"s{k}", None, None, SESSION):
+                  sum((priced_input(n) for n in range(1, self.IDS)), Tokens())
+                  for k in range(1, self.FILES + 1)}
+        first = Key(DAY, "s1", None, None, SESSION)
+        totals[first] += priced_input(10 * self.FILES)
+        return totals
+
+    def assert_totals(self, totals):
+        expected = self.expected()
+        self.assertEqual(set(totals), set(expected))
+        for key, tokens in expected.items():
+            self.assertEqual(totals[key].input, tokens.input)
+            self.assertAlmostEqual(totals[key].dollars, tokens.dollars)
+
+    def test_after_a_read_the_reader_holds_at_most_one_files_message_ids(self):
+        record = self.tmp / "spend-record.sqlite3"
+        reader = spend.SpendReader(record=record)
+        self.addCleanup(reader.close)
+        reader.read([self.tmp / "projects"], DAY)
+        self.assertGreater(reader.held_message_ids(), 0)
+        self.assertLessEqual(reader.held_message_ids(), self.IDS)
+        self.assert_totals(reader.snapshot().totals)
+
+        again = spend.SpendReader(record=record)
+        self.addCleanup(again.close)
+        again.read([self.tmp / "projects"], DAY)
+        self.assertLessEqual(again.held_message_ids(), self.IDS)
+        self.assert_totals(again.snapshot().totals)
 
 
 if __name__ == "__main__":

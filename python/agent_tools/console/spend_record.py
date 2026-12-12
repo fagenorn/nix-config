@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import weakref
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -115,6 +116,7 @@ class SpendRecord:
         self._keys: dict[int, spend.Key] = {}
         if path is None:
             self._db, self.fresh = self._create(":memory:"), True
+            self._closer = weakref.finalize(self, self._db.close)
             return
         path = Path(path)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -126,6 +128,7 @@ class SpendRecord:
             self._db = self._create(path)
         else:
             self._load_keys()
+        self._closer = weakref.finalize(self, self._db.close)
 
     def _connect(self, target: Path | str) -> sqlite3.Connection:
         db = sqlite3.connect(target, check_same_thread=False, timeout=self._busy_ms / 1000)
@@ -186,7 +189,8 @@ class SpendRecord:
         self._db.commit()
 
     def close(self) -> None:
-        self._db.close()
+        """Close the connection, now or, for a record nobody closed, when it is collected."""
+        self._closer()
 
     def files(self) -> dict[str, FileRow]:
         rows = self._db.execute("SELECT file_id, path, inode, size, mtime_ns, offset FROM files")
@@ -218,6 +222,10 @@ class SpendRecord:
         self._db.executemany(
             f"INSERT OR REPLACE INTO parts ({_PART_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(p.id, p.file_id, p.seq, p.day, self._intern(p.key), p.model, *p.usage) for p in parts])
+
+    def max_seq(self) -> int:
+        """The largest read sequence number of any stored part (0 with none), where a restart resumes."""
+        return self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM parts").fetchone()[0]
 
     def load_totals(self) -> dict[spend.Key, spend.Tokens]:
         rows = self._db.execute(

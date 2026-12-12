@@ -30,7 +30,17 @@ would read: between files, never in the middle of one. Once it is true the read 
 `stopped` is True; the engine and ping reads are skipped too. A stopped read skips the forget-unlisted
 and `_prune` step, so a file the walk never reached keeps its in-memory cursor (the `JournalReader`
 offsets and `_known`), and the next full read's forget-and-prune step clears what is stale. Nothing
-goes to disk.
+goes to disk unless the reader is given a `record` path (below).
+
+The record (#2619): `SpendReader(record=path)` keeps the dedup state in a `spend_record.SpendRecord`
+(a SQLite file, or `:memory:` with no path), opened at the first `read`. Each transcript file is stored as
+one part per message id (`spend_record.Part`: the file's own largest usage, with the key and day of its
+first record). Per chunk of a file the reader looks up the distinct ids with one batched query, holds
+the answer in a dict that lives only until the next chunk (`held_message_ids` is its size), counts each
+message as the field-wise maximum over its parts, under the key and day of its earliest part (the
+smallest read sequence number), and upserts the parts that changed. Totals stay in memory, are loaded from
+the record at the first read, and are written with the parts every `COMMIT_EVERY` files and at the end
+of the read (a stopped read too). Ping totals are not stored: the ping log is read whole at each start.
 
 The key: `Key(day, session, run, agent, source)`, `day` the UTC date of the message `timestamp`,
 `session` the line's `sessionId` (None when absent or empty). `totals` sums `Tokens` per key.
@@ -164,7 +174,7 @@ from stat import S_ISREG
 from typing import BinaryIO, NamedTuple
 
 from agent_tools.canonical import parse_rfc3339_utc
-from agent_tools.console import deliveries, sessions
+from agent_tools.console import deliveries, sessions, spend_record
 from agent_tools.console.deliveries import (
     CHILD_PHASE_PREFIX,
     JOURNAL_NAME,
@@ -184,6 +194,8 @@ ITEM_PHASES = ("sprint", "run")
 WINDOW_DAYS = 30
 PHASES = ("setup", "plan", "plan review", "plan revise", "implement", "task review",
           "final review", "fix wave", "verify", "land", "close-out")
+
+COMMIT_EVERY = 500
 
 SESSION = "session"
 AGENT = "agent"
@@ -332,16 +344,6 @@ def _day(timestamp: object) -> str | None:
         return None
 
 
-@dataclass(frozen=True)
-class _Message:
-    """What one assistant message id has counted so far: where, its merged usage, its tokens."""
-
-    day: str
-    key: Key
-    usage: dict
-    tokens: Tokens
-
-
 def larger_usage(first: dict, second: dict) -> dict:
     """The usage whose every count is the larger of the two (both already validated by `priced`)."""
     merged = {field: max(first.get(field) or 0, second.get(field) or 0)
@@ -352,6 +354,28 @@ def larger_usage(first: dict, second: dict) -> dict:
         merged["cache_creation"] = {field: max(split.get(field) or 0 for split in splits)
                                     for field in _SPLIT_FIELDS}
     return merged
+
+
+def _usage_tuple(usage: dict) -> tuple[int, int, int, int, int, int]:
+    """The six counts of a validated usage object, as `spend_record.Part.usage` holds them."""
+    split = usage.get("cache_creation") or {}
+    return (usage.get("input_tokens") or 0, usage.get("cache_creation_input_tokens") or 0,
+            usage.get("cache_read_input_tokens") or 0, usage.get("output_tokens") or 0,
+            split.get("ephemeral_1h_input_tokens") or 0, split.get("ephemeral_5m_input_tokens") or 0)
+
+
+def _usage_object(usage: tuple[int, ...]) -> dict:
+    input_, write, read, output, write_1h, write_5m = usage
+    return {"input_tokens": input_, "cache_creation_input_tokens": write,
+            "cache_read_input_tokens": read, "output_tokens": output,
+            "cache_creation": {"ephemeral_1h_input_tokens": write_1h,
+                               "ephemeral_5m_input_tokens": write_5m}}
+
+
+def _merged(parts: Iterable[spend_record.Part]) -> tuple[spend_record.Part, tuple[int, ...]]:
+    """A message's earliest part (whose key, day and model count it) and its largest usage."""
+    parts = list(parts)
+    return min(parts, key=lambda part: part.seq), tuple(map(max, zip(*(p.usage for p in parts))))
 
 
 def _difference(after: Tokens, before: Tokens) -> Tokens:
@@ -382,12 +406,17 @@ class SpendReader:
         opener: Callable[[Path], BinaryIO] | None = None,
         repo_of: Callable[[str], str | None] = sessions.main_checkout,
         scandir: Callable[[Path], AbstractContextManager[Iterator[os.DirEntry]]] = os.scandir,
+        record: Path | None = None,
     ):
         self._lines = deliveries.JournalReader(opener) if opener else deliveries.JournalReader()
         self._repo_of = repo_of
         self._scandir = scandir
         self._totals: dict[Key, Tokens] = {}
-        self._seen: dict[str, _Message] = {}
+        self._record_path = record
+        self._record: spend_record.SpendRecord | None = None
+        self._held: dict[str, list[spend_record.Part]] = {}
+        self._seq = 0
+        self._uncommitted = 0
         self._pings: dict[tuple[str, str], str] = {}
         self._journals: dict[tuple[str, str], dict[str, str]] = {}
         self._top_phases: dict[tuple[str, str], set[str]] = {}
@@ -401,6 +430,30 @@ class SpendReader:
         self._events_seen: dict[str, str] = {}
         self.roots_unreadable = False
         self.stopped = False
+
+    def held_message_ids(self) -> int:
+        """How many message ids the reader holds in memory: those of the last chunk it counted."""
+        return len(self._held)
+
+    def _open_record(self) -> spend_record.SpendRecord:
+        if self._record is None:
+            self._record = spend_record.SpendRecord(self._record_path, _record_stamp())
+            self._seq = self._record.max_seq()
+            self._totals = self._record.load_totals()
+        return self._record
+
+    def close(self) -> None:
+        """Close the record; the reader opens it again at its next `read`."""
+        if self._record is not None:
+            self._record.close()
+            self._record = None
+
+    def _commit(self) -> None:
+        record = self._open_record()
+        record.save_totals({key: tokens for key, tokens in self._totals.items()
+                            if key.source != PING})
+        record.commit()
+        self._uncommitted = 0
 
     def snapshot(self) -> Snapshot:
         engine: dict[str, EngineSession] = {}
@@ -432,6 +485,14 @@ class SpendReader:
 
     def read(self, projects_dirs: Iterable[Path], since: str, ping_log: Path | None = None,
              engine_root: Path | None = None, stop: Callable[[], bool] | None = None) -> None:
+        self._open_record()
+        try:
+            self._read(projects_dirs, since, ping_log, engine_root, stop)
+        finally:
+            self._commit()
+
+    def _read(self, projects_dirs: Iterable[Path], since: str, ping_log: Path | None,
+              engine_root: Path | None, stop: Callable[[], bool] | None) -> None:
         walk = _Walk(stop)
         self.stopped = False
         walked: set[str] = set()
@@ -536,8 +597,10 @@ class SpendReader:
         if source is None:
             self._journal(run, chunk)
         else:
-            for record in chunk.records:
-                self._transcript(record, since, source, run, agent)
+            self._transcripts(path, chunk.records, since, source, run, agent)
+            self._uncommitted += 1
+            if self._uncommitted >= COMMIT_EVERY:
+                self._commit()
 
     def _read_engine(self, root: Path, since: str, walk: _Walk) -> None:
         failures = len(walk.failed)
@@ -623,40 +686,72 @@ class SpendReader:
                 top.add(phase)
                 self._programs[run] = run_program(top)
 
-    def _transcript(self, record: dict, since: str, source: str,
-                    run: tuple[str, str] | None, agent: str | None) -> None:
-        sid = record.get("sessionId")
-        kind = record.get("type")
-        if isinstance(sid, str):
-            for tag, field in (("agent-name", "agentName"), ("custom-title", "customTitle")):
-                if kind == tag and isinstance(record.get(field), str):
-                    self._names[sid] = record[field]
-            cwd = record.get("cwd")
-            if isinstance(cwd, str) and sid not in self._repos:
-                self._repos[sid] = self._repo_of(cwd)
-        if kind != "assistant":
-            return
-        message = record.get("message")
-        if not isinstance(message, dict) or not isinstance(message.get("id"), str):
-            return
-        tokens = priced(message.get("model"), message.get("usage"))
-        day = _day(record.get("timestamp"))
-        if tokens is None or day is None or day < since:
-            return
-        earlier = self._seen.get(message["id"])
-        if earlier is None:
+    def _transcripts(self, path: Path, records: Iterable[dict], since: str, source: str,
+                     run: tuple[str, str] | None, agent: str | None) -> None:
+        counted = []
+        for record in records:
+            sid = record.get("sessionId")
+            kind = record.get("type")
+            if isinstance(sid, str):
+                for tag, field in (("agent-name", "agentName"), ("custom-title", "customTitle")):
+                    if kind == tag and isinstance(record.get(field), str):
+                        self._names[sid] = record[field]
+                cwd = record.get("cwd")
+                if isinstance(cwd, str) and sid not in self._repos:
+                    self._repos[sid] = self._repo_of(cwd)
+            if kind != "assistant":
+                continue
+            message = record.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("id"), str):
+                continue
+            tokens = priced(message.get("model"), message.get("usage"))
+            day = _day(record.get("timestamp"))
+            if tokens is None or day is None or day < since:
+                continue
             key = Key(day, sid if isinstance(sid, str) and sid else None, run, agent, source)
-            self._seen[message["id"]] = _Message(day, key, message["usage"], tokens)
+            counted.append((message["id"], key, message.get("model"),
+                            _usage_tuple(message["usage"]), tokens))
+        if not counted:
+            return
+        record = self._open_record()
+        file_id = record.put_file(str(path), *self._lines.place(path))
+        self._held = record.lookup_parts(dict.fromkeys(item[0] for item in counted))
+        changed: dict[str, spend_record.Part] = {}
+        for ident, key, model, usage, tokens in counted:
+            part = self._count(file_id, ident, key, model, usage, tokens)
+            if part is not None:
+                changed[ident] = part
+        record.upsert_parts(changed.values())
+
+    def _count(self, file_id: int, ident: str, key: Key, model: str | None,
+               usage: tuple[int, ...], tokens: Tokens) -> spend_record.Part | None:
+        """Count one message record against the parts held for its id; the part to store, if it changed."""
+        parts = self._held.setdefault(ident, [])
+        if not parts:
+            self._seq += 1
+            part = spend_record.Part(ident, file_id, self._seq, key.day, key, model, usage)
+            parts.append(part)
             self._totals[key] = self._totals.get(key, Tokens()) + tokens
-            return
-        # A streamed message repeats its id with growing usage: keep each field's maximum.
-        usage = larger_usage(earlier.usage, message["usage"])
-        raised = priced(message.get("model"), usage)
-        if raised is None:
-            return
-        self._seen[message["id"]] = _Message(earlier.day, earlier.key, usage, raised)
-        self._totals[earlier.key] = self._totals.get(earlier.key, Tokens()) + _difference(
-            raised, earlier.tokens)
+            return part
+        _, before = _merged(parts)
+        own = next((n for n, held in enumerate(parts) if held.file_id == file_id), None)
+        if own is None:
+            self._seq += 1
+            part = spend_record.Part(ident, file_id, self._seq, key.day, key, model, usage)
+            parts.append(part)
+        else:
+            grown = tuple(map(max, parts[own].usage, usage))
+            if grown == parts[own].usage:
+                return None
+            part = parts[own] = parts[own]._replace(usage=grown)
+        first, after = _merged(parts)
+        if after != before:
+            # A streamed message repeats its id with growing usage: keep each field's maximum.
+            raised = priced(first.model, _usage_object(after))
+            earlier = priced(first.model, _usage_object(before))
+            self._totals[first.key] = self._totals.get(first.key, Tokens()) + _difference(
+                raised, earlier)
+        return part
 
     def _read_pings(self, path: Path, since: str) -> None:
         chunk = self._lines.read(path)
@@ -678,8 +773,11 @@ class SpendReader:
 
     def _prune(self, since: str) -> None:
         self._totals = {key: value for key, value in self._totals.items() if key.day >= since}
-        self._seen = {ident: seen for ident, seen in self._seen.items() if seen.day >= since}
         self._pings = {ident: day for ident, day in self._pings.items() if day >= since}
+
+
+def _record_stamp() -> str:
+    return "unstamped"
 
 
 def _utc_date(seconds: float) -> str:
