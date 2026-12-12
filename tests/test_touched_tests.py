@@ -2113,6 +2113,9 @@ class CompareDotnetTest(unittest.TestCase):
 
 
 class RecipeTest(unittest.TestCase):
+    # spelled in two parts: a text that names a member whole is selected by a change to that member
+    SHARED_STEP_MEMBER = "tests/test_engine_" + "step_problems.py"
+
     def setUp(self):
         self.justfile = (REPO_ROOT / "justfile").read_text(encoding="utf-8")
         start = self.justfile.index("\ntest-touched:\n")
@@ -2261,7 +2264,7 @@ class RecipeTest(unittest.TestCase):
         land = self.step_members("land")
         self.assertGreater(len(land), 3)
         self.assertEqual(land - selected, set())
-        self.assertEqual(selected & self.step_members("verify", "outline"), set())
+        self.assertEqual(selected & self.step_members("verify", "outline") - {self.SHARED_STEP_MEMBER}, set())
         self.assertEqual((selected & self.step_members("look")) - land, set())
         self.assertLess(selected & self.engine_tests(), self.engine_tests())
 
@@ -2291,6 +2294,15 @@ class RecipeTest(unittest.TestCase):
     def test_a_setup_procedure_selects_the_stubbed_run_that_walks_the_setup_transitions(self):
         selected = self.selected_by_the_recipe([f"{DELIVERY}/procedures/setup.json"], online_only=True)
         self.assertIn("tests/test_engine_" + "stubbed_run_on_dotnet.py", selected)
+
+    def test_a_change_to_any_shipped_reply_schema_selects_the_test_that_checks_every_schema_for_problems(self):
+        # a named step match bypasses the catch-all, so each step that owns a reply schema names the test itself
+        schemas = sorted((REPO_ROOT / DELIVERY / "procedures").glob("*.reply.json"))
+        self.assertGreater(len(schemas), 20)
+        for schema in schemas:
+            with self.subTest(schema=schema.name):
+                self.assertIn(self.SHARED_STEP_MEMBER,
+                              self.selected_by_the_recipe([schema.relative_to(REPO_ROOT).as_posix()], online_only=True))
 
     def test_every_engine_module_is_named_by_a_step_or_the_catch_all_of_the_table(self):
         table = json.loads(self.recipe_table_path().read_text(encoding="utf-8"))

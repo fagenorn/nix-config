@@ -6,7 +6,8 @@ no value's fitness for a command line, so `refuse_value` refuses any value that 
 into the launch argv.
 
 `render_prompt` fills each `{{path}}` placeholder of a prompt file with the argument words of the step's `in` values;
-`step_prompt` adds the one `Limits:` line naming the role's wall, turn and spend caps and the check-slot wait.
+`step_prompt` adds the one `Limits:` line naming the role's wall, turn and spend caps and the check-slot wait, and the
+`Problems:` line (`step_problems.prompt_line`) when the reply schema carries a `problems` member.
 
 `read_result` reads the one JSON object a print-mode session writes to stdout: its `structured_output` is the only source of
 the reply, the prose in `result` never is, and every measurement that is absent or invalid reads as zero. A result whose
@@ -104,7 +105,7 @@ from types import MappingProxyType
 from typing import Callable, Mapping, Sequence
 
 from agent_tools.canonical import parse_rfc3339_utc, reject_duplicate_keys, reject_nonfinite_literal
-from agent_tools.delivery import engine_commands, engine_ledger, engine_reply, engine_stop
+from agent_tools.delivery import engine_commands, engine_ledger, engine_reply, engine_stop, step_problems
 from agent_tools.delivery.engine_commands import Watchdog, argument
 from agent_tools.delivery.engine_ledger import TOKEN_COUNTS
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, ROLES, TOOL_DENIED
@@ -264,9 +265,12 @@ def render_prompt(text: str, args: Sequence[tuple[str, object]]) -> str:
     return PLACEHOLDER_RE.sub(fill, text)
 
 
-def step_prompt(template: str, args: Sequence[tuple[str, object]], role_name: str) -> str:
-    """`render_prompt(template, args)`, a newline, then the role's limits line (a blank line after a template that ends in one)."""
-    return render_prompt(template, args) + "\n" + verified_tree.limits_line(bounds(role_name))
+def step_prompt(template: str, args: Sequence[tuple[str, object]], role_name: str, schema: Mapping | None = None) -> str:
+    """`render_prompt(template, args)`, a newline, then the role's limits line (a blank line after a template that ends in one),
+    and a newline and the `Problems:` line when `schema` carries a `problems` member."""
+    line = step_problems.prompt_line(schema) if schema is not None else ""
+    return (render_prompt(template, args) + "\n" + verified_tree.limits_line(bounds(role_name))
+            + ("\n" + line if line else ""))
 
 
 @dataclass(frozen=True)
