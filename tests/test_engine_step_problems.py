@@ -44,12 +44,17 @@ if os.path.exists(sys.argv[1] + ".down"):
 """
 
 
+class Died(BaseException):
+    """The engine process ending where the test says: nothing in the engine catches it."""
+
+
 class StepProblemsTest(unittest.TestCase):
-    def visit(self, reply: dict, sprint: bool = True, down: bool = False,
-              after: bool = False) -> tuple[list[dict], dict, list[list], Path]:
+    def visit(self, reply: dict, sprint: bool = True, down: bool = False, after: bool = False,
+              die_after: int | None = None) -> tuple[list[dict], dict, list[list], Path]:
         """Run one agent step on the shipped plan schema; its events, its result file, the `sprint` calls, the run.
 
-        With `down` the stand-in `sprint` refuses every post; with `after` the run is then continued with it up."""
+        With `down` the stand-in `sprint` refuses every post; with `after` the run is then continued with it up. With
+        `die_after` the engine dies once that many entries are posted, and a second `deliver` continues the run."""
         project = EngineProject(self)
         for name in ("CLAUDE_ACCOUNT", "CONSOLE_SPRINT_ID", "CONSOLE_SPRINT_SECRET"):
             project.env.pop(name, None)  # the run is in a sprint only when the case says so
@@ -70,6 +75,9 @@ class StepProblemsTest(unittest.TestCase):
             Path(f"{calls}.down").write_text("", encoding="utf-8")
         with project.inside(), mock.patch.dict("os.environ", environment), \
                 mock.patch.object(step_problems, "sibling_argv", lambda module: [sys.executable, str(script), str(calls)]):
+            if die_after is not None:
+                with mock.patch.object(step_problems, "post_visit", self.dying(die_after)), self.assertRaises(Died):
+                    engine_shell.deliver(1520, procedures)
             engine_shell.deliver(1520, procedures)
             if after:
                 Path(f"{calls}.down").unlink()
@@ -80,6 +88,22 @@ class StepProblemsTest(unittest.TestCase):
         self.refused = [json.loads(line) for line in refused.read_text(encoding="utf-8").splitlines()] if refused.exists() else []
         stored = json.loads((run / "results/draft.1.json").read_text(encoding="utf-8"))
         return project.events(run), stored, posted, run
+
+    def dying(self, die_after: int):
+        real = step_problems.post_visit
+
+        def post_visit(run_dir, step, number, problems, environ, run=subprocess.run):
+            sent = []
+
+            def counting(argv, **options):
+                if len(sent) == die_after:
+                    raise Died()
+                sent.append(argv)
+                return run(argv, **options)
+
+            real(run_dir, step, number, problems, environ, counting)
+
+        return post_visit
 
     def graded(self, events: list[dict]) -> list[tuple[str, str]]:
         return [(e["step"], e["outcome"]) for e in events if e["event"] == "outcome_graded"]
@@ -116,6 +140,16 @@ class StepProblemsTest(unittest.TestCase):
                 events, stored, posted, _ = self.visit({**PLAN_REPLY, "problems": [entry]})
                 self.assertEqual((stored, posted), ({}, []))
                 self.assertEqual(self.graded(events), [("draft", "no-reply")])
+
+    def test_an_engine_killed_between_the_store_and_the_last_post_sends_the_unsent_entries_once(self):
+        for died in (0, 1):
+            with self.subTest(posted_before_the_kill=died):
+                events, stored, posted, run = self.visit({**PLAN_REPLY, "problems": PROBLEMS}, die_after=died)
+                self.assertEqual([entry for _, entry in posted], PROBLEMS)  # each once, in order, none twice
+                self.assertEqual(self.graded(events), [("draft", "planned")])
+                self.assertEqual(stored["problems"], PROBLEMS)
+                self.assertEqual(sorted(path.name for path in (run / "sessions").glob("draft.1.problem-*")),
+                                 ["draft.1.problem-1.posted", "draft.1.problem-2.posted"])
 
     def test_a_stopped_run_posts_nothing_again_when_it_continues(self):
         blocked = {**PLAN_REPLY, "status": "blocked", "problems": PROBLEMS}

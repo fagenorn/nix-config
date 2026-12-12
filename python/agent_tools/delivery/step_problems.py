@@ -15,18 +15,23 @@ list argv with no shell (`sibling_argv`), the checked `{kind, what, evidence}` e
 cannot carry a NUL or start with `--`). It posts only when `environ` holds both `CONSOLE_SPRINT_ID` and
 `CONSOLE_SPRINT_SECRET`: a run outside a sprint keeps the list in its results only.
 
-A step's problems are posted at most once, right after the fresh store of its reply; a continued, re-entered or
-adopted run never posts a stored visit's problems again. A refused or failed post (a refusal, a failed start or a
-timeout) is one stderr line `engine: problem not posted: <why>`, never a `Fault` (the step's outcome is the reply's),
-and is not sent again: the entry stays in the run's results file. Retries of console calls belong to the console
-sprint (#2462, #2473), not to the engine.
+A step's problems are posted right after the fresh store of its reply, before the visit is graded. Each entry that has
+been tried (posted, refused or failed) leaves the marker `sessions/<step>.<visit>.problem-<n>.posted`; `post_visit` posts the
+entries with no marker and `recover` does the same for a stored visit the engine stopped before it graded, so an
+interrupted visit sends the entries it never reached and never an entry it tried. A kill between a post and its marker
+sends that one entry twice. A refused or failed post (a refusal, a failed start or a timeout) is one stderr line
+`engine: problem not posted: <why>`, never a `Fault` (the step's outcome is the reply's), and is not sent again: the
+entry stays in the run's results file. Retries of console calls belong to the console sprint (#2462, #2473), not to the
+engine.
 """
 
 import json
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
+from pathlib import Path
 
+from agent_tools.delivery import engine_ledger
 from agent_tools.system import problem_entry
 from agent_tools.system.siblings import sibling_argv
 
@@ -47,27 +52,57 @@ def entry_problem(problems: object, where: str = "reply") -> str | None:
     return None
 
 
-def post(problems: object, environ: Mapping[str, str], run: Callable = subprocess.run) -> None:
-    """Report each entry of `problems` with `sprint problem`; one stderr line for each that is not posted."""
+def post(problems: object, environ: Mapping[str, str], run: Callable = subprocess.run, *,
+         settled: Callable[[int], bool] = lambda index: False, settle: Callable[[int], None] = lambda index: None) -> None:
+    """Report each entry of `problems` that is not `settled` with `sprint problem`, `settle`-ing it once tried.
+
+    One stderr line for each entry that is not posted."""
     if (not isinstance(problems, list) or not problems or not environ.get(SPRINT_ENV)
             or not environ.get(SECRET_ENV)):
         return
-    for entry in problems:
-        try:
-            entry = problem_entry.checked(entry)  # the normalized entry: what the console limits the body to
-        except ValueError as error:
-            _say(str(error))
+    for index, entry in enumerate(problems):
+        if settled(index):
             continue
-        argv = [*sibling_argv("console.sprint"), "problem", "--problem-file", "-"]
-        try:
-            done = run(argv, input=json.dumps(entry), capture_output=True, text=True, env=dict(environ),
-                       timeout=TIMEOUT_SECONDS)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            _say(f"{type(error).__name__}: {error}")
-            continue
-        if done.returncode != 0:
-            lines = (done.stderr or "").strip().splitlines()
-            _say(" ".join(lines[-1].split()) if lines else f"sprint problem exited {done.returncode}")
+        _post_one(entry, environ, run)
+        settle(index)
+
+
+def post_visit(run_dir: Path, step: str, number: int, problems: object, environ: Mapping[str, str],
+          run: Callable = subprocess.run) -> None:
+    """`post` the problems of the visit `step`.`number`, marking each tried entry in the run's `sessions/`."""
+    def name(index: int) -> str:
+        return f"{step}.{number}.problem-{index + 1}.posted"
+
+    post(problems, environ, run, settled=lambda index: (Path(run_dir) / "sessions" / name(index)).exists(),
+         settle=lambda index: engine_ledger.store_session_file(run_dir, name(index), b""))
+
+
+def recover(run_dir: Path, step: str, number: int, environ: Mapping[str, str], run: Callable = subprocess.run) -> None:
+    """`post_visit` for the stored result of a visit the engine stopped before grading: its entries with no marker."""
+    try:
+        result = json.loads((Path(run_dir) / "results" / f"{step}.{number}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(result, dict):
+        post_visit(run_dir, step, number, result.get("problems"), environ, run)
+
+
+def _post_one(entry: object, environ: Mapping[str, str], run: Callable) -> None:
+    try:
+        entry = problem_entry.checked(entry)  # the normalized entry: what the console limits the body to
+    except ValueError as error:
+        _say(str(error))
+        return
+    argv = [*sibling_argv("console.sprint"), "problem", "--problem-file", "-"]
+    try:
+        done = run(argv, input=json.dumps(entry), capture_output=True, text=True, env=dict(environ),
+                   timeout=TIMEOUT_SECONDS)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        _say(f"{type(error).__name__}: {error}")
+        return
+    if done.returncode != 0:
+        lines = (done.stderr or "").strip().splitlines()
+        _say(" ".join(lines[-1].split()) if lines else f"sprint problem exited {done.returncode}")
 
 
 def _say(why: str) -> None:

@@ -675,6 +675,8 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
         graded = any(e["event"] == "outcome_graded" for e in here)
         moved = any(e["event"] == "transition_taken" for e in here) or name in members
         if (stored or graded) and not (graded and moved):
+            if stored and not graded:
+                step_problems.recover(run_dir, name, visit, os.environ)  # a kill before the grade left entries unsent
             outcome = next(e["outcome"] for e in here) if graded else stored[0]["outcome"]
             _graded(run_dir, steps[name], visit, outcome, graded=graded, moved=moved,
                     member=name in members, bound=outcome == procedure_terms.OUT_OF_BOUNDS)
@@ -1436,7 +1438,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
     store(reply, outcome if problem is None and isinstance(outcome, str) else None)
     if problem is not None:
         raise Fault(f"step {name} gave a reply that breaks its schema or rule: {problem}")
-    step_problems.post(reply.get("problems"), os.environ)
+    step_problems.post_visit(run_dir, name, visit, reply.get("problems"), os.environ)
     if not isinstance(outcome, str):
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
     _graded(run_dir, step, visit, outcome, member=member)
