@@ -125,6 +125,39 @@ class JournalReaderTest(unittest.TestCase):
         self.assertIs(replaced.from_start, True)
         self.assertIs(reader.read(self.path).from_start, False)
 
+    def test_a_resumed_place_reads_only_the_bytes_after_it(self):
+        self.write(L1 + L2[:20])
+        first = deliveries.JournalReader()
+        self.assertIsNone(first.place(self.path))
+        first.read(self.path)
+        inode, size, mtime_ns, offset = first.place(self.path)
+        stat = os.stat(self.path)
+        self.assertEqual((inode, size, mtime_ns), (stat.st_ino, stat.st_size, stat.st_mtime_ns))
+        self.assertEqual(offset, len(L1))
+        self.append(L2[20:] + L1)
+        opener = CountingOpener()
+        fresh = deliveries.JournalReader(opener)
+        fresh.resume(self.path, inode, offset)
+        grown = fresh.read(self.path)
+        self.assertEqual(grown.records, (SETUP, LAUNCHED))
+        self.assertIs(grown.from_start, False)
+        self.assertEqual(opener.bytes, len(L2) + len(L1))
+        self.assertEqual(fresh.place(self.path)[3], len(L1 + L2 + L1))
+
+    def test_a_resumed_cursor_on_another_inode_or_a_shorter_file_reads_from_the_start(self):
+        self.write(L1 + L2)
+        reader = deliveries.JournalReader()
+        inode = os.stat(self.path).st_ino
+        reader.resume(self.path, inode + 1, len(L1))
+        other = reader.read(self.path)
+        self.assertEqual(other.records, (LAUNCHED, SETUP))
+        self.assertIs(other.from_start, True)
+        shorter = deliveries.JournalReader()
+        shorter.resume(self.path, inode, len(L1 + L2) + 5)
+        short = shorter.read(self.path)
+        self.assertEqual(short.records, (LAUNCHED, SETUP))
+        self.assertIs(short.from_start, True)
+
     def test_a_missing_journal_reads_as_none(self):
         reader = deliveries.JournalReader()
         self.assertIsNone(reader.read(self.path))

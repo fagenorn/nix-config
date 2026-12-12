@@ -10,6 +10,7 @@ The per-issue, cache and owner reports read this table, and `agent_tools.hosts.k
 prices the cache proxy's keepalive pings with it.
 """
 
+import hashlib
 import re
 from typing import NamedTuple
 
@@ -107,3 +108,11 @@ def usage_cost(model, usage):
     dollars = (fresh * price.input + output * price.output + cw_5m * price.write_5m
                + cw_1h * price.write_1h + read * price.read) / 1e6
     return dollars, approximate
+
+
+def table_stamp():
+    """A hash of everything `usage_cost` prices with: the rows, the family map, the fallback and the
+    Haiku tier bound. A sum priced under one stamp is not valid under another."""
+    table = (sorted((model, row) for model, row in _ROWS.items()), sorted(_NEWEST.items()),
+             _FALLBACK, HAIKU_TIER_PROMPT_TOKENS)
+    return hashlib.sha256(repr(table).encode()).hexdigest()
