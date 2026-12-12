@@ -63,9 +63,11 @@ and is never starved.
 `inputs(declaration, directory, clock)` reads what the decision needs: the slot history in `directory` and the floor record that
 `verify_memory` names, the one the watcher enforces. `clock` is a callable answering the epoch second (`time.time` by default),
 and `now` is taken from it after both reads, the history first and then the floor record's fields: a record the watcher rewrites
-while the history is read is stamped no later than that `now`, so a slow read cannot make a fresh record look future-stamped. It
+while the history is read is stamped no later than that `now`, so a slow read cannot make a fresh record look future-stamped. A stamp at most `FLOOR_AHEAD_SECONDS` (5 s) ahead of that `now`, which
+only a clock step can produce, is read as fresh and its `available_at` is clamped to `now`, the cautious side; one further ahead
+is refused as stamped in the future. It
 answers None for a host that states no `memory_budget_gib` (both counts stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
-`FLOOR_STALE_SECONDS` old, or ahead of `now`, as `verify_slot.memory_wait` reads it), the `Admission` is a count: `FALLBACK_COUNT` (four)
+`FLOOR_STALE_SECONDS` old, or more than `FLOOR_AHEAD_SECONDS` (5 s) ahead of `now`), the `Admission` is a count: `FALLBACK_COUNT` (four)
 holders at once, never unlimited and never by memory, and never while a holder runs alone: a held alone claim admits nothing on
 this count either. The `Admission` records the failed input's name in `unread`, for the waiting words. It writes one stderr line naming the input that failed, once per process
 (`_fallback_said`, which lives as long as the process), however many decisions follow.
@@ -96,6 +98,7 @@ ALONE_PASS_SECONDS = 600.0  # how long jobs may pass a first waiter that runs al
 MAX_HOLDERS = 12
 FALLBACK_COUNT = 4
 FLOOR_STALE_SECONDS = 60  # the same bound as `verify_slot.MEMORY_STALE_SECONDS`, which a test pins
+FLOOR_AHEAD_SECONDS = 5  # a stamp this far ahead of `now` is a small clock step, read as fresh
 FALLBACK_LINE = "build-budget: the {name} is {why}; admitting {count} at a time until it can be read"
 _fallback_said = False
 
@@ -351,8 +354,9 @@ def _read_floor_fields(record: Path) -> tuple[int, int, float]:
 def _judge_floor(fields: tuple[int, int, float], now: float) -> FloorReading:
     """The reading of the floor record's `fields` judged against `now`, taken after the record was read."""
     available, floor, sampled = fields
-    if sampled > now:
+    if sampled > now + FLOOR_AHEAD_SECONDS:
         raise Unread("floor record", "stamped in the future")
+    sampled = min(sampled, now)  # a stamp up to FLOOR_AHEAD_SECONDS ahead is clamped: every comparison stays on times no later than now
     if now - sampled > FLOOR_STALE_SECONDS:
         raise Unread("floor record", "stale")
     return FloorReading(available, floor, sampled)

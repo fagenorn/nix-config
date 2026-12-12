@@ -331,6 +331,28 @@ class FallbackTest(unittest.TestCase):
             self.assertEqual(admission.floor.available_at, now[0])
             self.assertEqual(self.decide(11, 1), (0, ""))  # by memory: the twelfth job starts, where the count of four waits
 
+    def test_a_floor_record_up_to_5_s_ahead_is_read_and_one_further_ahead_is_refused(self) -> None:
+        for ahead in (2, 5):
+            with self.subTest(ahead=ahead):
+                self.write_floor(available_at=(NOW + timedelta(seconds=ahead)).isoformat())
+                admission = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+                self.assertIsNone(admission.unread)
+                self.assertIsNotNone(admission.floor)
+                self.assertEqual(admission.floor.available_at, NOW.timestamp())  # clamped to now
+                self.assertEqual(self.decide(11, 1), (0, ""))  # by memory: the twelfth job starts
+
+        for ahead in (5.5, 30):
+            with self.subTest(ahead=ahead):
+                self.write_floor(available_at=(NOW + timedelta(seconds=ahead)).isoformat())
+                with contextlib.redirect_stderr(io.StringIO()):
+                    admission = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+                self.assertEqual(admission.unread, "floor record")
+                self.assertIsNone(admission.floor)
+                answer, said = self.decide(4, 5)
+                self.assertIsNone(answer)  # the count of four waits
+                self.assertEqual(len(said.splitlines()), 1, said)
+                self.assertIn("stamped in the future", said)
+
     def test_a_held_alone_claim_admits_nothing_when_the_floor_reading_is_stale_or_unreadable(self) -> None:
         self.floor.unlink()  # the count fallback decides: with no alone claim a small job waits behind 1 holder and starts
         said = io.StringIO()
