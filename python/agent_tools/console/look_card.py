@@ -61,13 +61,19 @@ class Refused(Exception):
     """What `sprint` refuses to send, or the console refused: `str` is the stderr line."""
 
 
-def engine_run_dirs(issue: int, project: str | None = None) -> list[Path]:
-    """The root run directories the engine's ledger records for `issue` (of `project`, when given), oldest first;
-    none when it cannot name them."""
+def engine_run_dirs(issue: int, project: str | None = None, root: Path | None = None) -> list[Path]:
+    """The root run directories the ledger under `root` (the process's own when None) records for `issue` (of `project`,
+    when given), oldest first; none when it cannot name them."""
     try:
-        return engine_ledger.find_runs(engine_ledger.runs_root(), issue, project)
+        return engine_ledger.find_runs(engine_ledger.runs_root() if root is None else root, issue, project)
     except (engine_ledger.LedgerError, OSError):
         return []
+
+
+def run_dirs_in(root: Path | None, project: str | None) -> Callable[[int], list[Path]]:
+    """The run directories of an issue in the ledger under `root`, the one a service monitors; with no `root` (a service
+    that reads no engine ledger) it names none, so no after-only card stands."""
+    return lambda issue: [] if root is None else engine_run_dirs(issue, project, root)
 
 
 def sprint_project(root: str | None) -> str | None:
@@ -82,12 +88,14 @@ def sprint_project(root: str | None) -> str | None:
 def last_listing(run_dirs: list[Path], head: str) -> list[dict]:
     """The pictures of the last `stop_reached` of `run_dirs` (oldest run first) that carries a look of `head`; none when
     there is no such stop, its ledger cannot be read, the stop gave no pictures (a failed shoot) or one lies outside
-    `<run-dir>/look/<head>/`. A later stop supersedes an earlier one, whatever it holds."""
+    `<run-dir>/look/<head>/`. A later stop supersedes an earlier one, whatever it holds, and so does a run whose ledger cannot
+    be read: only a later readable stop establishes a listing again."""
     last: tuple[Path, dict] | None = None
     for run_dir in run_dirs:
         try:
             events = engine_ledger.replay(run_dir / "events.jsonl")
         except (engine_ledger.LedgerError, OSError):
+            last = None  # a ledger that cannot be read may hold a later stop: the earlier listing stands no more
             continue
         for event in events:
             look = event.get("look") if event["event"] == "stop_reached" else None
@@ -151,7 +159,8 @@ def refusal(n: int, question: dict, after: dict, run_dirs: Callable[[int], list[
             of_member: Callable[[dict], str | None], of_item: Callable[[dict], str | None]) -> str | None:
     """Why the shoot does not let the after-only card `question` stand, or None when it does."""
     shot = shoot_listing(question, after, run_dirs, of_member, of_item)
-    before = next((Path(item["path"]).name for item in shot or [] if Path(item["path"]).parent.name == "before"), None)
+    before = next((Path(item["path"]).name for item in shot or []
+                   if item["kind"] == "before" or Path(item["path"]).parent.name == "before"), None)
     if before is not None:
         return LEAVES_OUT.format(n=n, before=before)
     members = [m for m in question["pictures"] if isinstance(m, dict)]

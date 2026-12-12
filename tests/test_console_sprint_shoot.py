@@ -261,6 +261,53 @@ class LookCardAgainstShootTest(unittest.TestCase):
         self.assertEqual(look_card.shoot_refusal(1, ids["questions"][0], lambda issue: [self.run_dir]),
                          look_card.LONE_AFTER.format(n=1))
 
+    def test_a_run_whose_ledger_cannot_be_read_supersedes_an_earlier_after_only_stop(self):
+        """An unreadable newer ledger may hold the failed reshoot: the earlier listing stands only until a readable stop says otherwise."""
+        stop = self.shoot(after=["settings-1280.png"])
+        card = self.card((stop[0]["path"], "after"))
+        newer = self.scratch / "newer"
+        newer.mkdir()
+        (newer / "events.jsonl").write_text("not an event\n", encoding="utf-8")
+        with self.assertRaises(look_card.Refused):
+            look_card.checked_against_shoot(card, lambda issue: [self.run_dir, newer] if issue == 7 else [])
+        again = self.scratch / "again"  # a later readable stop of the head establishes the shoot again
+        (again / "look" / HEAD / "before").mkdir(parents=True)
+        (again / "look" / HEAD / "after").mkdir()
+        (again / "look" / HEAD / "after" / "settings-1280.png").write_bytes(b"again")
+        record_ids(again / "look" / HEAD)
+        reshot = look_shoot.shot_pictures(str(again), HEAD)
+        self.record(reshot, again)
+        again_card = self.card((reshot[0]["path"], "after"))
+        runs = lambda issue: [self.run_dir, newer, again] if issue == 7 else []  # noqa: E731
+        self.assertEqual(look_card.checked_against_shoot(again_card, runs)["questions"][0]["pictures"][0]["line"], NEW_STATE)
+        with (self.run_dir / "events.jsonl").open("a", encoding="utf-8") as events:  # a corrupt event after the stop, in its own run
+            events.write("not an event\n")
+        with self.assertRaises(look_card.Refused):
+            self.checked(card)
+
+    def test_a_before_item_outside_the_before_folder_is_still_a_before_the_card_leaves_out(self):
+        """The ledger lets a `before` item lie anywhere under the head's folder: its kind, not its folder, makes it a before."""
+        stop = self.shoot(after=["settings-1280.png"])
+        odd = self.final / "odd" / "settings-1280.png"
+        odd.parent.mkdir()
+        odd.write_bytes(b"a before elsewhere")
+        (self.run_dir / "events.jsonl").unlink()
+        self.record(stop + [{"kind": "before", "path": str(odd), "id": hashlib.sha256(b"a before elsewhere").hexdigest()}])
+        with self.assertRaises(look_card.Refused) as caught:
+            self.checked(self.card((stop[0]["path"], "after")))
+        self.assertIn("leaves out the before picture the shoot made (settings-1280.png)", str(caught.exception))
+
+    def test_the_services_own_runs_root_names_the_runs_and_no_root_names_none(self):
+        home = self.scratch / "home"
+        home.mkdir()
+        maker = LedgerMaker()
+        maker.use_home(home)
+        run = maker.run_of("deliver", issue=7, project="example/mine")
+        elsewhere = self.scratch / "elsewhere"  # the process-wide root holds no run of the issue
+        with mock.patch.object(engine_ledger, "runs_root", return_value=elsewhere):
+            self.assertEqual(look_card.run_dirs_in(home / ".agents" / "state" / "engine" / "runs", "example/mine")(7), [run])
+            self.assertEqual(look_card.run_dirs_in(None, "example/mine")(7), [])
+
     def test_a_card_posted_without_one_of_two_pictures_of_identical_bytes_is_refused(self):
         """The ids are counted, not set: two files of the same bytes are two pictures, and the card holds both."""
         for run in ("before", "after"):

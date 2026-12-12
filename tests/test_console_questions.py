@@ -725,10 +725,10 @@ class QuestionWithdrawTest(QuestionRouteTest):
                                          for ident, pair in members]}
             return svc._checked_ask(sid, secret, {"questions": [card]}, uploading=frozenset(i for i, _ in members))[1]
 
-        asked_for = []  # the (issue, project) the console reads the ledger for: the asking sprint's project, never every project's
+        asked_for = []  # the (issue, project, root) the console reads the ledger for: the asking sprint's project and the service's own runs root
 
-        def run_dirs(issue, project=None):
-            asked_for.append((issue, project))
+        def run_dirs(issue, project=None, root=None):
+            asked_for.append((issue, project, root))
             return [run] if issue == 7 and project == "owner/p01" else []
 
         with mock.patch.object(look_card, "engine_run_dirs", run_dirs):
@@ -747,7 +747,8 @@ class QuestionWithdrawTest(QuestionRouteTest):
             # the id the shoot recorded
             self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), (200, b'{"questions":1}'))
         self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), refused)  # a run the ledger does not name
-        self.assertEqual(set(asked_for), {(7, "owner/p01")})
+        self.assertIsNotNone(svc._engine)
+        self.assertEqual(set(asked_for), {(7, "owner/p01", svc._engine.root)})
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
         svc = self.open()
