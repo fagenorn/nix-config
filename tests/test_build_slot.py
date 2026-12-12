@@ -1415,6 +1415,19 @@ class BuildSlotTest(unittest.TestCase):
             self.assertEqual(events, ["a"])
             self.assertEqual(len(build_slot.held_claims(directory, 1)), 1)
 
+    def test_an_arrival_file_nobody_holds_is_removed_by_the_admission_pass_and_holds_back_no_one(self) -> None:
+        directory = build_slot.slot_dir()
+        dead = directory / build_slot.ARRIVING.format(rank=0, stamp=build_slot.arrival_stamp(), pid=os.getpid())
+        os.close(os.open(dead, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666))  # an announcement whose waiter died: unlocked
+        later = build_slot.join(directory, "b", False, build_slot.arrival_stamp())
+        self.assertIsNotNone(later)
+        self.addCleanup(build_slot.leave, later)
+        self.assertTrue(dead.exists())
+        taken = build_slot.try_admit(directory, 1, later)
+        self.assertIsNotNone(taken)  # the earlier stamp of a dead announcement holds nobody back
+        self.addCleanup(os.close, taken[1])
+        self.assertFalse(dead.exists())
+
     def test_a_free_slot_is_not_taken_by_a_later_arrival_while_an_earlier_one_has_no_ticket_yet(self) -> None:
         directory = build_slot.slot_dir()
         lock = build_slot.verify_queue.lock_queue(directory)
