@@ -14554,8 +14554,8 @@ class ConsoleService(ActionPermit):
         if self._closed:
             return
         self._closed = True
-        self._start.write("closed", self.process_cpu_clock, self.cpu_meter.first)  # first, if the start thread has not written it
-        self._stop.set()
+        self._stop.set()  # both before the start line's I/O: a worker the stop wakes must find the close begun
+        self._start.write("closed", self.process_cpu_clock, self.cpu_meter.first)
         with self._published:
             self._closing = True
             self._published.notify_all()

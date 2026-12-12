@@ -5,12 +5,17 @@ Run: just agent-workflow-tests
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import shutil
 import socketserver
 import sys
 import threading
 import time
 import types
+import unittest
+from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import approve, service
@@ -19,6 +24,7 @@ from . import approve_case_support as case_support
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1052)
 from .approve_case_support import PENDING, awaited, reconciled
 from . import test_console_approve_service as approve_service
+from . import test_console_register_service as register_service
 from .test_console_approve_service import ApproveCase
 from .test_console_register_service import READY, Case, Fake, git, reconcile_repository
 
@@ -264,6 +270,9 @@ class PublishWaitTest(ApproveCase):
         self.assertEqual(covered, [True])
 
 
+BRANCHES_LIKE_GIT_TEMPORARIES = ("tmp_release", "objects/tmp_release")
+
+
 class ReconciledCopyTest(ApproveCase):
     def test_a_reconciled_copy_is_the_reconcile_build_with_its_own_origin(self):
         with mock.patch.object(case_support, "reconcile_repository", wraps=reconcile_repository) as spy:
@@ -285,10 +294,276 @@ class ReconciledCopyTest(ApproveCase):
                             git(self.parent / "b" / "origin.git", "rev-parse", "main"))
         self.assertEqual(second, (self.parent / "b" / "reconcile").resolve())
 
+    def test_a_reconcile_template_runs_no_automatic_maintenance(self):
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True):
+            root = reconciled(self.parent / "fresh", contract=True)
+        for repository in (root, self.parent / "fresh" / "origin.git"):
+            # --local: the suite runner exports maintenance.auto=false in GIT_CONFIG_PARAMETERS, which a plain
+            # `--get` would answer from, so only the repository's own configuration shows what the template holds
+            self.assertEqual(git(repository, "config", "--local", "--get", "maintenance.auto").strip(), "false")
+
+    def test_the_bare_origin_runs_no_automatic_maintenance_at_its_first_push(self):
+        pushed = []
+        original = register_service.git
+
+        def spying(path, *arguments):
+            if arguments[:1] == ("push",):
+                bare = original(path, "remote", "get-url", "origin").strip()
+                pushed.append(original(bare, "config", "--local", "--get", "maintenance.auto").strip())
+            return original(path, *arguments)
+
+        with mock.patch.object(register_service, "git", spying):
+            reconcile_repository(self.parent / "pushing")
+        self.assertEqual(pushed, ["false"])
+
+    def test_a_template_copy_drops_git_lock_files_of_the_working_copy_and_keeps_a_tracked_lockfile(self):
+        def build(parent, *, contract=False):
+            root = reconcile_repository(parent, contract=contract)
+            (root / "flake.lock").write_text("{}\n")
+            git(root, "add", "flake.lock")
+            git(root, "commit", "-q", "-m", "lockfile")
+            (root / ".git" / "index.lock").write_text("")
+            return root
+
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True), \
+                mock.patch.object(case_support, "reconcile_repository", build):
+            root = reconciled(self.parent / "locked")
+        self.assertFalse((root / ".git" / "index.lock").exists())
+        self.assertEqual((root / "flake.lock").read_text(), "{}\n")
+        git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_git_file_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
+        reconciled(self.parent / "warm", contract=True)
+        objects = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects"
+        listed = os.scandir
+        copystat = shutil.copystat
+        # a lock, a temporary pack, and an ordinary name (git rewrites objects/info/packs on a repack)
+        # (the filter skips a lock and a temporary pack before any copy, so only the ordinary name can go later)
+        for number, (name, when) in enumerate([("maintenance.lock", "before the copy"),
+                                               ("tmp_pack_x1y2z3", "before the copy"),
+                                               ("info/packs", "before the copy"),
+                                               ("info/packs", "after its contents were written")]):
+            with self.subTest(name=name, when=when):
+                going = objects / name
+                going.write_text("")
+                self.addCleanup(lambda going=going: going.unlink(missing_ok=True))
+
+                def scandir_then_remove(path=".", going=going, when=when):
+                    found = listed(path)
+                    if isinstance(path, int) or Path(path) != going.parent:
+                        return found
+                    with found as entries:
+                        names = list(entries)
+                    if when == "before the copy":
+                        going.unlink(missing_ok=True)  # gone after the directory was listed, before anything is copied
+                    return contextlib.nullcontext(names)
+
+                def copystat_after_removal(source, destination, going=going, when=when, **options):
+                    if when != "before the copy" and Path(source) == going:
+                        going.unlink(missing_ok=True)  # gone once its contents were copied, before its metadata
+                    return copystat(source, destination, **options)
+
+                with mock.patch.object(os, "scandir", scandir_then_remove), \
+                        mock.patch.object(shutil, "copystat", copystat_after_removal):
+                    root = reconciled(self.parent / f"racing-{number}", contract=True)
+                self.assertFalse(going.exists())
+                copied = self.parent / f"racing-{number}" / "origin.git"
+                self.assertEqual(sorted(p.name for p in copied.rglob("*") if p.name == going.name), [])
+                git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_template_file_that_goes_and_is_written_again_still_does_not_fail_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        packs = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info" / "packs"
+        listed = os.scandir
+        copy2 = shutil.copy2
+
+        listings = []
+
+        def scandir_then_remove(path=".", *arguments):
+            found = listed(path, *arguments)
+            if listings or isinstance(path, int) or Path(path) != packs.parent:
+                return found
+            with found as entries:
+                names = list(entries)
+            listings.append(path)  # git removes the file once, after the first listing
+            packs.unlink(missing_ok=True)  # gone after the directory was listed
+            return contextlib.nullcontext(names)
+
+        def copy_then_rewritten(source, destination, **options):
+            try:
+                return copy2(source, destination, **options)
+            finally:
+                if Path(source) == packs:
+                    packs.write_text("")  # git writes the file again before the failure is looked at
+
+        packs.write_text("")
+        self.addCleanup(lambda: packs.unlink(missing_ok=True))
+        with mock.patch.object(os, "scandir", scandir_then_remove), mock.patch.object(shutil, "copy2", copy_then_rewritten):
+            root = reconciled(self.parent / "rewritten", contract=True)
+        git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_template_symlink_that_goes_while_the_template_is_copied_does_not_fail_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"
+        going, neighbor = info / "going-link", info / "neighbor"
+        going.symlink_to("alternates")
+        neighbor.write_text("kept")
+        self.addCleanup(lambda: going.unlink(missing_ok=True))
+        self.addCleanup(neighbor.unlink)
+        listed = os.scandir
+
+        def scandir_then_remove(path=".", *arguments):
+            found = listed(path, *arguments)
+            if isinstance(path, int) or Path(path) != info:
+                return found
+            with found as entries:
+                names = list(entries)
+            going.unlink(missing_ok=True)  # gone after the directory was listed, before its target is read
+            return contextlib.nullcontext(names)
+
+        with mock.patch.object(os, "scandir", scandir_then_remove):
+            root = reconciled(self.parent / "linked", contract=True)
+        copied = self.parent / "linked" / "origin.git" / "objects" / "info"
+        self.assertFalse(os.path.lexists(copied / "going-link"))
+        self.assertEqual((copied / "neighbor").read_text(), "kept")
+        git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_template_symlink_to_a_directory_that_goes_while_its_metadata_is_copied_leaves_nothing(self):
+        reconciled(self.parent / "warm", contract=True)
+        info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"
+        going = info / "going-dir-link"
+        going.symlink_to("..")  # a link to a directory: the copy's link resolves to one too
+        self.addCleanup(lambda: going.unlink(missing_ok=True))
+        copystat = shutil.copystat
+
+        def copystat_after_removal(source, destination, **options):
+            if Path(source) == going:
+                going.unlink(missing_ok=True)  # gone once its copy was made, before its metadata
+            return copystat(source, destination, **options)
+
+        with mock.patch.object(shutil, "copystat", copystat_after_removal):
+            root = reconciled(self.parent / "dirlinked", contract=True)
+        copied = self.parent / "dirlinked" / "origin.git" / "objects" / "info"
+        self.assertFalse(os.path.lexists(copied / "going-dir-link"))
+        git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_pack_that_a_repack_replaces_while_the_template_is_copied_still_reaches_the_copy(self):
+        def build(parent, *, contract=False):
+            root = reconcile_repository(parent, contract=contract)
+            git(parent / "origin.git", "repack", "-adq")  # one pack holds main
+            return root
+
+        listed = os.scandir
+        repacked = []
+
+        def scandir_then_repack(path=".", *arguments):
+            found = listed(path, *arguments)
+            if repacked or isinstance(path, int) or Path(path) != packs:
+                return found
+            with found as entries:
+                names = list(entries)
+            repacked.append(path)  # the repack replaces the listed pack and index with new ones
+            git(template_root, "commit", "-q", "--allow-empty", "-m", "newer")
+            git(template_root, "push", "-q", "origin", "main")
+            git(packs.parent.parent, "repack", "-adq")
+            return contextlib.nullcontext(names)
+
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True), \
+                mock.patch.object(case_support, "reconcile_repository", build):
+            reconciled(self.parent / "warm")  # the template, built before the race
+            flag = case_support._RECONCILE_TEMPLATES["root"] / "plain"
+            template_root = flag / "reconcile"
+            packs = flag / "origin.git" / "objects" / "pack"
+            with mock.patch.object(os, "scandir", scandir_then_repack):
+                reconciled(self.parent / "raced")
+        self.assertEqual(len(repacked), 1)
+        copied = self.parent / "raced" / "origin.git"
+        self.assertEqual(git(copied, "rev-parse", "main^{commit}").strip(),
+                         git(flag / "origin.git", "rev-parse", "main").strip())
+        git(copied, "fsck", "--connectivity-only")
+
+    def test_a_template_symlink_that_stays_is_copied_as_a_symlink(self):
+        reconciled(self.parent / "warm", contract=True)
+        info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"
+        staying = info / "staying-link"
+        staying.symlink_to("alternates")
+        self.addCleanup(staying.unlink)
+        reconciled(self.parent / "linked", contract=True)
+        copied = self.parent / "linked" / "origin.git" / "objects" / "info" / "staying-link"
+        self.assertTrue(copied.is_symlink())
+        self.assertEqual(os.readlink(copied), "alternates")
+
+    def test_a_missing_destination_path_still_fails_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        copy2 = shutil.copy2
+
+        def destination_missing(source, destination, **options):
+            if Path(source).name == "HEAD":
+                raise FileNotFoundError(2, "No such file or directory", str(destination))
+            return copy2(source, destination, **options)
+
+        with mock.patch.object(shutil, "copy2", destination_missing), self.assertRaises(shutil.Error):
+            reconciled(self.parent / "unwritable", contract=True)
+
+    def test_a_template_file_that_exists_but_cannot_be_copied_still_fails_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        copy2 = shutil.copy2
+
+        def refusing(source, destination, **options):
+            if Path(source).name == "HEAD":
+                raise PermissionError(13, "denied", str(source))
+            return copy2(source, destination, **options)
+
+        with mock.patch.object(shutil, "copy2", refusing), self.assertRaises(shutil.Error):
+            reconciled(self.parent / "refused", contract=True)
+
+    def test_a_template_copy_keeps_a_ref_whose_name_starts_like_a_git_temporary_file(self):
+        def build(parent, *, contract=False):
+            root = reconcile_repository(parent, contract=contract)
+            for branch in BRANCHES_LIKE_GIT_TEMPORARIES:
+                git(root, "branch", branch)
+                git(root, "push", "-q", "origin", branch)
+            return root
+
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True), \
+                mock.patch.object(case_support, "reconcile_repository", build):
+            root = reconciled(self.parent / "branched")
+        for repository in (root, self.parent / "branched" / "origin.git"):
+            git_dir = repository / ".git" if (repository / ".git").is_dir() else repository
+            for branch in BRANCHES_LIKE_GIT_TEMPORARIES:
+                self.assertTrue((git_dir / "refs" / "heads" / branch).is_file(), (git_dir, branch))
+                git(repository, "rev-parse", "--verify", "refs/heads/" + branch)
+
+    def test_a_template_copy_leaves_a_temporary_pack_that_stays_in_the_template_only(self):
+        reconciled(self.parent / "warm", contract=True)
+        objects = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects"
+        staying = objects / "tmp_pack_stays"
+        staying.write_text("")
+        self.addCleanup(lambda: staying.unlink(missing_ok=True))
+        reconciled(self.parent / "tmpcopy", contract=True)
+        self.assertTrue(staying.exists())
+        self.assertFalse((self.parent / "tmpcopy" / "origin.git" / "objects" / "tmp_pack_stays").exists())
+
     def test_a_reconciled_copy_without_a_contract_has_no_contract_file(self):
         root = reconciled(self.parent / "c")
         self.assertFalse((root / ".agents").exists())
         self.assertEqual(git(root, "log", "--format=%s"), "legacy\none\n")
+
+
+class ApplyGateTest(ApproveCase):
+    def test_an_apply_gate_that_times_out_fails_the_apply_instead_of_releasing_it(self):
+        gate = mock.Mock()
+        gate.wait.return_value = False  # the bound passed with the gate still closed
+        with self.assertRaises(AssertionError):
+            Fake(plan=READY, apply_result={"applied": True}, apply_block=gate).apply("p")
+
+    def test_the_console_ends_an_apply_whose_gate_timed_out_as_failed_and_pushes_nothing(self):
+        gate = mock.Mock()
+        gate.wait.return_value = False
+        self.ready(apply_result=approve_service.APPLIED, apply_block=gate)
+        self.run_approval("apply_failed")
+        self.assertTrue(self.card_words()["headline"].endswith(": it stopped unexpectedly."))
+        self.assertEqual((self.pusher.calls, self.forge.calls), ([], []))
 
 
 class RestartedRegistrationTest(ApproveCase):
