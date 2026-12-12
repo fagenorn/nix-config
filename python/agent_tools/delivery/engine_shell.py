@@ -203,9 +203,9 @@ from pathlib import Path
 from typing import Callable, ContextManager, Mapping
 
 from agent_tools.delivery import (
-    brief_evidence, cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
+    cut_save, engine_carry, engine_check, engine_commands, engine_core, engine_guard, engine_housekeeping,
     engine_ledger, engine_process_events, engine_reply, engine_resume, engine_rounds, engine_runnable, engine_runs,
-    engine_session, engine_slots, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
+    engine_session, engine_slots, engine_standards, engine_stop, engine_strays, engine_trials, engine_migrate, host_admission,
     procedure_terms, rule_reader, session_spend, stacked_branch,
 )
 from agent_tools.delivery.engine_admission import Admission
@@ -1383,7 +1383,7 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
         prompt, answered = engine_rounds.with_standing(
             run_dir, template, engine_session.step_prompt(template, action.args, role.name))
         if scope.standards and role.name in STANDARDS_ROLES:  # a resumed session reuses the stored text below
-            prompt += "\n\n" + brief_evidence.standards_section(scope.standards)
+            prompt += "\n\n" + engine_standards.standards_section(scope.standards)
         session = str(uuid.uuid4())
         system = engine_ledger.store_session_file(run_dir, f"{name}.{visit}.system.md", role.body.encode("utf-8"))
         engine_ledger.store_session_file(run_dir, f"{name}.{visit}.prompt.md", prompt.encode("utf-8"))
