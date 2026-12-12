@@ -31,8 +31,9 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 4. A run's pictures are the regular `*.png` files the run left in `output`, sorted by name. The
    pair is the first file name both runs wrote (a `<state>-<width>.png`, so one state at one width):
    it is kind `before` in the before run and kind `after` in the after run, and every
-   other file kind `picture` (the before run's, then the after run's). With no name in common (issue 2707) the look is
-   after-only: the after run's first file is kind `after`, every other file kind `picture`, and there is no `before` item. They are copied, before the
+   other file kind `picture` (the before run's, then the after run's). With no name in common (issue 2707) there is no `before` item:
+   the after run's first file is kind `after` and every other file kind `picture`; the look is after-only, a state new at the head, only
+   when the before run wrote none, else a before-run picture is a `picture` and `sprint ask` refuses an after-only card beside it. They are copied, before the
    checkout is removed, into `<run-dir>/look/<head>/{before,after}/`, which replaces any earlier
    `<run-dir>/look/<head>/` whole and never merges with it.
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path"}]}}`, each path
@@ -226,8 +227,8 @@ def listed(final: Path, names: dict[str, list[str]]) -> list[dict]:
     `names` maps a run to its picture file names, sorted. The pair is the first name both runs wrote (a
     recipe names a picture `<state>-<width>.png`, so it is one state at one width): that name in `before` is kind
     `before`, in `after` kind `after`. The others are the before run's, then the after run's, each in name order.
-    With no name in common (a state new at the head, issue 2707) the look is after-only: its first `after` picture
-    is kind `after`, there is no `before` item and every before picture is a `picture`.
+    With no name in common (issue 2707) there is no `before` item: the first `after` picture is kind `after` and every
+    before picture is a `picture`. The look is after-only, a state new at the head, only when the before run wrote none.
     """
     shared = sorted(set(names["before"]) & set(names["after"]))
     paired = {"before": shared[:1], "after": shared[:1]} if shared else {"before": [], "after": names["after"][:1]}
