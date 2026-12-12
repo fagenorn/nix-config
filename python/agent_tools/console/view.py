@@ -2690,6 +2690,14 @@ def _clipped(intervals: Iterable[tuple[datetime, datetime]], window: tuple[datet
             if max(start, window[0]) < min(stop, window[1])]
 
 
+def _run_inputs(run: engine_runs_module.RunState, records: Sequence[InboxRecord], lines: Collection[int],
+                holds: Sequence[sprint_time.Hold], events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]],
+                closed: Collection[str]) -> tuple:
+    """The value of everything `_run_task` reads for `run`, which the keep compares to know its past `TaskTime` still holds."""
+    return (tuple(events[run.run]), None if roots.get(run.run) is None else tuple(roots[run.run]), run.engine_alive,
+            run.run in closed, holds, _owned_records(run, records, lines))
+
+
 def _kept_spans(keep: hours_keep.HoursKeep,
                 owners: Sequence[tuple[SprintState | None, list[engine_runs_module.RunState]]], records: Sequence[InboxRecord],
                 events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]], closed: Collection[str],
@@ -2697,7 +2705,9 @@ def _kept_spans(keep: hours_keep.HoursKeep,
     """`_whole_spans` with each row's part before `midnight` kept (ADR-console-137): today's part is worked out each pass and is both
     the today span's row and the week row's last part; the week row joins it to the kept past part, the same stretches and spans the
     whole way builds, so its minutes and unknown come out equal. A row's past part is reused while the value of everything it reads
-    (its runs' events, roots, liveness, closing and owner records, its holds, its activity and colleague intervals) compares equal."""
+    (its runs' events, roots, liveness, closing and owner records, its holds, its activity and colleague intervals) compares equal.
+    The keep has two levels: a run's past `TaskTime` by that run's own inputs, and the row's past lane by its runs' past segments and spans
+    and its clipped intervals, so a new event today of a live run places only that run again and leaves the row's lane kept."""
     past_window, today_window = (midnight - timedelta(days=HOST_WEEK_DAYS), midnight), (midnight, end)
     rows: dict[str, list[dict]] = {"today": [], "week": []}
     to_now = False
@@ -2711,15 +2721,17 @@ def _kept_spans(keep: hours_keep.HoursKeep,
             today_lane = sprint_time.sprint_lane(today, active, today_window, waited)
             past_active, past_waited = _clipped(active, past_window), _clipped(waited, past_window)
 
+            row = None if sprint is None else (sprint.project_id, sprint.sprint_id)
+            tasks = [session.run((row, run.run), _run_inputs(run, named, lines, holds, events, roots, closed),
+                                 lambda run=run, named=named, lines=lines: _run_task(run, named, holds, events, past_window, roots, lines, closed))
+                     for run, named, lines in feeds]
+
             def past_part() -> hours_keep.Past:
-                tasks = [_run_task(run, named, holds, events, past_window, roots, lines, closed) for run, named, lines in feeds]
                 return hours_keep.Past(tuple(sprint_time.sprint_lane(tasks, past_active, past_window, past_waited)),
                                        tuple(t.span for t in tasks if t.span is not None))
 
-            inputs = (holds, past_active, past_waited,
-                      [(run.run, tuple(events[run.run]), None if roots.get(run.run) is None else tuple(roots[run.run]),
-                        run.engine_alive, run.run in closed, _owned_records(run, named, lines)) for run, named, lines in feeds])
-            past = session.row(None if sprint is None else (sprint.project_id, sprint.sprint_id), inputs, past_part)
+            inputs = ([(tuple(t.segments), t.span) for t in tasks], past_active, past_waited)
+            past = session.row(row, inputs, past_part)
             week_lane = hours_keep.join(past.stretches, today_lane, midnight, end)
             week_spans = [*past.spans, *(t.span for t in today if t.span is not None)]
             week = [sprint_time.TaskTime([], {}, 0.0, [], 0.0, span) for span in week_spans]

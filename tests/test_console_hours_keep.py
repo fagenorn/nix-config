@@ -1,13 +1,17 @@
 """The hours summary kept over its past days gives the summary the whole way gives (#2750, ADR-console-137)."""
+import contextlib
 import dataclasses
 import unittest
 from datetime import timedelta
 
 from agent_tools.console import clock_due, hours_keep
 from agent_tools.console.activity import Fold
-from agent_tools.console.view import host_time
+from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
+from agent_tools.console.view import InboxRecord, host_time
+from agent_tools.verification import verify_owner
 
-from .test_console_view_host_time import EVENTS, IDS, NOW, NOW_AT, RECORDS, RUNS, SPRINTS, checks, entered, ev, run_of
+from .test_console_view import item, iso
+from .test_console_view_host_time import EVENTS, IDS, NOW, NOW_AT, RECORDS, RUNS, SPRINTS, at, checks, entered, ev, run_of
 
 TIER = "fast"
 
@@ -36,16 +40,17 @@ def _waits(sprint_id: str, since_hours: float, end_hours: float) -> dict:
     return {sprint_id: [(NOW_AT - timedelta(hours=since_hours), NOW_AT - timedelta(hours=end_hours))]}
 
 
-def summary(now_ms: int = NOW, events=NEW_EVENTS, keep: hours_keep.HoursKeep | None = None) -> tuple[dict | None, int | None]:
-    """`host_time` over the fixtures' record, kept when `keep` is given, and the instant its clock comparison is next due."""
+def summary(now_ms: int = NOW, events=NEW_EVENTS, keep: hours_keep.HoursKeep | None = None, **inputs) -> tuple[dict | None, int | None]:
+    """`host_time` over the fixtures' record (`inputs` replace its sprints, runs, records, activity, colleague or closed), kept
+    when `keep` is given, and the instant its clock comparison is next due."""
+    given = {"sprints": SPRINT_SET, "runs": NEW_RUNS, "records": RECORDS, "activity": ACTIVITY,
+             "colleague": _waits(IDS["b"], 16, 12), "closed": frozenset(), **inputs}
     with clock_due.collecting() as due:
-        if keep is None:
-            found = host_time(SPRINT_SET.values(), RECORDS.values(), NEW_RUNS, events, now_ms, {"p00"}, activity=ACTIVITY,
-                              colleague=_waits(IDS["b"], 16, 12))
-        else:
-            with hours_keep.keeping(keep):
-                found = host_time(SPRINT_SET.values(), RECORDS.values(), NEW_RUNS, events, now_ms, {"p00"}, activity=ACTIVITY,
-                                  colleague=_waits(IDS["b"], 16, 12))
+        with contextlib.ExitStack() as stack:
+            if keep is not None:
+                stack.enter_context(hours_keep.keeping(keep))
+            found = host_time(given["sprints"].values(), given["records"].values(), given["runs"], events, now_ms, {"p00"},
+                              closed=given["closed"], activity=given["activity"], colleague=given["colleague"])
     return found, due.at_ms
 
 
@@ -70,6 +75,49 @@ class HoursKeepTest(unittest.TestCase):
                            ("the next day", NOW + 24 * HOUR)):
             with self.subTest(name):
                 self.assertEqual(summary(when, keep=keep), summary(when))
+
+
+def _owning(sprint, *issues: tuple[int, str]):
+    return dataclasses.replace(sprint, report=dataclasses.replace(sprint.report, issues=issues))
+
+
+def _check(issue: int, since: float, answered: float | None) -> InboxRecord:
+    """An owner check on `issue`, open from `since` hours before now and answered `answered` hours before it (None: still open)."""
+    return InboxRecord({**item("p00", f"c{issue}", answered=answered is not None), "issue": issue, "reason": verify_owner.ASK,
+                        "blocking": []}, at(since), iso(NOW), None if answered is None else at(answered))
+
+
+# A run that began 30 h ago and is only building: its engine dying, or its issue read closed, ends it at that event.
+BUILDING = {**NEW_EVENTS, LOOSE.run: (entered(30, "building"),)}
+A, B = IDS["a"], IDS["b"]
+LANDED = dataclasses.replace(SPRINT_SET[A], report=dataclasses.replace(SPRINT_SET[A].report, issues=((10, "landed"),)))
+# Each way a past day changes: (name, the record before, the record after), the inputs `summary` takes.
+WAYS = (
+    ("a late event", {}, {"events": {**NEW_EVENTS, RUNS[2].run: (*NEW_EVENTS[RUNS[2].run], ev("run_continued", 60))}}),
+    ("a run claimed by another sprint", {}, {"sprints": {A: _owning(SPRINT_SET[A], (10, "building"), (14, "building")),
+                                                          B: _owning(SPRINT_SET[B], (11, "building"), (12, "building"))}}),
+    ("a stated hold", {}, {"sprints": {**SPRINT_SET, A: dataclasses.replace(SPRINT_SET[A], holds=(Hold(PAUSED, at(16), at(15)),))}}),
+    ("a merge refusal", {}, {"sprints": {**SPRINT_SET, A: dataclasses.replace(SPRINT_SET[A], holds=(Hold(REFUSED, at(16), None),))}}),
+    ("a check answered", {"records": {**RECORDS, "c": _check(10, 18, None)}}, {"records": {**RECORDS, "c": _check(10, 18, 16)}}),
+    ("a check handed over to the owner", {"sprints": {**SPRINT_SET, A: LANDED}, "records": {**RECORDS, "c": _check(10, 18, None)}},
+     {"sprints": SPRINT_SET}),
+    ("an engine that died", {"events": BUILDING}, {"events": BUILDING, "runs": [*RUNS, STOPPED, dataclasses.replace(LOOSE, engine_alive=False)]}),
+    ("an issue read closed", {"events": BUILDING}, {"events": BUILDING, "closed": frozenset({LOOSE.run})}),
+    ("a manager activity span", {"activity": Fold()}, {"activity": ACTIVITY}),
+    ("a colleague wait", {"colleague": {}}, {"colleague": _waits(IDS["b"], 16, 12)}),
+)
+
+
+class HoursKeepLearnsTest(unittest.TestCase):
+    def test_each_way_a_past_day_changes_reaches_the_kept_part(self):
+        for name, before, after in WAYS:
+            with self.subTest(name):
+                keep = hours_keep.HoursKeep()
+                first = summary(keep=keep, **before)
+                self.assertEqual(first, summary(**before), "the first kept pass")
+                whole = summary(**{**before, **after})
+                self.assertNotEqual(whole[0]["week"], first[0]["week"], "the change reaches a past day of the week")
+                self.assertEqual(summary(keep=keep, **{**before, **after}), whole, "the kept summary after the change")
 
 
 if __name__ == "__main__":

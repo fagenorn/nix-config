@@ -1,9 +1,12 @@
 """The hours summary's kept past days (#2750, ADR-console-137).
 
 `view.host_time` places each row's week over six days ago to now and today over midnight to now. A row's past part, six days ago to
-UTC midnight, changes only when the record behind it does, so a pass that finds the same inputs reuses it. The keep holds, per row,
-the value of everything the row read and what the past part gave: the lane's stretches (`open` cleared at the join) and the tasks'
-spans clipped at midnight. It stores no minutes: `join` puts the past and today stretches together at midnight the way
+UTC midnight, changes only when the record behind it does, so a pass that finds the same inputs reuses it. The keep has two levels.
+A run's past `TaskTime` is kept per (row, run), by the value of that run's own inputs (its events, roots, liveness, closing, the
+owning sprint's holds and the owner records it reads), so a live run's new event today places only that run again. A row's past lane
+is kept by what its runs' past parts gave, in claim order (their segments and spans), and by its activity and colleague intervals
+clipped at midnight: it holds the lane's stretches (`open` cleared at the join) and the tasks' spans clipped at midnight, so the lane
+is kept when a run's past segments come out unchanged. It stores no minutes: `join` puts the past and today stretches together at midnight the way
 `sprint_time._stretches` joins adjacent equal buckets, so the minutes come out of the same lists the whole way builds.
 
 It learns by comparing values, never by dates: an entry is reused only when this pass's inputs compare equal and the window
@@ -43,32 +46,44 @@ class Past(NamedTuple):
 
 class _Entry(NamedTuple):
     inputs: Any
-    past: Past
+    past: Any  # a `Past` for a row, a `sprint_time.TaskTime` for a run
 
 
 class HoursKeep:
-    """The past parts of the rows, by row, each with the inputs it was worked out from. In memory, one lock."""
+    """The past parts of the rows, by row, and of their runs, by (row, run), each with the inputs it was worked out from.
+    In memory, one lock."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._window: Window | None = None
         self._entries: dict[Hashable, _Entry] = {}
+        self._runs: dict[Hashable, _Entry] = {}
 
     @contextlib.contextmanager
     def session(self, window: Window) -> Iterator[Session]:
         """One pass over `window`: the keep is held for the whole pass and takes the pass's entries only when it ends without raising."""
         with self._lock:
-            session = Session(self._entries if window == self._window else {})
+            same = window == self._window
+            session = Session(self._entries if same else {}, self._runs if same else {})
             yield session
-            self._window, self._entries = window, session.used
+            self._window, self._entries, self._runs = window, session.used, session.used_runs
 
 
 class Session:
-    """One pass's view of the keep: `row` reuses an entry whose inputs compare equal, else works it out."""
+    """One pass's view of the keep: `run` and `row` each reuse an entry whose inputs compare equal, else work it out."""
 
-    def __init__(self, entries: dict[Hashable, _Entry]) -> None:
-        self._entries = entries
+    def __init__(self, entries: dict[Hashable, _Entry], runs: dict[Hashable, _Entry]) -> None:
+        self._entries, self._runs = entries, runs
         self.used: dict[Hashable, _Entry] = {}
+        self.used_runs: dict[Hashable, _Entry] = {}
+
+    def run(self, key: Hashable, inputs: Any, work: Callable[[], sprint_time.TaskTime]) -> sprint_time.TaskTime:
+        """The past `TaskTime` of the run at `key` (its row and run) for `inputs`: the kept one when its inputs are equal, else `work()`'s."""
+        entry = self._runs.get(key)
+        if entry is None or entry.inputs != inputs:
+            entry = _Entry(inputs, work())
+        self.used_runs[key] = entry
+        return entry.past
 
     def row(self, row: Hashable, inputs: Any, work: Callable[[], Past]) -> Past:
         """The past part of `row` for `inputs`: the kept one when its inputs are equal, else `work()`'s."""
