@@ -217,7 +217,7 @@ class LookStopsTest(LedgerMaker, Replayed):
                                                [*published(), ("probe", "clean"), ("gate", "conflicted")]),
             "look at awaiting-look": (LOOK, [("renew", "renewed"), ("looked", "open", {**PLACED, "pr": PR, "head": H1}),
                                              ("reread", "needed", {"answer": None, "words": None}),
-                                             REKEEP, ("standing", "clear"), ("reshoot", "none")], "awaiting-look",
+                                             REKEEP, ("standing", "clear"), ("reshoot-ready", "none")], "awaiting-look",
                                              [*carried, *chain]),
         }
         for name, (procedure, before, stop, again) in stopped.items():

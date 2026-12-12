@@ -6,6 +6,10 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 1 for `error`, 2 for usage.
 
     look-shoot shoot --repo-root <path> --integration-branch <name> --head <sha> --run-dir <path> --states <a,b>
+    look-shoot ready --repo-root <path> --states <a,b>
+
+`ready` (issue 2707) prints `{"verdict": "ready"}` when `shoot` has something to shoot, else `{"verdict": "none"}`: it holds
+no build slot, so the procedure asks it before the heavy `shoot` step and a look with nothing to shoot never waits for a slot.
 
 1. With no screenshot binding, or an empty or absent `--states`, `shoot` prints `{"verdict": "none"}` before any
    checkout. `--states` (issue 2707) names the look's page states, issue order, comma-joined: one or two names
@@ -195,13 +199,24 @@ def run_in_checkout(root: Path, checkout: Path, sha: str, entry: dict, output: s
         remove_checkout(root, checkout)
 
 
-def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, states: str = "") -> dict:
+def binding(repo_root: str, states: str) -> tuple[dict, dict] | None:
+    """The project's resolved snapshot and its screenshot binding, or None when there is nothing to shoot: no state, or no binding."""
     if not states:
-        return {"verdict": "none"}
+        return None
     snapshot = resolve_project.resolve(repo_root)
     screenshot = snapshot["bindings"]["workflow"].get("screenshot")
-    if screenshot is None:
+    return None if screenshot is None else (snapshot, screenshot)
+
+
+def ready(repo_root: str, states: str = "") -> dict:
+    return {"verdict": "none" if binding(repo_root, states) is None else "ready"}
+
+
+def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, states: str = "") -> dict:
+    found = binding(repo_root, states)
+    if found is None:
         return {"verdict": "none"}
+    snapshot, screenshot = found
     root = Path(snapshot["project"]["root"])
     entry = snapshot["bindings"]["commands"][screenshot["command"]]
     look = Path(os.path.abspath(run_dir)) / "look"
@@ -331,13 +346,17 @@ def build_parser() -> argparse.ArgumentParser:
                      else parser.error("--head must be 40 lowercase hex"))
     sub.add_argument("--states", default="", type=lambda text: states_of(text, parser))
     sub.add_argument("--run-dir", "--root-dir", dest="run_dir", required=True)  # `--root-dir`: the engine's `run.root_dir` input
+    ready_sub = commands.add_parser("ready", help="say whether a look with these states has anything to shoot")
+    ready_sub.add_argument("--repo-root", required=True)
+    ready_sub.add_argument("--states", default="", type=lambda text: states_of(text, parser))
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        result = shoot(args.repo_root, args.integration_branch, args.head, args.run_dir, args.states)
+        result = (ready(args.repo_root, args.states) if args.command == "ready"
+                  else shoot(args.repo_root, args.integration_branch, args.head, args.run_dir, args.states))
     except resolve_project.ContractError as error:
         resolve_project.emit_json({"verdict": "error", "error": {
             "code": error.code, "repair_id": error.repair_id, "violations": error.violations}})

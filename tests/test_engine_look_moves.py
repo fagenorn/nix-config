@@ -69,11 +69,11 @@ class LookMovesTest(Replayed):
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", HEAD))
         result = self.walk("look", *asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}),
-                           ("keep", "needed", PICTURELESS), ("shoot", "none"))
+                           ("keep", "needed", PICTURELESS), ("shoot-ready", "none"))
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.assertEqual({step for step, _ in edges_of(result)},
                          {"look-answered", "renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
-                          "gate", "required", "probe", "answer", "keep", "shoot"})
+                          "gate", "required", "probe", "answer", "keep", "shoot-ready"})
         self.assertEqual(self.sessions("look", *asked), [])
         # the look has no `landing lock` step; that it takes no lock at all is asserted over the forge by
         # `lock_refs() == {}` in `test_engine_look_on_dotnet`
@@ -82,7 +82,7 @@ class LookMovesTest(Replayed):
     def test_a_first_look_whose_pictures_are_shot_is_rematched_and_asked_again_at_awaiting_look(self):
         first = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN,
                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}),
-                 ("keep", "needed", {"states": "stopped-runs,desk-rows"})]
+                 ("keep", "needed", {"states": "stopped-runs,desk-rows"}), ("shoot-ready", "ready")]
         shot = {"look": {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
 
         shooting = self.walk("look", *first)
@@ -93,7 +93,7 @@ class LookMovesTest(Replayed):
                          ("shoot", "stopped-runs,desk-rows"))
         self.assertEqual(rematching.action.step, "rematch")
         self.assertEqual(walked.action, Stop("awaiting-look", "owner-look", "look-answered"))
-        self.in_order(edges_of(walked), ("keep", "needed"), ("shoot", "shot"), ("rematch", "asked"))
+        self.in_order(edges_of(walked), ("keep", "needed"), ("shoot-ready", "ready"), ("shoot", "shot"), ("rematch", "asked"))
 
     def test_a_changes_answer_after_verify_rounds_fixed_a_failure_verifies_the_look_fix_afresh(self):
         looked = ("looked", "open", {**PLACED, "pr": PR, "head": HEAD})
@@ -104,7 +104,7 @@ class LookMovesTest(Replayed):
                   ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H2}), ("push", "ok"),
                   ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
                   ("opened", "open", {"pr": PR}), *GREEN,
-                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed", PICTURELESS), ("shoot", "none")]
+                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed", PICTURELESS), ("shoot-ready", "none")]
 
         result = self.walk("look", *fixing)
 
@@ -125,16 +125,16 @@ class LookMovesTest(Replayed):
         shot = {"look": {"head": H2, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
         rematch = [("renew", "renewed"), looked, ("reread", "needed", {"answer": None, "words": None}),
                    ("rekeep", "needed", {"states": "stopped-runs,desk-rows"}), ("standing", "clear"),
-                   ("reshoot", "shot", shot), ("rematched", "carried", {"verdict": "carried", **shot}), ("kept", "clear")]
+                   ("reshoot-ready", "ready"), ("reshoot", "shot", shot), ("rematched", "carried", {"verdict": "carried", **shot}), ("kept", "clear")]
 
-        reshooting = self.walk("look", *rematch[:5])
+        reshooting = self.walk("look", *rematch[:6])
         self.assertEqual((reshooting.action.step, dict(reshooting.action.args)["rekeep.states"]),
                          ("reshoot", "stopped-runs,desk-rows"))
         walked = self.walk("look", *rematch)
 
         self.assertEqual(walked.action, Done())
         self.in_order(edges_of(walked), ("reread", "needed"), ("rekeep", "needed"), ("reasked", "unanswered"),
-                      ("standing", "clear"), ("reshoot", "shot"), ("rematched", "carried"), ("kept", "clear"))
+                      ("standing", "clear"), ("reshoot-ready", "ready"), ("reshoot", "shot"), ("rematched", "carried"), ("kept", "clear"))
         self.assertNotIn("awaiting-look", {step for step, _ in edges_of(walked)})
         events += events_of([("looking", "done", ended("done"))])
         self.assertEqual(self.replayed(events).action.step, "land-gate")

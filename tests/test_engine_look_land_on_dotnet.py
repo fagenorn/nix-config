@@ -199,13 +199,13 @@ class LookLandTest(LedgerMaker, Replayed):
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", H2))
         needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed", PICTURELESS),
-                  ("shoot", "none")]
+                  ("shoot-ready", "none")]
         result = self.walk("look", *needed)
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         edges = edges_of(result)
         position = -1
         for edge in (("looked", "first"), ("prepare", "unverified"), ("reverify", "done"), ("prepare", "ready"),
-                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot", "none")):
+                     ("gate", "green"), ("required", "green"), ("probe", "clean"), ("answer", "needed"), ("keep", "needed"), ("shoot-ready", "none")):
             self.assertIn(edge, edges[position + 1:], f"{edge} not after position {position} of {edges}")
             position = edges.index(edge, position + 1)
         self.assertEqual(self.sessions("look", *needed), [])
@@ -215,13 +215,13 @@ class LookLandTest(LedgerMaker, Replayed):
 
         self.assertEqual(self.walk("look", *asking).action.step, "standing")  # the conflict read, before the stop
         asking.append(("standing", "clear"))
-        self.assertEqual(self.walk("look", *asking).action.step, "reshoot")  # the look shot again, before the stop
-        asking.append(("reshoot", "none"))
+        self.assertEqual(self.walk("look", *asking).action.step, "reshoot-ready")  # asked whether there is anything to shoot, before the stop
+        asking.append(("reshoot-ready", "none"))
 
         continued = self.walk("look", *asking)
 
         self.assertEqual(continued.action, Stop("awaiting-look", "owner-look", "look-answered"))
-        self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear"), ("reshoot", "none")])
+        self.assertEqual(edges_of(continued), [*ASKED, ("standing", "clear"), ("reshoot-ready", "none")])
         self.assertEqual(self.sessions("look", *asking), [])
 
     def test_recheck_asks_again_over_a_merge_of_main_unless_a_picture_match_line_names_the_head(self):
@@ -276,7 +276,7 @@ class LookLandTest(LedgerMaker, Replayed):
                   ("owner-review", "pass", {"verdict": "pass", "findings": []}),
                   ("prepare", "ready", WORKTREE), *read_at(H3)]
         asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("keep", "needed", PICTURELESS),
-                  ("shoot", "none")]
+                  ("shoot-ready", "none")]
 
         result = self.walk("look", *asked)
 

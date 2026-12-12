@@ -24,7 +24,7 @@ TIER = "integration"  # every case builds a repository and runs the engine as a 
 
 FIXTURES = AdoptedFixtures()
 
-JUDGED = ("answer", "shoot", "reread", "reasked", "standing", "reshoot")
+JUDGED = ("answer", "shoot-ready", "shoot", "reread", "reasked", "standing", "reshoot-ready", "reshoot")
 
 STEPS = StepCoverage(PROCEDURES, ("look",), only=JUDGED)
 
@@ -83,7 +83,8 @@ class LookShootTest(LookRun):
         self.assertNotIn("look", event)
         self.assertEqual(set(line), {"detail", "end", "need", "run"})
         self.assertFalse((root / "look").exists())
-        self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "none")
+        self.assertEqual(self.stored(self.newest(run), "shoot-ready")["verdict"], "none")  # no binding: no slot is waited for either
+        self.assertNotIn("shoot", self.entered(run, self.newest(run)))
 
     def test_a_look_with_no_states_line_runs_no_screenshot_command(self):
         run = self.stubbed(body=LOOK_BODY, screenshot="states")
@@ -91,7 +92,8 @@ class LookShootTest(LookRun):
         self.assertNotIn("look", event)
         self.assertEqual(set(line), {"detail", "end", "need", "run"})
         self.assertFalse((root / "look").exists())
-        self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "none")
+        self.assertNotIn("shoot", self.entered(run, self.newest(run)))  # the look goes to the owner before it waits for a build slot
+        self.assertEqual(self.stored(self.newest(run), "shoot-ready")["verdict"], "none")
 
     def test_a_picture_already_in_output_is_not_among_the_stop_items(self):
         run = self.stubbed(body=LOOK_STATES_BODY, screenshot="one")

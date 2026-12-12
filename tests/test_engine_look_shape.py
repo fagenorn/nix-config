@@ -92,7 +92,7 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual((steps["kept"]["on"]["clear"], steps["kept"]["on"]["conflicted"]), ("done", "prepare"))
         self.assertEqual(steps["reasked"]["on"]["unanswered"], "standing")
         self.assertEqual((steps["standing"]["on"]["clear"], steps["standing"]["on"]["conflicted"]),
-                         ("reshoot", "prepare"))
+                         ("reshoot-ready", "prepare"))
         self.assertEqual(steps["gate"]["on"]["green"], "required")
         self.assertEqual(steps["gate"]["on"]["pending"], "stalled")
         self.assertEqual(steps["required"]["on"]["pending"], "stalled")
@@ -122,10 +122,18 @@ class LookShapeTest(unittest.TestCase):
                 self.assertEqual(steps[name]["on"],
                                  {"shot": matched, "failed": "awaiting-look", "none": "awaiting-look",
                                   "error": "look", "refused": "look", "exhausted": "look"})
+        # a look that names no state goes to the owner before either shoot step waits for a build slot
+        for name, kept, shoots in (("shoot-ready", "keep", "shoot"), ("reshoot-ready", "rekeep", "reshoot")):
+            with self.subTest(step=name):
+                self.assertEqual((steps[name]["command"], steps[name]["subcommand"], steps[name].get("heavy"), steps[name]["in"],
+                                  steps[name]["on"]),
+                                 ("look-shoot", "ready", None, ["run.repo_root", f"{kept}.states"],
+                                  {"ready": shoots, "none": "awaiting-look", "error": "look", "refused": "look", "exhausted": "look"}))
+                self.assertIs(steps[shoots].get("heavy"), True)
         # a head the land hands back is matched against the approval before it is asked about: the keep steps carry it
         # without a picture, the rematch steps after a shoot match the pictures shot
         pr_head = (("opened.pr", "expect.head"), ("looked.pr", "looked.head"))
-        for name, (pr, head), done, needed in (("rekeep", pr_head[1], "kept", "reasked"), ("keep", pr_head[0], "done", "shoot")):
+        for name, (pr, head), done, needed in (("rekeep", pr_head[1], "kept", "reasked"), ("keep", pr_head[0], "done", "shoot-ready")):
             with self.subTest(step=name):
                 self.assertEqual((steps[name]["command"], steps[name]["subcommand"]), ("look-approval", "keep"))
                 self.assertEqual(steps[name]["in"], ["run.repo", "run.issue", pr, head])
@@ -142,10 +150,12 @@ class LookShapeTest(unittest.TestCase):
         self.assertEqual(steps["answer"]["on"]["needed"], "keep")
         self.assertEqual(steps["reread"]["on"]["needed"], "rekeep")
         # the stop's look is the stored look of the step that reached it: the shoot when nothing could be matched
-        # (`failed`, `none`), the rematch otherwise
+        # (`failed`, or `none` for a project with no screenshot command), the rematch otherwise; a look with no state
+        # reaches it from the `ready` step, before the shoot, and so with no look at all
         reaching = {(step["id"], outcome) for step in look["steps"] for outcome, target in step["on"].items()
                     if target == "awaiting-look"}
         self.assertEqual(reaching, {(name, outcome) for name in ("shoot", "reshoot") for outcome in ("failed", "none")}
+                         | {("shoot-ready", "none"), ("reshoot-ready", "none")}
                          | {(name, outcome) for name in ("rematch", "rematched") for outcome in ("asked", "needed")})
 
     def test_every_look_stop_maps_to_the_deliver_stop_of_the_same_name(self):

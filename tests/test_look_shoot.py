@@ -379,6 +379,21 @@ class LookShootTest(unittest.TestCase):
         self.assertEqual(look_shoot.before_ran(items), {})
 
 
+    def test_ready_says_whether_a_look_has_anything_to_shoot_before_any_slot_is_held(self):
+        declared = snapshot(Path("/p"), {"command": "shoot", "output": "shots"})
+
+        def ready(resolved, states):
+            out = io.StringIO()
+            with mock.patch.object(look_shoot.resolve_project, "resolve", return_value=resolved), \
+                    mock.patch.object(look_shoot, "run_in_checkout", side_effect=AssertionError("ready shoots nothing")), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(look_shoot.main(["ready", "--repo-root", "/p", "--states", states]), 0)
+            return json.loads(out.getvalue())
+
+        self.assertEqual(ready(declared, "desk-rows,stopped-runs"), {"verdict": "ready"})
+        self.assertEqual(ready(declared, ""), {"verdict": "none"})  # a look with no states line
+        self.assertEqual(ready(snapshot(Path("/p"), None), "desk-rows"), {"verdict": "none"})  # a project with no screenshot binding
+
     def test_a_file_name_that_is_no_state_name_is_no_reported_page_state(self):
         items = [{"kind": "before", "path": "/r/look/h/before/Settings Page-390.png"},
                  {"kind": "before", "path": "/r/look/h/before/-390.png"},
