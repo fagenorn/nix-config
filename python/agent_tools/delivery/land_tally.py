@@ -84,6 +84,10 @@ Rules, each with the program line it ports:
   answer fix's placement whose `base` a pending review must cover).
 - `review_fallback(holder)`: the `fallback` member of the newest `INDEPENDENT_STEPS` result across the delivery's
   runs when it names a reason, else None; a later result without one clears an earlier fallback.
+- `review_held(holder)`: every finding the `held` list of a graded `INDEPENDENT_STEPS` visit's stored result holds (issue
+  2484, `review-calibration`), over the delivery's runs in `delivery_runs` order and each run's visits in graded order; a
+  finding repeated across rounds (same severity, class, rule and summary) is listed once, and a result with no `held`
+  adds nothing. A `held` that is not a list of findings is `ledger_unreadable`.
 - Per-delivery counts (`entered` over `counting`): one red-check fix and one sync-review fix a delivery, whether it
   was entered in a look run or a land attempt.
 """
@@ -644,6 +648,24 @@ def review_fallback(holder: str, root: Path | None = None) -> dict | None:
             reason = found.get("reason") if isinstance(found, dict) else None
             return found if isinstance(reason, str) and reason else None
     return None
+
+
+def review_held(holder: str, root: Path | None = None) -> list[dict]:
+    """The distinct findings the delivery's independent review results held, in order; see the module docstring."""
+    found: dict[tuple, dict] = {}
+    for run in delivery_runs(holder, root):
+        for step, visit, _ in _graded(run):
+            if step not in INDEPENDENT_STEPS:
+                continue
+            held = stored(run, step, visit).get("held", [])
+            try:
+                for finding in held:
+                    key = tuple(finding[name] for name in ("severity", "class", "rule", "summary"))
+                    found.setdefault(key, finding)
+            except (KeyError, TypeError):
+                raise TallyError("ledger_unreadable",
+                                 f"the held findings of {step}.{visit} of {run.name} are not findings") from None
+    return list(found.values())
 
 
 def recorded(holder: str, steps: Sequence[str], root: Path | None = None,

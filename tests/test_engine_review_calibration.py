@@ -4,6 +4,7 @@ independent review's findings starts a fix round. Pure calls: the calibration st
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -11,11 +12,13 @@ from unittest import mock
 from datetime import datetime, timezone
 from pathlib import Path
 
-from agent_tools.delivery import engine_ledger, engine_rounds, engine_trials, independent_review, trial_report
+from agent_tools.delivery import (engine_ledger, engine_rounds, engine_trials, independent_review, land_tally, landing,
+                                  trial_report)
 from agent_tools.delivery.engine_commands import PLATFORM_MODULES, CommandTable
 from agent_tools.delivery.engine_graders import GRADERS
 from tests.engine_procedure_copies import PROCEDURES
 from tests.guard_policy_world import install_platform_manifest_in_environ
+from tests.land_ledger_support import AT, NOW, LedgerMaker
 
 setUpModule = install_platform_manifest_in_environ
 
@@ -198,3 +201,42 @@ class CalibrationReportTest(unittest.TestCase):
             self.arms()
 
         self.assertIn(RUN_ON, str(raised.exception))
+
+
+class CalibrationBodyTest(LedgerMaker, unittest.TestCase):
+    """The pull request body names the switch and every finding the independent review held, from the stored results."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.dict(os.environ, {"HOME": tmp.name})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.use_home(Path(tmp.name))
+
+    def delivery_with(self, trials):
+        """A deliver run recorded with `trials` and its direct child: the light result holds the style finding, the full
+        one a `rule P17` finding and the style finding again."""
+        root = engine_ledger.create_run(
+            project="example/project", issue=7, procedure="deliver", procedures_dir=self.procedures,
+            platform_revision="0" * 40, host="host-a", inputs={"holder": "host-a/x"}, now=NOW, token=next(self.token),
+            root=self.home / ".agents" / "state" / "engine" / "runs", trials=trials)
+        direct = self.run_of("direct", parent=root)
+        self.call(root, direct)
+        clean = {"verdict": "pass", "findings": [], "detail": "", "raw_summary": ""}
+        self.visit(direct, "lite-independent", 1, "pass", dict(clean, held=[STYLE]))
+        self.visit(direct, "full-independent", 1, "pass", dict(clean, held=[RULE, STYLE]))
+        return "host-a/" + root.name
+
+    def test_the_body_names_the_switch_and_every_finding_the_independent_review_held(self):
+        on = engine_trials.read({engine_trials.ENV: SWITCH})
+        holder = self.delivery_with(on)
+
+        self.assertEqual(land_tally.review_held(holder), [STYLE, RULE])
+        self.assertEqual(
+            landing.calibration_text(holder),
+            "Review calibration: on; the independent review held 2 findings as not a fault, which started no fix round "
+            "and stay stored with the run: important style: I1 src/b.py:4 the name is vague. class: style; "
+            "important rule P17: I3 src/d.py:6 no test pins it. class: rule P17")
+        self.assertEqual(landing.calibration_text(self.delivery_with(engine_trials.read({}))), "")
+        self.assertEqual(landing.calibration_text(None), "")
