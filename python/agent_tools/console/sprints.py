@@ -210,7 +210,8 @@ reads the manager's body and returns `(sprint_id, secret, report, dry_run)`:
                 "tracker_url": "https://<host>/<path>",
                 "issues": [{"issue": 12, "stage": "building"}, {"issue": 13, "stage": "landed"}],
                 "inbox": [12], "next": "<one line>", "pictures": [...],
-                "wait_until": "<ISO 8601 UTC time>", "wait_reason": "<one line>", "paused": "<one line>"}}
+                "wait_until": "<ISO 8601 UTC time>", "wait_reason": "<one line>", "paused": "<one line>",
+                "wait_helper": {"kind": "delivery" | "session", "id": "<run id or session id>"}}}
 
 It accepts only a UTF-8 JSON object of exactly `sprint_id`, `secret` and `report` (plus an optional
 `"dry_run": true`, as a brief's), a valid sprint id, a string secret and a `report` object whose
@@ -235,10 +236,16 @@ A report may state a wait or a pause (#1380), the `REPORT_OPTIONAL` members, che
 number, `null` or a word is `REPORT_MEMBER`. Only when `now_ms` is given (an int or a `Fraction`, so the service passes its clock without truncating it): a time at or before the clock is `WAIT_PAST` and
 one more than `MAX_WAIT_HOURS` hours (24) ahead is `WAIT_TOO_FAR`, both compared exactly (`_wait_us`, a `Fraction` of microseconds: no float, never `_ms`, which truncates to the millisecond).
 `paused` and `wait_reason` (what the sprint waits for) are each a one-line text as `status` is (else `REPORT_MEMBER`), stripped, and `PAUSED_NUMBER` or `WAIT_REASON_NUMBER` when it matches `#` and a digit.
+`wait_helper` (#2490, ADR-console-020) names the helper a wait is for: an object of exactly `kind` (`delivery` or `session`) and `id`, a delivery id
+fullmatching `engine_ledger.RUN_ID_RE` and a session id a non-empty string with no whitespace, else `WAIT_HELPER_NONE`. It needs a `wait_until` (`WAIT_HELPER_ALONE`), and only when
+`now_ms` is given a `wait_until` more than `MAX_HELPER_WAIT_MINUTES` (30) ahead is `WAIT_HELPER_TOO_FAR`, compared exactly in microseconds as `WAIT_TOO_FAR` is; an untyped wait keeps the 24-hour limit.
+These come after the checks below, and the returned dict carries `"wait_helper"` as `{"kind", "id"}` only when given.
 After those checks, in this order: a report stating both `wait_until` and `paused` is `WAIT_AND_PAUSE`; a `wait_reason` with no `wait_until` is `WAIT_REASON_ALONE`, clock or not; a `wait_until` with no `wait_reason` is `WAIT_NO_REASON` only when `now_ms` is given, so the fold keeps a stored wait without one. The returned dict carries `"wait_until"` (as `isoformat()` of the UTC time rounded up to the
 microsecond, so `Z` reads `+00:00`), `"paused"` and `"wait_reason"` (stripped) only when given, so a report without any is exactly the dict above.
 
-The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason, finished_at)`.
+The fold keeps each open sprint's `Report(at, status, phase, milestone, tracker_url, issues, inbox, next_step, pictures, wait_until, paused, finished, wait_reason, finished_at, wait_helper, helper_since)`.
+`wait_helper` is the checked (kind, id) tuple or None, and `helper_since` (#2490) is the previous report's `helper_since` when that report names the same helper, else the `at` of this report, None without a helper;
+both are folded from the `sprint.reported` rows on every load and never stored apart, so a later report that names no helper or another helper replaces them.
 `sprint.reported` changes an open sprint only when its brief is approved (`STARTING`) and `checked_report` accepts the dict `report` without its `pictures` key; the report
 is then replaced (`at` is the event's `at`, `issues` a tuple of `(issue, stage)`, `inbox` a tuple, `next_step` the `next` member, `pictures` the read-back below, `wait_until`, `paused` and `wait_reason` the checked
 members or None; the fold checks without a clock, so a stored wait whose time has passed folds; `finished` is the issues the new report lists as `landed` that the previous report listed with another stage, in issue order, else the previous `finished` issues the new report still lists as landed: a first report or an issue first listed already landed adds none, and a run movement never changes it; `finished_at` (#2401) is the `at` of the report that added newly finished issues, carried over with the previous `finished` issues, else None, folded from the event log on every load and never stored) and the sprint's observations are
@@ -832,6 +839,7 @@ from agent_tools.console.permission import Permission, from_payload
 from agent_tools.console.pictures import PICTURE_ID
 from agent_tools.console.sprint_time import PAUSED, REFUSED, Hold
 from agent_tools.console.sessions import SEEN
+from agent_tools.delivery import engine_ledger
 
 MAX_GOAL_CHARS = 2000
 MAX_REPLY_CHARS = 2000
@@ -868,8 +876,10 @@ UNWAKEABLE_STEPS = "Send the message again to try once more, or drop the sprint.
 UNWAKEABLE_AFTER = "A new message gives the manager its tries again; dropping the sprint ends it."
 NOT_STUCK = "this sprint's manager is not waiting for you"
 REPORT_MEMBERS = ("status", "phase", "milestone", "tracker_url", "issues", "inbox", "next")
-REPORT_OPTIONAL = ("wait_until", "wait_reason", "paused")
+REPORT_OPTIONAL = ("wait_until", "wait_reason", "paused", "wait_helper")
 MAX_WAIT_HOURS = 24
+MAX_HELPER_WAIT_MINUTES = 30
+HELPER_KINDS = ("delivery", "session")
 REPORT_PHASES = ("running", "closing", "done")
 LANDED = "landed"
 HELD = "held"
@@ -994,6 +1004,10 @@ WAIT_AND_PAUSE = "a report states a wait_until or a paused reason, not both"
 WAIT_NO_REASON = "the report's wait_until needs a wait_reason: one line saying what the sprint waits for"
 WAIT_REASON_ALONE = "the report's wait_reason needs a wait_until"
 WAIT_REASON_NUMBER = "the wait reason names an issue number"
+WAIT_HELPER_NONE = ("the report's wait on a helper names no helper: give its kind, delivery or session, "
+                    "and its id")
+WAIT_HELPER_ALONE = "the report's wait_helper needs a wait_until"
+WAIT_HELPER_TOO_FAR = f"the report's wait on a helper is more than {MAX_HELPER_WAIT_MINUTES} minutes ahead"
 CLOSING_MEMBER = "the closing report has no valid {member}"
 SUMMARY_NUMBER = "the summary's first line names an issue number"
 NOT_ENDED = "an issue of this sprint is neither landed nor dropped"
@@ -1229,6 +1243,8 @@ class Report:
     finished: tuple[int, ...] = ()
     wait_reason: str | None = None
     finished_at: str | None = None
+    wait_helper: tuple[str, str] | None = None
+    helper_since: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1950,6 +1966,12 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
         raise Refused(WAIT_REASON_ALONE)
     if wait is not None and now_ms is not None and "wait_reason" not in texts:
         raise Refused(WAIT_NO_REASON)
+    helper = _checked_helper(report["wait_helper"]) if "wait_helper" in report else None
+    if helper is not None:
+        if wait is None:
+            raise Refused(WAIT_HELPER_ALONE)
+        if now_ms is not None and wait > (now_ms + MAX_HELPER_WAIT_MINUTES * 60_000) * 1000:
+            raise Refused(WAIT_HELPER_TOO_FAR)
     pictures = checked_pictures("report", report["pictures"]) if "pictures" in report else []
     checked = {"status": report["status"].strip(), "phase": report["phase"],
                "milestone": report["milestone"].strip(), "tracker_url": report["tracker_url"],
@@ -1959,9 +1981,28 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
     if wait is not None:
         checked["wait_until"] = _wait_text(wait)
     checked.update(texts)
+    if helper is not None:
+        checked["wait_helper"] = {"kind": helper[0], "id": helper[1]}
     if pictures:
         checked["pictures"] = pictures
     return checked
+
+
+def _checked_helper(value: object) -> tuple[str, str]:
+    """The (kind, id) a report's `wait_helper` names (#2490), else `WAIT_HELPER_NONE`.
+
+    An object of exactly `kind` (`delivery` or `session`) and `id`: a delivery id fullmatches the engine's run id
+    form, a session id is a non-empty string with no whitespace (so one line)."""
+    if not isinstance(value, dict) or set(value) != {"kind", "id"}:
+        raise Refused(WAIT_HELPER_NONE)
+    kind, ident = value["kind"], value["id"]
+    if kind not in HELPER_KINDS or not isinstance(ident, str) or not ident:
+        raise Refused(WAIT_HELPER_NONE)
+    if kind == "delivery" and not engine_ledger.RUN_ID_RE.fullmatch(ident):
+        raise Refused(WAIT_HELPER_NONE)
+    if kind == "session" and any(char.isspace() for char in ident):
+        raise Refused(WAIT_HELPER_NONE)
+    return kind, ident
 
 
 # A question about look or layout (#1092): the word screenshot or screenshots (also "screen shot"),
@@ -2378,13 +2419,21 @@ def repeated_report(state: "SprintState", checked: dict, now_seconds: float) -> 
         return None
     same = (
         (report.status, report.phase, report.milestone, report.tracker_url, report.issues, report.inbox,
-         report.next_step, report.wait_until, report.paused, report.wait_reason, report.pictures)
+         report.next_step, report.wait_until, report.paused, report.wait_reason, report.pictures,
+         report.wait_helper)
         == (checked["status"], checked["phase"], checked["milestone"], checked["tracker_url"],
             tuple((row["issue"], row["stage"]) for row in checked["issues"]), tuple(checked["inbox"]),
             checked["next"], checked.get("wait_until"), checked.get("paused"), checked.get("wait_reason"),
             tuple(QuestionPicture(p["picture"], p["line"], p.get("pair"))
-                  for p in checked.get("pictures", ()))))
+                  for p in checked.get("pictures", ())),
+            _helper_pair(checked)))
     return report.at if same else None
+
+
+def _helper_pair(checked: dict) -> tuple[str, str] | None:
+    """The (kind, id) of a checked report's `wait_helper`, None when it names none."""
+    helper = checked.get("wait_helper")
+    return None if helper is None else (helper["kind"], helper["id"])
 
 
 def checked_message(text: str) -> str:
@@ -3584,12 +3633,16 @@ def _folded_report(state: SprintState, event: Event) -> SprintState:
     if not finished and state.report is not None:
         finished = tuple(issue for issue in state.report.finished if issue in landed)
         finished_at = state.report.finished_at if finished else None
+    helper = _helper_pair(checked)
+    helper_since = None if helper is None else (
+        state.report.helper_since if state.report is not None and state.report.wait_helper == helper
+        and state.report.helper_since is not None else event.at)
     folded = Report(event.at, checked["status"], checked["phase"],
                     checked["milestone"], checked["tracker_url"], rows,
                     tuple(checked["inbox"]), checked["next"],
                     _read_back_pictures("report", report),
                     checked.get("wait_until"), checked.get("paused"), finished,
-                    checked.get("wait_reason"), finished_at)
+                    checked.get("wait_reason"), finished_at, helper, helper_since)
     return replace(state, observed=(), idle_nudges=0, no_progress_at=None, report=folded,
                    holds=_stated_holds(state, folded, event.at))
 
