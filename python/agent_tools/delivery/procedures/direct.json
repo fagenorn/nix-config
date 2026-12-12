@@ -1,7 +1,7 @@
 {
   "format": 1,
   "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
-  "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "documents", "accepted", "stopped", "answered", "rounds", "answers"],
+  "inputs": ["holder", "issue", "repo", "repo_root", "root_dir", "documents", "accepted", "stopped", "answered", "rounds", "answers", "trials"],
   "stops": {
     "setup": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
     "claim-lost": {"need": "owner-decision", "reenter": "preflight", "answerable": false},
@@ -66,7 +66,7 @@
     {"id": "lite-review", "stage": "final review", "kind": "agent", "holds": "run", "role": "reviewer-lite", "max_visits": 2, "prompt": "direct-review-lite.md", "reply": "direct-review-lite.reply.json", "outcome_from": "verdict",
      "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.base", "implement.acceptance", "implement.tests", "prove.tests", "prove.measured", "prove.reason"]},
     {"id": "lite-independent", "stage": "final review", "kind": "command", "holds": "run", "command": "independent-review", "subcommand": "code",
-     "in": ["run.repo_root", "run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.base", "implement.acceptance"]},
+     "in": ["run.repo_root", "run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.base", "implement.acceptance", "run.trials"]},
     {"id": "lite-checks", "stage": "final review", "kind": "command", "heavy": true, "holds": "run", "command": "verified-tree", "subcommand": "run", "max_visits": 1,
      "in": ["preflight.worktree_path"]},
     {"id": "full-publish", "stage": "final review", "kind": "call", "procedure": "publish", "holds": "run", "max_visits": 3,
@@ -77,7 +77,7 @@
     {"id": "full-review", "stage": "final review", "kind": "agent", "holds": "run", "role": "reviewer", "max_visits": 2, "prompt": "direct-review.md", "reply": "direct-review.reply.json", "outcome_from": "verdict",
      "in": ["run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.base", "implement.acceptance", "implement.tests", "prove.tests", "prove.measured", "prove.reason"]},
     {"id": "full-independent", "stage": "final review", "kind": "command", "holds": "run", "command": "independent-review", "subcommand": "code",
-     "in": ["run.repo_root", "run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.base", "implement.acceptance"]},
+     "in": ["run.repo_root", "run.issue", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.base", "implement.acceptance", "run.trials"]},
     {"id": "full-checks", "stage": "final review", "kind": "command", "heavy": true, "holds": "run", "command": "verified-tree", "subcommand": "run", "max_visits": 1,
      "in": ["preflight.worktree_path"]},
     {"id": "lite-tally", "stage": "final review", "kind": "decide", "holds": "run", "grader": "direct-lite-tally", "max_visits": 2,

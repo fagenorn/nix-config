@@ -14,7 +14,7 @@ starts a fix round. It is off unless the host names it, and only the direct proc
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Mapping, Sequence
 
 ENV = "ENGINE_TRIAL_SWITCH"
 SWITCHES = ("one-builder", "review-calibration")
@@ -30,3 +30,11 @@ def read(environ: Mapping[str, str]) -> dict[str, bool]:
     if named and named not in SWITCHES:
         raise TrialError(f"{ENV} is {named!r}: it must name one of {', '.join(SWITCHES)} or be unset")
     return {name: name == named for name in SWITCHES}
+
+
+def recorded(events: Sequence[Mapping]) -> dict[str, bool]:
+    """The switches a run's ledger recorded on its first event, `run_started` (a child records its root's answer); every
+    switch off when the run was made before the record, whatever the host has set now."""
+    if events and events[0]["event"] == "run_started":
+        return dict(events[0]["trials"])
+    return read({})
