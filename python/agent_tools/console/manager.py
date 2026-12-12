@@ -219,7 +219,8 @@ record of each test manager they stopped. The console's own withdrawal removes n
 `run_in_own_group(argv, *, timeout, check=False, **kwargs)` is the one runner nudges and probes
 share for a command started in its own session: a timeout kills the whole process group, not only
 the immediate child, because the account wrapper waits for its Claude child. Any exception that
-leaves the call (an interrupt included) also ends the group first.
+leaves the call (an interrupt included) also ends the group first. `run_streaming` is the same with a reader
+thread that hands each line of the child's `stdout` to an `on_line` callback while the child runs (#2783).
 """
 
 from __future__ import annotations
@@ -821,6 +822,62 @@ def run_in_own_group(argv: list[str], *, timeout: float, check: bool = False,
                 _kill_group(process)
             raise
         return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+
+READER_JOIN_SECONDS = 5.0
+
+
+def run_streaming(argv: list[str], *, timeout: float, check: bool = False,
+                  cancel: threading.Event | None = None,
+                  on_line: Callable[[bytes], object] | None = None,
+                  **kwargs) -> subprocess.CompletedProcess:
+    """`run_in_own_group` that also hands each line of the child's piped `stdout` to `on_line` as it arrives.
+
+    The child starts with `Popen` (the caller passes `start_new_session=True` and `stdout=subprocess.PIPE`) and a reader
+    thread calls `on_line(line)` for each line, newline included, while the child runs; an exception of `on_line` ends
+    nothing and the line is still kept. The timeout and the `cancel` event end the whole group exactly as in
+    `run_in_own_group` (`CANCEL_POLL_SECONDS`, `TimeoutExpired` on the timeout). The reader is joined for at most
+    `READER_JOIN_SECONDS` after the child is reaped, so a grandchild that keeps the pipe open cannot hang the call. The
+    result carries the whole `stdout` read so far, whatever ended the child, and `stderr` None.
+    """
+    assert not check, "the caller reads the exit status"
+    process = subprocess.Popen(argv, **kwargs)
+    chunks: list[bytes] = []
+
+    def read() -> None:
+        for line in process.stdout:
+            chunks.append(line)
+            if on_line is not None:
+                with contextlib.suppress(Exception):
+                    on_line(line)
+
+    reader = threading.Thread(target=read, daemon=True) if process.stdout is not None else None
+    try:
+        if reader is not None:
+            reader.start()
+        deadline = time.monotonic() + timeout
+        while True:
+            if cancel is not None and cancel.is_set():
+                _kill_group(process)
+                break
+            remaining = deadline - time.monotonic()
+            try:
+                process.wait(timeout=remaining if cancel is None else min(remaining, CANCEL_POLL_SECONDS))
+                break
+            except subprocess.TimeoutExpired:
+                if deadline - time.monotonic() <= 0:
+                    _kill_group(process)
+                    raise
+    except BaseException:
+        if process.returncode is None:
+            _kill_group(process)
+        raise
+    finally:
+        if reader is not None and reader.is_alive():
+            reader.join(READER_JOIN_SECONDS)
+        if process.stdout is not None and (reader is None or not reader.is_alive()):
+            process.stdout.close()
+    return subprocess.CompletedProcess(argv, process.returncode, b"".join(chunks) if reader else None, None)
 
 
 def _kill_group(process: subprocess.Popen) -> None:

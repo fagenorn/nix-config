@@ -7,11 +7,16 @@ from __future__ import annotations
 
 TIER = "fast"
 
+import dataclasses
 import json
+import os
+import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 
-from agent_tools.console import project_question
+from agent_tools.console import manager, project_question
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 from .test_console_project_question import FAKE_CREDENTIALS
 
@@ -162,3 +167,60 @@ class ProgressFoldTest(unittest.TestCase):
         progress = project_question.progress_after(progress, _text("Final\nanswer\n"), (), records)
         self.assertEqual(progress.lines, ("Final", "answer"))
         self.assertEqual(project_question.progress_text(progress), "Final")
+
+
+CHILD = """
+import sys
+for line in sys.argv[2:]:
+    print(line, flush=True)
+with open(sys.argv[1]) as gate:
+    gate.read()
+print(sys.stdin_result, flush=True)
+""".replace("sys.stdin_result", "RESULT")
+
+
+class StreamRunTest(unittest.TestCase):
+    def test_each_answer_line_reaches_the_report_before_the_session_ends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "root"
+            root.mkdir()
+            gate = Path(directory) / "gate"
+            os.mkfifo(gate)
+            result = json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                 "result": "Line one\nLine two\nLine three"})
+            script = CHILD.replace("RESULT", repr(result))
+            ask = project_question.new_ask(
+                "c" * 16, "owner/p01", str(root), "what shipped?", "work",
+                (project_question.Route("prod", ("prod-status",), str(root)),),
+                Path(directory) / "state" / project_question.SETTINGS_DIR,
+                session_id="00000000-0000-4000-8000-000000000001")
+            seen, reached = [], threading.Event()
+
+            def report(progress):
+                seen.append(project_question.progress_text(progress))
+                if seen[-1]:
+                    reached.set()
+
+            ask = dataclasses.replace(ask, report=report)
+
+            def run(argv, **kwargs):
+                lines = [_text("Line one\n"), _text("Line two\n")]
+                return manager.run_streaming(
+                    [sys.executable, "-c", script, str(gate), *lines], **kwargs)
+
+            outcomes = []
+            runner = threading.Thread(target=lambda: outcomes.append(project_question.run_question(
+                ask, None, platform="linux", run=run, environ={"HOME": directory, "PATH": os.environ["PATH"]})))
+            runner.start()
+            try:
+                self.assertTrue(reached.wait(30), "no line reached the report while the session ran")
+                self.assertTrue(runner.is_alive(), "the session ended before the gate opened")
+                self.assertEqual(seen[-1], "Line one")
+                self.assertNotIn("Line two", "\n".join(seen))
+            finally:
+                with open(gate, "w") as release:
+                    release.write("go")
+                runner.join(30)
+            self.assertFalse(runner.is_alive())
+            self.assertEqual(outcomes, [project_question.Outcome(
+                project_question.ANSWERED, answer="Line one\nLine two\nLine three")])

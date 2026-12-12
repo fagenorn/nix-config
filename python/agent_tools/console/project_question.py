@@ -108,19 +108,21 @@ directory, the file 0600, written atomically) and is removed when the run ends.
 
 Argv. `launch_command` is None on a host `manager.supported` refuses, else `claude-account run -p --model sonnet
 --session-id <id> --permission-mode dontAsk --setting-sources "" --strict-mcp-config --tools <tools>
---output-format json --settings <file> <prompt>`. `--tools` is variadic: it is always followed by
+--output-format stream-json --verbose --include-partial-messages --settings <file> <prompt>`. `--tools` is variadic: it is always followed by
 another option, so the prompt, which is last, is never swallowed into the tool list. The session id
 is a fresh UUID per question, which the service records in the asked row so the Spend page can tell
 the question's transcript (ADR-console-059). No `systemd-run` scope is used. A deeper ask names
 `--model opus`.
 
-Runner. `run_question` never raises for these cases and removes the settings file once written, in
+Runner. `run_question` runs the session with `manager.run_streaming` (#2783, ADR-console-140): each stdout line is folded by
+`progress_after` and handed to the ask's `report` callback (a field equality and repr ignore, None by default) while
+the session runs. `run_question` never raises for these cases and removes the settings file once written, in
 this order: no launch command (`UNAVAILABLE_TEXT`); a root that is not a directory; a settings
 write that fails; a records write that fails (`RECORDS_UNWRITABLE`, only with records, after the
 settings write); the run itself with `timeout_of(ask)` (`TIMEOUT_SECONDS`, or `DEEP_TIMEOUT_SECONDS` for a deeper ask), the `cancel` event, `stdin` closed and
 stderr to a temporary file; `TimeoutExpired` (`TIMED_OUT`); a missing `claude-account`; a set
-`cancel` (`STOPPED_TEXT`); a non-zero exit (the last non-empty stderr line); then the JSON on
-stdout: not an object with a string `result` (`UNREADABLE_TEXT`), `is_error` true (the result text),
+`cancel` (`STOPPED_TEXT`); a non-zero exit (the last non-empty stderr line); then the last non-empty
+stdout line, the stream's `result` event: not an object with a string `result` (`UNREADABLE_TEXT`), `is_error` true (the result text),
 else `ANSWERED` with `answer_text`, which adds `NO_PRODUCTION_LINE` when no route is declared (D5).
 `asker_for(platform)` is `run_question` on Linux and macOS (what `manager.supported` admits), else None
 (ADR-console-058: a project question runs wherever a manager does).
@@ -219,7 +221,7 @@ import time
 import uuid
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -859,6 +861,7 @@ class Ask:
     roots: tuple[str, ...] = ()
     unlisted: tuple[str, ...] = ()
     console: bool = False
+    report: Callable[[Progress], object] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -1140,7 +1143,7 @@ def launch_command(ask: Ask, platform: str) -> list[str] | None:
         return None
     return ["claude-account", "run", "-p", "--model", model_of(ask), "--session-id", ask.session_id,
             "--permission-mode", PERMISSION_MODE, "--setting-sources", "", "--strict-mcp-config", "--tools", tools(ask.routes, ask.console),
-            "--output-format", "json", "--settings", str(ask.settings),
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--settings", str(ask.settings),
             prompt(ask.question, ask.routes, ask.thread, repo=ask.repo,
                    records=str(records_path(ask)) if ask.records is not None else None,
                    sections=(question_records.section_lines(
@@ -1224,7 +1227,7 @@ def _last_line(stderr) -> str | None:
 
 
 def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: str = sys.platform,
-                 run=manager.run_in_own_group,
+                 run=manager.run_streaming,
                  environ: Mapping[str, str] = os.environ) -> Outcome:
     if ask.deep and ask.records is None:
         return Outcome(FAILED, reason=DEEP_NEEDS_RECORDS)
@@ -1250,9 +1253,18 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
             except OSError as error:
                 return Outcome(
                     FAILED, reason=RECORDS_UNWRITABLE.format(detail=error.strerror or error))
+        progress = Progress()
+        records = records_path(ask)
+
+        def on_line(line: bytes) -> None:
+            nonlocal progress
+            if ask.report is not None:
+                progress = progress_after(progress, line, ask.routes, records)
+                ask.report(progress)
+
         with tempfile.TemporaryFile() as stderr:
             try:
-                done = run(argv, timeout=timeout_of(ask), cancel=cancel, cwd=ask.root,
+                done = run(argv, timeout=timeout_of(ask), cancel=cancel, on_line=on_line, cwd=ask.root,
                            env=session_environment(ask, environ),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr,
                            start_new_session=True)
@@ -1275,8 +1287,10 @@ def run_question(ask: Ask, cancel: threading.Event | None = None, *, platform: s
 
 
 def _outcome_of(stdout: bytes | None, routes: Sequence[Route], console: bool = False) -> Outcome:
+    """The outcome of the session's stdout: its last non-empty line, the one `result` object (json or stream-json)."""
+    lines = [line for line in (stdout or b"").splitlines() if line.strip()]
     try:
-        value = json.loads((stdout or b"").decode("utf-8"))
+        value = json.loads(lines[-1].decode("utf-8") if lines else "")
     except (ValueError, RecursionError):
         return Outcome(FAILED, reason=UNREADABLE_TEXT)
     if not isinstance(value, dict) or not isinstance(value.get("result"), str):

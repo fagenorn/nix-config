@@ -1074,7 +1074,8 @@ class LaunchTest(LaunchCase):
         self.assertEqual(argv, [
             "claude-account", "run", "-p", "--model", "sonnet", "--session-id", SESSION_ID,
             "--permission-mode", "dontAsk", "--setting-sources", "", "--strict-mcp-config", "--tools", "Read,Grep,Glob,Bash",
-            "--output-format", "json", "--settings", str(self.ask.settings),
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            "--settings", str(self.ask.settings),
             project_question.prompt(self.ask.question, self.routes)])
         self.assertEqual(timeout, 300)
         self.assertEqual(kwargs["cwd"], str(self.root))
