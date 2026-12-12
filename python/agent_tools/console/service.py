@@ -1049,7 +1049,7 @@ nothing, publishes nothing and marks nothing read. It answers 200 `application/j
 "approved" or "changes"), "reply" (the owner's words, or null), "parts"}` of the latest version;
 `report` is null until a report is sent, else the last report `{"at", "status", "phase",
 "milestone", "tracker_url", "issues": [{"issue", "stage"}, ...], "inbox", "next"}` and the
-`wait_until`, `wait_reason` and `paused` the report states, only when it states them (#1380), which a newer
+`wait_until`, `wait_reason`, `paused` and `wait_helper` (`{"kind", "id"}`, #2490) the report states, only when it states them (#1380), which a newer
 brief does not remove; `live_faults` is `[sprints.fault_entry(f) for f in sprints.open_faults(sprint)]`,
 the sprint's standing live-fault declarations in id order; `unread` is the number of the owner's messages not yet read.
 
@@ -1344,7 +1344,8 @@ line or answer.
 A report may also state a `wait_until` time with its `wait_reason`, or a `paused` reason (#1380, ADR-console-020):
 `_checked_report` passes `sprints.checked_report` the service's clock in milliseconds as an exact `Fraction`
 (never truncated, so a deadline within the clock's own millisecond is judged as it stands), so a time that is
-not after now or is more than 24 hours ahead, a wait with no `wait_reason` (a one-line text naming no issue number; a reason with no wait is refused too), a pause that names an issue number and a report that
+not after now or is more than 24 hours ahead (more than 30 minutes ahead for a `wait_helper`, #2490, which also needs a `wait_until`
+and names a `kind` of delivery or session with its `id`), a wait with no `wait_reason` (a one-line text naming no issue number; a reason with no wait is refused too), a pause that names an issue number and a report that
 states both are each 409 with the reason, on the send and on a dry run alike (a malformed member is
 409 `the report has no valid <member>`; any other key is 400 `bad report`). The row's `report`
 carries them only when stated. The fold judges nothing against a clock, so a stored wait whose time
@@ -2026,7 +2027,8 @@ waiting count and its quota; a sprint not out whose manager row is not `started`
 `working` leaves `_quota_held` (resumed without a send, no sentence). Then `idle.next_step` decides (it gives
 nothing while the report's stated wait or pause holds, `sprints.stated_hold`, #1380: no nudge and
 no `manager.no_progress` row are made then, while message, answer, brief and stop sends do not
-read it): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
+read it; a typed wait whose helper `helper_wait.liveness` reads gone, over `_sessions` (and `_gone_sessions`) and `_engine_states` (and `_engine_earlier`), is
+passed as `helper_gone` and holds nothing, #2490, so the first check rules 6 to 10 allow nudges): `GIVE_UP` appends one `manager.no_progress {sprint_id, goal, status}` (the report's status line or
 null; a sprint already marked gets `None` there, so no second row, and the mark never holds a nudge: a marked sprint below
 `idle.LIMIT`, or whose manager answered or whose work moved since the last nudge, is nudged as an unmarked one is, #2418), `NUDGE` reserves the sprint in `_nudging` and dispatches `_idle_nudge` after the lock. `idle.next_step` also gets
 `answered_ms` and `moved_ms` (#2399), `view.sprint_progress`'s two readings (the manager session's latest working moment from `_worked`; the latest
@@ -2255,7 +2257,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl
 
 from agent_tools.console import (
-    action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox, low_allowance,
+    action_permit, card_entries, project_question, question_limits, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, helper_wait, idle, inbox, low_allowance,
     folder_trust, cpu_parts, guest, hours_keep, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
@@ -5052,7 +5054,7 @@ VIEW_INPUTS: tuple[str, ...] = (
     "_access", "_account_identities", "_account_numbers", "_account_owners", "_accounts_added", "_activation",
     "_activation_after", "_activation_run", "_adoptions", "_answer_refusal", "_answering", "_approving", "_capacity",
     "_closed_issues", "_copy_faults", "_deferred", "_deliveries", "_engine_earlier", "_engine_events", "_engine_roots",
-    "_engine_states", "_enrolling", "_excluded", "_guest_epoch", "_guest_reading", "_health", "_host_alerts_entry",
+    "_engine_states", "_enrolling", "_excluded", "_gone_sessions", "_guest_epoch", "_guest_reading", "_health", "_host_alerts_entry",
     "_identities_seen", "_inbox", "_inbox_past", "_issue_repos", "_last_listed", "_listed_profiles", "_listing_faults",
     "_looked", "_moments", "_move_notes", "_movement", "_no_room", "_numbers_established", "_other_device_seen",
     "_owner_notices", "_pending", "_pin_launches", "_pinned", "_probe_failed", "_probe_returned", "_probe_started",
@@ -5501,6 +5503,7 @@ class ConsoleService(ActionPermit):
         self._session_poll_seconds = session_poll_seconds
         self._repo_of = repo_of
         self._sessions: dict[str, sessions.SessionState] = {}
+        self._gone_sessions: frozenset[str] = frozenset()  # sessions the registry poll confirmed gone (#2490)
         self._use = manager.ProfileUse({}, {})
         self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
@@ -5715,6 +5718,7 @@ class ConsoleService(ActionPermit):
                 self._states = project_states(events)
                 self._rerun_record = permit.rerun_record(events)
                 self._sessions = sessions.session_states(events)
+                self._gone_sessions = sessions.gone_ids(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._spend_questions = spend.question_sessions(events)
@@ -6777,7 +6781,7 @@ class ConsoleService(ActionPermit):
                 access = self._access
                 name = self._tailnet_name
                 owner = dict(inputs, engine_events=self._engine_events, engine_roots=self._engine_roots,
-                             engine_earlier=self._engine_earlier, activity=self._worked, host=self._host_name,
+                             engine_earlier=self._engine_earlier, gone_sessions=self._gone_sessions, activity=self._worked, host=self._host_name,
                              sharing=guest.sharing_entry(
                                  access, name,
                                  guest.serve_state(access.shared, name, self._serve_status, self.guest_socket),
@@ -11094,7 +11098,8 @@ class ConsoleService(ActionPermit):
             self._last_listed.get(sprint.sprint_id, self._revive_since_ms), now,
             self._nudger is not None, out,
             out and sprint.sprint_id not in self._move_cancelled and self._room_elsewhere(sprint),
-            self._limit_stopped(sprint), self._ended_run_ms(sprint), asked=asked)
+            self._limit_stopped(sprint), self._ended_run_ms(sprint), asked=asked,
+            helper_gone=self._helper_gone(sprint))
 
     def _limit_stopped(self, sprint: sprints.SprintState) -> bool:
         """Under the ingest lock: whether the sprint's manager session stopped on a usage limit, either window (#2445).
@@ -11474,7 +11479,8 @@ class ConsoleService(ActionPermit):
         (`SprintState.low_cancelled`), the sprint's report states no pause or wait that holds, and no engine run the manager
         started is moving or waiting (its session's stop would cut a delivery that runs as its background task)."""
         profile = self._manager_profile(sprint, token)
-        if profile is None or sprints.stated_hold(sprint, int(self._clock() * 1000)) is not None or any(
+        if profile is None or sprints.stated_hold(
+                sprint, int(self._clock() * 1000), self._helper_gone(sprint)) is not None or any(
                 state.project == sprint.project_id and state.starter is not None
                 and manager.is_manager_session(sprint, state.starter)
                 and engine_runs.reading(state) in ("moving", "waiting") for state in self._engine_states):
@@ -11657,7 +11663,7 @@ class ConsoleService(ActionPermit):
                 step = idle.next_step(sprint, waiting, session, self._active_ms(sprint, session),
                                       quota is not None, now, run_ms=self._run_moved(session),
                                       run_wait=self._run_wait(sprint, session, now), answered_ms=answered,
-                                      moved_ms=moved)
+                                      moved_ms=moved, helper_gone=self._helper_gone(sprint))
                 if step == idle.GIVE_UP:
                     status = sprint.report.status if sprint.report is not None else None
                     self._apply(self.log.append([(MANAGER_NO_PROGRESS, sprint.project_id, {
@@ -11795,6 +11801,13 @@ class ConsoleService(ActionPermit):
             self._finish_idle(sprint_id, None,
                               f"the nudge could not start: {type(error).__name__}: {error}")
 
+    def _helper_gone(self, sprint: sprints.SprintState) -> bool:
+        """Under the ingest lock: whether the helper the sprint's typed wait names reads gone (#2490)."""
+        report = sprint.report
+        return report is not None and helper_wait.liveness(
+            report.wait_helper, self._sessions.values(), (*self._engine_states, *self._engine_earlier),
+            self._gone_sessions) is False
+
     def _idle_due(self, sprint_id: str, forced: bool,
                   selected: str | None = None) -> tuple[sprints.SprintState, str] | None:
         """Under the ingest lock: the open sprint and its project's root while an idle nudge is still the step.
@@ -11815,7 +11828,8 @@ class ConsoleService(ActionPermit):
         step = idle.next_step(
             sprint, self._waiting(sprint), session, self._active_ms(sprint, session),
             self._quota_wait(sprint) is not None, now, forced, self._run_moved(session),
-            run_wait=self._run_wait(sprint, session, now), answered_ms=answered, moved_ms=moved)
+            run_wait=self._run_wait(sprint, session, now), answered_ms=answered, moved_ms=moved,
+            helper_gone=self._helper_gone(sprint))
         return (sprint, project.root) if step == idle.NUDGE else None
 
     def _working_now(self, observed: sessions.Observation) -> bool:
@@ -11980,7 +11994,9 @@ class ConsoleService(ActionPermit):
                 "issues": [{"issue": issue, "stage": stage} for issue, stage in report.issues],
                 "inbox": list(report.inbox), "next": report.next_step,
                 **{key: value for key, value in (("wait_until", report.wait_until), (
-                    "wait_reason", report.wait_reason), ("paused", report.paused)) if value}},
+                    "wait_reason", report.wait_reason), ("paused", report.paused)) if value},
+                **({} if report.wait_helper is None else {
+                    "wait_helper": {"kind": report.wait_helper[0], "id": report.wait_helper[1]}})},
             "live_faults": [sprints.fault_entry(fault) for fault in sprints.open_faults(sprint)],
             "unread": len(sprints.unread(sprint))}
 
@@ -13324,6 +13340,7 @@ class ConsoleService(ActionPermit):
         self._states = project_states(appended, self._states)
         self._rerun_record = permit.rerun_record(appended, self._rerun_record)
         self._sessions = sessions.session_states(appended, self._sessions)
+        self._gone_sessions = sessions.gone_ids(appended, self._gone_sessions)
         self._use = manager.profile_use(appended, self._use)
         self._spend_profiles = spend.session_profiles(appended, self._spend_profiles)
         self._spend_questions = spend.question_sessions(appended, self._spend_questions)
@@ -13383,6 +13400,7 @@ class ConsoleService(ActionPermit):
             events = self.log.events()
             if removed:
                 self._sessions = sessions.session_states(events)
+                self._gone_sessions = sessions.gone_ids(events)
                 self._use = manager.profile_use(events)
                 self._spend_profiles = spend.session_profiles(events)
                 self._inbox = inbox_records(events)
