@@ -89,7 +89,8 @@ def slow_rebuild_line(cause: str, seconds: float) -> str:
     return f"console: slow_rebuild {cause} {seconds:.2f}"
 
 
-def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, int], quiet: Mapping[str, int], writes: Sequence[float], peer: Mapping[str, int], held: int) -> str:
+def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, int], quiet: Mapping[str, int], writes: Sequence[float], peer: Mapping[str, int], held: int,
+                      process: float, inside: float, plan: float, draw: float, write: float, reads: int, at_bound: int, read_cpu: float) -> str:
     """The stderr line for one UTC hour of rebuild passes (#2647): `hour` is whole hours since the epoch.
 
     The run passes follow `by`, each name with its count, most frequent first and ties by name (#2667); `-` when none ran.
@@ -98,10 +99,15 @@ def pass_counts_line(hour: int, skipped: int, run: int, reasons: Mapping[str, in
     The write-to-view seconds of the hour's writes to the desk follow `writes`: their count, median and worst with two
     decimals, `-` for each when there were none (#2667). The owner door's hour (#2691) follows `peer`: the final refusals by kind (`unreadable`, `not_found`,
     `other_user`) and `rescued`, the requests the second try admitted, each as `<name>=<n>`, 0 when none. The bytes of the held copy of
-    the inputs follow `held` (#2667)."""
+    the inputs follow `held` (#2667). The processor seconds follow the bytes as ` cpu process=<s> inside=<s> plan=<s> draw=<s> write=<s>
+    rest=<s>`, two decimals each (#2712): `process` of the whole process, `inside` of the threads while they ran passes, the
+    `plan`, `draw` and `write` parts of it, and `rest`, `inside` less those three. The state reads follow as ` reads=<n> at_bound=<n>
+    read_cpu=<s>` (#2712): the `/api/state` answers, those that reached the wait's bound, and their processor seconds."""
     stamp = datetime.fromtimestamp(hour * 3600, timezone.utc).strftime("%Y-%m-%dT%H")
     by = ",".join(f"{name}={count}" for name, count in sorted(reasons.items(), key=lambda item: (-item[1], item[0]))) or "-"
     quieted = " ".join(f"{name}={quiet.get(name, 0)}" for name in ("capacity", "last_listed", "both"))
     median, worst = (f"{statistics.median(writes):.2f}", f"{max(writes):.2f}") if writes else ("-", "-")
     door = " ".join(f"{name}={peer.get(name, 0)}" for name in ("unreadable", "not_found", "other_user", "rescued"))
-    return f"console: passes {stamp} skipped {skipped} run {run} by {by} quiet {quieted} writes {len(writes)} median {median} worst {worst} peer {door} held {held}"
+    return (f"console: passes {stamp} skipped {skipped} run {run} by {by} quiet {quieted} writes {len(writes)} median {median} worst {worst} peer {door} held {held}"
+            f" cpu process={process:.2f} inside={inside:.2f} plan={plan:.2f} draw={draw:.2f} write={write:.2f} rest={inside - plan - draw - write:.2f}"
+            f" reads={reads} at_bound={at_bound} read_cpu={read_cpu:.2f}")
