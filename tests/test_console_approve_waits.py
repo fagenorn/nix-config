@@ -482,6 +482,95 @@ class ReconciledCopyTest(ApproveCase):
                          git(flag / "origin.git", "rev-parse", "main").strip())
         git(copied, "fsck", "--connectivity-only")
 
+    def test_a_push_and_repack_after_the_packs_were_copied_leaves_a_copy_whose_main_resolves(self):
+        def build(parent, *, contract=False):
+            root = reconcile_repository(parent, contract=contract)
+            git(parent / "origin.git", "repack", "-adq")  # one pack holds main
+            return root
+
+        listed = os.scandir
+        copystat = shutil.copystat
+        repacked = []
+
+        def objects_listed_first(path=".", *arguments):
+            found = listed(path, *arguments)
+            if isinstance(path, int) or Path(path) != origin:
+                return found
+            with found as entries:
+                names = sorted(entries, key=lambda entry: entry.name != "objects")
+            return contextlib.nullcontext(names)  # the worst listing order for a copy: objects before refs
+
+        def repack_once_the_packs_are_copied(source, destination, **options):
+            if Path(source) == packs and not repacked:
+                repacked.append(source)  # every listed pack was copied; a push and repack replace them now
+                git(template_root, "commit", "-q", "--allow-empty", "-m", "newer")
+                git(template_root, "push", "-q", "origin", "main")
+                git(origin, "repack", "-adq")
+            return copystat(source, destination, **options)
+
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True), \
+                mock.patch.object(case_support, "reconcile_repository", build):
+            reconciled(self.parent / "warm")  # the template, built before the race
+            flag = case_support._RECONCILE_TEMPLATES["root"] / "plain"
+            template_root, origin = flag / "reconcile", flag / "origin.git"
+            packs = origin / "objects" / "pack"
+            with mock.patch.object(os, "scandir", objects_listed_first), \
+                    mock.patch.object(shutil, "copystat", repack_once_the_packs_are_copied):
+                reconciled(self.parent / "raced")
+        self.assertEqual(len(repacked), 1)
+        copied = self.parent / "raced" / "origin.git"
+        git(copied, "rev-parse", "--verify", "main^{commit}")
+        git(copied, "fsck", "--connectivity-only")
+
+    def test_a_template_that_loses_one_file_on_each_of_four_copies_still_reaches_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"
+        going = [info / f"going-{number}" for number in range(4)]
+        for path in going:
+            path.write_text("")
+            self.addCleanup(lambda path=path: path.unlink(missing_ok=True))
+        listed = os.scandir
+        listings = []
+
+        def scandir_then_remove_the_next(path=".", *arguments):
+            found = listed(path, *arguments)
+            if isinstance(path, int) or Path(path) != info or len(listings) >= len(going):
+                return found
+            with found as entries:
+                names = list(entries)
+            going[len(listings)].unlink()  # a different entry is gone after each listing
+            listings.append(path)
+            return contextlib.nullcontext(names)
+
+        with mock.patch.object(os, "scandir", scandir_then_remove_the_next):
+            root = reconciled(self.parent / "four", contract=True)
+        self.assertEqual(len(listings), 4)
+        copied = self.parent / "four" / "origin.git" / "objects" / "info"
+        self.assertEqual(sorted(p.name for p in copied.glob("going-*")), [])
+        git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_template_that_keeps_losing_files_past_the_copy_bound_fails_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"
+        listed = os.scandir
+        numbers = iter(range(1_000_000))
+
+        def scandir_then_lose_a_new_file(path=".", *arguments):
+            if isinstance(path, int) or Path(path) != info:
+                return listed(path, *arguments)
+            going = info / f"going-{next(numbers)}"
+            going.write_text("")
+            with listed(path, *arguments) as entries:
+                names = list(entries)
+            going.unlink()  # listed, and gone before it is copied
+            return contextlib.nullcontext(names)
+
+        with mock.patch.object(case_support, "COPY_BOUND", 0.0), \
+                mock.patch.object(os, "scandir", scandir_then_lose_a_new_file), \
+                self.assertRaises(RuntimeError):
+            reconciled(self.parent / "endless", contract=True)
+        self.assertEqual(list(info.glob("going-*")), [])
+
     def test_a_template_symlink_that_stays_is_copied_as_a_symlink(self):
         reconciled(self.parent / "warm", contract=True)
         info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"

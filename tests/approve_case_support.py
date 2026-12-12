@@ -19,7 +19,7 @@ from agent_tools.console import event_log
 from .test_console_register_service import PID_B, git, reconcile_repository
 
 _RECONCILE_TEMPLATES: dict[str, Path] = {}
-COPY_PASSES = 4
+COPY_BOUND = 30.0  # seconds a template that keeps losing entries is copied again before the copy fails
 
 
 def forget_reconcile_templates(root: Path) -> None:
@@ -57,7 +57,7 @@ def copy_by_name(source, destination):
     return shutil.copy2(os.fspath(source), destination)
 
 
-def copy_template(source: Path, destination: Path, ignore) -> None:
+def copy_template(source: Path, destination: Path, ignore, *, last: tuple[str, ...] = ()) -> None:
     """`shutil.copytree` of a template, symlinks kept, except that an entry that no longer exists is not a failure.
 
     Git rewrites some files while a template is copied (`objects/info/packs`, a pack and its index on a repack),
@@ -65,11 +65,24 @@ def copy_template(source: Path, destination: Path, ignore) -> None:
     failed entry; when every one of them is "the source named in it does not exist", the copy is discarded and
     made again from nothing, because an entry that went may have been replaced by one the first listing did not
     name (a repack writes a new pack and index, then deletes the old ones). A pass that reports no such entry is
-    the copy; a template that keeps changing through `COPY_PASSES` passes fails it, and so does any other failure.
+    the copy; a template that keeps changing past `COPY_BOUND` seconds fails it, and so does any other failure.
+
+    The top-level entries named in `last` are copied after every other one, in the same pass: a bare origin's
+    refs are then copied before its objects, so a push and repack between the two leave the copy with the
+    objects of the refs it holds and more, never fewer.
     """
-    for _ in range(COPY_PASSES):
+    deadline = time.monotonic() + COPY_BOUND
+    top = Path(source)
+
+    def deferring(directory: str, names: list[str]) -> list[str]:
+        skipped = list(ignore(directory, names))
+        return skipped + [name for name in names if name in last and Path(directory) == top]
+
+    while True:
         try:
-            shutil.copytree(source, destination, symlinks=True, copy_function=copy_by_name, ignore=ignore)
+            shutil.copytree(source, destination, symlinks=True, copy_function=copy_by_name, ignore=deferring)
+            for name in last:
+                shutil.copytree(top / name, destination / name, symlinks=True, copy_function=copy_by_name, ignore=ignore)
             return
         except shutil.Error as failed:
             gone = [(from_path, to_path, why) for from_path, to_path, why in failed.args[0]
@@ -77,7 +90,8 @@ def copy_template(source: Path, destination: Path, ignore) -> None:
             if len(gone) != len(failed.args[0]):
                 raise
             shutil.rmtree(destination)
-    raise RuntimeError(f"the template {source} kept changing through {COPY_PASSES} copies")
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"the template {source} kept changing through {COPY_BOUND} seconds of copies") from failed
 
 
 def reconciled(parent: Path, *, contract: bool = False) -> Path:
@@ -99,7 +113,7 @@ def reconciled(parent: Path, *, contract: bool = False) -> Path:
     copy = parent / "reconcile"
     copy_template(template / "reconcile", copy, without_git_transients(template / "reconcile"))
     copy_template(template / "origin.git", parent / "origin.git",
-                  without_git_transients(template / "origin.git", is_git_dir=True))
+                  without_git_transients(template / "origin.git", is_git_dir=True), last=("objects",))
     git(copy, "remote", "set-url", "origin", str(parent / "origin.git"))
     git(copy, "update-index", "-q", "--refresh")
     return copy.resolve()
