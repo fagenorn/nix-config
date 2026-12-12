@@ -285,6 +285,12 @@ class ReconciledCopyTest(ApproveCase):
                             git(self.parent / "b" / "origin.git", "rev-parse", "main"))
         self.assertEqual(second, (self.parent / "b" / "reconcile").resolve())
 
+    def test_a_reconcile_template_runs_no_automatic_maintenance(self):
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True):
+            root = reconciled(self.parent / "fresh", contract=True)
+        for repository in (root, self.parent / "fresh" / "origin.git"):
+            self.assertEqual(git(repository, "config", "--get", "maintenance.auto").strip(), "false")
+
     def test_a_reconciled_copy_without_a_contract_has_no_contract_file(self):
         root = reconciled(self.parent / "c")
         self.assertFalse((root / ".agents").exists())
