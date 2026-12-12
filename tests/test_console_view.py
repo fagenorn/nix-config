@@ -3073,7 +3073,7 @@ class SprintViewTest(unittest.TestCase):
             "title": "make the importer resumable", "goal": "make the importer resumable",
             "state": "drafting", "state_text": "drafting the brief",
             "ball": "manager", "ball_text": "moving on its own", "held_since": None, "now_text": "drafting the brief",
-            "now_until": None, "now_reason": None, "stated_until": None,
+            "now_until": None, "now_reason": None, "stated_until": None, "helper": None,
             "turn": "moving", "turn_text": "moving on its own", "turn_until": None, "turn_to": None, "sign": "moving", "faults_text": None, "lane": None,
             "stated_at": T0, "started_by": None, "age_text": "goal set 3 min ago", "manager_text": "no manager has picked this up",
             "manager_state": "none", "manager_until": None, "manager_profile": None, "running": [], "retry": True, "move": False, "room": False,

@@ -77,6 +77,21 @@ class ContractHelperWaitTest(Case):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, rule)
 
+    def test_the_contract_describes_the_typed_wait_on_a_helper(self):
+        text = run_sprint("contract").stdout
+        rule = " ".join(next(p for p in text.split("\n") if p.startswith("Optionally `wait_until`")).split())
+        for phrase in (
+                "`wait_helper`",
+                '"kind": "delivery" | "session"',
+                "the run id engine deliver names, or the session id",
+                "`wait_until` at most 30 minutes ahead",
+                "a helper found gone ends the wait and you are nudged"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, rule)
+        helped = " ".join(run_sprint("report", "--help").stdout.split())
+        self.assertIn("wait_helper:", helped)
+        self.assertIn('"kind": "delivery" | "session"', helped)
+
     def test_the_report_help_gives_the_30_minute_limit_for_a_helper(self):
         helped = " ".join(run_sprint("report", "--help").stdout.split())
         self.assertIn("at most 30 minutes for a wait on a helper you started", helped)
