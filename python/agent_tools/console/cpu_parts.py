@@ -12,13 +12,20 @@ keeps, per group, the seconds each named part spent. Two ways to time code:
   meter is active on the thread, so code carrying laps behaves the same without a meter. `active(meter)` is the
   context that makes `meter` the thread's active one.
 
-`meter.take()` returns the totals (`{group: {name: seconds}}`), the meter's own cost (the seconds of one extra
-clock read after each frame's bookkeeping) and the count of timings (each recorded part and each lap), and clears
-all three in one step under the meter's lock, so a frame ending on another thread lands wholly in one take. No
-separate totals or reset exists.
+`meter.take()` returns the totals (`{group: {name: seconds}}`), the meter's own cost (the seconds a frame spends
+opening, from one clock read before its bookkeeping to the read that starts it, and closing, from the read that ends
+it to one more after its bookkeeping) and the count of timings (each recorded part and each lap), and clears all
+three in one step under the meter's lock, so a frame ending on another thread lands wholly in one take. No separate
+totals or reset exists.
+
+`active(meter)` also holds back what the thread records: its parts and laps go to a `Batch` the context yields, not
+to the meter, until `meter.commit(batch)` adds the whole batch in one step under the meter's lock. A caller that
+keeps a total beside the parts (the service's draw seconds) commits the batch where it adds that total, so a
+`take()` never separates the parts from their total.
 
 State. The totals, the cost and the count live in memory on the `Meter`, persist across passes and polling rounds,
-start empty with the meter and are lost on restart; only `take()` clears them. The thread-local stack and active
+start empty with the meter and are lost on restart; only `take()` clears them. A `Batch` is in memory too and lasts
+as long as its `active` context and whatever holds it. The thread-local stack and active
 meter last only as long as the frames and `active` contexts that set them.
 """
 import contextlib
@@ -37,11 +44,29 @@ class Taken(NamedTuple):
     count: int
 
 
+class Batch:
+    """What one thread recorded under `active` and has not committed: the same three figures `take()` returns."""
+
+    __slots__ = ("totals", "cost", "count")
+
+    def __init__(self):
+        self.totals: dict[str, dict[str, float]] = {}
+        self.cost = 0.0
+        self.count = 0
+
+    def add(self, group: str, name: str, seconds: float, cost: float, keep: bool) -> None:
+        if keep:
+            parts = self.totals.setdefault(group, {})
+            parts[name] = parts.get(name, 0.0) + seconds
+            self.count += 1
+        self.cost += cost
+
+
 class _Frame:
     __slots__ = ("start", "children")
 
-    def __init__(self, start: float):
-        self.start = start
+    def __init__(self):
+        self.start = 0.0
         self.children = 0.0  # the seconds of the frames and laps closed inside this one
 
 
@@ -63,8 +88,11 @@ class Meter:
     @contextlib.contextmanager
     def part(self, group: str, name: str) -> Iterator[None]:
         stack = _stack()
-        frame = _Frame(self._clock())
+        opened = self._clock()
+        frame = _Frame()
         stack.append(frame)
+        frame.start = self._clock()
+        setup = frame.start - opened
         try:
             yield
         finally:
@@ -73,7 +101,7 @@ class Meter:
             elapsed = end - frame.start
             if stack:
                 stack[-1].children += elapsed
-            self._record(group, name, elapsed - frame.children, end, name != INSIDE)
+            self._record(group, name, elapsed - frame.children, end, name != INSIDE, setup)
 
     def lap(self, group: str, name: str, seconds: float, now: float) -> None:
         """Charge `seconds` (read at `now`) to `name`, and leave them out of the open frame's own seconds."""
@@ -82,13 +110,28 @@ class Meter:
             stack[-1].children += seconds
         self._record(group, name, seconds, now, True)
 
-    def _record(self, group: str, name: str, seconds: float, now: float, keep: bool) -> None:
+    def _record(self, group: str, name: str, seconds: float, now: float, keep: bool, setup: float = 0.0) -> None:
+        batch = getattr(_local, "batch", None)
+        if batch is not None:
+            batch.add(group, name, seconds, setup + self._clock() - now, keep)
+            return
         with self._lock:
             if keep:
                 parts = self._totals.setdefault(group, {})
                 parts[name] = parts.get(name, 0.0) + seconds
                 self._count += 1
-            self._cost += self._clock() - now
+            self._cost += setup + self._clock() - now
+
+    def commit(self, batch: Batch) -> None:
+        """Add everything `batch` holds, in one step under the meter's lock, and empty it."""
+        with self._lock:
+            for group, parts in batch.totals.items():
+                into = self._totals.setdefault(group, {})
+                for name, seconds in parts.items():
+                    into[name] = into.get(name, 0.0) + seconds
+            self._cost += batch.cost
+            self._count += batch.count
+        batch.totals, batch.cost, batch.count = {}, 0.0, 0
 
     def take(self) -> Taken:
         with self._lock:
@@ -101,14 +144,17 @@ class Meter:
 
 
 @contextlib.contextmanager
-def active(meter: Meter) -> Iterator[None]:
-    """Make `meter` the current thread's active meter for the length of the context."""
-    previous = getattr(_local, "meter", None)
-    _local.meter = meter
+def active(meter: Meter) -> Iterator[Batch]:
+    """Make `meter` the current thread's active meter for the length of the context, and yield the `Batch` its parts and laps go to.
+
+    The batch is the caller's to `meter.commit`, also after an exception; one never committed is dropped."""
+    previous, held = getattr(_local, "meter", None), getattr(_local, "batch", None)
+    batch = Batch()
+    _local.meter, _local.batch = meter, batch
     try:
-        yield
+        yield batch
     finally:
-        _local.meter = previous
+        _local.meter, _local.batch = previous, held
 
 
 class _Lap:

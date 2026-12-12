@@ -763,6 +763,72 @@ class PassCountTest(Case):
         self.assertEqual(lines()[3], "console: passes_cpu 2026-12-10T11 draw - plan - outside - meter 0.00 timings 0")
         self.assertEqual(len(lines()), 4, "each hour: its passes line and its parts line, nothing per pass")
 
+    def drawing_service(self, now, thread):
+        """A service on fake clocks (`now`, and the processor clock `thread`) past its set-up passes, its drawing meter empty."""
+        support.write_registry(self.registry, support.entries(2))
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
+                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc.cpu_meter.take()
+        return svc
+
+    @staticmethod
+    def stepped(thread, owner, name, seconds, then=lambda: None):
+        """`name` of `owner` as it was, moving the processor clock `thread` (a one-item list) by `seconds` and calling `then` first."""
+        original = getattr(owner, name)
+
+        def call(*args, **kwargs):
+            thread[0] += seconds
+            then()
+            return original(*args, **kwargs)
+        return call
+
+    def test_an_hour_rolling_over_during_a_derive_keeps_the_drawing_parts_with_their_total(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        err = io.StringIO()
+
+        def roll():
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()  # a poll lands between a section's lap and the end of the derive
+
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(view, "lanes", self.stepped(thread, view, "lanes", 0.5)), \
+                mock.patch.object(view, "host_time", self.stepped(thread, view, "host_time", 0.25, roll)):
+            svc._publish(cause="due")
+            now[0] = self.START + 2 * self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertEqual(len(lines), 4)
+        # The first hour ends mid-derive: with the lap recorded at once it would show lanes=0.50 over a draw of 0.00.
+        self.assertIn(" draw=0.00 ", lines[0])
+        self.assertRegex(lines[1], r" draw - plan \S+ outside ")
+        self.assertIn(" draw=0.75 ", lines[2])
+        group = re.fullmatch(r"console: passes_cpu 2026-12-10T11 draw (\S+) plan .*", lines[3]).group(1)
+        self.assertRegex(group, r"^lanes=0\.50,host_time=0\.25(,\w+=0\.00)*,rest=0\.00$")
+
+    def test_a_derive_that_fails_to_encode_still_counts_its_drawing_with_its_parts(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        err = io.StringIO()
+
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(view, "lanes", self.stepped(thread, view, "lanes", 0.5)), \
+                mock.patch.object(service, "encode_view", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            svc._publish(cause="due")
+        with contextlib.redirect_stderr(err):
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: passes")]
+        self.assertIn(" draw=0.50 ", lines[0])
+        group = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan .*", lines[1]).group(1)
+        self.assertRegex(group, r"^lanes=0\.50(,\w+=0\.00)*,rest=0\.00$")  # without the draw seconds rest would read -0.50
+
     def test_the_hourly_parts_line_splits_planning_by_step_summing_to_the_plan_figure(self):
         support.write_registry(self.registry, support.entries(2))
         now, thread = [self.START], [0.0]

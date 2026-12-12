@@ -6321,9 +6321,12 @@ class ConsoleService(ActionPermit):
         finally:
             self._add_cpu(plan=self.thread_cpu_clock() - began - derived_cpu[0])
 
-    def _add_cpu(self, inside: float = 0.0, plan: float = 0.0, draw: float = 0.0, write: float = 0.0) -> None:
-        """Add processor seconds to the hour's totals for the hourly line (#2712)."""
+    def _add_cpu(self, inside: float = 0.0, plan: float = 0.0, draw: float = 0.0, write: float = 0.0,
+                 parts: "cpu_parts.Batch | None" = None) -> None:
+        """Add processor seconds to the hour's totals for the hourly line (#2712), and the `parts` batch that makes up the drawing's (#2723)."""
         with self._pass_counts_lock:
+            if parts is not None:
+                self.cpu_meter.commit(parts)
             self._cpu_inside += inside
             self._cpu_plan += plan
             self._cpu_draw += draw
@@ -6582,29 +6585,38 @@ class ConsoleService(ActionPermit):
         views: dict[str, bytes] = {}
         seen_pictures: dict[str, frozenset[str]] = {}
         meter = self.cpu_meter
+        held = None
         try:
-            with clock_due.collecting() as due, cpu_parts.active(meter):  # `derive_view` laps its sections to the meter (#2723)
+            with clock_due.collecting() as due, cpu_parts.active(meter) as held:  # `derive_view` laps its sections to `held` (#2723)
                 began = clock()
-                derived = derive_view(**owner)
-                drawn = clock()
+                try:
+                    derived = derive_view(**owner)
+                finally:
+                    drawn = clock()
+                    draw = drawn - began  # counted before the encode, so one that raises leaves no drawing's parts without it
                 view = encode_view(derived)
                 written = clock()
-                draw, write = drawn - began, written - drawn
+                write = written - drawn
                 if guests:
                     for login, kwargs, pool, running, own, started, steered in members:
                         began = clock()
-                        derived = derive_view(**kwargs)
-                        with meter.part("draw", "guest"):
-                            derived = guest.mark_steer(guest.scrub(derived, pool, running, own_signin=own), login, started, steered)
-                        drawn = clock()
+                        try:
+                            derived = derive_view(**kwargs)
+                            with meter.part("draw", "guest"):
+                                derived = guest.mark_steer(guest.scrub(derived, pool, running, own_signin=own), login, started, steered)
+                        finally:
+                            drawn = clock()
+                            draw += drawn - began
                         views[login] = encode_view(derived)
                         written = clock()
-                        with meter.part("draw", "guest"):
-                            seen_pictures[login] = guest.picture_ids(derived)
-                        draw += (drawn - began) + (clock() - written)
                         write += written - drawn
+                        try:
+                            with meter.part("draw", "guest"):
+                                seen_pictures[login] = guest.picture_ids(derived)
+                        finally:
+                            draw += clock() - written
         finally:
-            self._add_cpu(draw=draw, write=write)
+            self._add_cpu(draw=draw, write=write, parts=held)  # the parts and their total reach the hour together
         return view, views, seen_pictures, due.at_ms
 
     def _publish_derived(self, plan: "_RebuildPlan", derived: tuple[bytes, dict, dict], tailnet: frozenset,
