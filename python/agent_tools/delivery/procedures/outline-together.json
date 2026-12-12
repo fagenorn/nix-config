@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "keep_alive": {"command": "forge-claim", "subcommand": "renew", "in": ["run.repo", "run.issue", "run.holder"]},
+  "inputs": ["holder", "issue", "repo", "repo_root"],
+  "stops": {
+    "setup": {"need": "owner-decision", "reenter": "read", "answerable": false},
+    "task": {"need": "owner-decision", "reenter": "build-all"},
+    "split-slice": {"need": "owner-decision", "reenter": "build-all"},
+    "claim-lost": {"need": "owner-decision", "reenter": "read", "answerable": false}
+  },
+  "steps": [
+    {"id": "read", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "outline-together", "holds": "run",
+     "in": ["run.holder", "run.issue", "run.repo_root"],
+     "on": {"read": "build-all", "built": "done", "error": "setup", "refused": "setup"}},
+    {"id": "build-all", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "outline-together.md", "reply": "outline-together.reply.json", "outcome_from": "status", "worktree": {"path": "read.worktree_path", "branch": "read.branch"}, "holds": "run", "mutates": true, "max_visits": 2,
+     "in": ["run.issue", "run.repo", "read.worktree_path", "read.branch", "read.integration_branch", "read.slices", "read.outline", "read.merged_refs",
+            "read.routed", "read.route_detail", "read.reads", "read.diff", "read.commits", "read.fail_proof"],
+     "on": {"done": "done", "blocked": "task", "no-reply": "task", "out-of-bounds": "build-all",
+            "exhausted": "split-slice"}}
+  ]
+}
