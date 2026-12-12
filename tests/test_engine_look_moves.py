@@ -81,14 +81,16 @@ class LookMovesTest(Replayed):
 
     def test_a_first_look_whose_pictures_are_shot_is_rematched_and_asked_again_at_awaiting_look(self):
         first = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN,
-                 ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}), ("keep", "needed", PICTURELESS)]
+                 ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}),
+                 ("keep", "needed", {"states": "stopped-runs,desk-rows"})]
         shot = {"look": {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
 
         shooting = self.walk("look", *first)
         rematching = self.walk("look", *first, ("shoot", "shot", shot))
         walked = self.walk("look", *first, ("shoot", "shot", shot), ("rematch", "asked", {"verdict": "asked", **shot}))
 
-        self.assertEqual(shooting.action.step, "shoot")
+        self.assertEqual((shooting.action.step, dict(shooting.action.args)["keep.states"]),
+                         ("shoot", "stopped-runs,desk-rows"))
         self.assertEqual(rematching.action.step, "rematch")
         self.assertEqual(walked.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.in_order(edges_of(walked), ("keep", "needed"), ("shoot", "shot"), ("rematch", "asked"))
