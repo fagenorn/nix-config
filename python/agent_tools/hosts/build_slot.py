@@ -74,6 +74,12 @@ a use older than 60 s, or stamped ahead of now, is stale, and it is gone when th
 counts what each holder frees when it ends (`Claim.freeing`): its use while fresh, else its charge, so a holder that samples nothing
 counts at its charge; the budget sum and the `admitted`/`passed` figures stay on charges.
 Only the first waiter in service order is told that it runs alone (`_blocker`); a never-fit job behind it gets the ordinary words.
+A claim records its holder's pid (`holder`, written by `_take`). While a file is locked and its claim says `alone`, a holder that is dead
+(`os.kill(pid, 0)` raises ESRCH; EPERM counts as alive) leaves a leaked claim, which a child that kept the descriptor holds locked: `held_claims`
+leaves it out, so it neither holds the pool alone nor takes a charge, and `_take` still skips the file. The first `_admit_by_budget` pass under
+`queue.lock` that finds one rewrites it with `orphaned` and stamps the file (`_orphan_claims`); the pid is read no more after that, and
+`last_ended` counts the stamp of an orphaned claim's file though it is locked. A reused pid reads as alive and keeps the pool held, only
+until the child closes the descriptor. A non-alone claim with a dead holder keeps its charge.
 A waiter that is refused says what blocks it (`_blocker`) in its waiting words, which show the effective budget and what cut it
 below the declared one; an engine heavy step or session says them on stderr."""
 
@@ -236,7 +242,9 @@ class Claim:
     epoch second `publish_use` wrote it (None for a holder that samples nothing): a reader treats a use older than
     `build_budget.FLOOR_STALE_SECONDS`, or stamped ahead of now, as stale. `raises` is the charge each nested child of the holder
     raised the claim to, by the raiser's token (`_raise_claim`); `charge` of a claim `_read_claim` returns is the effective
-    one, the highest of `base` (the charge written, set only when a raise lifted `charge` above it) and the raises."""
+    one, the highest of `base` (the charge written, set only when a raise lifted `charge` above it) and the raises. `holder` is the
+    pid of the process that took the slot (`_take`), read only while the file is locked and the claim says `alone`; `orphaned` is
+    set by the first admission pass that finds the holder of an alone claim dead (`_orphan_claims`), and the pid is then read no more."""
 
     kind: str | None
     charge: int
@@ -247,6 +255,13 @@ class Claim:
     used_at: float | None = None
     raises: Mapping[str, int] = dataclasses.field(default_factory=dict)
     base: int | None = None
+    holder: int | None = None
+    orphaned: bool = False
+
+    def leaked(self) -> bool:
+        """True for an alone claim whose holder is dead, or that is marked `orphaned`: it holds nothing, though a surviving child
+        may keep its file locked. Any other claim, a non-alone one with a dead holder included, keeps its charge."""
+        return self.alone and (self.orphaned or (self.holder is not None and _process_gone(self.holder)))
 
     def freeing(self, now: float) -> int:
         """The bytes this holder frees when it ends, for the never-fits judgement: its `used` while that is fresh (`used_at` within
@@ -256,10 +271,23 @@ class Claim:
         return self.charge
 
 
+def _process_gone(pid: int) -> bool:
+    """True when `os.kill(pid, 0)` says there is no such process; EPERM (another account's) and any other answer count as alive,
+    so a reused pid keeps the claim: that errs toward blocking, never toward over-admitting."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _claim_bytes(claim: Claim) -> bytes:
     return json.dumps({"admitted_at": claim.admitted_at, "alone": claim.alone, "arrived": claim.arrived,
                        "charge": claim.charge if claim.base is None else claim.base, "kind": claim.kind,
-                       "raises": dict(claim.raises), "used": claim.used, "used_at": claim.used_at},
+                       "holder": claim.holder, "orphaned": claim.orphaned, "raises": dict(claim.raises),
+                       "used": claim.used, "used_at": claim.used_at},
                       sort_keys=True).encode("utf-8")
 
 
@@ -290,8 +318,11 @@ def _read_claim(descriptor: int) -> Claim:
             token: value for token, value in raised.items()
             if isinstance(token, str) and isinstance(value, int) and not isinstance(value, bool) and value >= 0}
         effective = max([charge, *raises.values()])
+        holder = record.get("holder")
+        if isinstance(holder, bool) or not isinstance(holder, int) or holder <= 0:
+            holder = None
         return Claim(kind if isinstance(kind, str) else None, effective, stamp, arrived, record.get("alone") is True, used, used_at,
-                     raises, charge if effective != charge else None)
+                     raises, charge if effective != charge else None, holder, record.get("orphaned") is True)
     except (OSError, ValueError, KeyError, TypeError):
         return Claim(None, build_budget.UNMEASURED_BYTES, None)
 
@@ -314,14 +345,34 @@ def held_claims(directory: Path, count: int) -> list[Claim]:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
-                claims.append(_read_claim(descriptor))
+                if not (claim := _read_claim(descriptor)).leaked():  # a leaked alone claim holds nothing, whoever keeps the file
+                    claims.append(claim)
         finally:
             os.close(descriptor)
     return claims
 
 
+def _orphan_claims(directory: Path, count: int) -> None:
+    """Mark `orphaned`, and so stamp the file, each locked slot file whose alone claim has a dead holder and is not marked yet. The
+    caller holds `queue.lock`. flock is advisory, so the write goes through a lock a surviving child keeps."""
+    for index in range(count):
+        path = directory / slot_ancestry.SLOT_FILE.format(index=index)
+        with contextlib.suppress(OSError):
+            descriptor = verify_history.regular_descriptor(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), path)
+            try:
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    claim = _read_claim(descriptor)
+                    if claim.leaked() and not claim.orphaned:
+                        _write(descriptor, _claim_bytes(dataclasses.replace(claim, orphaned=True)))
+            finally:
+                os.close(descriptor)
+
+
 def last_ended(directory: Path, count: int) -> float:
-    """The epoch second the last holder of the pool ended: the latest change of a slot file nobody holds. A holder stamps its
+    """The epoch second the last holder of the pool ended: the latest change of a slot file nobody holds, or of one whose alone claim
+    is marked `orphaned` (`_orphan_claims`: its holder is dead, though a child keeps the file locked). A holder stamps its
     file as it ends (`take`), so a holder that was killed is dated by its last write, its claim."""
     ended = 0.0
     for index in range(count):
@@ -329,7 +380,11 @@ def last_ended(directory: Path, count: int) -> float:
             path = directory / slot_ancestry.SLOT_FILE.format(index=index)
             descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             try:
-                fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if not _read_claim(descriptor).orphaned:
+                        continue
                 ended = max(ended, os.fstat(descriptor).st_mtime)
             finally:
                 os.close(descriptor)
@@ -350,7 +405,7 @@ def _take(directory: Path, count: int, claim: Claim | None = None) -> tuple[Path
             raise
         else:
             try:
-                _write(descriptor, b"" if claim is None else _claim_bytes(claim))
+                _write(descriptor, b"" if claim is None else _claim_bytes(dataclasses.replace(claim, holder=os.getpid())))
             except BaseException:
                 os.close(descriptor)
                 raise
@@ -731,6 +786,7 @@ def _admit_by_budget(directory: Path, count: int, waiting: Waiting, queue: Seque
     ticket = waiting.ticket
     service = verify_queue.service_order(queue)
     line = [build_budget.UNMEASURED_BYTES if waiter.charge is None else waiter.charge for waiter in service]
+    _orphan_claims(directory, count)  # an alone claim whose holder died: marked now, so that it holds nothing and its stamp counts
     held = held_claims(directory, count)  # every file of the pool: budget mode may have left holders in any of them
     charges = [claim.charge for claim in held]
     freeing = [claim.freeing(now) for claim in held]  # measured use while fresh: only the never-fits judgement counts it

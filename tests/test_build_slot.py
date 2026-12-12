@@ -375,7 +375,8 @@ class BuildSlotTest(unittest.TestCase):
         waits: list[str] = []
 
         def claim(slot: build_slot.Slot) -> dict:
-            return json.loads(slot.path.read_text(encoding="utf-8"))
+            record = json.loads(slot.path.read_text(encoding="utf-8"))
+            return {**record, "charge": max([record["charge"], *record.get("raises", {}).values()])}  # the effective charge: a raise is its own entry
 
         def second() -> None:
             with build_slot.take(count, kind=heavy, on_wait=events["second waits"].set, on_waited=lambda: None) as slot:
@@ -763,13 +764,7 @@ class BuildSlotTest(unittest.TestCase):
 
         # a holder of a budget host that is killed with SIGKILL frees its charge: the lock goes with the process
         os.close(older[1])
-        ready = self.tmp / "ready-killed"
-        code = ("import sys, time\nfrom agent_tools.hosts import build_slot\n"
-                f"build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim('heavy', {25 * gib}, time.time()))\n"
-                f"open({str(ready)!r}, 'w').close()\ntime.sleep(120)\n")
-        process = subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")})
-        self.holders.append(process)
-        self.wait_for(ready.exists, "the holder never took its claim")
+        process, _child = self.claim_holder("killed", 25 * gib)
         self.assertEqual([claim.charge for claim in build_slot.held_claims(directory, 12)], [25 * gib])
         process.kill()
         process.wait()
@@ -779,6 +774,49 @@ class BuildSlotTest(unittest.TestCase):
         after = build_slot.try_admit(directory, 12, big, admission)
         self.assertIsNotNone(after)
         os.close(after[1])
+        build_slot.leave(big)
+
+        # an alone claim whose holder is killed while a child keeps the descriptor: the file stays locked, the claim holds nothing
+        leaked, child = self.claim_holder("leaked", 25 * gib, alone=True, child=True)
+        path = directory / "slot-0.lock"
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["holder"], leaked.pid)
+        killed = time.time()
+        leaked.kill()
+        leaked.wait()  # reaped: its pid is gone, the child lives
+        os.kill(child, 0)
+        self.assertEqual(build_slot.held_claims(directory, 12), [])
+        waiter = build_slot.join(directory, "after-leak", False, 10, 25 * gib, "k")
+        self.addCleanup(build_slot.leave, waiter)
+        admitted = build_slot.try_admit(directory, 12, waiter, admission)
+        self.assertIsNotNone(admitted)  # the pool is not held alone
+        os.close(admitted[1])
+        self.assertNotEqual(admitted[0], path)  # the child still locks the leaked file
+        claim = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((claim["orphaned"], claim["alone"]), (True, True))
+        self.assertGreaterEqual(path.stat().st_mtime, killed)
+
+    def claim_holder(self, name: str, charge: int, alone: bool = False, child: bool = False) -> tuple[subprocess.Popen, int]:
+        """A `python -c` process that takes a slot with a claim of `charge` and waits; with `child` it also starts a `sleep` that
+        inherits the descriptor and writes its pid. Returns the process and the child's pid (0 without one)."""
+        ready, pids = self.tmp / f"ready-{name}", self.tmp / f"child-{name}"
+        code = ("import os, subprocess, sys, time\nfrom agent_tools.hosts import build_slot\n"
+                f"path, fd = build_slot._take(build_slot.slot_dir(), 12, build_slot.Claim('heavy', {charge}, time.time(), None, {alone}))\n"
+                + ("os.set_inheritable(fd, True)\n"
+                   "sleeper = subprocess.Popen(['sleep', '120'], pass_fds=(fd,))\n"
+                   f"open({str(pids)!r}, 'w').write(str(sleeper.pid))\n" if child else "")
+                + f"open({str(ready)!r}, 'w').close()\ntime.sleep(120)\n")
+        process = subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "python")})
+        self.holders.append(process)
+        self.wait_for(ready.exists, "the holder never took its claim")
+        if not child:
+            return process, 0
+        pid = int(pids.read_text())
+        self.addCleanup(self.stop, pid)
+        return process, pid
+
+    def stop(self, pid: int) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
 
     def test_nested_children_of_one_holder_that_end_out_of_order_never_drop_the_claim_under_a_block_that_still_runs(self) -> None:
         gib = 1 << 30
