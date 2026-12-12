@@ -614,17 +614,19 @@ class SpendReader:
             return []
 
     @staticmethod
-    def _kind(entry: os.DirEntry) -> tuple[bool, bool]:
-        """(is a regular file, is a directory) of an entry; neither when it cannot be told."""
+    def _kind(entry: os.DirEntry, walk: _Walk) -> tuple[bool, bool]:
+        """(is a regular file, is a directory) of an entry; neither when it cannot be told, which leaves the read incomplete
+        (the entry may hold a transcript, so the totals may lack its spend)."""
         try:
             return entry.is_file(), entry.is_dir()
         except OSError:
+            walk.failed.append(Path(entry.path))
             return False, False
 
     def _walk_projects(self, projects: Path, since: str, walk: _Walk) -> None:
         for slug in self._children(projects, walk):
             for entry in self._children(Path(slug.path), walk):
-                is_file, is_dir = self._kind(entry)
+                is_file, is_dir = self._kind(entry, walk)
                 if is_file and entry.name.endswith(".jsonl"):
                     self._read_file(Path(entry.path), since, walk, SESSION, None, None)
                 elif is_dir:
@@ -633,18 +635,18 @@ class SpendReader:
     def _walk_session(self, session_dir: Path, sid: str, since: str, walk: _Walk) -> None:
         subagents = session_dir / "subagents"
         for entry in self._children(subagents, walk):
-            is_file, is_dir = self._kind(entry)
+            is_file, is_dir = self._kind(entry, walk)
             if is_file and entry.name.startswith("agent-") and entry.name.endswith(".jsonl"):
                 self._read_file(Path(entry.path), since, walk, SESSION, None, None)
             elif is_dir and entry.name == "workflows":
                 for run in self._children(Path(entry.path), walk):
-                    if self._kind(run)[1]:
+                    if self._kind(run, walk)[1]:
                         self._walk_run(Path(run.path), sid, run.name, since, walk)
 
     def _walk_run(self, run_dir: Path, sid: str, run: str, since: str, walk: _Walk) -> None:
         key = (sid, run)
         entries = self._children(run_dir, walk)
-        files = {entry.name: entry for entry in entries if self._kind(entry)[0]}
+        files = {entry.name: entry for entry in entries if self._kind(entry, walk)[0]}
         if JOURNAL_NAME in files:
             self._read_file(Path(files[JOURNAL_NAME].path), since, walk, None, key, None)
         for name, entry in files.items():
@@ -756,7 +758,7 @@ class SpendReader:
             return
         present: set[str] = set()
         for entry in entries:
-            if engine_ledger.RUN_ID_RE.match(entry.name) and self._kind(entry)[1]:
+            if engine_ledger.RUN_ID_RE.match(entry.name) and self._kind(entry, walk)[1]:
                 present.add(entry.name)
                 self._read_engine_run(Path(entry.path), entry.name, since, walk)
         for name in sorted(set(self._runs) - present):

@@ -398,6 +398,36 @@ class ReaderTest(unittest.TestCase):
         reader.read([self.projects], SINCE)
         self.assertIs(reader.some_root_unreadable, False)
 
+    def test_an_entry_whose_type_cannot_be_told_leaves_the_read_incomplete(self):
+        self.transcript("s1", assistant("A", DAY, input=1))
+        failing = [True]
+
+        class Entry:
+            def __init__(self, entry):
+                self._entry = entry
+                self.name, self.path = entry.name, entry.path
+
+            def is_file(self, **kw):
+                if failing[0] and self.name == "s1.jsonl":
+                    raise PermissionError(13, "denied")
+                return self._entry.is_file(**kw)
+
+            def is_dir(self, **kw):
+                return self._entry.is_dir(**kw)
+
+        @contextlib.contextmanager
+        def scandir(directory):
+            with os.scandir(directory) as entries:
+                yield [Entry(entry) for entry in entries]
+
+        reader = self.reader(scandir=scandir)
+        reader.read([self.projects], SINCE)
+        self.assertIs(reader.some_root_unreadable, True)  # the transcript's entry could not be identified, so its spend may be missing
+        failing[0] = False
+        reader.read([self.projects], SINCE)
+        self.assertIs(reader.some_root_unreadable, False)
+        self.assertEqual(self.totals(reader)[Key(DAY, "s1", None, None, SESSION)].input, 1)
+
     def test_failed_listing_keeps_cursors(self):
         path = self.transcript("s1", assistant("A", DAY, input=1), assistant("B", DAY, input=2))
         failing = [False]
