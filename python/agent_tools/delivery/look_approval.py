@@ -202,7 +202,6 @@ import json
 import re
 import sys
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any, NoReturn
 
 from agent_tools.claims import forge_markers
