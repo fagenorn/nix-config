@@ -30,7 +30,7 @@ would read: between files, never in the middle of one. Once it is true the read 
 `stopped` is True; the engine and ping reads are skipped too. A stopped read skips the forget-unlisted
 and `_prune` step, so a file the walk never reached keeps its in-memory cursor (the `JournalReader`
 offsets and `_known`), and the next full read's forget-and-prune step clears what is stale. Nothing
-goes to disk unless the reader is given a `record` path (below).
+goes to the event log; the reader keeps a record file when it is given a `record` path (below), as the console does (`RECORD_FILE`, beside its event store, ADR-console-133).
 
 The record (#2619): `SpendReader(record=path)` keeps the dedup state in a `spend_record.SpendRecord`
 (a SQLite file, or `:memory:` with no path), opened at the first `read`. Each transcript file is stored as
@@ -211,6 +211,7 @@ PHASES = ("setup", "plan", "plan review", "plan revise", "implement", "task revi
           "final review", "fix wave", "verify", "land", "close-out")
 
 COMMIT_EVERY = 500
+RECORD_FILE = "spend-record.sqlite3"  # the record's name, beside the console's event store (ADR-console-133)
 
 SESSION = "session"
 AGENT = "agent"

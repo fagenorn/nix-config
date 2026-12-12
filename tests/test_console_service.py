@@ -26,10 +26,11 @@ from unittest import mock
 
 from agent_tools.console import console as console_module
 from agent_tools.console import capacity, deliveries, digest, movement, probe, service, sessions, signin, sprints
-from agent_tools.console import event_log, peer, register, signin_run, spend, view
+from agent_tools.console import event_log, peer, register, signin_run, spend, spend_record, view
 from agent_tools.console.event_log import EventLog
 from agent_tools.console.write_guard import TokenError
 from agent_tools.console.view import derive_view, encode_view, project_states
+from agent_tools.hosts import model_pricing
 from agent_tools.system.forge_api import ForgeError
 
 from . import console_test_support as support
@@ -3253,6 +3254,62 @@ class SpendServiceTest(Case):
         release.set()
         svc._spend_thread.join(5)
 
+
+    def test_a_start_over_a_damaged_spend_record_rebuilds_it_as_a_cold_read_and_the_next_start_resumes_from_it(self):
+        transcript = self.write_transcript()
+        record = self.store.with_name("spend-record.sqlite3")
+        record.parent.mkdir(parents=True, exist_ok=True)
+        planted = b"not a database " * 400
+        record.write_bytes(planted)
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def serve(store, hold=None):
+            """A service whose reader counts the files it opens, each held until `hold` is set; its first spend
+            read is asked for by the test (the wrapper is in place before any read)."""
+            svc = support.service(self, store, self.registry, session_dirs=[self.sessions],
+                                  clock=lambda: self.NOW, session_poll_seconds=3600)
+            opened, entered, real = [], threading.Event(), svc._spend._lines._opener
+
+            def opener(path):
+                opened.append(Path(path))
+                entered.set()
+                if hold is not None:
+                    hold.wait(30)
+                return real(path)
+
+            svc._spend._lines._opener = opener
+            return svc, opened, entered
+
+        reference, _, _ = serve(self.root / "reference/events.sqlite3")
+        reference.poll_spend()
+        expected = self.spend_of(reference)
+        self.assertEqual(expected["days"][-1]["total"]["input"], 42)
+
+        first, _, entered = serve(self.store, release)
+        reading = threading.Thread(target=first.poll_spend)
+        reading.start()
+        self.assertTrue(entered.wait(5), "the first spend read did not start")
+        shown = json.loads(first.view_bytes)
+        self.assertEqual(shown["spend_state"], "reading")
+        self.assertIsNone(shown["spend"])
+        release.set()
+        reading.join(10)
+        self.assertEqual(self.spend_of(first), expected)
+        self.assertEqual(json.loads(first.view_bytes)["spend_state"], "read")
+        first.close()
+
+        self.assertFalse(record.read_bytes().startswith(planted[:15]), "the planted bytes stayed")
+        stored = spend_record.SpendRecord(record, model_pricing.table_stamp())
+        self.addCleanup(stored.close)
+        self.assertIs(stored.fresh, False)
+        self.assertIn(str(transcript.resolve()), stored.files())
+        stored.close()
+
+        second, opened, _ = serve(self.store)
+        second.poll_spend()
+        self.assertEqual(self.spend_of(second), expected)
+        self.assertEqual(opened, [])
 
     def test_a_held_first_spend_read_holds_no_view_and_hides_no_stored_write(self):
         entered, release = threading.Event(), threading.Event()
