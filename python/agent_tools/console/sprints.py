@@ -152,9 +152,11 @@ failed or waiting row says `"takeover": true` (exactly true; any other value or 
 `manager.woken` (a string `session_id`, a bool `ok`, a `back` member that is absent or a bool; a
 `back` that is not a bool makes the row malformed) appends `Revival(at, WAKE, ok, reason, back)`,
 `reason` the row's string `reason` when `ok` is false and else `None`, `back` true only when the row
-says so. A valid `manager.started` that is a takeover appends `Revival(at, TAKEOVER, True)` and a
-valid `manager.failed` that is a takeover appends `Revival(at, TAKEOVER, False, reason)`; a
-`manager.waiting` appends none (a wait started nothing). Every valid `manager.started` also clears
+says so. A valid `manager.started` that is a takeover appends `Revival(at, TAKEOVER, True)` (with `early` true when the
+row carries a string `low_allowance`, the early move of issue 2488, which `revive.counted` leaves out of the 3 an hour) and a
+valid `manager.failed` that is a takeover appends `Revival(at, TAKEOVER, False, reason)` (`early` likewise); a
+`manager.waiting` appends none (a wait started nothing). A `manager.held` with a string `low_allowance` (issue 2488: the
+early move of that warning key was called off) adds the key to `SprintState.low_cancelled`; one without it changes nothing. Every valid `manager.started` also clears
 `stalled` and `stalled_at` and sets `manager_short_id` to `manager.launched_short_id` of its `short_id`,
 which no other row changes (`manager.is_manager_session` reads it). A `manager.stalled` with a string `reason` sets `stalled` to it and
 `stalled_at` to the row's `at`; while the sprint is stalled a valid `manager.failed` replaces
@@ -283,7 +285,8 @@ Messages (#889) are what the owner says to a sprint, each one a `Message` kept i
 on `SprintState.messages`. Five rows carry them, the first four kept (`event_log.SPRINT_MESSAGED`,
 `SPRINT_FETCHED`, `SPRINT_READ`, `SPRINT_ANSWERED`, `SPRINT_NUDGED`; each with the project in its project column):
 
-    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>}
+    sprint.messaged {"sprint_id", "goal": <str>, "text": <str>, "check"?: <str>, "engine_stop"?: <str>,
+                      "low_allowance"?: <str>}
     sprint.fetched  {"sprint_id", "through": <int message id>, "covers": [<int message id>], "confirms": <bool>}
     sprint.read     {"sprint_id", "through": <int message id>, "covers"?: [<int message id>]}
     sprint.answered {"sprint_id", "message": <int message id>, "reply": <str>}
@@ -298,7 +301,10 @@ A message's id is the `seq` of the row that made it. A `brief.approved` row that
 makes a `MESSAGE_CHANGES` message (`version`, `text` the reply); a `sprint.messaged` row with a string `text` makes a
 `MESSAGE_TEXT` message (no version), or a `MESSAGE_STEPS` one with that `check` when it carries a string `check`, or a
 `MESSAGE_RUN_STOPPED` one carrying its string `engine_stop` (and no `check`): the console's word to the manager that an
-engine run stopped, which the owner's sprint block never shows. A stale
+engine run stopped, which the owner's sprint block never shows. A string `low_allowance` (and no `check`) makes the same
+kind of message, the console's low-allowance warning (issue 2488, `low_allowance.warning_key`, the once-per-period mark),
+kept on `Message.low_allowance`; a string `low_allowance_off` (and no `check`) makes the same kind of message with no key kept, the
+console's word that the early move of that warning key will not happen. A stale
 or repeated decision, which `_folded_brief` ignores, makes none. `sprint.fetched` (#2462, ADR-console-119: what a
 manager's read was handed) with an int `through` and a list of ids `covers` sets `fetched_at` (the row's `at`) and adds one
 to `fetches` on each listed message still unread; it marks nothing read, so `unread` returns the message again. `sprint.read`
@@ -818,7 +824,7 @@ from agent_tools.console.action_card import ActionPermitRequest, QuestionAction
 from agent_tools.console.deliveries import DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED,
                                            FAULT_WITHDRAWN, GOAL_STATED,
-                                           GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_NO_PROGRESS,
+                                           GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_HELD, MANAGER_NO_PROGRESS,
                                            MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED,
                                            MANAGER_STOP_FAILED, MANAGER_STOPPED, MANAGER_WAITING,
                                            MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED,
@@ -1162,6 +1168,8 @@ MESSAGE_STOP = "stop"
 MESSAGE_LOOK_MOVED = "look-moved"
 MESSAGE_RUN_STOPPED = "run-stopped"
 ENGINE_STOP = "engine_stop"
+LOW_ALLOWANCE = "low_allowance"
+LOW_ALLOWANCE_OFF = "low_allowance_off"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -1275,6 +1283,7 @@ class Revival:
     ok: bool
     reason: str | None = None
     back: bool = False
+    early: bool = False  # the early move of issue 2488, which `revive.counted` leaves out
 
 
 @dataclass(frozen=True)
@@ -1320,6 +1329,7 @@ class Message:
     first_lost_at: str | None = None
     retry_ok: bool | None = None
     engine_stop: str | None = None
+    low_allowance: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1448,6 +1458,7 @@ class SprintState:
     faults: tuple[LiveFault, ...] = ()
     manager_short_id: str | None = None
     holds: tuple[Hold, ...] = ()
+    low_cancelled: tuple[str, ...] = ()  # the warning keys whose early move was called off (issue 2488)
 
     @property
     def state(self) -> str:
@@ -3247,10 +3258,11 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
     payload = event.payload
     if event.kind == SPRINT_MESSAGED:
         text, check = payload.get("text"), payload.get("check")
-        engine_stop = payload.get(ENGINE_STOP)
+        engine_stop, low_allowance = payload.get(ENGINE_STOP), payload.get(LOW_ALLOWANCE)
+        low_off = isinstance(payload.get(LOW_ALLOWANCE_OFF), str)
         if isinstance(text, str):
             steps = isinstance(check, str)
-            stopped = not steps and isinstance(engine_stop, str)
+            stopped = not steps and (isinstance(engine_stop, str) or isinstance(low_allowance, str) or low_off)
             if not stopped:  # the console's run-stopped word is not the owner's: it gives no tries back
                 state = replace(state, messages=tuple(
                     replace(message, lost_at=None, lost_turns=0, retries=0, retried_at=None,
@@ -3260,7 +3272,8 @@ def _folded_message(state: SprintState, event: Event) -> SprintState:
             kind = MESSAGE_STEPS if steps else MESSAGE_RUN_STOPPED if stopped else MESSAGE_TEXT
             return _with_message(state, Message(event.seq, kind, event.at, None, text, by=actor_of(payload),
                                                 check=check if steps else None,
-                                                engine_stop=engine_stop if stopped else None))
+                                                engine_stop=engine_stop if stopped else None,
+                                                low_allowance=low_allowance if stopped else None))
     elif event.kind == SPRINT_FETCHED:
         through, covers = payload.get("through"), payload.get("covers")
         if _id(through) and isinstance(covers, list) and all(_id(item) for item in covers):
@@ -3510,7 +3523,8 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     if event.kind == MANAGER_STARTED:
         profile, name = payload.get("profile"), payload.get("session_name")
         if isinstance(profile, str) and isinstance(name, str):
-            revivals = state.revivals + ((Revival(event.at, TAKEOVER, True),) if takeover else ())
+            revivals = state.revivals + ((Revival(event.at, TAKEOVER, True, early=isinstance(
+                payload.get(LOW_ALLOWANCE), str)),) if takeover else ())
             seen_after = payload.get("seen_after")
             current = (_id(seen_after) and state.manager_seen_seq is not None
                        and state.manager_seen_seq > seen_after)
@@ -3522,7 +3536,8 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     elif event.kind == MANAGER_FAILED:
         reason = payload.get("reason")
         if isinstance(reason, str):
-            revivals = state.revivals + ((Revival(event.at, TAKEOVER, False, reason),) if takeover else ())
+            revivals = state.revivals + ((Revival(event.at, TAKEOVER, False, reason, early=isinstance(
+                payload.get(LOW_ALLOWANCE), str)),) if takeover else ())
             return replace(state, manager=Manager(FAILED, event.at, reason=reason, takeover=takeover),
                            revivals=revivals,
                            stalled=reason if state.stalled is not None else None)
@@ -3545,6 +3560,10 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
         reason = payload.get("reason")
         if isinstance(reason, str):
             return replace(state, stalled=reason, stalled_at=event.at)
+    elif event.kind == MANAGER_HELD:
+        key = payload.get(LOW_ALLOWANCE)
+        if isinstance(key, str) and key not in state.low_cancelled:
+            return replace(state, low_cancelled=(*state.low_cancelled, key))
     return state
 
 
@@ -3723,7 +3742,7 @@ def sprint_states(events: Iterable[Event],
         elif event.kind in (MANAGER_STOPPED, MANAGER_STOP_FAILED) and sprint_id in folded:
             folded[sprint_id] = _folded_stop(folded[sprint_id], event)
         elif event.kind in (MANAGER_STARTED, MANAGER_FAILED, MANAGER_WAITING, MANAGER_WOKEN,
-                            MANAGER_STALLED) and sprint_id in folded:
+                            MANAGER_STALLED, MANAGER_HELD) and sprint_id in folded:
             folded[sprint_id] = _folded_manager(folded[sprint_id], event)
             if event.kind == MANAGER_WOKEN:
                 folded[sprint_id] = _folded_permission(folded[sprint_id], event)
