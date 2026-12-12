@@ -725,7 +725,13 @@ class QuestionWithdrawTest(QuestionRouteTest):
                                          for ident, pair in members]}
             return svc._checked_ask(sid, secret, {"questions": [card]}, uploading=frozenset(i for i, _ in members))[1]
 
-        with mock.patch.object(look_card, "engine_run_dirs", lambda issue: [run] if issue == 7 else []):
+        asked_for = []  # the (issue, project) the console reads the ledger for: the asking sprint's project, never every project's
+
+        def run_dirs(issue, project=None):
+            asked_for.append((issue, project))
+            return [run] if issue == 7 and project == "owner/p01" else []
+
+        with mock.patch.object(look_card, "engine_run_dirs", run_dirs):
             self.assertEqual(dry((ids["after.png"], "after")), refused)  # it leaves out the stop's detail picture
             self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), (200, b'{"questions":1}'))
             self.assertEqual(dry(("1" * 64, "after")), refused)  # a hand-made picture with the sentence typed in
@@ -741,6 +747,7 @@ class QuestionWithdrawTest(QuestionRouteTest):
             # the id the shoot recorded
             self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), (200, b'{"questions":1}'))
         self.assertEqual(dry((ids["after.png"], "after"), (ids["detail.png"], None)), refused)  # a run the ledger does not name
+        self.assertEqual(set(asked_for), {(7, "owner/p01")})
 
     def test_a_replaces_mark_naming_a_question_that_cannot_be_withdrawn_is_refused(self):
         svc = self.open()

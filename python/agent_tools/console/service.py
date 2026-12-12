@@ -12037,7 +12037,7 @@ class ConsoleService(ActionPermit):
                 self._own_picture(sprint, member["picture"],
                                   sprints.PICTURE_UNKNOWN.format(n=n, m=m),
                                   sprints.PICTURE_FOREIGN.format(n=n, m=m))
-            if not files_withheld and (why := look_card.shoot_refusal(n, question)) is not None:
+            if not files_withheld and (why := look_card.shoot_refusal(n, question, project=sprint.project_id)) is not None:
                 raise sprints.Refused(why)  # #2707: an after-only look card stands only as the engine's shoot made it
             if not files_withheld:
                 checked["questions"][n - 1] = look_card.with_shoot_line(question)  # #2707: and with the shoot's own line

@@ -5,17 +5,20 @@ A shoot keeps `<run-dir>/look/<head>/{before,after}/<name>.png` and the engine r
 after-only card; only a shoot can give one, and neither a folder shaped like a shoot's nor the files now in a run
 directory is a shoot: the recorded stop is.
 
-- the card's `look` names an `issue` and a 40-hex `head`, and the shoot is the last `stop_reached` event with a
-  `look.pictures` for that head, whose pictures all lie under `<run-dir>/look/<head>/`, in a root run directory the engine's
-  ledger records for that issue (`engine_run_dirs`). The card cannot name its run (it carries the issue, not the run id),
-  so the console confines the check as far as it knows: to the runs recorded for the card's issue; an issue whose runs
-  belong to several projects names no run, so a card for it is refused;
+- the card's `look` names an `issue` and a 40-hex `head`, and the shoot is the last `stop_reached` event with a `look` of
+  that head, across the root run directories the engine's ledger records for that issue (`engine_run_dirs`, oldest run
+  first): a later stop supersedes an earlier one, and a stop that only gives a failure `reason` is the last one too, so it
+  lists no picture. Its pictures must all lie under `<run-dir>/look/<head>/`. The card cannot name its run (it carries the
+  issue, not the run id), so the console confines the check as far as it knows: to the runs recorded for the card's issue
+  and, when it knows it (the console does: the asking sprint's), its project; an issue whose runs belong to several
+  projects, with no project given, names no run, so a card for it is refused;
 - the marked `after` file is the stop's `after` item, and every other `file` of the card is one of its `picture` items;
   never a picture id or a file taken elsewhere, and never an unpaired detail standing for the `after` picture;
 - the stop holds no picture of the before run (a `before` item, or a `picture` under `before/` when the runs shared no
   file name), else the card is refused naming it: it leaves out a before the shoot made, and the new-state line would
   be false;
-- the card holds every `after` and `picture` item of the stop (it leaves out none the shoot took), and no picture but the
+- the card holds every `after` and `picture` item of the stop (it leaves out none the shoot took), each as many times as
+  the stop lists it (two files of the same bytes share an id), and no picture but the
   `after` one carries the new-state sentence, which only the shoot gives;
 - only then does the shoot, not the manager, give that picture `NEW_STATE_LINE` as its line. The line says what the shoot
   saw, that it took no picture of the state at main, never that the state is new: the recipe writes nothing for a state it
@@ -35,11 +38,13 @@ from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Callable
 
 from agent_tools.console import sprints
 from agent_tools.delivery import engine_ledger
+from agent_tools.project_contract import resolve_project
 
 HEAD = re.compile(r"[0-9a-f]{40}")  # `look_shoot.HEAD`'s shape; the console may not import it
 REFUSED = "sprint: refused before sending:"
@@ -56,29 +61,46 @@ class Refused(Exception):
     """What `sprint` refuses to send, or the console refused: `str` is the stderr line."""
 
 
-def engine_run_dirs(issue: int) -> list[Path]:
-    """The root run directories the engine's ledger records for `issue`; none when it cannot name them."""
+def engine_run_dirs(issue: int, project: str | None = None) -> list[Path]:
+    """The root run directories the engine's ledger records for `issue` (of `project`, when given), oldest first;
+    none when it cannot name them."""
     try:
-        return engine_ledger.find_runs(engine_ledger.runs_root(), issue, None)
+        return engine_ledger.find_runs(engine_ledger.runs_root(), issue, project)
     except (engine_ledger.LedgerError, OSError):
         return []
 
 
-def recorded_pictures(run_dir: Path, head: str) -> list[dict]:
-    """The pictures of the last `stop_reached` of `run_dir` that carries a look of `head` whose pictures all lie under
-    `<run-dir>/look/<head>/`; none when the run records no such stop or its ledger cannot be read."""
+def sprint_project(root: str | None) -> str | None:
+    """The id of the project at `root` (the manager's own root; the working directory when None), the one its runs carry in
+    the engine's ledger; None when its contract cannot be read."""
+    try:
+        return resolve_project.resolve_core(root)["project"]["id"]
+    except (resolve_project.ContractError, OSError, KeyError):
+        return None
+
+
+def last_listing(run_dirs: list[Path], head: str) -> list[dict]:
+    """The pictures of the last `stop_reached` of `run_dirs` (oldest run first) that carries a look of `head`; none when
+    there is no such stop, its ledger cannot be read, the stop gave no pictures (a failed shoot) or one lies outside
+    `<run-dir>/look/<head>/`. A later stop supersedes an earlier one, whatever it holds."""
+    last: tuple[Path, dict] | None = None
+    for run_dir in run_dirs:
+        try:
+            events = engine_ledger.replay(run_dir / "events.jsonl")
+        except (engine_ledger.LedgerError, OSError):
+            continue
+        for event in events:
+            look = event.get("look") if event["event"] == "stop_reached" else None
+            if isinstance(look, dict) and look.get("head") == head:
+                last = (run_dir, look)
+    if last is None:
+        return []
+    run_dir, look = last
     final = os.path.realpath(run_dir / "look" / head)
-    try:
-        events = engine_ledger.replay(run_dir / "events.jsonl")
-    except (engine_ledger.LedgerError, OSError):
+    pictures = look.get("pictures")
+    if not isinstance(pictures, list) or not all(os.path.realpath(item["path"]).startswith(final + os.sep) for item in pictures):
         return []
-    found: list[dict] = []
-    for event in events:
-        look = event.get("look") if event["event"] == "stop_reached" else None
-        if (isinstance(look, dict) and look.get("head") == head and "pictures" in look
-                and all(os.path.realpath(item["path"]).startswith(final + os.sep) for item in look["pictures"])):
-            found = look["pictures"]
-    return found
+    return pictures
 
 
 def path_of_member(member: dict) -> str | None:
@@ -103,20 +125,18 @@ def id_of_item(item: dict) -> str | None:
 def shoot_listing(question: dict, after: dict, run_dirs: Callable[[int], list[Path]],
                   of_member: Callable[[dict], str | None] = path_of_member,
                   of_item: Callable[[dict], str | None] = path_of_item) -> list[dict] | None:
-    """The pictures one recorded shoot lists for the card's `look`, or None when `after` or another member of the card
-    is none of that stop's `after` or `picture` items, each told by `of_member` and `of_item` (paths, or picture ids)."""
+    """The pictures the last recorded shoot lists for the card's `look`, or None when `after` or another member of the card
+    is none of that stop's `after` or `picture` items (counted: a member names one item), each told by `of_member` and
+    `of_item` (paths, or picture ids)."""
     look = question.get("look")
     issue, head = (look.get("issue"), look.get("head")) if isinstance(look, dict) else (None, None)
     if (of_member(after) is None or not isinstance(issue, int) or isinstance(issue, bool)
             or not isinstance(head, str) or not HEAD.fullmatch(head)):
         return None
-    keys = [of_member(m) for m in question["pictures"] if isinstance(m, dict)]
-    for run_dir in run_dirs(issue):
-        listing = recorded_pictures(run_dir, head)
-        held = {of_item(item) for item in listing if item["kind"] in ("after", "picture")}
-        if of_member(after) in held and all(key is None or key in held for key in keys):
-            return listing
-    return None
+    listing = last_listing(run_dirs(issue), head)
+    held = Counter(of_item(item) for item in listing if item["kind"] in ("after", "picture"))
+    given = Counter(key for m in question["pictures"] if isinstance(m, dict) and (key := of_member(m)) is not None)
+    return listing if of_member(after) in held and not given - held else None
 
 
 def after_only(question: dict) -> dict | None:
@@ -135,9 +155,9 @@ def refusal(n: int, question: dict, after: dict, run_dirs: Callable[[int], list[
     if before is not None:
         return LEAVES_OUT.format(n=n, before=before)
     members = [m for m in question["pictures"] if isinstance(m, dict)]
-    held = {of_item(item) for item in shot or [] if item["kind"] in ("after", "picture")}
+    held = Counter(of_item(item) for item in shot or [] if item["kind"] in ("after", "picture"))
     if (shot is None or {of_item(item) for item in shot if item["kind"] == "after"} != {of_member(after)}
-            or not held <= {of_member(m) for m in members}):  # the card leaves out a picture of the after run
+            or held - Counter(of_member(m) for m in members)):  # the card leaves out a picture of the after run
         return LONE_AFTER.format(n=n)
     for m, member in enumerate(question["pictures"], 1):
         if member is not after and isinstance(member, dict) and _says_new(member.get("line")):
@@ -150,10 +170,14 @@ def _says_new(line: object) -> bool:
     return isinstance(line, str) and " ".join(line.lower().split()) in {" ".join(t.lower().split()) for t in NEW_STATE_SENTENCES}
 
 
-def shoot_refusal(n: int, question: dict, run_dirs: Callable[[int], list[Path]] | None = None) -> str | None:
-    """The console's repeat of `checked_question`: why an after-only look card's picture ids are no shoot's, else None."""
+def shoot_refusal(n: int, question: dict, run_dirs: Callable[[int], list[Path]] | None = None,
+                  project: str | None = None) -> str | None:
+    """The console's repeat of `checked_question`: why an after-only look card's picture ids are no shoot's, else None.
+
+    `project` is the asking sprint's: the ledger's runs are read for it alone."""
     after = after_only(question)
-    return None if after is None else refusal(n, question, after, run_dirs or engine_run_dirs, id_of_member, id_of_item)
+    return None if after is None else refusal(
+        n, question, after, run_dirs or (lambda issue: engine_run_dirs(issue, project)), id_of_member, id_of_item)
 
 
 def with_shoot_line(question: dict) -> dict:
@@ -174,13 +198,15 @@ def checked_question(n: int, question: dict, run_dirs: Callable[[int], list[Path
     return with_shoot_line(question)
 
 
-def checked_against_shoot(round_: dict, run_dirs: Callable[[int], list[Path]] = engine_run_dirs) -> dict:
+def checked_against_shoot(round_: dict, run_dirs: Callable[[int], list[Path]] | None = None,
+                          root: str | None = None) -> dict:
     """`round_` with each question read by `checked_question`; a `Refused` names the first card the shoot refuses.
 
-    `run_dirs` names the engine run directories of an issue (the ledger's, unless a test names its own)."""
+    `run_dirs` names the engine run directories of an issue: by default the ledger's, of the project at `root`."""
     questions = round_.get("questions")
     if not isinstance(questions, list):
         return round_
+    named = run_dirs or (lambda issue: engine_run_dirs(issue, sprint_project(root)))
     return {**round_, "questions": [
-        checked_question(n, question, run_dirs) if isinstance(question, dict) else question
+        checked_question(n, question, named) if isinstance(question, dict) else question
         for n, question in enumerate(questions, 1)]}

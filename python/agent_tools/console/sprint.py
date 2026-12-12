@@ -1200,7 +1200,7 @@ def with_ids(round_: dict, ids: dict[int, str]) -> dict:
 
 def send_round(args: argparse.Namespace, sprint: str) -> str:
     secret = resolve_secret(args)
-    round_ = look_card.checked_against_shoot(read_object(args.round_file, "round"))
+    round_ = look_card.checked_against_shoot(read_object(args.round_file, "round"), root=os.environ.get(manager.ROOT_ENV))
     members = round_pictures(round_)
     if members:
         named = with_ids(round_, {id(m): "0" * 64 for m in members})

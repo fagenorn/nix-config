@@ -228,6 +228,69 @@ class LookCardAgainstShootTest(unittest.TestCase):
         self.assertEqual(refusal(first), look_card.LONE_AFTER.format(n=1))  # the superseded bytes
         self.assertIsNone(refusal(second))
 
+    def test_a_later_run_of_the_issue_that_took_a_before_picture_supersedes_an_earlier_after_only_stop(self):
+        """The runs come oldest first: the latest stop of the head is the shoot, not the first that lists the card's file."""
+        stop = self.shoot(after=["settings-1280.png"])
+        after = stop[0]["path"]
+        newer = self.scratch / "newer"
+        folder = newer / "look" / HEAD
+        for run in ("before", "after"):
+            (folder / run).mkdir(parents=True)
+            (folder / run / "settings-1280.png").write_bytes(f"{run} again".encode())
+        record_ids(folder)
+        self.record(look_shoot.shot_pictures(str(newer), HEAD), newer)
+        card = self.card((after, "after"))
+        self.assertEqual(look_card.checked_against_shoot(card, lambda issue: [self.run_dir] if issue == 7 else [])["questions"][0]
+                         ["pictures"][0]["line"], NEW_STATE)  # alone, the earlier run's stop is the shoot
+        with self.assertRaises(look_card.Refused) as caught:
+            look_card.checked_against_shoot(card, lambda issue: [self.run_dir, newer] if issue == 7 else [])
+        self.assertIn("Only the engine's shoot of a page state it took no picture of at main", str(caught.exception))
+
+    def test_a_failed_reshoot_of_the_head_leaves_no_earlier_after_only_card_standing(self):
+        stop = self.shoot(after=["settings-1280.png"])
+        card = self.card((stop[0]["path"], "after"))
+        self.assertEqual(self.checked(card)["questions"][0]["pictures"][0]["line"], NEW_STATE)
+        with (self.run_dir / "events.jsonl").open("a", encoding="utf-8") as events:
+            events.write(json.dumps({"event": "stop_reached", "at": "2026-12-12T10:00:00Z", "step": "looking",
+                                     "stop": "awaiting-look", "need": "owner-look",
+                                     "look": {"head": HEAD, "reason": "the after run exited 3: browser missing"}}) + "\n")
+        with self.assertRaises(look_card.Refused):
+            self.checked(card)
+        ids = {"questions": [{"look": card["questions"][0]["look"], "pictures": [{"picture": stop[0]["id"], "pair": "after"}]}]}
+        self.assertEqual(look_card.shoot_refusal(1, ids["questions"][0], lambda issue: [self.run_dir]),
+                         look_card.LONE_AFTER.format(n=1))
+
+    def test_a_card_posted_without_one_of_two_pictures_of_identical_bytes_is_refused(self):
+        """The ids are counted, not set: two files of the same bytes are two pictures, and the card holds both."""
+        for run in ("before", "after"):
+            (self.final / run).mkdir(parents=True)
+        for name in ("new-w.png", "new-x.png"):
+            (self.final / "after" / name).write_bytes(b"the same bytes")
+        record_ids(self.final)
+        self.record(look_shoot.shot_pictures(str(self.run_dir), HEAD))
+        ident = hashlib.sha256(b"the same bytes").hexdigest()
+        look = {"issue": 7, "pr": 12, "head": HEAD, "approve": OPTIONS[0]}
+
+        def refusal(*pairs):
+            card = {"look": look, "pictures": [{"picture": ident, "pair": pair} for pair in pairs]}
+            return look_card.shoot_refusal(1, card, lambda issue: [self.run_dir] if issue == 7 else [])
+
+        self.assertEqual(refusal("after"), look_card.LONE_AFTER.format(n=1))
+        self.assertIsNone(refusal("after", None))
+        self.assertEqual(refusal("after", None, None), look_card.LONE_AFTER.format(n=1))
+
+    def test_the_ledger_lookup_is_scoped_to_the_project_of_the_asking_sprint(self):
+        home = self.scratch / "home"
+        home.mkdir()
+        maker = LedgerMaker()
+        maker.use_home(home)
+        mine = maker.run_of("deliver", issue=7, project="example/mine")
+        other = maker.run_of("deliver", issue=7, project="example/other")
+        with mock.patch.object(engine_ledger, "runs_root", return_value=home / ".agents" / "state" / "engine" / "runs"):
+            self.assertEqual(look_card.engine_run_dirs(7, "example/mine"), [mine])
+            self.assertEqual(look_card.engine_run_dirs(7, "example/other"), [other])
+            self.assertEqual(look_card.engine_run_dirs(7), [])  # no project to tell the two apart
+
     def test_the_engine_ledger_names_the_run_directories_of_the_cards_issue(self):
         home = self.scratch / "home"
         home.mkdir()
@@ -241,8 +304,10 @@ class LookCardAgainstShootTest(unittest.TestCase):
         record_ids(run / "look" / HEAD)
         stop = look_shoot.shot_pictures(str(run), HEAD)
         self.record(stop, run)
-        with mock.patch.object(engine_ledger, "runs_root", return_value=home / ".agents" / "state" / "engine" / "runs"):
-            checked = look_card.checked_against_shoot(self.card((stop[0]["path"], "after")))
+        with mock.patch.object(engine_ledger, "runs_root", return_value=home / ".agents" / "state" / "engine" / "runs"), \
+                mock.patch.object(look_card, "sprint_project", return_value="example/project") as project:
+            checked = look_card.checked_against_shoot(self.card((stop[0]["path"], "after")), root="/the/manager/root")
+        project.assert_called_once_with("/the/manager/root")
         self.assertEqual(checked["questions"][0]["pictures"][0]["line"], NEW_STATE)
 
 
