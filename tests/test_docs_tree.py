@@ -808,6 +808,18 @@ class DocsTreeTest(unittest.TestCase):
         self.assertNotRegex(context, r"refused unless the open run stopped at `direct-review` or `direct-fix`")
         self.assertIn("ADR-delivery-035", context)
 
+    def test_the_chat_box_record_keeps_the_record_form_and_the_context_cites_it(self):
+        directory = REPO_ROOT / "docs/areas/console/adr"
+        found = sorted(directory.glob("136-*.md"))
+        self.assertEqual(len(found), 1)
+        record = found[0]
+        self.assertEqual(
+            [violation.text() for violation in record_violations(record.relative_to(REPO_ROOT).as_posix(), record.read_bytes())], [])
+        context = (REPO_ROOT / "docs/areas/console/CONTEXT.md").read_text(encoding="utf-8")
+        entry = re.search(r"^\*\*Chat box\*\*:\n(.+)$", context, re.M)
+        self.assertIsNotNone(entry)
+        self.assertIn("ADR-console-136", entry.group(1))
+
     def test_the_timings_decision_record_keeps_its_form_and_its_terms_are_defined_and_cited(self):
         directory = REPO_ROOT / "docs/areas/delivery/adr"
         found = sorted(directory.glob("038-*.md"))

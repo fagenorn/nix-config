@@ -398,7 +398,8 @@ REPORT_HELP = """the report's members, all required:
   tracker_url: the milestone's link, starting with https://
   issues:      every issue of the sprint, [{"issue": 12, "stage": "building"}, ...], no issue
                twice; a stage is one of queued, planning, plan review, building, final review,
-               verifying, landing, working, landed, held
+               verifying, landing, working, landed, held; at most 200 issues not landed
+               (landed and held ones do not count)
   inbox:       the numbers of the issues waiting on the owner, [12], empty when none
   next:        one line, what the manager does next
 

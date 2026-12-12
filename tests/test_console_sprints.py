@@ -787,7 +787,6 @@ class ReportParseTest(unittest.TestCase):
                 with self.assertRaises(sprints.Refused) as caught:
                     sprints.checked_report(report)
                 self.assertEqual(str(caught.exception), f"the report has no valid {member}")
-        many = [{"issue": n, "stage": "queued"} for n in range(1, 202)]
         table = (("status", ""), ("status", "   "), ("status", "a\nb"), ("status", "x" * 501),
                  ("status", 5), ("phase", "paused"), ("milestone", ""),
                  ("tracker_url", "http://h/m"), ("tracker_url", "https://h/a b"),
@@ -797,7 +796,7 @@ class ReportParseTest(unittest.TestCase):
                  ("issues", [{"issue": 1, "stage": "stuck"}]),
                  ("issues", [{"issue": 1, "stage": "queued", "x": 1}]),
                  ("issues", [{"issue": 1, "stage": "queued"}, {"issue": 1, "stage": "held"}]),
-                 ("issues", many), ("inbox", [0]), ("inbox", [True]), ("inbox", "1"),
+                 ("inbox", [0]), ("inbox", [True]), ("inbox", "1"),
                  ("inbox", list(range(1, 202))), ("next", ""))
         for member, value in table:
             with self.subTest(member=member, value=str(value)[:30]):
@@ -807,6 +806,19 @@ class ReportParseTest(unittest.TestCase):
         with self.assertRaises(sprints.Refused) as caught:
             sprints.checked_report({**REPORT, "phase": "paused", "next": ""})
         self.assertEqual(str(caught.exception), "the report has no valid phase")
+
+    def test_a_report_over_the_bound_of_issues_not_landed_is_refused_naming_count_bound_and_that_landed_do_not_count(self):
+        landed = [{"issue": n, "stage": "landed"} for n in range(1000, 1050)]
+        over = [{"issue": n, "stage": "queued"} for n in range(1, 202)]
+        with self.assertRaises(sprints.Refused) as caught:
+            sprints.checked_report({**REPORT, "issues": over + landed})
+        text = str(caught.exception)
+        self.assertIn("201", text)
+        self.assertIn(str(sprints.MAX_REPORT_ISSUES), text)
+        self.assertIn("landed issues (landed, held) do not count", text)
+        self.assertEqual(text, sprints.TOO_MANY_ISSUES.format(count=201, bound=200, stages="landed, held"))
+        at_bound = over[:200] + landed[:-1] + [{"issue": 1049, "stage": "held"}]
+        self.assertEqual(len(sprints.checked_report({**REPORT, "issues": at_bound})["issues"]), 250)
 
     def test_a_status_naming_an_issue_number_is_refused(self):
         for status in ("#12 is building", "building #3"):
@@ -976,8 +988,9 @@ class ClosingCheckTest(unittest.TestCase):
             ("extra issue key", {**CLOSING, "issues": [{"issue": 12, "stage": "landed",
                                                         "x": 1}]}, no_issues),
             ("issues not a list", {**CLOSING, "issues": "12"}, no_issues),
-            ("too many issues", {**CLOSING, "issues": [{"issue": n, "stage": "landed"}
-                                                       for n in range(1, 202)]}, no_issues),
+            ("too many issues not landed", {**CLOSING, "issues": [{"issue": n, "stage": "dropped"}
+                                                                  for n in range(1, 202)]},
+             sprints.TOO_MANY_CLOSING_ISSUES.format(count=201, bound=200, stages="landed, held")),
             ("blank differently", {**CLOSING, "differently": "  "}, no_differently),
             ("missing differently", {k: v for k, v in CLOSING.items() if k != "differently"},
              no_differently),
@@ -991,6 +1004,28 @@ class ClosingCheckTest(unittest.TestCase):
         second = {**CLOSING, "summary": "It resumes.\nFixed #12 on the way."}
         self.assertEqual(sprints.checked_closing(second, [])["summary"],
                          "It resumes.\nFixed #12 on the way.")
+
+    def test_a_stage_added_to_the_landed_stages_is_not_counted_by_the_report_or_closing_bound(self):
+        building = [{"issue": n, "stage": "building"} for n in range(1, 202)]
+        dropped = [{"issue": n, "stage": "dropped"} for n in range(1, 202)]
+        report, closing = {**REPORT, "issues": building}, {**CLOSING, "issues": dropped}
+        with mock.patch.object(sprints, "LANDED_STAGES", (*sprints.LANDED_STAGES, "building")):
+            self.assertEqual(len(sprints.checked_report(report)["issues"]), 201)
+        with mock.patch.object(sprints, "LANDED_STAGES", (*sprints.LANDED_STAGES, "dropped")):
+            self.assertEqual(len(sprints.checked_closing(closing, [])["issues"]), 201)
+        with mock.patch.object(sprints, "LANDED_STAGES", (*sprints.LANDED_STAGES, "planning")):
+            for refuse, bad in ((lambda: sprints.checked_report(report), "the report names"),
+                                (lambda: sprints.checked_closing(closing, []), "the closing report names")):
+                with self.assertRaises(sprints.Refused) as caught:
+                    refuse()
+                self.assertIn("landed issues (landed, held, planning) do not count", str(caught.exception))
+        with self.assertRaises(sprints.Refused) as caught:
+            sprints.checked_report(report)
+        self.assertEqual(str(caught.exception), sprints.TOO_MANY_ISSUES.format(count=201, bound=200, stages="landed, held"))
+        with self.assertRaises(sprints.Refused) as caught:
+            sprints.checked_closing(closing, [])
+        self.assertEqual(str(caught.exception),
+                         sprints.TOO_MANY_CLOSING_ISSUES.format(count=201, bound=200, stages="landed, held"))
 
     def test_every_reported_issue_must_be_landed_held_or_dropped_even_when_stopping(self):
         def closing(*rows):

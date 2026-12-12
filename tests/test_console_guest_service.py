@@ -29,9 +29,11 @@ from pathlib import Path
 from unittest import mock
 
 from agent_tools.console import (
-    account_add, account_remove, capacity, console, guest, peer, pin, serve_probe_check, service, signin,
-    write_guard)
+    account_add, account_remove, capacity, console, guest, peer, pin, project_question, serve_probe_check,
+    service, signin, write_guard)
 from agent_tools.console.activation import Activation
+from agent_tools.console.spend import Tokens
+from agent_tools.console.transcript_digest import PhaseFigures, RunDigest
 from agent_tools.console.event_log import (
     GOAL_STATED, MANAGER_STARTED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
@@ -87,7 +89,7 @@ TABLE = {
     "/api/plan-approve": "owner", "/api/adoption-register": "owner", "/api/adoption-merge": "owner",
     "/api/plan-defer": "owner", "/api/register-confirm": "owner", "/api/trust-check": "owner",
     "/api/register-cancel": "owner", "/api/owner-notice": "owner", "/api/owner-notice-withdraw": "owner",
-    "/api/live-fault-withdraw": "owner", "/api/project-question": "owner",
+    "/api/live-fault-withdraw": "owner", "/api/project-question": "guest-write",
     "/api/project-question-delete": "owner", "/api/activate": "owner", "/api/share-tailnet": "owner",
     "/api/share-colleague": "owner", "/api/share-remove": "owner", "/api/host-alerts-save": "owner",
     "/api/host-alerts-switch": "owner", "/api/host-alerts-chats": "owner", "/api/host-alerts-test": "owner",
@@ -300,6 +302,271 @@ class GuestCase(unittest.TestCase):
         status, _, answer = support.post_page(svc.address, "/api/brief", JSON, body)
         self.assertEqual(status, 200, answer)
         return picture_id
+
+
+class GuestQuestionTest(GuestCase):
+    """A listed colleague asks a project question through the guest door (#2625, ADR-console-136)."""
+
+    def post(self, svc, route, body):
+        raw = json.dumps(body).encode()
+        connection = support.UnixHTTPConnection(svc.guest_socket)
+        try:
+            connection.putrequest("POST", route, skip_host=True)
+            for name, value in (
+                    ("Host", "localhost"), ("X-Forwarded-Host", TAILNET),
+                    ("Tailscale-User-Login", COLLEAGUE), ("Content-Type", "application/json"),
+                    ("X-Console-Token", self.guest_token()), ("Origin", "https://" + TAILNET),
+                    ("Content-Length", str(len(raw)))):
+                connection.putheader(name, value)
+            try:
+                connection.endheaders(raw)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # a door that refuses before it reads the body may close while it is sent; its answer is still read
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def test_an_owner_only_refusal_is_read_though_the_door_closed_before_the_body_was_sent(self):
+        self.seed()
+        svc = self.start()
+        status, body = self.post(svc, "/api/project-question-delete",
+                                 {"project_id": "owner/p01", "thread_id": "x" * 8_000_000})
+        self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+
+    def test_a_guest_question_body_naming_an_author_is_refused_with_no_row_and_no_session(self):
+        self.seed()
+        asked = []
+        svc = self.start(
+            project_asker=lambda ask, cancel: asked.append(ask),
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": []}
+        rows = lambda: [row for row in support.log_rows(self.store) if row[2].startswith("project_question.")]  # noqa: E731
+        before = rows()
+        for forged in ({"by": "owner"}, {"by": COLLEAGUE}, {"by": None}):
+            with self.subTest(forged=forged):
+                status, _ = self.post(svc, "/api/project-question",
+                                      {"project_id": "owner/p01", "question": "why?", **forged})
+                self.assertEqual(status, 400)
+                self.assertEqual((rows(), asked), (before, []))
+
+    def test_a_guests_question_runs_on_their_own_account_even_when_the_owner_pinned_another(self):
+        self.seed()
+        self.append([
+            account_add.added("colleague-1", by=COLLEAGUE),
+            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
+            *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),
+            *reading_rows("work-zq5", 0.9, 0.9, 3 * 86400, 7200)])
+        asked = []
+        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
+        for path in profiles:
+            path.mkdir(parents=True)
+        svc = self.start(
+            profile_dirs=profiles, project_asker=lambda ask, cancel: asked.append(ask), clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc.set_pin("work-zq5", True)  # the owner's own account, with the most room
+        svc.ask_project_question("owner/p01", "the owner asks?")
+        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "the guest asks?"})
+        self.assertEqual(status, 204)
+        self.assertEqual([ask.profile for ask in asked], ["work-zq5", "colleague-1"])
+
+    def test_a_guest_asks_only_about_listed_projects_and_the_records_hold_no_spend_or_account_name(self):
+        self.seed()
+        self.append([
+            account_add.added("colleague-1", by=COLLEAGUE),
+            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
+            *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),  # less room than the owner's, still his first
+            *reading_rows("work-zq5", 0.1, 0.1, 3 * 86400, 7200)])
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
+        for path in profiles:
+            path.mkdir(parents=True)
+        svc = self.start(
+            profile_dirs=profiles, project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc.ask_project_question("owner/p01", "what does it build?")  # the owner's records hold spend
+        self.assertIsNotNone(json.loads(asked[0].records)["spend"])
+        asked.clear()
+        rows = lambda: [row for row in support.log_rows(self.store) if row[2].startswith("project_question.")]  # noqa: E731
+        before = len(rows())
+        status, body = self.post(svc, "/api/project-question",
+                                 {"project_id": "owner/p01", "question": "why did it fail?"})
+        self.assertEqual((status, body), (204, b""))
+        (ask,) = asked
+        self.assertEqual(ask.profile, "colleague-1")
+        self.assertEqual(ask.roots, ("/srv/p01",))
+        records = json.loads(ask.records)
+        self.assertIsNone(records["spend"])
+        for name in ("colleague-1", "work-zq5", "corp-zq.invalid"):
+            self.assertNotIn(name, ask.records)
+        (asked_row, answered_row) = rows()[before:]
+        self.assertEqual(asked_row[2], "project_question.asked")
+        self.assertEqual(json.loads(asked_row[4])["by"], COLLEAGUE)
+        self.assertEqual(json.loads(answered_row[4])["outcome"], "answered")
+        status, _, state = self.guest(svc, "GET", "/api/state")
+        shown = json.loads(state)
+        self.assertEqual(
+            sorted(project["project_id"] for entry in shown["entries"]
+                   for project in (entry["projects"] if entry["type"] == "quiet_group" else [entry])),
+            ["owner/p01"])
+        asked.clear()
+        before = support.log_rows(self.store)
+        status, body = self.post(svc, "/api/project-question",
+                                 {"project_id": "owner/p00", "question": "why did it fail?"})
+        self.assertEqual((status, body), (409, guest.NOT_YOUR_PROJECT_TEXT.encode() + b"\n"))
+        self.assertEqual((support.log_rows(self.store), asked), (before, []))
+        thread = json.loads(asked_row[4])["question_id"]
+        status, body = self.post(svc, "/api/project-question-delete",
+                                 {"project_id": "owner/p01", "thread_id": thread})
+        self.assertEqual((status, body), (403, guest.OWNER_ONLY_TEXT.encode() + b"\n"))
+        self.assertEqual(support.log_rows(self.store), before)
+
+    def question_service(self, **kwargs):
+        self.seed()
+        self.append([account_add.added("colleague-1", by=COLLEAGUE),
+                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+                     *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200)])
+        profile = self.root / "accounts/profiles" / "colleague-1"
+        profile.mkdir(parents=True)
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        svc = self.start(
+            profile_dirs=[profile], project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None), **kwargs)
+        return svc, asked
+
+    def test_a_guests_failed_question_names_no_account_where_the_owners_page_reads_the_reason(self):
+        svc, _ = self.question_service(project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": []}
+
+        def failing(ask, cancel):
+            raise RuntimeError("the account colleague-1 refused the sign-in")
+
+        svc._project_asker = failing
+        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "why?"})
+        self.assertEqual(status, 204)
+        _, _, guest_state = self.guest(svc, "GET", "/api/state")
+        self.assertIn(b'"state_text":"Could not answer"', guest_state)  # the thread is there, with its state and no reason
+        self.assertNotIn(b"colleague-1", guest_state)
+        self.assertNotIn(b"refused the sign-in", guest_state)
+        _, _, owner_state = self.owner(svc, "GET", "/api/state")
+        self.assertIn(b"refused the sign-in", owner_state)
+
+    def test_a_guests_session_roots_hold_no_engine_run_directory_where_the_owners_do(self):
+        svc, _ = self.question_service(project_question_dispatch=lambda job: job())
+        svc._engine = types.SimpleNamespace(root=Path("/srv/engine-runs"))
+        svc._engine_states = [types.SimpleNamespace(run="run-1", project="owner/p01")]
+        self.assertIn("/srv/engine-runs/run-1", svc._question_roots(None))
+        self.assertEqual(svc._question_roots(COLLEAGUE), ("/srv/p01",))
+
+    def test_a_guests_session_names_the_unlisted_checkouts_and_the_owners_names_none(self):
+        svc, _ = self.question_service(project_question_dispatch=lambda job: job())
+        inner = types.SimpleNamespace(root="/srv/p01/vendor/inner")
+        with mock.patch.dict(svc._states, {"owner/inner": inner}):
+            self.assertEqual(
+                svc._question_unlisted(COLLEAGUE), ("/srv/p00", "/srv/p01/vendor/inner"))
+            self.assertEqual(svc._question_unlisted(None), ())
+        self.assertEqual(svc._question_unlisted(COLLEAGUE), ("/srv/p00",))
+
+    def test_a_guest_revoked_while_their_question_waits_starts_no_session(self):
+        jobs = []
+        svc, asked = self.question_service(project_question_dispatch=jobs.append)
+        svc.ask_project_question(
+            "owner/p01", "why did it fail?", by=guest.GuestActor(COLLEAGUE, TAILNET, svc._guest_epoch))
+        (job,) = jobs
+        svc.set_sharing(False)  # the owner revokes before the queued session starts
+        job()
+        self.assertEqual(asked, [])
+        answered = [json.loads(row[4]) for row in support.log_rows(self.store)
+                    if row[2] == "project_question.answered"]
+        self.assertEqual([(one["outcome"], one["reason"]) for one in answered],
+                         [("failed", guest.REVOKED_TEXT)])
+
+    def test_a_follow_up_never_crosses_between_the_owners_thread_and_a_guests(self):
+        self.seed()
+        self.append([account_add.added("colleague-1", by=COLLEAGUE),
+                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+                     signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
+                     *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),
+                     *reading_rows("work-zq5", 0.1, 0.1, 3 * 86400, 7200)])
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
+        for path in profiles:
+            path.mkdir(parents=True)
+        svc = self.start(
+            profile_dirs=profiles, project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": []}  # the first spend read has landed
+        owners = svc.ask_project_question("owner/p01", "what does it build?")
+        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "why?"})
+        self.assertEqual(status, 204)
+        theirs = next(item.question_id for item in svc._project_questions["owner/p01"] if item.by == COLLEAGUE)
+        asked.clear()
+        before = support.log_rows(self.store)
+        status, body = self.post(svc, "/api/project-question", {
+            "project_id": "owner/p01", "question": "and then?", "thread_id": owners})
+        self.assertEqual((status, body), (409, project_question.THREAD_NOT_YOURS.encode() + b"\n"))
+        with self.assertRaises(project_question.Refused) as caught:
+            svc.ask_project_question("owner/p01", "and then?", thread_id=theirs)
+        self.assertEqual(str(caught.exception), project_question.THREAD_NOT_YOURS)
+        self.assertEqual((support.log_rows(self.store), asked), (before, []))
+        status, _ = self.post(svc, "/api/project-question", {
+            "project_id": "owner/p01", "question": "and then?", "thread_id": theirs})
+        self.assertEqual(status, 204)  # a guest still continues their own thread
+        (ask,) = asked
+        self.assertEqual(ask.roots, ("/srv/p01",))
+
+    def test_a_guests_dig_deeper_records_hold_no_dollars_from_the_transcripts(self):
+        self.seed()
+        self.append([account_add.added("colleague-1", by=COLLEAGUE),
+                     signed_in_row("colleague-1", "c1-zq@corp-zq.invalid")])
+        asked = []
+
+        def asker(ask, cancel):
+            asked.append(ask)
+            return project_question.Outcome("answered", answer="Answer: it builds.")
+
+        profile = self.root / "accounts/profiles" / "colleague-1"
+        profile.mkdir(parents=True)
+        run = RunDigest((7,), "deliver-standard", "2026-11-17T08:00:00+00:00", "2026-11-17T09:00:00+00:00", 900, {
+            "plan": PhaseFigures(1, 2, 3, 120, Tokens(input=40, dollars=0.4))})
+        svc = self.start(
+            profile_dirs=[profile], project_asker=asker, clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        with mock.patch.object(service.transcript_digest, "project_runs", return_value=[run]):
+            status, body = self.post(svc, "/api/project-question",
+                                     {"project_id": "owner/p01", "question": "why so slow?", "deep": True})
+        self.assertEqual((status, body), (204, b""))
+        (ask,) = asked
+        self.assertTrue(ask.deep)
+        transcripts = json.loads(ask.records)["transcripts"]
+        self.assertEqual(transcripts["scripts"][0]["tokens"], 40)  # the part is there, without its dollars
+        self.assertNotIn("dollars", ask.records)
 
 
 class RouteTableTest(GuestCase):

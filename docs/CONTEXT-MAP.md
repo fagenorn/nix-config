@@ -36,6 +36,7 @@
 | Build slot | Hosts |
 | Candidate | Release |
 | Capacity strip | Console |
+| Chat box | Console |
 | Check | Verification |
 | Claim | Claims |
 | Cleanup issue | Delivery |
