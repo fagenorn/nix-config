@@ -345,7 +345,6 @@
   },
   "run-retire": {
     "subcommands": {
-      "sweep": ["swept", "error", "failed"],
       "retire": ["retired", "planned", "refused", "error"]
     }
   },

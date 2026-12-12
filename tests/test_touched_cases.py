@@ -65,7 +65,7 @@ class WholeFile(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             root, text = stubbed_run_repo(scratch)
             edit(root, text,
-                 '    """The events of a setup from its sweep through the preflight, then the '
+                 '    """The events of a setup from its contract through the preflight, then the '
                  '`(step, outcome[, result])` of `steps`."""\n',
                  "    steps = tuple(steps)\n")
 

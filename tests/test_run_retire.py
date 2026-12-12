@@ -8,6 +8,7 @@ repository with a bare origin) and runs the command in process, inside that proj
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
 import os
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, run_retire
+from agent_tools.delivery import engine, engine_housekeeping, engine_ledger, issue_branch, run_retire
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.test_engine_deliver_on_dotnet import EngineProject
 
@@ -46,8 +47,15 @@ class RetireCase(unittest.TestCase):
         tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
         self.project.env["AGENT_TOOLS_DOTNET"] = str(tool)
 
-    def seed(self, issue: int, stop: str = "needs-owner", need: str = "owner-decision") -> Path:
-        """A root run of `issue` that stopped at `stop`, its claim held by `host/<issue>-holder`."""
+    def stand_in(self, text: str) -> None:
+        """Replace the stand-in `forge-claim` by the script `text`."""
+        tool = Path(self.project.env["AGENT_TOOLS_DOTNET"])
+        tool.write_text(text, encoding="utf-8")
+
+    def seed(self, issue: int, stop: str | None = "needs-owner", need: str = "owner-decision",
+             branch: str | None = BRANCH) -> Path:
+        """A root run of `issue` that stopped at `stop` (none for `None`), its claim held by `host/<issue>-holder` and
+        its `preflight` result naming `branch` (none for `None`)."""
         procedures = Path(tempfile.mkdtemp(dir=self.project.tmp))
         (procedures / "deliver.json").write_text("{}", encoding="utf-8")
         with self.project.inside():
@@ -56,9 +64,16 @@ class RetireCase(unittest.TestCase):
                 platform_revision="source", host="test", now=STARTED, tracker=TRACKER,
                 inputs={"issue": issue, "repo": PROJECT, "holder": f"host/{issue}-holder",
                         "repo_root": str(self.project.root)})
-            for event in ({"event": "step_entered", "stage": "setup", "step": "scope", "visit": 1},
-                          {"event": "stop_reached", "step": "scope", "stop": stop, "need": need}):
-                engine_ledger.append_event(run, {"at": engine_ledger.now(), **event})
+            engine_ledger.append_event(run, {"at": engine_ledger.now(), "event": "step_entered", "stage": "setup",
+                                             "step": "scope", "visit": 1})
+            if branch is not None:
+                engine_ledger.store_result(
+                    run, step="preflight", visit=1, result={"verdict": "clear", "branch": branch}, at=engine_ledger.now(),
+                    wall_seconds=0, turns=0, tokens={"input": 0, "cache_write": 0, "cache_read": 0, "output": 0},
+                    spend_usd=0, outcome="clear")
+            if stop is not None:
+                engine_ledger.append_event(run, {"at": engine_ledger.now(), "event": "stop_reached", "step": "scope",
+                                                 "stop": stop, "need": need})
         return run
 
     def call(self, main, *argv: str) -> tuple[int, str]:
@@ -71,28 +86,6 @@ class RetireCase(unittest.TestCase):
         code, out = self.call(engine.main, "status", str(issue))
         self.assertEqual(code, 0, out)
         return json.loads(out)
-
-
-class RetireTest(RetireCase):
-    def test_a_closed_issue_run_stopped_for_the_owner_is_retired_and_status_reads_it_ended(self):
-        run = self.seed(2607)
-        self.assertEqual(self.status(2607)["stop"], {"name": "needs-owner", "need": "owner-decision"})
-
-        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
-
-        self.assertEqual(code, 0, out)
-        said = json.loads(out)
-        self.assertEqual((said["verdict"], said["run"], said["stop"], said["retired"], said["claim"], said["branch"], said["head"]),
-                         ("retired", run.name, "needs-owner", "closed", "host/2607-holder", None, None))
-        self.assertEqual(self.status(2607)["stop"],
-                         {"name": "superseded", "need": "nothing", "retired": "closed"})
-        with self.project.inside():
-            self.assertEqual(engine_ledger.find_runs(engine_ledger.runs_root(), 2607, PROJECT), [run])
-            ended = [json.loads(line) for line in engine_housekeeping.history_path().read_text().splitlines()]
-        self.assertEqual([(line["run"], line["end"], line["need"]) for line in ended],
-                         [(run.name, "superseded", "nothing")])
-        self.assertIn(f"release --repo {PROJECT} --issue 2607 --holder host/2607-holder",
-                      self.claims.read_text())
 
 
 class BranchWorldCase(RetireCase):
@@ -140,6 +133,29 @@ class BranchWorldCase(RetireCase):
         self.assertEqual(self.world_state(run), before)
 
 
+class RetireTest(BranchWorldCase):
+    def test_a_closed_issue_run_stopped_for_the_owner_is_retired_and_status_reads_it_ended(self):
+        run = self.seed(2607)
+        head = self.project.world.git(self.project.root, "rev-parse", BRANCH).strip()
+        self.assertEqual(self.status(2607)["stop"], {"name": "needs-owner", "need": "owner-decision"})
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 0, out)
+        said = json.loads(out)
+        self.assertEqual((said["verdict"], said["run"], said["stop"], said["retired"], said["claim"], said["branch"], said["head"]),
+                         ("retired", run.name, "needs-owner", "closed", "host/2607-holder", BRANCH, head))
+        self.assertEqual(self.status(2607)["stop"],
+                         {"name": "superseded", "need": "nothing", "retired": "closed"})
+        with self.project.inside():
+            self.assertEqual(engine_ledger.find_runs(engine_ledger.runs_root(), 2607, PROJECT), [run])
+            ended = [json.loads(line) for line in engine_housekeeping.history_path().read_text().splitlines()]
+        self.assertEqual([(line["run"], line["end"], line["need"]) for line in ended],
+                         [(run.name, "superseded", "nothing")])
+        self.assertIn(f"release --repo {PROJECT} --issue 2607 --holder host/2607-holder",
+                      self.claims.read_text())
+
+
 class RetireRefusalTest(BranchWorldCase):
     def test_a_live_holder_unmerged_commits_or_an_open_pull_request_refuse_and_write_nothing(self):
         run = self.seed(2607)
@@ -172,8 +188,7 @@ class DiscardTest(BranchWorldCase):
 
         self.assertEqual(code, 0, out)
         said = json.loads(out)
-        self.assertEqual((said["verdict"], said["branch"], said["head"], said["worktree"]),
-                         ("retired", BRANCH, head, {"path": str(self.worktree.resolve()), "state": "kept"}))
+        self.assertEqual((said["verdict"], said["branch"], said["head"]), ("retired", BRANCH, head))
         self.assertEqual(said["kept"], {"branch": BRANCH, "worktree": str(self.worktree.resolve()), "pull_request": 7})
         self.assertEqual(self.status(2607)["stop"], {"name": "superseded", "need": "nothing", "retired": "abandoned"})
         self.assertEqual(self.project.world.git(self.project.root, "rev-parse", BRANCH).strip(), head)
@@ -182,20 +197,143 @@ class DiscardTest(BranchWorldCase):
         self.assertIn(f"release --repo {PROJECT} --issue 2607 --holder host/2607-holder", self.claims.read_text())
 
 
-class RetiredNeighbourTest(BranchWorldCase):
-    def test_a_branch_an_earlier_run_retired_is_not_the_branch_of_the_next_run(self):
+class RecordedBranchTest(BranchWorldCase):
+    def test_the_branch_marked_is_the_one_the_run_recorded_not_a_newer_branch_of_the_issue(self):
         run = self.seed(2607)
-        self.commit_on_branch()  # the earlier run's branch keeps its unmerged work, and its head is the newest
-        run_retire.mark_retired(str(self.project.root), BRANCH, "earlier-run", None)
-        fresh, tree = BRANCH + "-2", self.project.tmp / "fresh"
-        self.project.world.git(self.project.root, "worktree", "add", "-q", "-b", fresh, str(tree), "main")
+        other, tree = "issue-2607-a-newer-one", self.project.tmp / "other"  # sorts first, and its tip is the newest commit
+        self.project.world.git(self.project.root, "worktree", "add", "-q", "-b", other, str(tree), "main")
+        self.project.world.git(tree, "commit", "-q", "--allow-empty", "-m", "someone else's newer work")
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out)["branch"], BRANCH)
+        self.assertEqual(issue_branch.retired_branches(str(self.project.root)), {BRANCH})
+        self.assertTrue(run.is_dir())
+
+    def test_a_run_that_recorded_no_branch_is_refused_and_nothing_is_marked(self):
+        run = self.seed(2607, branch=None)
+        before = (run / "events.jsonl").read_bytes()
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        self.assertEqual(json.loads(out)["verdict"], "refused")
+        self.assertIn("records no branch", json.loads(out)["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+        self.assertEqual(issue_branch.retired_branches(str(self.project.root)), set())
+
+
+class WorktreeKeptTest(BranchWorldCase):
+    def test_a_clean_merged_worktree_is_never_removed_and_its_ignored_files_stay(self):
+        self.seed(2607)
+        common = Path(self.project.world.git(self.project.root, "rev-parse", "--git-common-dir").strip())
+        common = common if common.is_absolute() else self.project.root / common
+        (common / "info").mkdir(exist_ok=True)
+        with (common / "info" / "exclude").open("a", encoding="utf-8") as handle:
+            handle.write(".superpowers/\n")
+        (self.worktree / ".superpowers").mkdir()
+        (self.worktree / ".superpowers" / "plan.md").write_text("the plan\n", encoding="utf-8")
+        self.assertEqual(self.project.world.git(self.worktree, "status", "--porcelain"), "")
 
         code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
 
         self.assertEqual(code, 0, out)
         said = json.loads(out)
-        self.assertEqual((said["verdict"], said["branch"]), ("retired", fresh))
-        self.assertEqual(run_retire.issue_branch.retired_branches(str(self.project.root)), {BRANCH, fresh})
+        self.assertNotIn("worktree", said)
+        self.assertEqual(said["kept"], {"branch": BRANCH, "worktree": str(self.worktree.resolve()), "pull_request": None})
+        self.assertEqual((self.worktree / ".superpowers" / "plan.md").read_text(encoding="utf-8"), "the plan\n")
+        self.assertIn(str(self.worktree.resolve()), self.project.world.git(self.project.root, "worktree", "list", "--porcelain"))
+
+
+class UnretirableTest(BranchWorldCase):
+    def refuses(self, run: Path, reason: str) -> None:
+        self.refused(run, reason)
+        self.assertEqual(issue_branch.retired_branches(str(self.project.root)), set())
+
+    def test_a_done_run_is_refused_and_nothing_is_written(self):
+        run = self.seed(2607)
+        with self.project.inside():
+            engine_ledger.append_event(run, {"at": engine_ledger.now(), "event": "run_done"})
+        self.refuses(run, "is done")
+
+    def test_a_run_with_no_stop_is_refused_and_nothing_is_written(self):
+        self.refuses(self.seed(2607, stop=None), "has no stop")
+
+    def test_an_already_ended_run_is_refused_and_nothing_is_written(self):
+        self.refuses(self.seed(2607, stop="superseded", need="nothing"), "already ended at its stop superseded")
+
+
+class UnderLocksTest(BranchWorldCase):
+    def retire_after_the_plan(self, change) -> tuple[int, str]:
+        """Retire with `change` made once the plan is made and before the locks are taken."""
+        real = run_retire._plan_run
+
+        def planned(*args, **kwargs):
+            answer = real(*args, **kwargs)
+            change()
+            return answer
+
+        with mock.patch.object(run_retire, "_plan_run", side_effect=planned):
+            return self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+    def refused_under_the_locks(self, change, reason: str) -> None:
+        run = self.seed(2607)
+        before = (run / "events.jsonl").read_bytes()
+        code, out = self.retire_after_the_plan(change)
+        self.assertEqual(code, 1, out)
+        self.assertIn(reason, json.loads(out)["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+        self.assertEqual(issue_branch.retired_branches(str(self.project.root)), set())
+
+    def test_a_pull_request_opened_after_the_plan_refuses_under_the_locks(self):
+        self.refused_under_the_locks(lambda: self.open_pull_request(7), "pull request #7")
+
+    def test_a_commit_made_after_the_plan_refuses_under_the_locks(self):
+        self.refused_under_the_locks(self.commit_on_branch, "not on origin/main")
+
+    def test_a_creation_lock_another_process_holds_refuses_and_writes_nothing(self):
+        run = self.seed(2607)
+        with self.project.inside():
+            path = engine_ledger.creation_lock_path(engine_ledger.runs_root(), 2607)
+        held = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.refused(run, "is being created")
+        finally:
+            os.close(held)
+        self.assertEqual(issue_branch.retired_branches(str(self.project.root)), set())
+
+
+class ClaimFailureTest(BranchWorldCase):
+    def test_a_claim_that_cannot_be_ended_refuses_takes_the_mark_back_and_writes_no_event(self):
+        run = self.seed(2607)
+        self.stand_in("#!/bin/sh\necho '{\"verdict\":\"failed\"}'\n")
+        before = (run / "events.jsonl").read_bytes()
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        self.assertIn("could not be ended", json.loads(out)["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
+        self.assertEqual(issue_branch.retired_branches(str(self.project.root)), set())
+        with self.project.inside():
+            self.assertFalse(engine_housekeeping.history_path().exists())
+
+    def test_a_mark_that_git_cannot_take_back_is_named_in_the_error(self):
+        run = self.seed(2607)
+        git_dir = Path(self.project.world.git(self.project.root, "rev-parse", "--absolute-git-dir").strip())
+        self.stand_in(f"#!/bin/sh\ntouch '{git_dir}/config.lock'\necho '{{\"verdict\":\"failed\"}}'\n")
+        before = (run / "events.jsonl").read_bytes()
+
+        code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        said = json.loads(out)
+        self.assertEqual(said["verdict"], "error")
+        self.assertIn(f"git could not take the mark of {BRANCH} back", said["reason"])
+        self.assertIn("could not be ended", said["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
 
 
 class DryRunTest(BranchWorldCase):
@@ -226,7 +364,7 @@ class DryRunTest(BranchWorldCase):
             "run": {"name": run.name, "verdict": "ended"},
             "stop": {"name": "needs-owner", "verdict": "ended"},
             "claim": {"holder": "host/2607-holder", "verdict": "ended"},
-            "worktree": {"path": str(self.worktree.resolve()), "verdict": "ended"},
+            "worktree": {"path": str(self.worktree.resolve()), "verdict": "kept"},
             "branch": {"name": BRANCH, "head": head, "verdict": "kept"},
             "pull_request": None})
         self.assertEqual(self.snapshot(run), before)
@@ -237,105 +375,3 @@ class DryRunTest(BranchWorldCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.status(2607)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
         self.assertNotEqual((run / "events.jsonl").read_bytes(), before["run"]["events.jsonl"])
-
-
-# A stand-in `gh`: an issue read answers that issue's payload file, the open pull request listing answers `pulls.json`.
-SWEEP_GH = ('#!/bin/sh\nfor last; do :; done\ncase "$last" in\n  */issues/*) cat "%(dir)s/issue-${last##*/}.json" ;;\n'
-            '  *) echo "[[]]" ;;\nesac\n')
-
-
-class SweepTest(RetireCase):
-    def closed_issue(self, issue: int) -> None:
-        gh = self.project.bin / "gh"
-        gh.write_text(SWEEP_GH % {"dir": self.project.tmp}, encoding="utf-8")
-        gh.chmod(0o755)
-        (self.project.tmp / f"issue-{issue}.json").write_text(json.dumps({
-            "number": issue, "state": "closed", "closed_at": "2026-12-06T00:00:00Z", "title": "t", "body": None,
-            "repository_url": f"https://api.github.com/repos/{PROJECT}"}), encoding="utf-8")
-
-    def branch_in_worktree(self, issue: int, name: str) -> Path:
-        tree = self.project.tmp / name
-        self.project.world.git(self.project.root, "worktree", "add", "-q", "-b", name, str(tree), "main")
-        (tree / f"{name}.txt").write_text("work\n", encoding="utf-8")
-        self.project.world.git(tree, "add", f"{name}.txt")
-        self.project.world.git(tree, "commit", "-q", "-m", f"work of issue {issue}")
-        return tree
-
-    def test_a_closed_issue_run_with_merged_work_is_retired_and_one_with_unmerged_work_is_kept(self):
-        merged, ahead, delivering = 11, 12, 13
-        gh = self.project.bin / "gh"
-        gh.write_text(SWEEP_GH % {"dir": self.project.tmp}, encoding="utf-8")
-        gh.chmod(0o755)
-        for issue in (merged, ahead, delivering):
-            (self.project.tmp / f"issue-{issue}.json").write_text(json.dumps({
-                "number": issue, "state": "closed", "closed_at": "2026-12-06T00:00:00Z", "title": "t", "body": None,
-                "repository_url": f"https://api.github.com/repos/{PROJECT}"}), encoding="utf-8")
-        merged_branch, ahead_branch = "issue-11-merged-work", "issue-12-unmerged-work"
-        self.branch_in_worktree(merged, merged_branch)
-        self.branch_in_worktree(ahead, ahead_branch)
-        git = self.project.world.git
-        git(self.project.root, "merge", "-q", "--ff-only", merged_branch)
-        git(self.project.root, "push", "-q", "origin", "main")
-        runs = {issue: self.seed(issue) for issue in (merged, ahead, delivering)}
-        before = {issue: (run / "events.jsonl").read_bytes() for issue, run in runs.items()}
-
-        code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", str(delivering))
-
-        self.assertEqual(code, 0, out)
-        said = json.loads(out)
-        self.assertEqual(said["verdict"], "swept")
-        self.assertEqual([entry["run"] for entry in said["retired"]], [runs[merged].name])
-        self.assertEqual([entry["run"] for entry in said["kept"]], [runs[ahead].name])
-        self.assertNotEqual((runs[merged] / "events.jsonl").read_bytes(), before[merged])
-        self.assertEqual(self.status(merged)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
-        self.assertEqual((runs[ahead] / "events.jsonl").read_bytes(), before[ahead])
-        self.assertEqual((runs[delivering] / "events.jsonl").read_bytes(), before[delivering])
-        self.assertTrue(all(run.is_dir() for run in runs.values()))
-        self.assertIn(f"release --repo {PROJECT} --issue {merged} --holder host/{merged}-holder", self.claims.read_text())
-        self.assertNotIn(f"--issue {ahead}", self.claims.read_text())
-
-
-    def test_a_run_directory_whose_run_json_cannot_be_read_does_not_stop_the_sweep(self):
-        self.closed_issue(11)
-        stopped = self.seed(11)
-        with self.project.inside():
-            broken = engine_ledger.runs_root() / "99-20261101T000000Z-abcd"
-        broken.mkdir()
-        (broken / "run.json").write_text("{}", encoding="utf-8")
-
-        code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", "13")
-
-        self.assertEqual(code, 0, out)
-        self.assertEqual([entry["run"] for entry in json.loads(out)["retired"]], [stopped.name])
-        self.assertEqual(self.status(11)["stop"], {"name": "superseded", "need": "nothing", "retired": "closed"})
-
-    def test_a_run_whose_branch_cannot_be_marked_is_kept_unchanged_not_reported_retired(self):
-        self.closed_issue(11)
-        stopped = self.seed(11)
-        self.project.world.git(self.project.root, "branch", "issue-11-merged-work", "main")
-        git_dir = Path(self.project.world.git(self.project.root, "rev-parse", "--absolute-git-dir").strip())
-        (git_dir / "config.lock").write_text("", encoding="utf-8")  # git cannot write the mark while this exists
-        before = (stopped / "events.jsonl").read_bytes()
-
-        code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", "13")
-
-        self.assertEqual(code, 0, out)
-        said = json.loads(out)
-        self.assertEqual(said["retired"], [])
-        self.assertEqual([entry["run"] for entry in said["kept"]], [stopped.name])
-        self.assertEqual((stopped / "events.jsonl").read_bytes(), before)
-        self.assertFalse(self.claims.exists())
-
-    def test_past_its_deadline_the_sweep_retires_nothing_more_and_names_each_run_it_left(self):
-        self.closed_issue(11)
-        stopped = self.seed(11)
-        before = (stopped / "events.jsonl").read_bytes()
-
-        with mock.patch.object(run_retire, "SWEEP_DEADLINE", 0):
-            code, out = self.call(run_retire.main, "sweep", "--repo-root", str(self.project.root), "--issue", "13")
-
-        self.assertEqual(code, 0, out)
-        said = json.loads(out)
-        self.assertEqual(said["retired"], [])
-        self.assertEqual([(entry["run"], "ran out of time" in entry["reason"]) for entry in said["kept"]], [(stopped.name, True)])
-        self.assertEqual((stopped / "events.jsonl").read_bytes(), before)

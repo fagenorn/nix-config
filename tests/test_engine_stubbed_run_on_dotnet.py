@@ -66,7 +66,7 @@ STEPS = StepCoverage(PROCEDURES, ("setup",))
 GONE = {"reply": {"status": "no-longer-applies", "start_head": "", "commit": "", "notes": "", "acceptance": [],
                   "sensitive": False, "ineligible": False, "tests": [],
                   "obsolete_facts": "greet() already returns the greeting."}}
-SETUP_WALK = [("sweep", "swept"), ("contract", "ok"), ("review", "clear"), ("preflight", "clear"), ("existing", "absent"),
+SETUP_WALK = [("contract", "ok"), ("review", "clear"), ("preflight", "clear"), ("existing", "absent"),
               ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")]
 
 
@@ -220,9 +220,8 @@ OTHER_HOLDER = "other-host/41-20261101T000000Z-abcd"
 
 
 def checked(*steps: tuple) -> list[dict]:
-    """The events of a setup from its sweep through the preflight, then the `(step, outcome[, result])` of `steps`."""
-    return (reported("sweep", "swept") + reported("contract", "ok", {"capabilities": {}})
-            + reported("preflight", "clear", SETUP_CLEAR)
+    """The events of a setup from its contract through the preflight, then the `(step, outcome[, result])` of `steps`."""
+    return (reported("contract", "ok", {"capabilities": {}}) + reported("preflight", "clear", SETUP_CLEAR)
             + [event for step in steps for event in reported(*step)])
 
 
@@ -256,7 +255,7 @@ class RefusalTest(SetupWalk):
     def test_setup_refuses_a_closed_issue_or_one_with_an_open_pull_request_and_makes_no_worktree(self):
         for verdict in ("closed", "open-pr"):
             with self.subTest(verdict=verdict):
-                replay = self.setup(reported("sweep", "swept"), reported("contract", "ok", {"capabilities": {}}),
+                replay = self.setup(reported("contract", "ok", {"capabilities": {}}),
                                     reported("preflight", verdict, {"verdict": verdict}))
 
                 self.assertEqual(replay.action, Stop("setup", "owner-decision", "contract"))
