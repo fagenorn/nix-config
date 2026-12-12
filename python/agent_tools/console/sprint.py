@@ -408,6 +408,10 @@ optional:
                wait_reason); send wait_reason with it; until then the console sends no idle nudge
                and brings nothing back, and the page reads: waiting until <time>: <reason>
   wait_reason: one line, what the sprint waits for, no issue number; only with wait_until
+  wait_helper: {"kind": "delivery" | "session", "id": "<run id or session id>"}: the helper a
+               wait on a helper you started is for, with wait_until and wait_reason; a delivery
+               is the run id engine deliver names, a session its session id; the console reads
+               whether it still runs, and a helper found gone ends the wait
   paused:      one line, why the lead paused the sprint, no issue number; it stands until a
                report without it. Send wait_until or paused, never both
   pictures:    at most 8, [{"file": "<path to a PNG>", "line": "<one line, at most 140
