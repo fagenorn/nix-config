@@ -142,6 +142,7 @@
 | Router | Delivery |
 | Row check | Guard |
 | Run count check | Verification |
+| Run retire | Delivery |
 | Session | Console |
 | Sign-in state | Console |
 | Spend | Console |
