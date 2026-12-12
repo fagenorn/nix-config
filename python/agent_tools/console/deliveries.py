@@ -166,9 +166,25 @@ class JournalReader:
     def __init__(self, opener: Callable[[Path], BinaryIO] = _open_binary):
         self._opener = opener
         self._known: dict[Path, tuple[int, int, bytes]] = {}
+        self._stamps: dict[Path, tuple[int, int]] = {}
 
     def forget(self, path: Path) -> None:
         self._known.pop(path, None)
+        self._stamps.pop(path, None)
+
+    def place(self, path: Path) -> tuple[int, int, int, int] | None:
+        """Where the last read of `path` stopped: (inode, size, mtime_ns, offset of the end of the last
+        complete line); None when this reader has not read it."""
+        known, stamp = self._known.get(path), self._stamps.get(path)
+        if known is None or stamp is None:
+            return None
+        return known[0], stamp[0], stamp[1], known[1] - len(known[2])
+
+    def resume(self, path: Path, inode: int, offset: int) -> None:
+        """Seed the cursor so the next read starts at `offset` with no pending bytes. A file with another
+        inode, or shorter than `offset`, is still read from byte 0 with `from_start`, as an unknown path."""
+        self._known[path] = (inode, offset, b"")
+        self._stamps.pop(path, None)
 
     def read(self, path: Path) -> Chunk | Unreadable | None:
         try:
@@ -184,6 +200,7 @@ class JournalReader:
         _, offset, pending = (stat.st_ino, 0, b"") if from_start else known
         if stat.st_size == offset:
             self._known[path] = (stat.st_ino, offset, pending)
+            self._stamps[path] = (stat.st_size, stat.st_mtime_ns)
             return Chunk((), moved_ms, from_start)
         try:
             with self._opener(path) as handle:
@@ -193,6 +210,7 @@ class JournalReader:
             return Unreadable(_reason(error))
         *lines, pending = (pending + data).split(b"\n")
         self._known[path] = (stat.st_ino, offset + len(data), pending)
+        self._stamps[path] = (stat.st_size, stat.st_mtime_ns)
         records = tuple(record for record in map(_parse, lines) if record is not None)
         return Chunk(records, moved_ms, from_start)
 

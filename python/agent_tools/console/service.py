@@ -2108,7 +2108,11 @@ after the bound is left behind with `console: spend_read_unstopped <seconds>` on
 session-subagent and workflow agent transcripts under the `projects` directory beside each of
 `session_dirs()` and the run ledgers under `engine_runs_root` that attribute an engine session (see `spend.py`), and on darwin the keepalive ping log (`ping_log()`), outside the
 ingest lock, then builds the spend view and publishes it under that lock; it appends nothing to the
-log. The account of a session is folded from the log's `session.seen` and `session.profile` rows
+log. The reader keeps a record, `spend-record.sqlite3` in the folder of `events.sqlite3` (`spend.RECORD_FILE`, #2619,
+ADR-console-133): construction opens nothing, the first read opens it (a record that is missing, damaged or priced by
+another table is replaced and read cold, the view staying `reading` and null until that read publishes), and a read
+that found its record damaged and rebuilt it (`rebuilding`) publishes nothing, like a stopped one, the last view
+staying; `close()` closes the record once no read runs. The account of a session is folded from the log's `session.seen` and `session.profile` rows
 (`spend.session_profiles`) and is kept after `session.gone`, for as long as those rows are retained.
 A question session's spend is the `questions` aspect, its sessions folded from the
 `project_question.asked` rows' `session_id` and `profile` (`spend.question_sessions`), on
@@ -5434,7 +5438,7 @@ class ConsoleService(ActionPermit):
         self._repo_of = repo_of
         self._sessions: dict[str, sessions.SessionState] = {}
         self._use = manager.ProfileUse({}, {})
-        self._spend = spend.SpendReader(repo_of=repo_of)
+        self._spend = spend.SpendReader(repo_of=repo_of, record=Path(store).with_name(spend.RECORD_FILE))  # opened by the first read (#2619)
         self._spend_view: dict | None = None
         self._spend_state = "reading"  # in memory only: `reading` again on every process start (#2606)
         self._spend_lock = threading.Lock()
@@ -13055,8 +13059,8 @@ class ConsoleService(ActionPermit):
         since = (today - timedelta(days=spend.WINDOW_DAYS - 1)).isoformat()
         self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root,
                          stop=self._stop.is_set)
-        if self._spend.stopped:
-            return  # a stopped read publishes nothing
+        if self._spend.stopped or self._spend.rebuilding:
+            return  # a stopped read publishes nothing, nor does one that found its record damaged: the next read is cold (#2619)
         if self._spend.roots_unreadable and self._spend_view is None:
             # A cold start whose only transcript roots cannot be listed knows no spend: publishing the empty totals
             # would show 30 zero days, so the view stays absent and the records' spend stays null; the state says why.
@@ -14149,6 +14153,11 @@ class ConsoleService(ActionPermit):
             self._spend_thread.join(SPEND_CLOSE_SECONDS)  # a read in a file may outlive the stop; close goes on without it
             if self._spend_thread.is_alive():
                 print(f"console: spend_read_unstopped {SPEND_CLOSE_SECONDS}", file=sys.stderr)
+        if self._spend_lock.acquire(blocking=False):  # no read runs: the record's connection closes with the service (#2619)
+            try:
+                self._spend.close()
+            finally:
+                self._spend_lock.release()
         for thread in (
             self._watcher, self._session_poller, self._presence_poller, self._tracker_thread, self._activation_thread, activate,
             self._adoption_thread, self._movement_thread, self._suite_time_thread, self._retention_thread, self._digest_thread,
