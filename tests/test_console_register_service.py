@@ -184,8 +184,8 @@ class Fake:
     def apply(self, plan_id, cancel=None, acknowledge_deletions=False, discard_retained=False):
         self.applied.append((plan_id, acknowledge_deletions))
         self.discards.append(discard_retained)
-        if self.apply_block is not None:
-            self.apply_block.wait(30)
+        if self.apply_block is not None and not self.apply_block.wait(30):
+            raise AssertionError("the apply gate was never released")  # a timeout must not read as a release
         if self.apply_raises is not None:
             raise self.apply_raises
         return self.apply_result

@@ -6,6 +6,7 @@ per test, and waits that wake on the console's own publish.
 
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
 import time
@@ -27,18 +28,37 @@ def forget_reconcile_templates(root: Path) -> None:
 
 
 def without_git_transients(root: Path, *, is_git_dir: bool = False):
-    """A `copytree` ignore that skips git's transient files: `*.lock` and `tmp_*`, inside a `.git` directory
-    or anywhere when `root` is one.
+    """A `copytree` ignore that skips git's transient files inside a `.git` directory (or anywhere when
+    `root` is one): `*.lock` anywhere, and `tmp_*` only under `objects/`, where git writes its temporary
+    packs and objects.
 
     A lock or a temporary pack or object is never repository content, and one that goes mid-copy would
-    fail it. A working-tree `*.lock` (a tracked `flake.lock`) is content and is kept.
+    fail it. A working-tree `*.lock` (a tracked `flake.lock`) is content and is kept, and so is a ref
+    named `tmp_*` (`refs/heads/tmp_release`).
     """
     def ignore(source: str, names: list[str]) -> list[str]:
-        if not is_git_dir and ".git" not in Path(source).relative_to(root).parts:
-            return []
-        return [name for name in names if name.endswith(".lock") or name.startswith("tmp_")]
+        parts = Path(source).relative_to(root).parts
+        if not is_git_dir:
+            if ".git" not in parts:
+                return []
+            parts = parts[parts.index(".git") + 1:]
+        skipped = [name for name in names if name.endswith(".lock")]
+        if "objects" in parts:
+            skipped += [name for name in names if name.startswith("tmp_")]
+        return skipped
 
     return ignore
+
+
+def copy_unless_gone(source: str, destination: str):
+    """`shutil.copy2`, except that a source that no longer exists is skipped: git rewrites some files
+    (`objects/info/packs`, a pack index) while a template is copied. Any other failure still fails the copy."""
+    try:
+        return shutil.copy2(source, destination)
+    except FileNotFoundError:
+        if os.path.lexists(source):
+            raise
+        return destination
 
 
 def reconciled(parent: Path, *, contract: bool = False) -> Path:
@@ -58,9 +78,9 @@ def reconciled(parent: Path, *, contract: bool = False) -> Path:
         _RECONCILE_TEMPLATES[flag] = template
     parent.mkdir(parents=True, exist_ok=True)
     copy = parent / "reconcile"
-    shutil.copytree(template / "reconcile", copy, symlinks=True,
+    shutil.copytree(template / "reconcile", copy, symlinks=True, copy_function=copy_unless_gone,
                     ignore=without_git_transients(template / "reconcile"))
-    shutil.copytree(template / "origin.git", parent / "origin.git", symlinks=True,
+    shutil.copytree(template / "origin.git", parent / "origin.git", symlinks=True, copy_function=copy_unless_gone,
                     ignore=without_git_transients(template / "origin.git", is_git_dir=True))
     git(copy, "remote", "set-url", "origin", str(parent / "origin.git"))
     git(copy, "update-index", "-q", "--refresh")

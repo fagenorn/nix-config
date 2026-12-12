@@ -8,11 +8,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import socketserver
 import sys
 import threading
 import time
 import types
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -327,11 +329,12 @@ class ReconciledCopyTest(ApproveCase):
         self.assertEqual((root / "flake.lock").read_text(), "{}\n")
         git(root, "diff-index", "--quiet", "HEAD", "--")
 
-    def test_a_git_temporary_file_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
+    def test_a_git_file_that_goes_while_the_template_is_copied_neither_fails_the_copy_nor_reaches_it(self):
         reconciled(self.parent / "warm", contract=True)
         objects = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects"
         listed = os.scandir
-        for name in ("maintenance.lock", "tmp_pack_x1y2z3"):
+        # a lock, a temporary pack, and an ordinary name (git rewrites objects/info/packs on a repack)
+        for name in ("maintenance.lock", "tmp_pack_x1y2z3", "info/packs"):
             with self.subTest(name=name):
                 going = objects / name
                 going.write_text("")
@@ -339,7 +342,7 @@ class ReconciledCopyTest(ApproveCase):
 
                 def scandir_then_remove(path=".", going=going):
                     found = listed(path)
-                    if Path(path) != objects:
+                    if Path(path) != going.parent:
                         return found
                     with found as entries:
                         names = list(entries)
@@ -347,16 +350,51 @@ class ReconciledCopyTest(ApproveCase):
                     return contextlib.nullcontext(names)
 
                 with mock.patch.object(os, "scandir", scandir_then_remove):
-                    root = reconciled(self.parent / ("racing-" + name), contract=True)
+                    root = reconciled(self.parent / ("racing-" + going.name), contract=True)
                 self.assertFalse(going.exists())
-                copied = self.parent / ("racing-" + name) / "origin.git"
-                self.assertEqual(sorted(p.name for p in copied.rglob("*") if p.name in (name,)), [])
+                copied = self.parent / ("racing-" + going.name) / "origin.git"
+                self.assertEqual(sorted(p.name for p in copied.rglob("*") if p.name == going.name), [])
                 git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_template_file_that_exists_but_cannot_be_copied_still_fails_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        copy2 = shutil.copy2
+
+        def refusing(source, destination, **options):
+            if Path(source).name == "HEAD":
+                raise PermissionError(13, "denied", str(source))
+            return copy2(source, destination, **options)
+
+        with mock.patch.object(shutil, "copy2", refusing), self.assertRaises(shutil.Error):
+            reconciled(self.parent / "refused", contract=True)
+
+    def test_a_template_copy_keeps_a_ref_whose_name_starts_like_a_git_temporary_file(self):
+        def build(parent, *, contract=False):
+            root = reconcile_repository(parent, contract=contract)
+            git(root, "branch", "tmp_release")
+            git(root, "push", "-q", "origin", "tmp_release")
+            return root
+
+        with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True), \
+                mock.patch.object(case_support, "reconcile_repository", build):
+            root = reconciled(self.parent / "branched")
+        for repository in (root, self.parent / "branched" / "origin.git"):
+            git_dir = repository / ".git" if (repository / ".git").is_dir() else repository
+            self.assertTrue((git_dir / "refs" / "heads" / "tmp_release").is_file(), git_dir)
+            git(repository, "rev-parse", "--verify", "refs/heads/tmp_release")
 
     def test_a_reconciled_copy_without_a_contract_has_no_contract_file(self):
         root = reconciled(self.parent / "c")
         self.assertFalse((root / ".agents").exists())
         self.assertEqual(git(root, "log", "--format=%s"), "legacy\none\n")
+
+
+class ApplyGateTest(unittest.TestCase):
+    def test_an_apply_gate_that_times_out_fails_the_apply_instead_of_releasing_it(self):
+        gate = mock.Mock()
+        gate.wait.return_value = False  # the bound passed with the gate still closed
+        with self.assertRaises(AssertionError):
+            Fake(plan=READY, apply_result={"applied": True}, apply_block=gate).apply("p")
 
 
 class RestartedRegistrationTest(ApproveCase):
