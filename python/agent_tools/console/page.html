@@ -253,6 +253,11 @@ summary { min-height: 24px; }
 .sprint-blocks, .paused-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .paused-fold { margin-top: 12px; }
 .paused-fold > summary { cursor: pointer; padding: 4px 0; font-size: .875rem; color: var(--ov2); }
+@media (min-width: 481px) { /* the fold is phone-only (ADR-console-133): above it the summary is gone and the rows are drawn plainly */
+  .paused-fold > summary { display: none; }
+  .paused-fold::details-content { content-visibility: visible; display: block; }
+  .paused-fold > .paused-list { margin-top: 0; }
+}
 .sprint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 12px 16px; border: 1px solid var(--hair); border-radius: 12px; overflow-wrap: anywhere; font-size: .8125rem; color: var(--sub0); }
 .overlap { padding: 0 16px; font-size: .8125rem; color: var(--sub0); overflow-wrap: anywhere; min-width: 0; }
 .sp-who { display: flex; flex-direction: column; min-width: 0; }
