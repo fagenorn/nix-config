@@ -25,6 +25,8 @@ STEPS = [
 ]
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
+TOGETHER_STEPS = [{"id": "read", "kind": "command", "command": "issue-setup", "subcommand": "outline-together"},
+                  {"id": "build-all", "kind": "agent", "role": "implementer", "reply": "outline-together.reply.json"}]
 
 
 def reply(second: str) -> dict:
@@ -138,6 +140,27 @@ class OutlineRecordTest(unittest.TestCase):
 
         self.assertEqual(outline_record.built(self.root, "NEW"), {2: new})
         self.assertEqual(outline_record.built(self.root, "OTHER"), {})
+
+    def test_a_one_builder_run_records_each_done_slice_of_its_reply_as_that_slices_build(self):
+        def entry(n, status="done", **members):
+            return {"n": n, "status": status, "start_head": "s", "commit": f"c{n}", "holds": f"h{n}", "notes": "",
+                    **members}
+
+        build = self.tree.run("outline-build", STEPS, issue=7, inputs=INPUTS, parent=self.root.name)
+        self.tree.call(self.root, "build", 1, build, 0, 1)
+
+        def together(digest, entries):
+            child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
+            self.tree.result(child, "read", 1, {"verdict": "read", "digest": digest})
+            self.tree.result(child, "build-all", 1, {"status": "blocked", "notes": "", "slices": entries})
+            self.tree.call(build, "build-together", 1, child, 0, 1)
+
+        together("D", [entry(1), entry(2), entry(3, "blocked", commit="", holds="")])
+        self.assertEqual(outline_record.built(self.root, "D"), {1: entry(1), 2: entry(2)})
+        self.assertEqual(outline_record.built(self.root, "OTHER"), {})
+        incomplete = [entry(1, start_head=" "), entry(2, commit=""), entry(3, holds=None), entry(4, "partial")]
+        together("E", incomplete)
+        self.assertEqual(outline_record.built(self.root, "E"), {})
 
     def test_render_writes_the_outline_template_exactly(self):
         outline = {**A, "questions": [],
