@@ -411,12 +411,15 @@ def _pairs(rows: Iterable[tuple[int, str]]) -> list[dict]:
     return [{"issue": issue, "status": status} for issue, status in rows]
 
 
-def _sprint_entry(state: sprints.SprintState) -> dict:
+GUEST_STOP_REASON = "could not stop the manager; trying again"  # the guest page's `STOP_FAILED_TEXT`: a stop failure's reason can name a profile
+
+
+def _sprint_entry(state: sprints.SprintState, guest: bool = False) -> dict:
     report, closing = state.report, state.closing
     return {
         "sprint_id": state.sprint_id, "title": sprints.sprint_title(state), "goal": state.goal,
         "stated_at": state.stated_at, "ended_at": sprints.ended_at(state),
-        "stop_reason": state.stop_reason,
+        "stop_reason": GUEST_STOP_REASON if guest and state.stop_reason is not None else state.stop_reason,
         "report": None if report is None else {
             "at": report.at, "status": report.status, "phase": report.phase,
             "next_step": report.next_step, "issues": _pairs(report.issues)},
@@ -510,7 +513,7 @@ def project_records(
 
     A `guest`'s records hold no spend, which stays the owner's (ADR-console-086, ADR-console-134); `spend` is None
     whatever the view holds, and the `transcripts` part of a deep question holds no `dollars`. They hold no account or
-    profile name either: no section carries one, so a guest's file and the owner's differ only in those figures.
+    profile name either: no section carries one (a sprint's `stop_reason`, which can name a profile, is `GUEST_STOP_REASON`), so a guest's file and the owner's differ only in those figures.
     """
     rows = sorted(events, key=lambda event: event.seq)
     seen_rows = [e for e in rows if e.kind == deliveries.DELIVERY_SEEN and e.project == project_id]
@@ -526,7 +529,7 @@ def project_records(
             project_id, spend, {run: list(issues) for run, issues in run_issues(rows, project_id).items()},
             sprint_states, _excluded_through(rows, project_id, root)),
         "spend_state": spend_state, "spend_state_note": SPEND_STATE_NOTE,
-        "sprints": [_sprint_entry(state) for state in own_sprints],
+        "sprints": [_sprint_entry(state, guest) for state in own_sprints],
         "deliveries": _deliveries(seen_rows, live_runs),
         "activations": _activations(
             rows, root, max(_owned_since(rows, project_id, root), 0 if left is None else left.seq)),
