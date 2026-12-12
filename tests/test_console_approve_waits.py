@@ -399,6 +399,55 @@ class ReconciledCopyTest(ApproveCase):
             root = reconciled(self.parent / "rewritten", contract=True)
         git(root, "diff-index", "--quiet", "HEAD", "--")
 
+    def test_a_template_symlink_that_goes_while_the_template_is_copied_does_not_fail_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"
+        going, neighbor = info / "going-link", info / "neighbor"
+        going.symlink_to("alternates")
+        neighbor.write_text("kept")
+        self.addCleanup(lambda: going.unlink(missing_ok=True))
+        self.addCleanup(neighbor.unlink)
+        listed = os.scandir
+
+        def scandir_then_remove(path=".", *arguments):
+            found = listed(path, *arguments)
+            if Path(path) != info:
+                return found
+            with found as entries:
+                names = list(entries)
+            going.unlink(missing_ok=True)  # gone after the directory was listed, before its target is read
+            return contextlib.nullcontext(names)
+
+        with mock.patch.object(os, "scandir", scandir_then_remove):
+            root = reconciled(self.parent / "linked", contract=True)
+        copied = self.parent / "linked" / "origin.git" / "objects" / "info"
+        self.assertFalse(os.path.lexists(copied / "going-link"))
+        self.assertEqual((copied / "neighbor").read_text(), "kept")
+        git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_template_symlink_that_stays_is_copied_as_a_symlink(self):
+        reconciled(self.parent / "warm", contract=True)
+        info = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info"
+        staying = info / "staying-link"
+        staying.symlink_to("alternates")
+        self.addCleanup(staying.unlink)
+        reconciled(self.parent / "linked", contract=True)
+        copied = self.parent / "linked" / "origin.git" / "objects" / "info" / "staying-link"
+        self.assertTrue(copied.is_symlink())
+        self.assertEqual(os.readlink(copied), "alternates")
+
+    def test_a_missing_destination_path_still_fails_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        copy2 = shutil.copy2
+
+        def destination_missing(source, destination, **options):
+            if Path(source).name == "HEAD":
+                raise FileNotFoundError(2, "No such file or directory", str(destination))
+            return copy2(source, destination, **options)
+
+        with mock.patch.object(shutil, "copy2", destination_missing), self.assertRaises(shutil.Error):
+            reconciled(self.parent / "unwritable", contract=True)
+
     def test_a_template_file_that_exists_but_cannot_be_copied_still_fails_the_copy(self):
         reconciled(self.parent / "warm", contract=True)
         copy2 = shutil.copy2
@@ -427,6 +476,16 @@ class ReconciledCopyTest(ApproveCase):
             for branch in BRANCHES_LIKE_GIT_TEMPORARIES:
                 self.assertTrue((git_dir / "refs" / "heads" / branch).is_file(), (git_dir, branch))
                 git(repository, "rev-parse", "--verify", "refs/heads/" + branch)
+
+    def test_a_template_copy_leaves_a_temporary_pack_that_stays_in_the_template_only(self):
+        reconciled(self.parent / "warm", contract=True)
+        objects = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects"
+        staying = objects / "tmp_pack_stays"
+        staying.write_text("")
+        self.addCleanup(lambda: staying.unlink(missing_ok=True))
+        reconciled(self.parent / "tmpcopy", contract=True)
+        self.assertTrue(staying.exists())
+        self.assertFalse((self.parent / "tmpcopy" / "origin.git" / "objects" / "tmp_pack_stays").exists())
 
     def test_a_reconciled_copy_without_a_contract_has_no_contract_file(self):
         root = reconciled(self.parent / "c")

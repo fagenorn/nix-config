@@ -6,6 +6,7 @@ per test, and waits that wake on the console's own publish.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import tempfile
@@ -66,6 +67,28 @@ def copy_unless_gone(source: str, destination: str):
         return destination
 
 
+def copy_template(source: Path, destination: Path, ignore) -> None:
+    """`shutil.copytree` of a template, symlinks kept, except that an entry that no longer exists is skipped.
+
+    `copytree` reads a symlink's target itself, so `copy_unless_gone` never sees a link that goes after the
+    directory was listed. `copytree` finishes the copy and reports each failed entry, so the entries whose
+    error is "the source named in it does not exist" are dropped (with anything written for them) and any
+    other failure still fails the copy.
+    """
+    try:
+        shutil.copytree(source, destination, symlinks=True, copy_function=copy_unless_gone, ignore=ignore)
+    except shutil.Error as failed:
+        remaining = []
+        for from_path, to_path, why in failed.args[0]:
+            if why == str(FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), from_path)):
+                if os.path.lexists(to_path) and not os.path.isdir(to_path):
+                    Path(to_path).unlink()
+            else:
+                remaining.append((from_path, to_path, why))
+        if remaining:
+            raise shutil.Error(remaining) from None
+
+
 def reconciled(parent: Path, *, contract: bool = False) -> Path:
     """`reconcile_repository(parent, contract=contract)`, copied from one build per flag per process.
 
@@ -83,10 +106,9 @@ def reconciled(parent: Path, *, contract: bool = False) -> Path:
         _RECONCILE_TEMPLATES[flag] = template
     parent.mkdir(parents=True, exist_ok=True)
     copy = parent / "reconcile"
-    shutil.copytree(template / "reconcile", copy, symlinks=True, copy_function=copy_unless_gone,
-                    ignore=without_git_transients(template / "reconcile"))
-    shutil.copytree(template / "origin.git", parent / "origin.git", symlinks=True, copy_function=copy_unless_gone,
-                    ignore=without_git_transients(template / "origin.git", is_git_dir=True))
+    copy_template(template / "reconcile", copy, without_git_transients(template / "reconcile"))
+    copy_template(template / "origin.git", parent / "origin.git",
+                  without_git_transients(template / "origin.git", is_git_dir=True))
     git(copy, "remote", "set-url", "origin", str(parent / "origin.git"))
     git(copy, "update-index", "-q", "--refresh")
     return copy.resolve()
