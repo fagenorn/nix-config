@@ -1371,6 +1371,50 @@ class BuildSlotTest(unittest.TestCase):
             if occupant is not None:
                 os.close(occupant[1])
 
+    def test_a_waiter_whose_arrival_is_being_retried_holds_no_slot_until_its_new_arrival_file_is_held(self) -> None:
+        directory = build_slot.slot_dir()
+        real_open, real_join = build_slot.verify_queue.open_shared, build_slot.join
+        opened: list[Path] = []
+        retrying, proceed = threading.Event(), threading.Event()
+        at_join: list[tuple[bool, bool]] = []  # whether the arrival file existed and was held when a joined the line
+
+        def open_shared(path: Path) -> int:
+            if not path.name.startswith("arriving-"):
+                return real_open(path)
+            opened.append(path)
+            if len(opened) > 1:
+                retrying.set()  # the retry: paused before it makes the new file
+                proceed.wait(30)
+                return real_open(path)
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)  # the new file, then its removal
+            path.unlink()
+            return build_slot.verify_history.regular_descriptor(descriptor, path)  # the real EINVAL of a nameless file
+
+        def join(*args, **options):
+            at_join.append((opened[0].exists(), opened[0].exists() and build_slot.verify_queue.held(opened[0])))
+            return real_join(*args, **options)
+
+        events: list[str] = []
+        release = threading.Event()
+        self.addCleanup(proceed.set)
+        with mock.patch.object(build_slot, "QUEUE_RETRY_SECONDS", 0.02), \
+                mock.patch.object(build_slot, "POLL_SECONDS", 0.02), \
+                mock.patch.object(build_slot, "budget_admission", lambda: None), \
+                mock.patch.object(build_slot, "join", join), \
+                mock.patch.object(build_slot.verify_queue, "open_shared", open_shared):
+            got = self.start_waiter("a", events, release)
+            self.assertTrue(retrying.wait(30), "a never retried its arrival")
+            self.assertFalse(got.wait(0.5), "a took a slot while its arrival was being retried")  # the only slot is free
+            self.assertEqual(build_slot.held_claims(directory, 1), [])
+            self.assertEqual(list(directory.glob("ticket-*.lock")), [])
+            self.assertEqual(at_join, [])
+            proceed.set()
+            self.assertTrue(got.wait(30), "a never took the free slot")
+            self.assertEqual(at_join, [(True, True)])  # its new arrival file was held before it joined
+            self.assertEqual(opened[0], opened[1])
+            self.assertEqual(events, ["a"])
+            self.assertEqual(len(build_slot.held_claims(directory, 1)), 1)
+
     def test_a_free_slot_is_not_taken_by_a_later_arrival_while_an_earlier_one_has_no_ticket_yet(self) -> None:
         directory = build_slot.slot_dir()
         lock = build_slot.verify_queue.lock_queue(directory)
