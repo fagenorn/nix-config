@@ -258,9 +258,13 @@ def _apply(snapshot: dict, table: engine_commands.CommandTable, root: Path, run_
                     "event": "stop_reached", "at": engine_ledger.now(), "step": step, "stop": "superseded", "need": "nothing",
                     "retired": reason, **({} if head is None else {"head": head})})
         except Exception as error:
-            undone = _git(project_root, "config", "--unset", f"retiredbranch.{branch}.run")
-            if undone.returncode != 0:
-                raise Refusal(f"{error}; git could not take the mark of {branch} back, so it stays: {undone.stderr.strip()}", "error") from None
+            try:
+                undone = _git(project_root, "config", "--unset", f"retiredbranch.{branch}.run")
+                stays = undone.stderr.strip() if undone.returncode != 0 else None
+            except subprocess.TimeoutExpired as timeout:
+                stays = str(timeout)
+            if stays is not None:
+                raise Refusal(f"{error}; git could not take the mark of {branch} back, so it stays: {stays}", "error") from None
             raise
         engine_housekeeping.record_history(run_dir, lambda: datetime.now(timezone.utc))
     return {"verdict": "retired", "run": run_dir.name, "stop": state.stop["name"], "retired": reason,
@@ -280,7 +284,7 @@ def retire(args: argparse.Namespace) -> dict:
         if args.dry_run:  # no lock is taken and nothing is written or removed
             return _planned(run_dir, args.reason, _state(run_dir), _claim_holder(run_dir), planned)
         return _apply(snapshot, table, root, run_dir, args.issue, args.reason, args.discard)
-    except (engine_ledger.LedgerError, OSError, KeyError) as error:
+    except (engine_ledger.LedgerError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         raise Refusal(" ".join(str(error).split()), "error") from None
 
 
