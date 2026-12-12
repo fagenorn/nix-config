@@ -852,6 +852,7 @@ class PassCountTest(Case):
         svc._passes_skipped = svc._passes_run = 0
         svc._pass_reasons.clear()
         svc.cpu_meter.take()
+        svc._plan_hour = service.request_timing.PlanTally()  # what the set-up passes charged is not the hour under test
         return svc
 
     @staticmethod
@@ -946,30 +947,16 @@ class PassCountTest(Case):
         parts = re.fullmatch(r"console: passes_cpu 2026-12-10T10 draw (\S+) plan (\S+) outside \S+ meter 0\.00 timings [1-9]\d*", lines[1]).group(2)
         self.assertEqual(parts, "plan=1.00,copy=0.50,signature=0.38,compare=0.25,rest=0.00")
 
+    def plan_lines(self, err):
+        return [line for line in err.getvalue().splitlines() if line.startswith("console: plan_cpu")]
+
     def test_the_hourly_plan_line_splits_the_plan_into_gathering_and_packing(self):
-        support.write_registry(self.registry, support.entries(2))
         now, thread = [self.START], [0.0]
-        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
-                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
-        svc.open_reader()
-        for _ in range(2):
-            for step in IDLE_STEPS:
-                getattr(svc, step)()
-        svc._passes_skipped = svc._passes_run = 0
-        svc._pass_reasons.clear()
-
-        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first
-            original = getattr(owner, name)
-
-            def call(*args, **kwargs):
-                thread[0] += seconds
-                return original(*args, **kwargs)
-            return call
-
+        svc = self.drawing_service(now, thread)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), \
-                mock.patch.object(svc, "_view_inputs", stepped(svc, "_view_inputs", 1.0)), \
-                mock.patch.object(service, "_input_key", stepped(service, "_input_key", 0.5)):
+                mock.patch.object(svc, "_view_inputs", self.stepped(thread, svc, "_view_inputs", 1.0)), \
+                mock.patch.object(service, "_input_key", self.stepped(thread, service, "_input_key", 0.5)):
             svc._publish(cause="due")  # forced: one plan
             svc._publish(cause="poll_sessions")  # nothing changed: skipped, no plan
             now[0] = self.START + self.HOUR
@@ -978,31 +965,24 @@ class PassCountTest(Case):
         self.assertEqual([line.split(" ")[1] for line in lines], ["passes", "passes_cpu", "plan_cpu"])
         self.assertRegex(lines[2], r"^console: plan_cpu 2026-12-10T10 gather=1\.00 pack=0\.50 .* meter 0\.00 timings \d+$")
 
-    def test_the_hourly_plan_line_gives_each_keys_seconds_and_count(self):
-        support.write_registry(self.registry, support.entries(2))
+    def test_the_hourly_plan_line_does_not_charge_building_the_plan_to_the_meter(self):
         now, thread = [self.START], [0.0]
-        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False,
-                         thread_cpu_clock=lambda: thread[0], process_cpu_clock=lambda: 0.0)
-        svc.open_reader()
-        for _ in range(2):
-            for step in IDLE_STEPS:
-                getattr(svc, step)()
-        svc._passes_skipped = svc._passes_run = 0
-        svc._pass_reasons.clear()
-        svc._plan_hour = service.request_timing.PlanTally()  # what the set-up passes charged is not the hour under test
-
-        def stepped(owner, name, seconds):  # `name` of `owner` as it was, moving the thread clock by `seconds` first
-            original = getattr(owner, name)
-
-            def call(*args, **kwargs):
-                thread[0] += seconds
-                return original(*args, **kwargs)
-            return call
-
+        svc = self.drawing_service(now, thread)
         err = io.StringIO()
         with contextlib.redirect_stderr(err), \
-                mock.patch.object(svc, "_view_inputs", stepped(svc, "_view_inputs", 1.0)), \
-                mock.patch.object(service, "_input_key", stepped(service, "_input_key", 0.5)):  # each plan costs 1.5
+                mock.patch.object(service, "_RebuildPlan", self.stepped(thread, service, "_RebuildPlan", 2.0)):
+            svc._publish(cause="due")  # one plan, built at a cost of 2.0 that is neither gathering, packing nor the measuring
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        self.assertRegex(self.plan_lines(err)[0], r" gather=0\.00 pack=0\.00 .* meter 0\.00 timings 4$")
+
+    def test_the_hourly_plan_line_gives_each_keys_seconds_and_count(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), \
+                mock.patch.object(svc, "_view_inputs", self.stepped(thread, svc, "_view_inputs", 1.0)), \
+                mock.patch.object(service, "_input_key", self.stepped(thread, service, "_input_key", 0.5)):  # each plan costs 1.5
             with svc._ingest:
                 svc._account_numbers = {**svc._account_numbers, "work": 7}
             svc._publish(cause="poll_sessions")  # the first key is the last one's: ends unchanged there
@@ -1011,35 +991,81 @@ class PassCountTest(Case):
             svc._publish(cause="poll_sessions")  # the first key differs: a second plan, and a draw
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
-        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: plan_cpu")]
+        lines = self.plan_lines(err)
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r" first=3\.00/2 second=1\.50/1 ")
 
     def test_the_hourly_plan_line_counts_passes_that_drew_ended_at_the_first_key_and_at_the_signature(self):
-        support.write_registry(self.registry, support.entries(2))
-        now = [self.START]
-        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
-        svc.open_reader()
-        for _ in range(2):
-            for step in IDLE_STEPS:
-                getattr(svc, step)()
-        svc._passes_skipped = svc._passes_run = 0
-        svc._pass_reasons.clear()
-        svc._plan_hour = service.request_timing.PlanTally()  # what the set-up passes charged is not the hour under test
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+
+        def first_key(work):  # the signature differs, the first key is the last one's: ends there
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "work": work}
+            svc._publish(cause="poll_sessions")
 
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            svc._publish(cause="poll_sessions")  # nothing changed: ends at the signature
-            with svc._ingest:
-                svc._account_numbers = {**svc._account_numbers, "work": 7}
-            svc._publish(cause="poll_sessions")  # the signature differs, the first key is the last one's: ends there
-            svc._publish(cause="due")  # forced: goes straight to the second key and draws
+            svc._publish(cause="poll_sessions")  # nothing changed: ends at the signature (once)
+            first_key(7), first_key(8)  # twice
+            for _ in range(3):
+                svc._publish(cause="due")  # forced: goes straight to the second key and draws (three times)
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
         lines = [line for line in err.getvalue().splitlines() if line.startswith("console: p")]
         self.assertEqual([line.split(" ")[1] for line in lines], ["passes", "passes_cpu", "plan_cpu"])
-        self.assertRegex(lines[0], r"^console: passes \S+ skipped 2 run 1 ")
-        self.assertRegex(lines[2], r" drew=1 first_key=1 signature=1 ")
+        self.assertRegex(lines[0], r"^console: passes \S+ skipped 3 run 3 ")
+        self.assertRegex(lines[2], r" drew=3 first_key=2 signature=1 ")
+
+    def test_a_pass_whose_second_plan_fails_is_not_counted_as_drawn(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        original = svc._plan
+
+        def plan(guests, at, key=None):
+            if key == "second":
+                raise RuntimeError("boom")
+            return original(guests, at, key=key)
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(svc, "_plan", plan), self.assertRaises(RuntimeError):
+            svc._publish(cause="due")
+        with contextlib.redirect_stderr(err):
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        self.assertRegex(self.plan_lines(err)[0], r" drew=0 first_key=0 signature=0 ")
+
+    def test_a_draw_spanning_the_hour_is_counted_in_the_hour_it_ends_in(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        err = io.StringIO()
+
+        def roll():
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()  # a poll lands between the plan and the end of the derive
+
+        with contextlib.redirect_stderr(err), mock.patch.object(view, "host_time", self.stepped(thread, view, "host_time", 0.25, roll)):
+            svc._publish(cause="due")
+            now[0] = self.START + 2 * self.HOUR
+            svc.poll_pass_counts()
+        lines = self.plan_lines(err)
+        self.assertEqual(len(lines), 2)
+        self.assertRegex(lines[0], r"^console: plan_cpu 2026-12-10T10 .* second=0\.00/1 drew=0 ")
+        self.assertRegex(lines[1], r"^console: plan_cpu 2026-12-10T11 .* second=0\.00/0 drew=1 ")
+
+    def test_an_idle_hour_after_a_busy_one_has_a_zero_plan_line(self):
+        now, thread = [self.START], [0.0]
+        svc = self.drawing_service(now, thread)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(svc, "_view_inputs", self.stepped(thread, svc, "_view_inputs", 1.0)):
+            svc._publish(cause="due")
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+            now[0] = self.START + 2 * self.HOUR
+            svc.poll_pass_counts()
+        lines = self.plan_lines(err)
+        self.assertRegex(lines[0], r" gather=1\.00 .* drew=1 ")
+        self.assertEqual(lines[1], "console: plan_cpu 2026-12-10T11 gather=0.00 pack=0.00 first=0.00/0 second=0.00/0 drew=0 first_key=0 signature=0 meter 0.00 timings 0")
 
     def test_the_hourly_parts_line_splits_the_seconds_outside_passes_by_named_part(self):
         support.write_registry(self.registry, support.entries(2))

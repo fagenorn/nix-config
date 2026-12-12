@@ -116,7 +116,8 @@ A third line follows at the same moment (#2778), `console: plan_cpu <hour> gathe
 (beside `cpu_meter`, so the second line is unchanged) and a per-pass `request_timing.PlanTally`, opened by `_planning` under `_ingest`, takes the
 seconds from entry to just before `_input_key` as `gather` and the `_input_key` call as `pack`; `_planning` commits it with the plan figure through
 `_add_cpu` into an hourly tally that `poll_pass_counts` takes and clears under `_pass_counts_lock`. `_run_pass` also notes each pass's ending in it:
-`signature`, `first_key` or `drew`. In memory only, lost on restart.
+`signature`, `first_key`, or `drew` once the pass has published (counted straight into the hour, so a failed pass is none and a draw spanning
+the hour is in the hour it ends in). In memory only, lost on restart.
 One more line is written once per start, at two minutes or at close: `agent_tools.console.start_cost` (#2728).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
@@ -6360,7 +6361,6 @@ class ConsoleService(ActionPermit):
                             self._published.notify_all()
                         self._resolve_writes(covered)
                         return
-                self._pass_tally.end("drew")  # went on to the second key: forced, no last rebuild, or a changed key (#2778)
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
                 with self._planned("plan"):
@@ -6395,6 +6395,7 @@ class ConsoleService(ActionPermit):
                 ("floor", int(plan.at * 1000) + FULL_PASS_FLOOR_SECONDS * 1000))
             plan = dataclasses.replace(plan, due_ms=due_ms, due_term=due_term)
             self._publish_derived(plan, derived[:3], tailnet, epoch, guests, covered, pinned)
+            self._count_drew()  # went on to the second key (forced, no last rebuild, or a changed key) and published (#2778)
         except BaseException:
             if covered is not None:
                 self._abandon_pass(guests, covered)
@@ -6421,7 +6422,7 @@ class ConsoleService(ActionPermit):
 
         Yields a one-item list the block adds to the processor seconds of a derive it ran under the lock, which are drawing
         and writing out, not planning, and are left out of the plan. It opens the pass's `PlanTally` (`_pass_tally`, under `_ingest`,
-        which `_plan` fills when given a `key` and `_run_pass` ends with the pass's ending: `signature`, `first_key` or `drew`) and commits it with the plan figure, in one `_add_cpu` step (#2778)."""
+        which `_plan` fills when given a `key` and `_run_pass` ends with the pass's ending: `signature` or `first_key`; `drew` is counted in the hour once the pass has published) and commits it with the plan figure, in one `_add_cpu` step (#2778)."""
         derived_cpu = [0.0]
         tally = self._pass_tally = request_timing.PlanTally()
         began = self.thread_cpu_clock()
@@ -6454,6 +6455,11 @@ class ConsoleService(ActionPermit):
             self._state_reads_at_bound += at_bound
             self._state_read_cpu += seconds
         self._start.mark("state_read")  # outside the lock: it may read the process's memory (#2728)
+
+    def _count_drew(self) -> None:
+        """Count one pass for the hourly plan line as drew (#2778): in the hour its publication ends in, and not for a pass that failed."""
+        with self._pass_counts_lock:
+            self._plan_hour.end("drew")
 
     def _count_skipped(self) -> None:
         """Count one pass for the hourly line as skipped: drawn with no derive."""
@@ -6901,9 +6907,10 @@ class ConsoleService(ActionPermit):
                     self._warn_once("rebuild_key", f"console: rebuild_key_unavailable {type(error).__name__}: {error}")
                     pickled = None
                 packed = clock() if tally is not None else 0.0
+                read = clock() if tally is not None else 0.0  # straight after `packed`: its distance is one read, and the build below is not the measuring
                 plan = _RebuildPlan(at, numbers, owner, members, evidence_key, access, name, pickled, due.at_ms)
                 if tally is not None:
-                    tally.add_plan(key, gathered - entered, packed - gathered, clock() - packed, 4)
+                    tally.add_plan(key, gathered - entered, packed - gathered, read - packed, 4)
                 return plan
         finally:
             self._holding.at = None
