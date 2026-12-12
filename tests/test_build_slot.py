@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import io
 import json
@@ -1238,9 +1239,13 @@ class BuildSlotTest(unittest.TestCase):
                     release.wait(30)
             except build_slot.WaitStopped:
                 pass
+            except BaseException as error:  # reported by the test's cleanup, after the join: not lost with the thread
+                crashed.append(error)
 
+        crashed: list[BaseException] = []
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
+        self.addCleanup(lambda: crashed and self.fail(f"the waiter {key} crashed: {crashed[0]!r}"))
         self.addCleanup(thread.join, 30)
         self.addCleanup(ended.set)
         self.addCleanup(release.set)
@@ -1268,6 +1273,18 @@ class BuildSlotTest(unittest.TestCase):
         self.assertEqual(len(started), 1)
         self.assertFalse(started[0].is_alive())
         self.assertFalse(gots[0].is_set(), "the waiter took the slot once the test's cleanup freed it: it was not stopped")
+
+    def test_a_waiter_that_crashes_fails_its_test_at_cleanup(self) -> None:
+        class Inner(BuildSlotTest):
+            def test_crashing_waiter(inner) -> None:
+                with mock.patch.object(build_slot, "budget_admission", side_effect=RuntimeError("boom")):
+                    got = inner.start_waiter("a", [], threading.Event())
+                    inner.assertFalse(got.wait(0.5))
+
+        outcome = unittest.TextTestRunner(stream=io.StringIO()).run(
+            unittest.TestSuite([Inner("test_crashing_waiter")]))
+        self.assertFalse(outcome.wasSuccessful())
+        self.assertIn("boom", "".join(text for _case, text in outcome.failures + outcome.errors))
 
     @staticmethod
     def closing(stack: contextlib.ExitStack, descriptor: int) -> Callable[[], None]:
@@ -1368,6 +1385,18 @@ class BuildSlotTest(unittest.TestCase):
         for run in range(50):
             self.place_scenario(f"slots-{run}", unlocked_for=0.03)
 
+    @staticmethod
+    def create_and_remove(path: Path) -> int:
+        """The new file and its removal by a prober, before its creator locks it: the creator's descriptor."""
+        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)
+        path.unlink()
+        return descriptor
+
+    @staticmethod
+    def nameless(descriptor: int, path: Path) -> int:
+        """What `open_shared` does with a file found nameless: it raises the real `EINVAL`."""
+        return build_slot.verify_history.regular_descriptor(descriptor, path)
+
     def test_a_waiter_whose_arrival_file_is_removed_before_its_lock_announces_again_under_its_stamp_and_is_served_first(self) -> None:
         directory = build_slot.slot_dir()
         occupant = build_slot._take(directory, 1)
@@ -1381,11 +1410,10 @@ class BuildSlotTest(unittest.TestCase):
             names.append(path.name)
             if len(names) > 1:
                 return real_open(path)
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)  # the new file, then its removal
-            path.unlink()
+            descriptor = self.create_and_remove(path)
             removed.set()
             proceed.wait(30)  # waiter b arrives and joins meanwhile
-            return build_slot.verify_history.regular_descriptor(descriptor, path)  # the real EINVAL of a nameless file
+            return self.nameless(descriptor, path)
 
         events: list[str] = []
         release = threading.Event()
@@ -1432,12 +1460,11 @@ class BuildSlotTest(unittest.TestCase):
                 retrying.set()  # the retry: paused before it makes the new file
                 proceed.wait(30)
                 return real_open(path)
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)  # the new file, then its removal
-            path.unlink()
-            return build_slot.verify_history.regular_descriptor(descriptor, path)  # the real EINVAL of a nameless file
+            return self.nameless(self.create_and_remove(path), path)
 
         def join(*args, **options):
-            at_join.append((opened[0].exists(), opened[0].exists() and build_slot.verify_queue.held(opened[0])))
+            arrival = opened[0].with_suffix(".lock")
+            at_join.append((arrival.exists(), arrival.exists() and build_slot.verify_queue.held(arrival)))
             return real_join(*args, **options)
 
         events: list[str] = []
@@ -1471,9 +1498,7 @@ class BuildSlotTest(unittest.TestCase):
             calls[0] += 1
             if calls[0] > 300:  # only so that a wait that ignores its limit and its stop ends the test, with a slot taken
                 return real_open(path)
-            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666)  # the new file, then its removal
-            path.unlink()
-            return build_slot.verify_history.regular_descriptor(descriptor, path)  # the real EINVAL of a nameless file
+            return self.nameless(self.create_and_remove(path), path)
 
         def wait(**options) -> None:
             calls[0] = 0
@@ -1488,6 +1513,89 @@ class BuildSlotTest(unittest.TestCase):
             with self.assertRaises(build_slot.WaitStopped):
                 wait(stop=lambda: calls[0] > 3)
         self.assertEqual(list(self.slots.glob("arriving-*.lock")), [])
+
+    def test_an_arrival_is_never_visible_unlocked_so_an_admission_pass_cannot_remove_it_before_its_lock(self) -> None:
+        directory = build_slot.slot_dir()
+        real_open = build_slot.verify_queue.open_shared
+        created, proceed = threading.Event(), threading.Event()
+        opened: list[Path] = []
+        main = threading.current_thread()
+
+        def open_shared(path: Path) -> int:
+            descriptor = real_open(path)
+            if path.name.startswith("arriving-") and threading.current_thread() is not main:  # the announcer, not a probe
+                opened.append(path)
+                created.set()  # the file exists and its creator has not yet locked it
+                proceed.wait(30)
+            return descriptor
+
+        result: list[object] = []
+        self.addCleanup(proceed.set)
+        with mock.patch.object(build_slot.verify_queue, "open_shared", open_shared):
+            thread = threading.Thread(target=lambda: result.append(build_slot.announce(directory, 1, False)), daemon=True)
+            thread.start()
+            self.addCleanup(thread.join, 30)
+            self.assertTrue(created.wait(30), "a never created its arrival file")
+            later = build_slot.join(directory, "b", False, build_slot.arrival_stamp())
+            self.assertIsNotNone(later)
+            self.addCleanup(build_slot.leave, later)
+            taken = build_slot.try_admit(directory, 1, later)  # the pass that removes every announcement nobody holds
+            if taken is not None:
+                os.close(taken[1])
+            proceed.set()
+            thread.join(30)
+        self.assertEqual(len(opened), 1, "a's arrival was removed under it and announced again")
+        self.assertEqual(len(result), 1)
+        self.assertIsNotNone(result[0], "a's arrival was taken from under it")
+        path, descriptor = result[0]
+        self.addCleanup(build_slot.withdraw, result[0])
+        self.assertTrue(path.exists())
+        self.assertTrue(build_slot.verify_queue.held(path))
+
+    def test_an_arrival_file_removed_between_a_lost_creation_race_and_the_reopen_is_announced_again_but_a_missing_directory_raises(self) -> None:
+        directory = build_slot.slot_dir()
+        real_open = os.open
+
+        def lose_the_race(path, flags, *args, **options):
+            if str(path).endswith(".new") and flags & os.O_EXCL:
+                real_open(path, flags, *args, **options)  # another creator wins the creation ...
+                Path(path).unlink()  # ... and its file is removed before the reopen
+                raise FileExistsError(errno.EEXIST, "File exists", str(path))
+            return real_open(path, flags, *args, **options)
+
+        with mock.patch.object(build_slot.verify_queue.os, "open", lose_the_race):
+            self.assertIsNone(build_slot.announce(directory, 1, False))
+        self.assertEqual(list(directory.glob("arriving-*")), [])
+        with self.assertRaises(FileNotFoundError):
+            build_slot.announce(directory / "gone", 1, False)
+
+    def test_the_admission_pass_keeps_its_probe_locked_while_it_removes_an_arrival_nobody_holds(self) -> None:
+        directory = build_slot.slot_dir()
+        dead = directory / build_slot.ARRIVING.format(rank=0, stamp=build_slot.arrival_stamp(), pid=os.getpid())
+        os.close(os.open(dead, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o666))
+        later = build_slot.join(directory, "b", False, build_slot.arrival_stamp())
+        self.assertIsNotNone(later)
+        self.addCleanup(build_slot.leave, later)
+        real_unlink = build_slot.verify_queue._unlink
+        lockable: list[bool] = []  # whether another process could take the file exclusively as it was removed
+
+        def unlink(path: Path) -> None:
+            if path == dead:
+                probe = os.open(path, os.O_RDWR)
+                try:
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    lockable.append(True)
+                except BlockingIOError:
+                    lockable.append(False)
+                finally:
+                    os.close(probe)
+            real_unlink(path)
+
+        with mock.patch.object(build_slot.verify_queue, "_unlink", unlink):
+            taken = build_slot.try_admit(directory, 1, later)
+        self.assertIsNotNone(taken)
+        self.addCleanup(os.close, taken[1])
+        self.assertEqual(lockable, [False], "the file was unlocked between the probe and the removal")
 
     def test_an_arrival_file_nobody_holds_is_removed_by_the_admission_pass_and_holds_back_no_one(self) -> None:
         directory = build_slot.slot_dir()
