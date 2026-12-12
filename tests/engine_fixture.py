@@ -65,7 +65,8 @@ _WRITE = (PNG_SOURCE + "from pathlib import Path\nout = Path('shots')\nout.mkdir
 SCREENSHOTS = {
     "two": _WRITE.format(names="('a.png', 'b.png')"),
     "one": _WRITE.format(names="('new.png',)"),
-    # writes `<state>-w.png` for each name in LOOK_STATES (issue 2707), the variable's value as the picture's note
+    # writes `<state>-w.png` for each name in LOOK_STATES, the whole value as the picture's note: file names come back
+    # sorted, so the note is what lets a test check the states reached the run in the issue's order
     "states": (PNG_SOURCE + "import os\nfrom pathlib import Path\nout = Path('shots')\nout.mkdir(exist_ok=True)\n"
                "value = os.environ['LOOK_STATES']\n"
                "for name in value.split(','):\n    (out / f'{name}-w.png').write_bytes(png(value.encode()))\n"),
