@@ -1053,17 +1053,25 @@ const CREDENTIAL_REFUSAL = "this looks like a password, token or key, so it was 
 // While the stream's first frame after a break is drawn, an accepted question that frame does not carry was deleted meanwhile.
 let settleBroken = false;
 // A credential refusal drops the refused paste from its draft: a draft that still is the paste goes, one the owner added to keeps what is not the paste, one the owner replaced stays.
-// A draft edited while the send was pending no longer holds the whole submission, and the console never says which part was the credential: every word of the submission that could be one (it holds a digit or a sign, or is 12 letters or more) is dropped from the draft, and the plain short words stay.
+// A draft edited while the send was pending no longer holds the whole submission, and the console never says which part was the credential: every word of the submission that could be one (it holds a digit or a sign, or is 12 letters or more) is cut from the draft wherever it stands, also with a comma, bracket or quote beside it, and the plain short words stay.
 function dropRefusedPaste(drafts, key, text) {
   const typed = drafts.get(key);
   if (typed === undefined) return;
   let rest;
   if (typed.value.includes(text)) rest = typed.value.replace(text, "").trim();
   else {
-    const sent = new Set(text.split(/\s+/).filter((word) => word !== ""));
     const plain = (word) => /^\p{L}{1,11}[.,;:!?]?$/u.test(word);
-    rest = typed.value.split(/(\s+)/).filter((part) => !(sent.has(part) && !plain(part))).join("").trim();
+    const edge = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+    // A word of the submission is cut wherever the draft holds it, glued to a new comma, bracket or quote or not.
+    const cut = new Set();
+    for (const word of text.split(/\s+/)) {
+      if (word !== "" && !plain(word)) cut.add(word);
+      const bare = word.replace(edge, "");
+      if (bare !== "" && !plain(bare)) cut.add(bare);
+    }
+    rest = [...cut].sort((a, b) => b.length - a.length).reduce((left, word) => left.split(word).join(""), typed.value);
     if (rest === typed.value) return;
+    rest = rest.replace(/[ \t]{2,}/g, " ").trim();
   }
   if (!/[\p{L}\p{N}]/u.test(rest)) drafts.delete(key);
   else drafts.set(key, { value: rest, start: rest.length, end: rest.length });

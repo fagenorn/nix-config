@@ -1590,6 +1590,23 @@ class PageAskTest(unittest.TestCase):
         self.assertIn("please", value)
         self.assertNotIn(secret, json.dumps(snap["page"]))
 
+    def test_a_credential_refusal_cuts_the_credential_a_draft_edit_glued_punctuation_to(self) -> None:
+        secret = "h" + "f_" + "abcd12" * 5
+        paste = "my key is " + secret
+        for edited in (f"the key is {secret}, please", f"the key is ({secret}) please",
+                       f"the key is \"{secret}\". please", f"the key is x{secret}y please"):
+            with self.subTest(edited=edited):
+                (snap,) = render([
+                    self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+                    {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+                    {"type": {"class": "chat-text", "text": edited}},
+                    {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+                    {"snapshot": "page"}])
+                value = self.found(snap, "chat-text")[0]["value"]
+                self.assertNotIn(secret, value)
+                self.assertIn("please", value)
+                self.assertNotIn(secret, json.dumps(snap["page"]))
+
     def test_a_question_streamed_before_its_send_answers_is_shown_once(self) -> None:
         for name, edit in (("unchanged", []),
                            ("edited", [{"append": {"class": "chat-text", "text": " and staging"}}])):
