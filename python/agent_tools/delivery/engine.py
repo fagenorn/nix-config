@@ -172,19 +172,6 @@ class _Parser(argparse.ArgumentParser):
         raise UsageError(message)
 
 
-RETIRED_BATCH_OPTIONS = {
-    "--label": "name the issues of the batch instead",
-    "--unattended": "an issue that ends at a stop carries its `owner_ask` in the table, and the manager asks the owner",
-}
-
-
-class _Retired(argparse.Action):
-    """An option `engine batch` once took: given in any form, it refuses with one sentence that names it."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        raise UsageError(f"{self.option_strings[0]} was retired: {RETIRED_BATCH_OPTIONS[self.option_strings[0]]}")
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="engine", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -211,9 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     deliver_parser.add_argument("--batch", type=Path)  # internal: the batch directory whose slots the run shares
     batch_parser = commands.add_parser(
         "batch", help="run several issues as child deliver runs that share the host's agent slots")
-    batch_parser.add_argument("issues", nargs="*", type=_issue_number)
-    batch_parser.add_argument("--label", action=_Retired, nargs="?", help=argparse.SUPPRESS)
-    batch_parser.add_argument("--unattended", action=_Retired, nargs="?", help=argparse.SUPPRESS)
+    batch_parser.add_argument("issues", nargs="*")  # converted after the parse, so an unknown option is named first
     batch_parser.add_argument("--needs-file", type=Path, help="a JSON list of {issue, text}: what only a person can supply")
     return parser
 
@@ -329,6 +314,8 @@ def _reload(issue: int, procedures: Path | None, plan: str | None, batch: Path |
 def main(argv: list[str] | None = None) -> int:
     try:
         args = build_parser().parse_args(argv)
+        if args.command == "batch":
+            args.issues = [_issue_number(text) for text in args.issues]  # after the parse: an unknown option is named first
     except UsageError as error:
         return _usage(str(error))
     if args.command == "status":
