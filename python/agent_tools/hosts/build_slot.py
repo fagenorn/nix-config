@@ -324,7 +324,7 @@ def _read_claim(descriptor: int) -> Claim:
             holder = None
         return Claim(kind if isinstance(kind, str) else None, effective, stamp, arrived, record.get("alone") is True, used, used_at,
                      raises, charge if effective != charge else None, holder, record.get("orphaned") is True)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return Claim(None, build_budget.UNMEASURED_BYTES, None)
 
 

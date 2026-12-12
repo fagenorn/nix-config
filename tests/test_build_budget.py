@@ -13,6 +13,7 @@ from unittest import mock
 
 from agent_tools.delivery import host_admission, verify_history, verify_slot, verify_tree
 from agent_tools.hosts import build_budget
+from tests.engine_procedure_copies import PROCEDURES
 
 TIER = "fast"  # pure functions over in-memory records; the fallback test reads two temporary files
 
@@ -151,15 +152,16 @@ class AdmissionChargeTest(unittest.TestCase):
     def test_a_suite_check_kind_with_fewer_than_five_records_keeps_its_20_gib_charge_and_the_fifth_measures_it(self) -> None:
         history = [{**record(["just", "test"], 3.0, ago(hours=step + 1)), "kind": "lite-checks"} for step in range(5)]
         history += [{**record(["just", "test"], 3.0, ago(hours=step + 1)), "kind": "prove"} for step in range(4)]
-        history += [{**record(["just", "test"], 3.0, ago(hours=step + 1)), "kind": "shoot"} for step in range(4)]
+        history += [{**record(["just", "test"], 1.0, ago(hours=step + 1)), "kind": "shoot"} for step in range(5)]
         now = NOW.timestamp()
         for count in range(1, 5):
-            table = build_budget.charges(history[:count] + history[5:], now)
+            table = build_budget.charges(history[:count] + history[5:9] + history[9:9 + count], now)
             self.assertEqual(table["lite-checks"], 20 * GIB, count)  # a first record is no measure: still the suite-check charge
             self.assertEqual(table["prove"], 8 * GIB, count)  # any other kind is still 8 GiB
             self.assertEqual(table["shoot"], 3 * GIB, count)  # a screenshot step with fewer than five records keeps its 3 GiB
             self.assertEqual(build_budget.Admission(30 * GIB, table).charge("lite-checks"), 20 * GIB, count)
         self.assertEqual(build_budget.charges(history, now)["lite-checks"], 3 * GIB)  # the fifth record measures it
+        self.assertEqual(build_budget.charges(history, now)["shoot"], 1 * GIB)  # so does the fifth screenshot record: 1 GiB, not the 3 GiB fallback
 
     def test_the_five_suite_running_check_kinds_are_charged_20_gib_the_screenshot_kinds_shoot_and_reshoot_3_gib_and_every_other_unmeasured_kind_8_gib(self) -> None:
         admission = build_budget.Admission(30 * GIB)
@@ -169,7 +171,7 @@ class AdmissionChargeTest(unittest.TestCase):
             self.assertEqual(admission.charge(kind), 3 * GIB, kind)
         for kind in ("prove", "lite-reprove", "session", "no-such-kind"):
             self.assertEqual(admission.charge(kind), 8 * GIB, kind)
-        look = json.loads((Path(__file__).resolve().parents[1] / "python/agent_tools/delivery/procedures/look.json").read_text("utf-8"))
+        look = json.loads((PROCEDURES / "look.json").read_text("utf-8"))
         self.assertEqual({step["id"] for step in look["steps"] if step.get("heavy") and step.get("command") == "look-shoot"},
                          build_budget.SCREENSHOT_KINDS)  # a renamed step would silently go back to 8 GiB
 
