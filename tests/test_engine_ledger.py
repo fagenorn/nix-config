@@ -336,6 +336,41 @@ class EventShapeTest(unittest.TestCase):
             with self.assertRaises(LedgerError):
                 engine_ledger.load_events(path, engine_ledger.READ_BY_CODE)
 
+    def test_a_table_lacking_any_member_the_code_reads_is_refused_when_loaded(self):
+        shipped = json.loads((DELIVERY / "ledger_events.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.json"
+            for kind, read in engine_ledger.READ_BY_CODE.items():
+                for member in sorted(read):
+                    with self.subTest(kind=kind, member=member):
+                        table = json.loads(json.dumps(shipped))
+                        table["members"][kind].remove(member)
+                        path.write_text(json.dumps(table), encoding="utf-8")
+                        with self.assertRaises(LedgerError):
+                            engine_ledger.load_events(path, engine_ledger.READ_BY_CODE)
+                with self.subTest(kind=kind, member=None):
+                    table = json.loads(json.dumps(shipped))
+                    del table["members"][kind]
+                    table["optional"].pop(kind, None)
+                    path.write_text(json.dumps(table), encoding="utf-8")
+                    with self.assertRaises(LedgerError):
+                        engine_ledger.load_events(path, engine_ledger.READ_BY_CODE)
+
+    def test_read_by_code_names_every_member_the_ledger_module_reads_without_a_guard(self):
+        """Each `event["member"]` subscript in `engine_ledger.py` (a literal key on an event variable) is a member
+        some event type must carry, so a reader added later cannot read a member the table need not hold."""
+        events = {"event", "e", "last", "entered"}  # the names the module binds events to
+        guarded = {"grant"}  # read only under `"grant" in event`
+        universal = {"event", "at"}  # every event carries these (`validate_event`)
+        tree = ast.parse((DELIVERY / "engine_ledger.py").read_text(encoding="utf-8"))
+        read = {node.slice.value for node in ast.walk(tree)
+                if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load)
+                and isinstance(node.value, ast.Name) and node.value.id in events
+                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)}
+        named = set().union(*engine_ledger.READ_BY_CODE.values())
+        self.assertEqual(read - universal - guarded - named, set())
+        self.assertTrue({"step", "visit", "pid", "wall_seconds", "child", "need"} <= read)  # the scan found the reads
+
     def test_a_review_round_holds_a_list_of_findings(self):
         round_ = EXAMPLES["review_round"]
         self.assertEqual(engine_ledger.validate_event({**round_, "findings": []}),

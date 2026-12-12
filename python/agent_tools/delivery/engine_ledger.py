@@ -118,23 +118,31 @@ def _strict_load(path: Path) -> object:
         raise LedgerError(f"cannot read {path.name}: {error}") from error
 
 
-# The members of each event type this module reads without a default (`validate_event`, `summarize`, the
-# result check): a table lacking one of these types or members is refused when loaded.
+# The members of each event type that this module and the modules reading the ledger take without a default
+# (`validate_event`, `fold`, `reports`, the resume, round and tally readers): a table lacking one of these types or
+# members is refused when loaded. `step` is listed for every type that may carry a `visit`, since `fold` reads it
+# whenever a `visit` is present.
 READ_BY_CODE: Mapping[str, frozenset[str]] = {
     "step_entered": frozenset(("step", "visit", "stage")),
-    "session_starting": frozenset(("session", "role", "account")),
-    "session_resuming": frozenset(("session",)),
-    "session_answered": frozenset(("session", "account")),
-    "result_stored": frozenset(("step", "visit", "result")),
-    "outcome_graded": frozenset(("outcome",)),
-    "transition_taken": frozenset(("outcome",)),
+    "session_starting": frozenset(("step", "visit", "session", "role", "account")),
+    "process_started": frozenset(("step", "visit", "pid", "started")),
+    "process_stopped": frozenset(("step", "visit")),
+    "session_resuming": frozenset(("step", "visit", "session", "attempt")),
+    "session_answered": frozenset(("step", "visit", "session", "account")),
+    "result_stored": frozenset(("step", "visit", "result", "wall_seconds", "turns", "tokens", "spend_usd")),
+    "outcome_graded": frozenset(("step", "visit", "outcome")),
+    "transition_taken": frozenset(("step", "visit", "outcome")),
     "wait_started": frozenset(("wait", "until")),
     "wait_ended": frozenset(("wait",)),
-    "stop_reached": frozenset(("stop",)),
-    "call": frozenset(("index", "items")),
-    "answer_unread": frozenset(("stop",)),
-    "run_continued": frozenset(),
+    "stop_reached": frozenset(("step", "stop", "need")),
+    "call": frozenset(("step", "visit", "child", "index", "items")),
+    "keep_alive_ran": frozenset(("step", "visit")),
+    "run_continued": frozenset(("step",)),
+    "procedure_reentered": frozenset(("step",)),
+    "engine_reloading": frozenset(("from",)),
     "run_reloaded": frozenset(),
+    "review_round": frozenset(("stop",)),
+    "answer_unread": frozenset(("stop",)),
     "run_done": frozenset(),
     "run_started": frozenset(("trials",)),
 }
