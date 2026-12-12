@@ -1231,7 +1231,10 @@ class ScreenshotFixtureTest(unittest.TestCase):
         self.assertIsNone(reads["work-idle"]["kind"])
         for name in ("work-failed", "work-idle"):
             self.assertIsNotNone(reads[name]["next_at"])
-        self.assertEqual(err.getvalue().splitlines(), ["console: probe_failed work-failed timed_out"])
+        lines = err.getvalue().splitlines()  # the close of a console under two minutes old writes the one start line (#2728): the probe line is the rest
+        [start_line] = [line for line in lines if line.startswith("console: start ")]
+        self.assertRegex(start_line, r"^console: start closed at=")
+        self.assertEqual([line for line in lines if line != start_line], ["console: probe_failed work-failed timed_out"])
 
     def test_the_desk_busy_idle_state_seeds_a_busy_and_an_idle_sprint_with_manager_readings(self) -> None:
         self.assertEqual(shots.STATES.index(DESK_BUSY_IDLE_STATE), shots.STATES.index("desk-lanes") + 1)
