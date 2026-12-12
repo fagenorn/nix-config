@@ -1,4 +1,4 @@
-"""The rate limits on a person's project questions (#2625, ADR-console-135).
+"""The rate limits on a person's project questions (#2625, ADR-console-136).
 
 Why. A question starts a Claude session that costs money, so one person may have one question running, at most
 `HOUR_QUESTIONS` questions and `HOUR_DEEP` deeper ones (Dig deeper) in the trailing hour. The limits are
@@ -14,7 +14,7 @@ computer's time by default), when the next question is allowed: for a running qu
 (its asked time plus the session's own time limit), for an hourly limit an hour after the oldest question
 counted. A row whose `asked_at` is not a timestamp with an offset is not counted.
 
-The money ceiling (#2625, ADR-console-135). `budget_refusal(questions, spend_view, by, now, zone)` takes every
+The money ceiling (#2625, ADR-console-136). `budget_refusal(questions, spend_view, by, now, zone)` takes every
 asked row whose `asked_at` falls on `now`'s date in `zone` (None: this computer's own zone, so the day starts at
 its local midnight, not the UTC key's) and counts the dollars of the row's `session_id` summed over every day of
 the spend view's `session` dimension: a question has one session (ADR-console-062) that ends within its time

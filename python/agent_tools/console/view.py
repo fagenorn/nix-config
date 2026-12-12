@@ -3032,7 +3032,7 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     only their own threads (`guest.own_questions`), so there every thread is theirs to continue. A thread carries its last
     question's log `last_seq`, which orders threads of different projects asked within one millisecond. On a
     colleague's view a failed or timed-out question says only its state: the reason the console stored may name an
-    account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-135).
+    account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-136).
     """
     deep_text = _deep_text(questions, spend)
     groups = project_question.threads(questions)

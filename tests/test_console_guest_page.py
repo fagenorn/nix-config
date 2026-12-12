@@ -398,7 +398,7 @@ OWNER_FRAME = {
 GUEST_STEPS = [START, {"frame": OWNER_FRAME}]
 KEYS = [{"focus": True}, {"clock": 10000}, {"blur": True}, {"key": "a"}, {"key": "g"}, {"clock": 40000}]
 CONTROLS = {"button", "input", "textarea", "select"}
-CHAT_CONTROLS = {"chat-project", "chat-text", "chat-send", "chat-close", "chat-ask", "ask-open"}  # the chat box (#2625, ADR-console-135)
+CHAT_CONTROLS = {"chat-project", "chat-text", "chat-send", "chat-close", "chat-ask", "ask-open"}  # the chat box (#2625, ADR-console-136)
 SECOND_PERSON = re.compile(r"\byour?\b", re.IGNORECASE)
 SENTENCES = [
     value.format_map(defaultdict(lambda: "Which store?"))
@@ -450,7 +450,7 @@ class GuestPageTest(unittest.TestCase):
         for n in shown:
             if n["tag"] == "a":
                 self.assertTrue((n["href"] or "").startswith("https:"), n)
-            # the chat box's fixed Ask button is the one primary control a guest has (#2625, ADR-console-135)
+            # the chat box's fixed Ask button is the one primary control a guest has (#2625, ADR-console-136)
             self.assertFalse(has_class(n, "needs") or (has_class(n, "btn-primary") and not has_class(n, "chat-ask")), n)
         primary = [n for n in shown if has_class(n, "btn-primary")]
         self.assertEqual([role(n["cls"]) for n in primary], ["chat-ask"])

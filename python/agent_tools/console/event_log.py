@@ -86,7 +86,7 @@ view's questions (#1177).
 text-free record that the owner deleted a question thread, and is in `KEPT_KINDS`.
 A record may also hold `asked`, a list of the deleted questions' text-free asking facts (`question_id`, `asked_at`, and
 `by`, `deep`, `session_id` when set), which `project_question.gone_questions` folds so that the limits of `question_limits`
-count a deleted question still (#2625, ADR-console-135).
+count a deleted question still (#2625, ADR-console-136).
 `EventLog.delete_question_thread` writes it and removes, in one transaction, the asked and answered
 rows of that project whose `question_id` it names. Schema 12 gives the delete trigger exactly one
 exception to its two refusals: a row of the asked or answered kind whose `question_id` is a string may
@@ -117,8 +117,10 @@ console's give-up that opens an item for the owner) and `SPRINT_CONTINUED` (`spr
 owner's answer to it; the console also writes it, #2400 and #2418). Like the other manager rows they are not in `KEPT_KINDS`. `MANAGER_STARTED` carries `continued: true` (#2418)
 when it is a takeover of a marked sprint: the console's `sprint.continued` row is right before it in the same append, and the digest says so in one line. `MANAGER_HELD`
 (`manager.held`, `{sprint_id, goal, reason}`) says why a takeover was dropped when only the fresh
-registry listing, and no session the console holds, carries the manager's name; the digest and the
-sprint fold ignore it. `MANAGER_PROGRESSED` (`manager.progressed`, `{sprint_id}`, #2399) is the console's
+registry listing, and no session the console holds, carries the manager's name; the digest ignores it,
+and so does the sprint fold unless the row carries a string `low_allowance` (issue 2488): that row records
+that the early move of that warning key was called off, and the fold keeps the key in
+`SprintState.low_cancelled`. `MANAGER_PROGRESSED` (`manager.progressed`, `{sprint_id}`, #2399) is the console's
 own row that a no-progress card is no longer true: the manager answered or a delivery moved after the
 card's window start. The sprint fold clears the card and the nudge count on it as it does on
 `SPRINT_CONTINUED`, but it is not the owner's answer, so the digest and the thread ignore it. It is
@@ -600,7 +602,7 @@ class EventLog:
         sequence of distinct non-empty ids raises `ValueError` and writes nothing. A non-empty `asked` (the
         thread's text-free asking facts, `project_question.asking_facts`: the question id, its time, the asker, the session and the Dig deeper flag, kept
         indefinitely) is kept in the record as `asked`, so the rate and money limits still count the deleted questions after a restart (#2625,
-        ADR-console-135); a fact that is not a `_asking_fact` for one of `question_ids`, or names a question twice, raises `ValueError` and writes nothing.
+        ADR-console-136); a fact that is not a `_asking_fact` for one of `question_ids`, or names a question twice, raises `ValueError` and writes nothing.
         """
         ids = list(question_ids)
         if (not isinstance(project, str) or not project

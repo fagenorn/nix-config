@@ -2755,7 +2755,7 @@ class QuestionCase(Case):
         """The service; `share` lists the guests (by `visitor` name) the owner has shared `WHY` with, on this tailnet (#2625).
 
         `first_read` (default) gives the service the spend view its first read would have built: a question that ended
-        with no view at all holds the next until one lands (ADR-console-135), so a test of anything else starts past it.
+        with no view at all holds the next until one lands (ADR-console-136), so a test of anything else starts past it.
         """
         support.write_registry(self.registry, support.entries(2))
         support.sign_in(self.store, "work")
@@ -3925,7 +3925,7 @@ class QuestionThreadServiceTest(QuestionCase):
 
 
 class QuestionLimitServiceTest(QuestionCase):
-    """A person's questions are limited by what the folded rows say, before any session (#2625, ADR-console-135)."""
+    """A person's questions are limited by what the folded rows say, before any session (#2625, ADR-console-136)."""
 
     def local(self, moment):
         return datetime.fromtimestamp(moment).astimezone().strftime("%H:%M")
@@ -4244,7 +4244,7 @@ class QuestionDeleteServiceTest(QuestionCase):
         other = svc.ask_project_question(WHY, "OTHER-QUESTION-TEXT?")
         svc.delete_question_thread(WHY, first)
         rows = self.question_rows()
-        kind, project, record = rows[-1]  # ids and the asking facts the limits keep, no text (ADR-console-135)
+        kind, project, record = rows[-1]  # ids and the asking facts the limits keep, no text (ADR-console-136)
         facts = record.pop("asked")
         self.assertEqual((kind, project, record), (
             "project_question.deleted", WHY, {"question_ids": [first, follow], "thread_id": first}))

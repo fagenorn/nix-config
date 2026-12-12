@@ -600,7 +600,7 @@ def session_profile(capacity: Mapping, last_use: Mapping[str, str], starter: str
     """The profile a new session starts under: the pinned one with room, else the `starter`'s own account with room, else the best with room.
 
     With `own_first` the `starter`'s own account with room is chosen ahead of the pin (a guest's question is asked
-    on their own account whenever it has room, ADR-console-135); the pin, then the pool, serve one with none.
+    on their own account whenever it has room, ADR-console-136); the pin, then the pool, serve one with none.
     """
     live = [entry for entry in capacity["profiles"]
             if not (entry.get("excluded") or entry.get("duplicate_of"))]
