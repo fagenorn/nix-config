@@ -11176,9 +11176,21 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         for step, sprint_id in jobs:
             self._dispatch_revive(step, sprint_id)
 
-    def _low_keys(self, view: Mapping, profile: str) -> tuple[str, ...]:
-        """The warning keys of the account `profile` runs under in `view` (`low_allowance.warning_keys`), `()` when it has room."""
+    def _own_unknown(self, view: Mapping, profile: str) -> dict | None:
+        """The entry of `profile`'s own counted reading (`capacity.counted_reading`, before `capacity_view` gives a profile
+        its account's newest) with the view's account, when that reading has a week and no week reset time, else None."""
         entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
+        own = capacity.profile_capacity(profile, capacity.counted_reading(self._capacity, profile, self._signins.get(profile)),
+                                        self._clock())
+        if entry is None or own["week_left"] is None or own["week_reset"] is not None:
+            return None
+        return {**own, "account": entry["account"]}
+
+    def _low_keys(self, view: Mapping, profile: str) -> tuple[str, ...]:
+        """The warning keys of the account `profile` runs under in `view` (`low_allowance.warning_keys`), `()` when it has room.
+        A profile whose own reading has no week reset is judged by that reading, not by its account's newest in `view`
+        (a profile signed into the same account reads another number): one warning per drop of its own reading."""
+        entry = self._own_unknown(view, profile) or next((e for e in view["profiles"] if e["profile"] == profile), None)
         return low_allowance.warning_keys(entry, capacity.move_account(view, self._capacity, self._signins, profile)[1])
 
     def _low_move(self, sprint: sprints.SprintState, token: object = None) -> str | None:
@@ -11217,8 +11229,8 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
                 continue
             if view is None:
                 view = capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins)
-            entry = next((e for e in view["profiles"] if e["profile"] == profile), None)
-            for key in low_allowance.ended_keys(entry, capacity.move_account(view, self._capacity, self._signins, profile)[1]):
+            for key in low_allowance.ended_keys(self._own_unknown(view, profile),
+                                                capacity.move_account(view, self._capacity, self._signins, profile)[1]):
                 if low_allowance.find(sprint, (key,)) is not None:  # the manager's own profile reads above 15 percent again: its next drop is warned
                     rows.append((MANAGER_HELD, sprint.project_id, {
                         "sprint_id": sprint.sprint_id, "goal": sprint.goal, "reason": LOW_PERIOD_ENDED, sprints.LOW_ENDED: key}))

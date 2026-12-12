@@ -358,6 +358,24 @@ class LowAllowanceTest(IdleCase):
         self.assertEqual(len(self.warnings()), 1)
         self.assertEqual(len(self.relays()), 1)
 
+    def test_a_profile_signed_into_the_managers_account_reading_above_15_percent_on_alternate_polls_does_not_repeat_the_warning(self):
+        """work (the manager's) reads 14 percent with no reset time on every poll, and home, signed into the same account,
+        reads 60 percent on every other poll: the capacity view shows the account's newest reading, so its entry for work
+        alternates 14 and 60, but work's own reading never rises: exactly one warning over six polls and no early move."""
+        svc, sid = self.started(home=0.40, stopper=self.stopper)
+        self.listed["s-1"] = self.observed(sid=sid)
+        self.append(svc, [(signin.READING, None, {"profile": name, "state": "signed_in", "ends_at": None,
+                                                  "account": "acct-1", "account_seq": 0}) for name in ("work", "home")])
+        for number, seconds in enumerate((10, 20, 30, 40, 50, 60)):
+            rows = [(capacity.READING, None, {"profile": "work", "account": "acct-1", **self.weekly(0.86, None)})]
+            if number % 2:
+                rows.append((capacity.READING, None, {"profile": "home", "account": "acct-1", **self.weekly(0.4, None)}))
+            self.append(svc, rows)
+            self.poll(svc, seconds)
+        self.assertEqual(len(self.warnings()), 1)
+        self.assertEqual(self.stops, [])
+        self.assertEqual([r for r in self.rows("manager.held") if "low_ended" in r], [])
+
     def test_a_reading_with_a_reset_time_after_one_without_is_its_own_warning_and_its_early_move_waits_for_it(self):
         svc, sid = self.started(home=0.40, stopper=self.stopper)
         self.listed["s-1"] = self.observed(sid=sid)
