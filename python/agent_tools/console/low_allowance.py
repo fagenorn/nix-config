@@ -21,8 +21,9 @@ REPORT_WAIT_SECONDS = 600
 
 WARNING_TEXT = (
     "Low-allowance warning: the account this session runs under is about to run out of its weekly allowance. "
-    "Run `sprint report` now with every issue's stage and status. The console then moves this session to another "
-    "account and resumes it there.")
+    "Run `sprint report` now with every issue's stage and status, then end your turn and start no new delivery until "
+    "this session is moved. The console moves it to another account that has room and resumes it there; it makes no "
+    "promise of a move when no other account has room.")
 
 
 def warning_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ...]:

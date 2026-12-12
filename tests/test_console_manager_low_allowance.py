@@ -5,12 +5,15 @@ Run: just agent-workflow-tests
 """
 from dataclasses import replace
 from datetime import datetime, timezone
+from unittest import mock
 
 from .test_console_idle_service import IdleCase
-from agent_tools.console import capacity, signin
+from agent_tools.console import capacity, engine_runs, revive, signin
+from agent_tools.delivery.engine_ledger import RunState
 
 from .test_console_reports import REPORT
-from .test_console_revive_service import FAR, T0
+from .test_console_messages import PARTS
+from .test_console_revive_service import FAR, GOAL, T0
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
 
 TIER = "fast"  # a local service on a free port and its sqlite log
@@ -40,6 +43,20 @@ class LowAllowanceTest(IdleCase):
         svc.poll_sessions()
         return svc, sid
 
+    def restarted(self, **overrides):
+        """A second service over the same store and registry, as after a restart of the console."""
+        dirs = self.profiles(work=None, home=None)
+        self.svc = svc = self.begin(profile_dirs=list(dirs.values()), **overrides)
+        return svc
+
+    def engine(self, svc, **members):
+        """The one engine run the manager `s-1` started, as the next engine poll reads it (`members` replace the moving run's)."""
+        run = RunState(**{"run": "12-20261121T160000Z-ab12", "project": "owner/p01", "issue": 12, "stage": "building",
+                          "step": None, "wait": None, "stop": None, "done": False, "last_event": self.log_clock(), "process": None,
+                          "alive": False, "engine_alive": True, "starter": "s-1", **members})
+        svc._engine = mock.Mock(poll=lambda: engine_runs.EnginePoll((run,), ()))
+        svc.poll_engine_runs()
+
     def test_a_manager_at_14_percent_is_warned_once_per_reset_period(self):
         svc, sid = self.started(home=0.40)
         for seconds in (10, 20, 30):
@@ -51,7 +68,8 @@ class LowAllowanceTest(IdleCase):
         (row,) = self.warnings()
         self.assertEqual(row["sprint_id"], sid)
         self.assertTrue(row["text"].startswith("Low-allowance warning:"))
-        for needle in ("sprint report", "another account", "weekly allowance"):
+        for needle in ("sprint report", "weekly allowance", "end your turn", "start no new delivery", "until this session is moved",
+                       "no promise of a move when no other account has room"):
             self.assertIn(needle, row["text"])
         reset = datetime.fromtimestamp(FAR, timezone.utc).isoformat()
         self.assertTrue(row["low_allowance"].endswith("@" + reset), row["low_allowance"])
@@ -78,9 +96,9 @@ class LowAllowanceTest(IdleCase):
         self.assertEqual(len(self.warnings()), 1)
         self.assertEqual(len(self.relays()), 1)
 
-    def stoppable(self, home, read=True):
+    def stoppable(self, home, read=True, **overrides):
         """`started` with a stopper and the manager listed idle on `work`, warned at 10 seconds and, with `read`, having read it."""
-        svc, sid = self.started(home, stopper=self.stopper)
+        svc, sid = self.started(home, stopper=self.stopper, **overrides)
         self.listed["s-1"] = self.observed(sid=sid)
         self.read(svc, 0.86, home)
         self.poll(svc, 10)
@@ -201,3 +219,123 @@ class LowAllowanceTest(IdleCase):
                     self.poll(svc, seconds)
                 self.assertEqual([n.route for n in self.nudges if n.route == "wake"], ["wake"])
                 self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+
+    def test_a_warned_manager_with_its_warning_unread_at_the_revival_limit_is_woken_in_place(self):
+        svc, sid = self.stoppable(0.40, read=False)
+        self.append(svc, [("manager.woken", "owner/p01", {
+            "sprint_id": sid, "goal": GOAL, "session_id": "s-1", "ok": True, "back": True})] * revive.LIMIT)
+        for seconds in (310, 610, 620, 1500):
+            self.poll(svc, seconds)
+        self.assertEqual([n.route for n in self.nudges if n.route == "wake"], ["wake"])  # the wake's own stop, then no move
+        self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+
+    def test_a_warned_manager_whose_engine_run_is_moving_or_waiting_is_moved_once_the_run_ends(self):
+        for name, members in (("moving", {}), ("waiting", {"wait": {"wait": "host-slot", "until": None, "since": "2027-01-15T07:59:00Z"}})):
+            with self.subTest(name):
+                self.setUp()
+                svc, sid = self.stoppable(0.40)
+                self.engine(svc, **members)
+                for seconds in (310, 10 + 600, 1500):
+                    self.poll(svc, seconds)
+                self.assertEqual(self.stops, [])
+                self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+                self.engine(svc, done=True)
+                self.poll(svc, 1510)
+                self.assert_moved(svc)
+
+    def test_a_warned_manager_whose_sprint_is_paused_or_waits_is_not_moved_until_it_is_not(self):
+        until = (datetime.fromtimestamp(T0 + 5000, timezone.utc)).isoformat()
+        for name, stated in (("paused", {"paused": "freeing an account"}),
+                             ("a stated wait", {"wait_until": until, "wait_reason": "the reset"})):
+            with self.subTest(name):
+                self.setUp()
+                svc, sid = self.stoppable(0.40)
+                self.report(svc, sid, 20)
+                self.now[0] = T0 + 30
+                svc.send_report(sid, self.secret(sid), {**REPORT, "status": "holding", **stated})
+                for seconds in (40, 10 + 600, 1500):
+                    self.poll(svc, seconds)
+                self.assertEqual(self.stops, [])
+                self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+                self.now[0] = T0 + 1600
+                svc.send_report(sid, self.secret(sid), {**REPORT, "status": "released"})
+                self.poll(svc, 1610)
+                self.assert_moved(svc)
+
+    def test_an_early_move_is_no_revival_of_the_three_an_hour(self):
+        svc, sid = self.stoppable(0.40)
+        self.poll(svc, 10 + 600)
+        self.assert_moved(svc)
+        state = svc._sprints[sid]
+        self.assertEqual([r.early for r in state.revivals], [True])
+        self.assertEqual(revive.counted(state, int((T0 + 700) * 1000)), 0)
+
+    def test_a_called_off_early_move_is_not_tried_again_and_stays_called_off_after_a_restart(self):
+        svc, sid = self.stoppable(0.40, listing=self.hooked_listing())
+        self.sid = sid
+        self.on_listing = lambda: svc.set_exclusion("home", True)  # the only target loses its room before the stop
+        self.poll(svc, 10 + 600)
+        self.assertEqual(self.stops, [])
+        (held,) = [r for r in self.rows("manager.held") if "low_allowance" in r]
+        self.assertEqual(svc._sprints[sid].low_cancelled, (held["low_allowance"],))
+        svc.set_exclusion("home", False)
+        self.poll(svc, 10 + 700)
+        self.assertEqual(self.stops, [])
+        again = self.restarted(stopper=self.stopper, listing=lambda: dict(self.listed))
+        self.assertEqual(again._sprints[sid].low_cancelled, (held["low_allowance"],))
+        self.read(again, 0.86, 0.40)
+        self.poll(again, 10 + 800)
+        self.assertEqual(self.stops, [])
+        self.assertEqual([c.profile for c in self.launches.calls], ["work"])
+
+    def test_a_restart_sends_no_second_warning(self):
+        svc, sid = self.started(home=0.40)
+        self.read(svc, 0.86, 0.40)
+        self.poll(svc, 10)
+        self.assertEqual(len(self.warnings()), 1)
+        self.nudges.clear()
+        again = self.restarted()
+        self.read(again, 0.86, 0.40)
+        for seconds in (20, 30):
+            self.poll(again, seconds)
+        self.assertEqual(len(self.warnings()), 1)
+        self.assertEqual(self.relays(), [])
+
+    def test_a_warning_under_an_unknown_week_reset_does_not_silence_the_warning_of_a_known_one(self):
+        svc, sid = self.started(home=0.40)
+        self.read(svc, 0.86, 0.40, reset=None)
+        self.poll(svc, 10)
+        self.assertTrue(self.warnings()[0]["low_allowance"].endswith("@unknown"))
+        self.read(svc, 0.86, 0.40, reset=FAR + WEEK)
+        self.poll(svc, 20)
+        rows = self.warnings()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[1]["low_allowance"].endswith("@" + datetime.fromtimestamp(FAR + WEEK, timezone.utc).isoformat()))
+
+    def test_several_managers_on_one_low_account_are_each_warned_once_and_each_moves_to_the_account_with_most_room(self):
+        dirs = self.profiles(work=None, home=None)
+        svc = self.begin(profile_dirs=list(dirs.values()), stopper=self.stopper)
+        self.svc = svc
+        first = self.arrive(svc)
+        second = svc.state_goal("owner/p01", "make the exporter resumable")
+        self.queued.run_next()
+        self.append(svc, [("session.seen", "owner/p01", {
+            "session_id": "s-2", "cwd": "/srv/p01", "repo": "/srv/p01", "state": "idle", "name": self.name(second),
+            "profile": "work"})])
+        svc.send_brief(second, self.secret(second), PARTS)
+        svc.approve_brief("owner/p01", second, 1)
+        svc.send_report(second, self.secret(second), REPORT)
+        self.drain()
+        self.listed["s-1"] = self.observed(sid=first)
+        self.listed["s-2"] = self.observed("s-2", sid=second)
+        self.read(svc, 0.86, 0.40)
+        svc.poll_sessions()
+        self.poll(svc, 10)
+        self.assertEqual(sorted(row["sprint_id"] for row in self.warnings()), sorted((first, second)))
+        for sprint_id in (first, second):
+            self.append(svc, [("sprint.read", "owner/p01", {
+                "sprint_id": sprint_id, "through": svc._sprints[sprint_id].messages[-1].message_id})])
+        self.poll(svc, 10 + 600)
+        self.assertEqual(sorted((session, profile) for session, profile, _ in self.stops), [("s-1", "work"), ("s-2", "work")])
+        self.assertEqual([c.profile for c in self.launches.calls][-2:], ["home", "home"])
+        self.assertEqual(len(self.warnings()), 2)

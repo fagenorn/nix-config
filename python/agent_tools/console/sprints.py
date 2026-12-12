@@ -152,9 +152,11 @@ failed or waiting row says `"takeover": true` (exactly true; any other value or 
 `manager.woken` (a string `session_id`, a bool `ok`, a `back` member that is absent or a bool; a
 `back` that is not a bool makes the row malformed) appends `Revival(at, WAKE, ok, reason, back)`,
 `reason` the row's string `reason` when `ok` is false and else `None`, `back` true only when the row
-says so. A valid `manager.started` that is a takeover appends `Revival(at, TAKEOVER, True)` and a
-valid `manager.failed` that is a takeover appends `Revival(at, TAKEOVER, False, reason)`; a
-`manager.waiting` appends none (a wait started nothing). Every valid `manager.started` also clears
+says so. A valid `manager.started` that is a takeover appends `Revival(at, TAKEOVER, True)` (with `early` true when the
+row carries a string `low_allowance`, the early move of issue 2488, which `revive.counted` leaves out of the 3 an hour) and a
+valid `manager.failed` that is a takeover appends `Revival(at, TAKEOVER, False, reason)` (`early` likewise); a
+`manager.waiting` appends none (a wait started nothing). A `manager.held` with a string `low_allowance` (issue 2488: the
+early move of that warning key was called off) adds the key to `SprintState.low_cancelled`; one without it changes nothing. Every valid `manager.started` also clears
 `stalled` and `stalled_at` and sets `manager_short_id` to `manager.launched_short_id` of its `short_id`,
 which no other row changes (`manager.is_manager_session` reads it). A `manager.stalled` with a string `reason` sets `stalled` to it and
 `stalled_at` to the row's `at`; while the sprint is stalled a valid `manager.failed` replaces
@@ -817,7 +819,7 @@ from agent_tools.console.action_card import ActionPermitRequest, QuestionAction
 from agent_tools.console.deliveries import DELIVERY_SEEN
 from agent_tools.console.event_log import (BRIEF_APPROVED, BRIEF_REPLIED, BRIEF_SENT, FAULT_DECLARED,
                                            FAULT_WITHDRAWN, GOAL_STATED,
-                                           GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_NO_PROGRESS,
+                                           GOAL_WITHDRAWN, LOOK_RECORDED, MANAGER_FAILED, MANAGER_HELD, MANAGER_NO_PROGRESS,
                                            MANAGER_NUDGED, MANAGER_PROGRESSED, MANAGER_STALLED, MANAGER_STARTED,
                                            MANAGER_STOP_FAILED, MANAGER_STOPPED, MANAGER_WAITING,
                                            MANAGER_WOKEN, NOTICE_NUDGED, NOTICE_POSTED,
@@ -1270,6 +1272,7 @@ class Revival:
     ok: bool
     reason: str | None = None
     back: bool = False
+    early: bool = False  # the early move of issue 2488, which `revive.counted` leaves out
 
 
 @dataclass(frozen=True)
@@ -1444,6 +1447,7 @@ class SprintState:
     faults: tuple[LiveFault, ...] = ()
     manager_short_id: str | None = None
     holds: tuple[Hold, ...] = ()
+    low_cancelled: tuple[str, ...] = ()  # the warning keys whose early move was called off (issue 2488)
 
     @property
     def state(self) -> str:
@@ -3494,7 +3498,8 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     if event.kind == MANAGER_STARTED:
         profile, name = payload.get("profile"), payload.get("session_name")
         if isinstance(profile, str) and isinstance(name, str):
-            revivals = state.revivals + ((Revival(event.at, TAKEOVER, True),) if takeover else ())
+            revivals = state.revivals + ((Revival(event.at, TAKEOVER, True, early=isinstance(
+                payload.get(LOW_ALLOWANCE), str)),) if takeover else ())
             seen_after = payload.get("seen_after")
             current = (_id(seen_after) and state.manager_seen_seq is not None
                        and state.manager_seen_seq > seen_after)
@@ -3506,7 +3511,8 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
     elif event.kind == MANAGER_FAILED:
         reason = payload.get("reason")
         if isinstance(reason, str):
-            revivals = state.revivals + ((Revival(event.at, TAKEOVER, False, reason),) if takeover else ())
+            revivals = state.revivals + ((Revival(event.at, TAKEOVER, False, reason, early=isinstance(
+                payload.get(LOW_ALLOWANCE), str)),) if takeover else ())
             return replace(state, manager=Manager(FAILED, event.at, reason=reason, takeover=takeover),
                            revivals=revivals,
                            stalled=reason if state.stalled is not None else None)
@@ -3529,6 +3535,10 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
         reason = payload.get("reason")
         if isinstance(reason, str):
             return replace(state, stalled=reason, stalled_at=event.at)
+    elif event.kind == MANAGER_HELD:
+        key = payload.get(LOW_ALLOWANCE)
+        if isinstance(key, str) and key not in state.low_cancelled:
+            return replace(state, low_cancelled=(*state.low_cancelled, key))
     return state
 
 
@@ -3707,7 +3717,7 @@ def sprint_states(events: Iterable[Event],
         elif event.kind in (MANAGER_STOPPED, MANAGER_STOP_FAILED) and sprint_id in folded:
             folded[sprint_id] = _folded_stop(folded[sprint_id], event)
         elif event.kind in (MANAGER_STARTED, MANAGER_FAILED, MANAGER_WAITING, MANAGER_WOKEN,
-                            MANAGER_STALLED) and sprint_id in folded:
+                            MANAGER_STALLED, MANAGER_HELD) and sprint_id in folded:
             folded[sprint_id] = _folded_manager(folded[sprint_id], event)
             if event.kind == MANAGER_WOKEN:
                 folded[sprint_id] = _folded_permission(folded[sprint_id], event)

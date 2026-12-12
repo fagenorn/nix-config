@@ -1949,7 +1949,7 @@ every listed session carrying the manager's name through `_stop_one`, off the lo
 conclusive listing again. It launches only when that listing shows neither the name nor a session it
 stopped, no folded session of that name is left unstopped, and the move still holds; the same is checked
 again after the permission read, with a fresh conclusive listing. Nothing listed to stop only releases it, unless the owner asked for the move.
-An early move (issue 2488, ADR-console-134, `low_allowance`) uses the same reservation before the account is out: when the account the manager runs under still reads 15 percent or less left and not out, the sprint holds the warning of its key, a report is newer than the warning or 10 minutes have passed since it, and that key's early move was not called off (`_low_move`; a called-off one is kept in `_low_cancelled`, by sprint and key, not in `_move_cancelled`), a listed idle or limit manager is moved with no cause for it, to the account with the most room that reads more than 15 percent left (`_move_target` with `low`); with none, nothing is reserved.
+An early move (issue 2488, ADR-console-134, `low_allowance`) uses the same reservation before the account is out: when the account the manager runs under still reads 15 percent or less left and not out, the sprint holds the warning of its key, a report is newer than the warning or 10 minutes have passed since it, and that key's early move was not called off (`_low_move`; a called-off one is kept in the sprint's `low_cancelled` by its key (a `manager.held` row with `low_allowance`, so a restart keeps it), not in `_move_cancelled`; a paused or waiting sprint, and one whose manager started an engine run still moving or waiting, is not moved early; the `manager.started` of an early move carries `low_allowance` and is no revival of the 3 an hour), a listed idle or limit manager is moved with no cause for it, to the account with the most room that reads more than 15 percent left (`_move_target` with `low`); with none, nothing is reserved.
 On each poll `revive()` first records `sprint.continued {sprint_id, goal}` by the console for each open sprint whose
 `no_progress_at` is set, whose manager's account is read as having room now (`_quota_wait` is None and a reading of it, so a profile the
 console lacks never counts) and whose `capacity.account_out_through` (the out stretches of the profiles on the manager's account,
@@ -4978,6 +4978,7 @@ class _ListedMoveReservation(_TakeoverReservation):
         self.low = low
 
 
+LOW_MOVE_CALLED_OFF = "the early move for a low allowance no longer holds"
 MOVE_NOT_STARTED = "the manager could not be started again after its account was signed out or removed"
 
 
@@ -5359,7 +5360,6 @@ class ConsoleService(ActionPermit):
         self._settled: dict[str, int] = {}
         self._quota_held: set[str] = set()
         self._move_cancelled: set[str] = set()
-        self._low_cancelled: set[tuple[str, str]] = set()  # (sprint id, warning key) whose early move was called off (issue 2488)
         self._unmatched: set[str] = set()
         self._move_notes: dict[str, capacity.MoveNote] = {}
         self._room: frozenset[str] = frozenset()
@@ -9768,6 +9768,8 @@ class ConsoleService(ActionPermit):
                 return
             marks = ({"takeover": True, "goal": self._sprints[launch.sprint_id].goal}
                      if launch.takeover else {})
+            if isinstance(token, _ListedMoveReservation) and token.low is not None:
+                marks[sprints.LOW_ALLOWANCE] = token.low  # an early move is no revival of the 3 an hour (issue 2488)
             if reason is None:
                 quota_move = isinstance(token, _TakeoverReservation) and token.target is not None
                 if isinstance(token, _ListedMoveReservation) or (asked and quota_move):
@@ -11036,10 +11038,14 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
 
         The mark stays until the manager's account has room (`_quota_wait`), so the sprint waits
         for the reset with its session kept to wake instead of being replaced by a later poll (#1279). An early move (issue 2488)
-        is marked in `_low_cancelled` by its warning key instead: `_quota_wait` clears `_move_cancelled` while the account has room.
+        is recorded by its warning key instead (`manager.held`, `SprintState.low_cancelled`): `_quota_wait` clears `_move_cancelled` while the account has room.
         """
         if isinstance(token, _ListedMoveReservation) and token.low is not None:
-            self._low_cancelled.add((sprint_id, token.low))
+            sprint = self._sprints.get(sprint_id)
+            if sprint is not None:
+                self._apply(self.log.append([(MANAGER_HELD, sprint.project_id, {
+                    "sprint_id": sprint_id, "goal": sprint.goal, "reason": LOW_MOVE_CALLED_OFF,
+                    sprints.LOW_ALLOWANCE: token.low})]))
         else:
             self._move_cancelled.add(sprint_id)
         self._release(sprint_id, token)
@@ -11128,7 +11134,6 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
             for sprint_id in [key for key in self._last_listed if key not in self._sprints]:
                 del self._last_listed[sprint_id]
             self._move_cancelled.intersection_update(self._sprints)
-            self._low_cancelled = {pair for pair in self._low_cancelled if pair[0] in self._sprints}
             self._unmatched.intersection_update(self._sprints)
             self._continue_at_reset()
             warned = self._post_low_allowance()
@@ -11179,19 +11184,24 @@ in place of the quota wait, with no cause for the manager and no `cancelled` rea
         """Under the ingest lock: the warning key of the sprint's early move (issue 2488) when it holds, else None.
 
         It holds when the account the manager runs under (`_manager_profile`, the pinned one during a move) still reads 15 percent
-        or less left and is not out, `low_allowance.move_due` holds for that key, and that key's early move was not called off
-        (`_low_cancelled`)."""
+        or less left and is not out, `low_allowance.move_due` holds for that key, that key's early move was not called off
+        (`SprintState.low_cancelled`), the sprint's report states no pause or wait that holds, and no engine run the manager
+        started is moving or waiting (its session's stop would cut a delivery that runs as its background task)."""
         profile = self._manager_profile(sprint, token)
-        if profile is None:
+        if profile is None or sprints.stated_hold(sprint, int(self._clock() * 1000)) is not None or any(
+                state.project == sprint.project_id and state.starter is not None
+                and manager.is_manager_session(sprint, state.starter)
+                and engine_runs.reading(state) in ("moving", "waiting") for state in self._engine_states):
             return None
         keys = self._low_keys(capacity.capacity_view(self._profiles, self._capacity, self._clock(), self._signins), profile)
         key = low_allowance.move_due(sprint, keys, self._clock())
-        return None if key is None or (sprint.sprint_id, key) in self._low_cancelled else key
+        return None if key is None or key in sprint.low_cancelled else key
 
     def _low_move_starts(self, sprint: sprints.SprintState) -> bool:
-        """Under the ingest lock: whether the sprint's early move is due and has an account to go to; with none, an unread
-        message is still woken in place."""
-        return self._low_move(sprint) is not None and self._move_target(sprint, True) is not None
+        """Under the ingest lock: whether the sprint's early move would start now (`_listed_move_reservation`: the gates of
+        `_listed_move_due`, an idle reading and an account to go to); otherwise an unread message is still woken in place."""
+        reservation = self._listed_move_reservation(sprint, int(self._clock() * 1000))
+        return reservation is not None and reservation.low is not None
 
     def _post_low_allowance(self) -> list[str]:
         """Under the ingest lock: post the low-allowance warning (issue 2488, `low_allowance`) to each open sprint whose started
