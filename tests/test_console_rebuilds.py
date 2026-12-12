@@ -717,13 +717,24 @@ class PassCountTest(Case):
             thread[0] += 0.25
             return original(wait)
 
+        noted, both_noted = [0], threading.Event()
+        original_note = svc.note_state_read
+
+        def note_and_count(*args, **kwargs):  # the door notes a read after it sends the answer: the original first, then the signal
+            original_note(*args, **kwargs)
+            noted[0] += 1
+            if noted[0] == 2:
+                both_noted.set()
+
         err = io.StringIO()
-        with contextlib.redirect_stderr(err), mock.patch.object(svc, "need_view", read_costing_a_quarter):
+        with contextlib.redirect_stderr(err), mock.patch.object(svc, "need_view", read_costing_a_quarter), \
+                mock.patch.object(svc, "note_state_read", note_and_count):
             svc.post_notice(sid, secret, {**HEADS_UP, "text": "a note the pass has not drawn"})
             support.get_page(svc.address, "/api/state")  # the pass is held: the read reaches its bound
             self.assertEqual(len(held), 1)
             held[0]()  # the pass runs on the test thread, which does not move the fake clock
             support.get_page(svc.address, "/api/state")  # drawn
+            self.assertTrue(both_noted.wait(5), "the door did not note two state reads")
             now[0] = self.START + self.HOUR
             svc.poll_pass_counts()
             svc.poll_pass_counts()
