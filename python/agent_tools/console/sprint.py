@@ -12,6 +12,7 @@
     sprint withdraw-notice [--sprint <id>] [--secret-file <path>] --notice <id> [--port N]
     sprint live-fault [--sprint <id>] [--secret-file <path>] --fault-file <path | -> [--port N]
     sprint problem [--sprint <id>] [--secret-file <path>] --kind <kind> --what <line> --evidence <text> [--port N]
+    sprint problem [--sprint <id>] [--secret-file <path>] --problem-file <path | -> [--port N]
     sprint problem [--sprint <id>] [--secret-file <path>] --closed <id> [--port N]
     sprint reply [--sprint <id>] [--secret-file <path>] --message <id> --reply-file <path | -> [--port N]
     sprint picture [--sprint <id>] [--secret-file <path>] --file <path> [--port N]
@@ -187,9 +188,12 @@ the text is sent and stored as before and the exit stays 0.
 with `--kind`, `--what` and `--evidence` the body is `{"sprint_id", "secret", "problem": {"kind", "what",
 "evidence"}}`, which records one problem (`kind` one of environment, tool, task or credential; `what` one line of at
 most 200 characters; evidence at most 2000 characters, never a secret); with `--closed <id>` (an integer of at least 1,
-the id a report printed) the body is `{"sprint_id", "secret", "closed": <id>}`. `--closed` and `--kind` are mutually
-exclusive, and neither given, or `--kind` without `--what` and `--evidence` (or either with `--closed`), is exit 2
-with no request sent. The command validates no member: the console decides. On success it prints `sprint: problem
+the id a report printed) the body is `{"sprint_id", "secret", "closed": <id>}`. With `--problem-file` (`-` reads stdin;
+the step engine's way, since text in argv cannot carry a NUL or start with `--`) the JSON object `{"kind", "what",
+"evidence"}` is the problem, and its optional `"key"` (a retry token: the console counts a key of the sprint once) goes to
+the body as a member of its own. `--closed`, `--kind` and `--problem-file` are mutually exclusive, and none given, or
+`--kind` without `--what` and `--evidence` (or either with another mode), is exit 2 with no request sent. The body is
+UTF-8 JSON, so 2000 characters of evidence stay within the console's 16384 bytes. The command validates no member: the console decides. On success it prints `sprint: problem
 <id> reported, count <n>` or `sprint: problem <id> closed` and exit 0; a refusal (a kind outside the four, a bad
 `what` or evidence, an unknown or already closed id, a wrong secret) is `sprint: refused <status>: <text>` and exit 1,
 and a 200 answer without an integer `problem` (and `count` for a report) is `sprint: refused 200: unreadable answer:
@@ -573,6 +577,8 @@ def build_parser() -> argparse.ArgumentParser:
             mode = each.add_mutually_exclusive_group(required=True)
             mode.add_argument("--kind", default=None,
                               help="what the problem is: environment, tool, task or credential")
+            mode.add_argument("--problem-file", default=None,
+                              help="the problem as a JSON object of kind, what and evidence (and key); - reads stdin")
             mode.add_argument("--closed", type=problem_id, default=None,
                               help="the id of the problem being closed")
             each.add_argument("--what", default=None, help="one line that names the problem")
@@ -1341,16 +1347,25 @@ CHECK_PROBLEM = "a repeat of a report counts again, so look at `sprint inbox` be
 def send_problem(args: argparse.Namespace, sprint: str) -> str:
     """Report one problem, or close one with `--closed` (ADR-console-135); the console checks every member."""
     given = [args.what, args.evidence]
-    if args.closed is not None:
+    if args.closed is not None or args.problem_file is not None:
         if any(value is not None for value in given):
-            raise Unreadable("sprint: problem: --closed takes no --what or --evidence")
+            raise Unreadable("sprint: problem: --closed and --problem-file take no --what or --evidence")
+    if args.closed is not None:
         member = {"closed": args.closed}
+    elif args.problem_file is not None:
+        problem = read_object(args.problem_file, "problem")
+        key = problem.pop("key", None)
+        member = {"problem": problem, **({} if key is None else {"key": key})}
     else:
         if any(value is None for value in given):
             raise Unreadable("sprint: problem: --kind needs --what and --evidence")
         member = {"problem": {"kind": args.kind, "what": args.what, "evidence": args.evidence}}
     secret = resolve_secret(args)
-    body = json.dumps({"sprint_id": sprint, "secret": secret, **member}).encode()
+    payload = {"sprint_id": sprint, "secret": secret, **member}
+    try:  # UTF-8, not `\uXXXX` escapes: 2000 emoji are 8000 bytes, not 24000
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate has no UTF-8 form
+        body = json.dumps(payload).encode()
     text = ask(args.port, "POST", service.PROBLEM_PATH, body, check=CHECK_PROBLEM)
     try:
         answer = json.loads(text)

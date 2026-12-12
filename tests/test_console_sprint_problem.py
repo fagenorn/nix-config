@@ -85,6 +85,42 @@ class SprintProblemTest(ProblemCase):
         self.assertEqual(view_of(svc)["inbox"], cards)
 
 
+class SprintProblemTransportTest(ProblemCase):
+    """What the step engine sends: JSON on stdin with a retry key, and text argv cannot carry (#2489)."""
+
+    def send(self, svc, sid, entry):
+        return self.problem(svc, sid, "--problem-file", "-", stdin=json.dumps(entry))
+
+    def problem(self, svc, sid, *flags, stdin=None):
+        return run_sprint("problem", "--sprint", sid, "--secret-file", self.secret_file(sid),
+                          "--port", str(svc.address[1]), *flags, stdin=stdin)
+
+    def test_a_key_is_counted_once_and_a_nul_or_an_option_shaped_text_is_carried(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", "make the importer resumable")
+        entry = {"kind": "tool", "what": WHAT, "evidence": "--offline\u0000then NUL", "key": "run-1:draft.1.0"}
+
+        first = self.send(svc, sid, entry)
+        again = self.send(svc, sid, entry)
+        other = self.send(svc, sid, {**entry, "key": "run-1:draft.1.1"})
+        rows = self.rows("problem.reported")
+        opened = rows[0][0]
+        self.assertEqual([(r.returncode, r.stdout, r.stderr) for r in (first, again, other)],
+                         [(0, f"sprint: problem {opened} reported, count 1\n", ""),
+                          (0, f"sprint: problem {opened} reported, count 1\n", ""),
+                          (0, f"sprint: problem {opened} reported, count 2\n", "")])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(json.loads(rows[0][4])["problem"]["evidence"], "--offline\u0000then NUL")
+        self.assertEqual(problems.open_entries(svc._problems)[0].count, 2)
+
+    def test_two_thousand_emoji_of_evidence_are_accepted(self):
+        svc = self.open()
+        sid = svc.state_goal("owner/p01", "make the importer resumable")
+        got = self.report(svc, sid, evidence="\U0001f600" * 2000)
+        self.assertEqual((got.returncode, got.stderr), (0, ""))
+        self.assertEqual(len(self.rows("problem.reported")), 1)
+
+
 class SprintProblemInboxTest(ProblemCase):
     """Every manager's inbox lists the host's open problems (#2489, ADR-console-135)."""
 

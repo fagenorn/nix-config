@@ -1163,7 +1163,7 @@ problem_failed <Type>: <message>` and 500 `problem failed`. No stderr line carri
 is 200 `application/json` (sorted keys, compact): `{"count":<n>,"problem":<id>}` for a report and `{"problem":<id>}`
 for a close. `report_problem(sprint_id, secret, problem)`, under the ingest lock, is `_manager_sprint`, then
 `problems.checked`, then exactly one `problem.reported` row (project the sprint's project) `{"sprint_id", "goal",
-"problem": {kind, what, evidence}}`, folded into `_problems` by `problems.fold` (at start and in `_fold`); it answers the
+"problem": {kind, what, evidence}}` (and a `"key"` when the body carried one: a key the sprint already sent appends nothing and answers the entry it counted into), folded into `_problems` by `problems.fold` (at start and in `_fold`); it answers the
 key's open entry's id and count. `close_problem(sprint_id, secret, id)` is `_manager_sprint`, then `problems.closable`,
 then exactly one `problem.closed` row `{"sprint_id", "goal", "problem": <id>}`. No view, card or sprint fold reads the
 rows, so a report leaves every published card as it was.
@@ -3713,12 +3713,12 @@ class ConsoleHandler(http.server.BaseHTTPRequestHandler):
             return
         self.close_connection = True
         try:
-            sprint_id, secret, problem, closed = problems.parse_request(self.rfile.read(length))
+            sprint_id, secret, problem, closed, key = problems.parse_request(self.rfile.read(length))
         except ValueError:
             return self._refuse(400, "bad problem")
         try:
             if closed is None:
-                problem_id, count = self.server.console.report_problem(sprint_id, secret, problem)
+                problem_id, count = self.server.console.report_problem(sprint_id, secret, problem, key)
                 answer = {"problem": problem_id, "count": count}
             else:
                 answer = {"problem": self.server.console.close_problem(sprint_id, secret, closed)}
@@ -12259,13 +12259,20 @@ class ConsoleService(ActionPermit):
             self._apply(appended)
             return appended[-1].seq
 
-    def report_problem(self, sprint_id: str, secret: str, problem: dict) -> tuple[int, int]:
-        """Append one `problem.reported` event; the id of the key's open entry and its count (ADR-console-135)."""
+    def report_problem(self, sprint_id: str, secret: str, problem: dict,
+                       key: str | None = None) -> tuple[int, int]:
+        """Append one `problem.reported` event; the id of the key's open entry and its count (ADR-console-135).
+
+        A `key` the sprint already sent appends nothing and answers the entry that report counted into."""
         with request_timing.timed(self._ingest):
             sprint = self._manager_sprint(sprint_id, secret)
             checked = problems.checked(problem)
+            sent = None if key is None else problems.keyed_entry(self._problems, sprint_id, key)
+            if sent is not None:
+                return sent.problem_id, sent.count
             appended = self.log.append([(PROBLEM_REPORTED, sprint.project_id, {
-                "sprint_id": sprint_id, "goal": sprint.goal, "problem": checked})])
+                "sprint_id": sprint_id, "goal": sprint.goal, "problem": checked,
+                **({} if key is None else {"key": key})})])
             self._apply(appended)
             entry = problems.open_for(self._problems, checked["kind"], checked["what"])
             return entry.problem_id, entry.count
