@@ -21,6 +21,13 @@ WAIT_REASON = "the project's online checks have not started"
 CARD_QUESTION = "Open the Amazon account?"
 
 
+def _open_card(key, issue, answered=False):
+    """One open owner card with the question, the sprint title and the blocked work the page draws, so no line of it reads undefined."""
+    record = open_item("p00", key, issue, answered=answered)
+    return dataclasses.replace(record, item={**record.item, "question": CARD_QUESTION, "blocks": "the purchase slice",
+                                             "blocker": False, "title": "Ship the importer"})
+
+
 def _running(issues=MOVING_ISSUES):
     return [engine_state("sprint-moving.jsonl", LIVE, issue=issue) for issue in issues]
 
@@ -39,7 +46,7 @@ def moment_1(**extra) -> dict:
 
 def moment_2(**extra) -> dict:
     """Two open owner cards while three runs move."""
-    records = {("p00", "k1"): open_item("p00", "k1", 4), ("p00", "k2"): open_item("p00", "k2", 5)}
+    records = {("p00", "k1"): _open_card("k1", 4), ("p00", "k2"): _open_card("k2", 5)}
     return _view(reported(with_manager(started(A)), R), records=records, **extra)
 
 
@@ -47,14 +54,14 @@ def moment_3(answered=False, **extra) -> dict:
     """One owner card open, the first-priority run stopped at code unmet, nothing moving, the manager quiet two hours."""
     stopped = bare_state(project="p00", issue=4, stage="landing", last_event=LAST_AT,
                          stop={"name": "code-unmet", "need": "retry"})
-    records = {("p00", "k1"): open_item("p00", "k1", 4, answered=answered)}
+    records = {("p00", "k1"): _open_card("k1", 4, answered=answered)}
     return derive_view([state("p00", 1)], sprints={A: reported(with_manager(started(A)), R)}, now_ms=R + 120 * MIN,
                        issue_titles=TITLES, engine_runs=[stopped], records=records, **extra)
 
 
 def moment_4(**extra) -> dict:
     """Five open owner cards and six runs stopped with a need of the owner, no sprint."""
-    records = {("p00", f"k{n}"): open_item("p00", f"k{n}", n) for n in range(1, 6)}
+    records = {("p00", f"k{n}"): _open_card(f"k{n}", n) for n in range(1, 6)}
     stopped = [bare_state(run=f"{n}-20261121T160000Z-ab12", project="p00", issue=n, stage="landing",
                           last_event=LAST_AT, stop={"name": "claim-lost", "need": "retry"}) for n in range(11, 17)]
     return derive_view([state("p00", 1)], records=records, now_ms=NOW, issue_titles=TITLES, engine_runs=stopped, **extra)
@@ -76,11 +83,7 @@ def folded_sprint(*reports) -> SprintState:
 
 def _card(opened_ms) -> dict:
     """One owner card a reader can open: opened at `opened_ms`, with the question, the sprint title and the blocked work the page draws."""
-    record = open_item("p00", "k1", 4)
-    return {("p00", "k1"): dataclasses.replace(
-        record, waiting_since=iso(opened_ms),
-        item={**record.item, "question": CARD_QUESTION, "blocks": "the purchase slice", "blocker": False,
-               "title": "Ship the importer"})}
+    return {("p00", "k1"): dataclasses.replace(_open_card("k1", 4), waiting_since=iso(opened_ms))}
 
 
 def moment_5(until=STATED_UNTIL, reason=WAIT_REASON, now=R + 5 * MIN, opened=R - 10 * MIN, **extra) -> dict:

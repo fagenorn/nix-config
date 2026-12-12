@@ -186,6 +186,8 @@ summary { min-height: 24px; }
 .seg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .abox .opts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--sub0); }
 .opt .rec, .abox .opts li .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.offline { max-width: 720px; margin: 0 auto 24px; padding: 10px 14px; background: var(--mantle); border: 1px solid var(--yellow); border-radius: 12px; color: var(--yellow); font-size: 1rem; font-weight: 600; line-height: 1.4; text-wrap: balance; }
+.offline[hidden] { display: none; }
 .goal-bar { position: relative; width: 100%; max-width: 720px; margin-inline: auto; margin-bottom: 24px; }
 .goal-bar[hidden] { display: none; }
 .goal-in { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 0 10px 0 12px; background: var(--mantle); border: 1px solid var(--s0); border-radius: 12px; transition: border-color .16s; }
@@ -673,10 +675,11 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
 </style>
 </head>
 <body>
-<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Reconnecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
+<header class="top"><div class="top-in"><span class="brand">Console</span><span class="top-who" id="top-who" hidden></span><a class="nav" id="spend-link" href="/spend" hidden>Spend</a><span class="spend-note" id="spend-note" hidden></span><button type="button" class="cap btn-quiet btn-bare" id="capacity" aria-haspopup="dialog" aria-controls="accounts" aria-expanded="false" aria-keyshortcuts="a" title="Accounts (a)" hidden></button><button type="button" class="share-open btn-quiet" id="sharing-open" aria-haspopup="dialog" aria-controls="sharing" aria-expanded="false" hidden>Sharing</button><button type="button" class="alerts-open btn-quiet" id="host-alerts-open" aria-haspopup="dialog" aria-controls="host-alerts" aria-expanded="false" hidden>Alerts</button><span class="conn" id="conn" role="status">Connecting…</span></div><section class="acct-panel" id="accounts" role="dialog" aria-label="Accounts" tabindex="-1" hidden><div class="acct-body" id="accounts-body"></div><div class="account-add" id="account-add" role="group" aria-label="Add account"></div></section><section class="acct-panel share-panel" id="sharing" role="dialog" aria-label="Sharing" tabindex="-1" hidden><div class="share-body" id="sharing-body"></div></section><section class="acct-panel alerts-panel" id="host-alerts" role="dialog" aria-label="Host alerts" tabindex="-1" hidden><div class="alerts-body" id="host-alerts-body"></div></section></header>
 <div class="chat-dock"><button type="button" class="chat-ask btn-primary" id="chat-ask" aria-controls="chat" aria-expanded="false">Ask</button><section class="chat" id="chat" aria-label="Chat"></section></div>
 <div class="desk-grid">
 <main>
+<p class="offline" id="offline" role="status" hidden></p>
 <div class="goal-bar" id="goal" role="group" aria-label="Goal" hidden></div>
 <div class="statement" id="statement"></div>
 <section id="promoted" aria-label="Capacity"></section>
@@ -8377,23 +8380,72 @@ document.addEventListener("keydown", (event) => {
   }
 });
 const conn = document.getElementById("conn");
-const source = new EventSource("/api/stream");
-source.addEventListener("view", (event) => {
-  settleBroken = true;
-  try {
-    render(JSON.parse(event.data));
-  } finally {
-    settleBroken = false;
+const offline = document.getElementById("offline");
+// The plain line over the last view while the stream is broken: since when it is out of date, from the arrival
+// time of the last view frame (null before any), with the weekday when that was on another day.
+let lastViewAt = null;
+function showOffline() {
+  if (lastViewAt === null) {
+    offline.textContent = "Not connected yet. Trying again.";
+  } else {
+    const today = new Date(Date.now()).toDateString();
+    const at = new Date(lastViewAt);
+    const when = at.toDateString() === today ? pad(at.getHours()) + ":" + pad(at.getMinutes()) : weekdayTime(lastViewAt);
+    offline.textContent = "Not up to date since " + when + ". Trying again.";
   }
-});
-source.onopen = () => { conn.textContent = ""; };
-source.onerror = () => {
-  conn.textContent = "Reconnecting…";
-  // What was accepted before the break is in the log the next frame reads: a row it lacks was deleted in another tab.
-  for (const sent of [...askSent.values(), ...followSent.values()]) {
-    for (const submission of sent.list) submission.broke = true;
-  }
-};
+  offline.hidden = false;
+}
+// The browser retries a dropped stream by itself, but gives up for good (readyState CLOSED) when the door
+// refuses it. The page then closes that source and opens a new one after a wait: 1 s, doubling on each
+// closed try up to 30 s, back to 1 s when a fresh view arrives (an open alone proves nothing: a door
+// that admits and closes at once has not served a view). One timer is ever pending, and a source other
+// than the current one is ignored.
+const FIRST_WAIT_MS = 1000;
+const LONGEST_WAIT_MS = 30000;
+let source = null;
+let retryWait = FIRST_WAIT_MS;
+let retryTimer = null;
+function connect() {
+  const mine = new EventSource("/api/stream");
+  source = mine;
+  mine.addEventListener("view", (event) => {
+    if (mine !== source) return;
+    retryWait = FIRST_WAIT_MS;
+    conn.textContent = "";
+    lastViewAt = Date.now();
+    offline.hidden = true;
+    settleBroken = true;
+    try {
+      render(JSON.parse(event.data));
+    } finally {
+      settleBroken = false;
+    }
+  });
+  mine.onopen = () => {
+    if (mine !== source) return;
+    conn.textContent = "";
+  };
+  mine.onerror = () => {
+    if (mine !== source) return;
+    conn.textContent = "Reconnecting…";
+    showOffline();
+    // What was accepted before the break is in the log the next frame reads: a row it lacks was deleted in another tab.
+    for (const sent of [...askSent.values(), ...followSent.values()]) {
+      for (const submission of sent.list) submission.broke = true;
+    }
+    if (mine.readyState !== EventSource.CLOSED || retryTimer !== null) return;
+    mine.close();
+    conn.textContent = "Not connected";
+    const wait = retryWait;
+    retryWait = Math.min(retryWait * 2, LONGEST_WAIT_MS);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      conn.textContent = "Reconnecting…";
+      connect();
+    }, wait);
+  };
+}
+connect();
 </script>
 </body>
 </html>

@@ -232,7 +232,7 @@ agent-instruction-load *args:
 verify host *args:
   PYTHONPATH="{{agent_tools_path}}" python3 -m agent_tools.verification.verify_pending run --host {{host}} {{args}}
 
-# Shoot the console's sprint states against a fixture console, 174 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes, the busy and idle sprints, the pause lanes and the working sprint beside a paused delivery at 1440 and 390 px (#2310, #2399, #2430, #2452), then the activation cards before and after the console closes the stale one at 1440 and 390 px (#2403), then the sprint whose manager is in a step with an unread message and the same sprint after the read at 1440 and 390 px (#2657), then the desk rows' fit the desk lanes' colours and the issue links' 44 px touch areas with a Chromium required.
+# Shoot the console's sprint states against a fixture console, 174 PNGs into out (default ~/tmp/clarity-screenshots), then the four desk moments at 1440 and 390 px (#1086, #2303), then the desk rows, the opened row and the stopped runs at 390 px (#2270, #2357), then the desk lanes, the busy and idle sprints, the pause lanes and the working sprint beside a paused delivery at 1440 and 390 px (#2310, #2399, #2430, #2452), then the activation cards before and after the console closes the stale one at 1440 and 390 px (#2403), then the sprint whose manager is in a step with an unread message and the same sprint after the read at 1440 and 390 px (#2657), then the desk while the stream is broken and not up to date and the desk after it is back at 1440 and 390 px (#2697), then the desk rows' fit the desk lanes' colours and the issue links' 44 px touch areas with a Chromium required.
 console-screenshots out="":
   #!/usr/bin/env bash
   set -euo pipefail
@@ -248,6 +248,7 @@ console-screenshots out="":
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery --widths 1440,390 || code=$?
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states activation-cards-open,activation-cards --widths 1440,390 || code=$?
   PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshots --out "$dir" --states manager-in-step,manager-step-read --widths 1440,390 || code=$?
+  PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m tests.console_screenshot_not_up_to_date --out "$dir" || code=$?
   CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" "$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes tests.test_console_issue_link_touch || code=$?
   exit "$code"
 

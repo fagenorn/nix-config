@@ -12495,3 +12495,60 @@ class PageLiveFaultTest(unittest.TestCase):
         self.assertEqual(post["url"], "/api/live-fault-withdraw")
         self.assertEqual(json.loads(post["body"]),
                          {"project_id": "owner/p00", "sprint_id": "b" * 16, "fault": 41})
+
+
+class StreamRetryTest(unittest.TestCase):
+    """A stream the browser closed for good is opened again by the page, after a wait that grows to a bound."""
+
+    def test_a_closed_stream_is_opened_again_after_waits_that_grow_to_a_bound(self) -> None:
+        snap = {"snapshot": True}
+        closed = {"stream_break": True, "closed": True}
+        frame = {"frame": view([])}
+        # Each closed break at `at` is tried again after its wait: not a millisecond before, at it exactly.
+        steps, expected, at, streams = [START, frame, closed, snap], [(1, "Not connected")], 0, 1
+        waits = (1000, 2000, 4000, 8000, 16000, 30000, 30000)
+        for n, wait in enumerate(waits):
+            steps += [{"clock": at + wait - 1}, snap, {"clock": at + wait}, snap]
+            expected += [(streams, "Not connected"), (streams + 1, "Reconnecting…")]
+            at, streams = at + wait, streams + 1
+            if n < len(waits) - 1:
+                steps += [closed, snap]
+                expected += [(streams, "Not connected")]
+        # An open empties the corner word; a fresh frame sends the next wait back to 1 s.
+        steps += [{"stream_open": True}, snap, frame, closed, {"clock": at + 999}, snap, {"clock": at + 1000}, snap]
+        expected += [(streams, ""), (streams, "Not connected"), (streams + 1, "Reconnecting…")]
+        got = render(steps)
+        self.assertEqual([(s["streams"], s["conn"]["text"]) for s in got], expected)
+
+    def test_a_broken_stream_says_since_when_the_view_is_not_up_to_date_until_a_fresh_view(self) -> None:
+        def at(day: int, hour: int, minute: int) -> int:  # an instant read from the calendar, not from the page
+            return int(datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc).timestamp() * 1000)
+
+        def frame(headline: str) -> dict:
+            shown = view([])
+            shown["statement"]["headline"] = headline
+            return {"frame": shown}
+
+        snap = {"snapshot": True}
+        closed = {"stream_break": True, "closed": True}
+        wait = 1000  # the first wait of a closed stream
+        steps = [{"start": {"focused": False, "clock": at(11, 14, 0)}},
+                 closed, snap,                                        # no view yet
+                 {"clock": at(11, 14, 0) + wait}, frame("First"), snap,     # the retry, a first view
+                 {"clock": at(11, 14, 22)}, frame("Opened at 14:22"), snap,           # the frame at 14:22
+                 {"clock": at(11, 14, 40)}, closed, snap,             # the closed break at 14:40
+                 {"clock": at(11, 14, 40) + wait}, frame("Fresh"), snap,    # the retry and a new frame
+                 {"clock": at(11, 14, 50)}, {"stream_break": True}, snap,  # a break the browser retries itself
+                 {"clock": at(12, 9, 5)}, closed, snap]              # the next morning
+        got = render(steps)
+        shown = [(s["offline"]["hidden"], s["offline"]["text"], " ".join(c["text"] for c in s["statement"]["children"]))
+                 for s in got]
+        self.assertEqual(shown, [
+            (False, "Not connected yet. Trying again.", ""),
+            (True, "Not connected yet. Trying again.", "First ok"),
+            (True, "Not connected yet. Trying again.", "Opened at 14:22 ok"),
+            (False, "Not up to date since 14:22. Trying again.", "Opened at 14:22 ok"),
+            (True, "Not up to date since 14:22. Trying again.", "Fresh ok"),
+            (False, "Not up to date since 14:40. Trying again.", "Fresh ok"),
+            (False, "Not up to date since Fri 14:40. Trying again.", "Fresh ok"),
+        ])
