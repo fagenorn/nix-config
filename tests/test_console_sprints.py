@@ -787,7 +787,6 @@ class ReportParseTest(unittest.TestCase):
                 with self.assertRaises(sprints.Refused) as caught:
                     sprints.checked_report(report)
                 self.assertEqual(str(caught.exception), f"the report has no valid {member}")
-        many = [{"issue": n, "stage": "queued"} for n in range(1, 202)]
         table = (("status", ""), ("status", "   "), ("status", "a\nb"), ("status", "x" * 501),
                  ("status", 5), ("phase", "paused"), ("milestone", ""),
                  ("tracker_url", "http://h/m"), ("tracker_url", "https://h/a b"),
@@ -797,7 +796,7 @@ class ReportParseTest(unittest.TestCase):
                  ("issues", [{"issue": 1, "stage": "stuck"}]),
                  ("issues", [{"issue": 1, "stage": "queued", "x": 1}]),
                  ("issues", [{"issue": 1, "stage": "queued"}, {"issue": 1, "stage": "held"}]),
-                 ("issues", many), ("inbox", [0]), ("inbox", [True]), ("inbox", "1"),
+                 ("inbox", [0]), ("inbox", [True]), ("inbox", "1"),
                  ("inbox", list(range(1, 202))), ("next", ""))
         for member, value in table:
             with self.subTest(member=member, value=str(value)[:30]):
@@ -807,6 +806,19 @@ class ReportParseTest(unittest.TestCase):
         with self.assertRaises(sprints.Refused) as caught:
             sprints.checked_report({**REPORT, "phase": "paused", "next": ""})
         self.assertEqual(str(caught.exception), "the report has no valid phase")
+
+    def test_a_report_over_the_bound_of_issues_not_landed_is_refused_naming_count_bound_and_that_landed_do_not_count(self):
+        landed = [{"issue": n, "stage": "landed"} for n in range(1000, 1050)]
+        over = [{"issue": n, "stage": "queued"} for n in range(1, 202)]
+        with self.assertRaises(sprints.Refused) as caught:
+            sprints.checked_report({**REPORT, "issues": over + landed})
+        text = str(caught.exception)
+        self.assertIn("201", text)
+        self.assertIn(str(sprints.MAX_REPORT_ISSUES), text)
+        self.assertIn("landed issues (landed, held) do not count", text)
+        self.assertEqual(text, sprints.TOO_MANY_ISSUES.format(count=201, bound=200))
+        at_bound = over[:200] + landed
+        self.assertEqual(len(sprints.checked_report({**REPORT, "issues": at_bound})["issues"]), 250)
 
     def test_a_status_naming_an_issue_number_is_refused(self):
         for status in ("#12 is building", "building #3"):

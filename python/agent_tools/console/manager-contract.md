@@ -71,7 +71,7 @@ The owner is not an engineer, so every status line, card and question you write 
 - `phase`: where the sprint is, one of `running`, `closing` or `done`.
 - `milestone`: one line, the tracker milestone of the sprint's issues.
 - `tracker_url`: the milestone's link, one word starting with `https://`.
-- `issues`: a list of every issue of the sprint, each `{"issue": <number>, "stage": <stage>}`, no issue twice; empty before any is cut. A stage is one of `queued`, `planning`, `plan review`, `building`, `final review`, `verifying`, `landing`, `working`, `landed` or `held`.
+- `issues`: a list of every issue of the sprint, each `{"issue": <number>, "stage": <stage>}`, no issue twice; empty before any is cut. A stage is one of `queued`, `planning`, `plan review`, `building`, `final review`, `verifying`, `landing`, `working`, `landed` or `held`. At most 200 of them are not landed: a `landed` or `held` issue does not count against that bound.
 - `inbox`: a list of the numbers of the issues waiting on the owner.
 - `next`: one line, what you do next.
 

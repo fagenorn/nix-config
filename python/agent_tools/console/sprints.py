@@ -224,8 +224,8 @@ no line break, at most `MAX_LINE_CHARS` code points after stripping); `phase` is
 `https://` whose every character is printable and not whitespace; `issues` is a list of
 objects of exactly `issue` (an int, not a bool, at least 1) and `stage` (one of
 `REPORT_STAGES`), no issue twice, possibly empty, of which at most `MAX_REPORT_ISSUES` are in a stage
-outside `LANDED_STAGES` (landed issues do not count against the bound; the refusal is the
-`issues` member's, right after the list is valid); `inbox` is a list of at most `MAX_REPORT_ISSUES`
+outside `LANDED_STAGES` (landed issues do not count against the bound; the refusal is
+`TOO_MANY_ISSUES`, with the count and the bound, right after the list is valid); `inbox` is a list of at most `MAX_REPORT_ISSUES`
 ints (not bools) of at least 1, possibly empty. It returns a new dict of the seven members: texts
 stripped, `issues` sorted by issue, `inbox` sorted without duplicates, `tracker_url` and `phase` as
 given, plus `"pictures"` on the same rule as a brief's: after the seven members and `STATUS_NUMBER`,
@@ -988,6 +988,8 @@ NOT_OPEN = "this sprint is not open"
 SECRET_REFUSED = "secret refused"
 MISSING_PART = "the brief has no {part}"
 REPORT_MEMBER = "the report has no valid {member}"
+TOO_MANY_ISSUES = ("the report names {count} issues not landed, more than the bound of {bound}; "
+                   "landed issues (landed, held) do not count against it")
 STATUS_NUMBER = "the status line names an issue number"
 WAIT_PAST = "the report's wait_until is not in the future"
 WAIT_TOO_FAR = f"the report's wait_until is more than {MAX_WAIT_HOURS} hours ahead"
@@ -1933,7 +1935,8 @@ def checked_report(report: dict, now_ms: int | Fraction | None = None) -> dict:
         if not _valid_report_member(member, report.get(member)):
             raise Refused(REPORT_MEMBER.format(member=member))
         if member == "issues" and _not_landed(report["issues"]) > MAX_REPORT_ISSUES:
-            raise Refused(REPORT_MEMBER.format(member=member))
+            raise Refused(TOO_MANY_ISSUES.format(count=_not_landed(report["issues"]),
+                                                 bound=MAX_REPORT_ISSUES))
         if member == "status" and re.search(r"#\d", report["status"].strip()):
             raise Refused(STATUS_NUMBER)
     wait = None
