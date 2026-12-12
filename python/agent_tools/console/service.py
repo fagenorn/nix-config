@@ -14397,9 +14397,9 @@ class ConsoleService(ActionPermit):
     def close(self) -> None:
         if self._closed:
             return
+        self._stop.set()  # first: nothing that sees the close begun may start an outside action, such as the approval thread's push (#2736)
         self._closed = True
-        self._start.write("closed", self.process_cpu_clock, self.cpu_meter.first)  # first, if the start thread has not written it
-        self._stop.set()
+        self._start.write("closed", self.process_cpu_clock, self.cpu_meter.first)  # the start thread returns on the stop without writing, so this is its line
         with self._published:
             self._closing = True
             self._published.notify_all()

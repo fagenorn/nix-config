@@ -1652,10 +1652,7 @@ class PlanApproveCloseTest(ApproveCase):
         self.assertEqual(self.approve_plan()[0], 204)
         closing = threading.Thread(target=self.svc.close)
         closing.start()
-        end = time.monotonic() + 30
-        while time.monotonic() < end and not self.svc._closed:
-            time.sleep(0.01)
-        self.assertTrue(self.svc._closed)
+        self.assertTrue(self.svc._stop.wait(30))
         gate.set()
         closing.join(30)
         self.assertFalse(closing.is_alive())
@@ -1666,6 +1663,26 @@ class PlanApproveCloseTest(ApproveCase):
         self.run_approval("opened")
         self.assertEqual(len(fake.applied), 1)
         self.assertEqual(len(self.opens()), 1)
+
+    def test_an_apply_that_ends_while_close_writes_its_start_line_pushes_nothing(self):
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        self.ready(apply_result=APPLIED, apply_block=gate)
+        self.assertEqual(self.approve_plan()[0], 204)
+        write = self.svc._start.write
+
+        def releasing(end, *args):
+            if end == "closed":
+                gate.set()
+                for thread in self.approval_threads():
+                    thread.join(30)
+            return write(end, *args)
+
+        with mock.patch.object(self.svc._start, "write", releasing):
+            self.svc.close()
+        self.assertEqual(self.approval_threads(), [])
+        self.assertEqual(self.pusher.calls, [])
+        self.assertEqual(self.steps(), ["applied"])
 
     def test_closing_during_a_forge_call_stops_it_and_a_retry_finds_its_pull_request(self):
         self.forge.open_block = True
