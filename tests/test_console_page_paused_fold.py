@@ -7,7 +7,7 @@ import unittest
 from agent_tools.console import turns as turns_module
 
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
-from .test_console_page import REPORTED, START, full, has_class, nodes, render, with_sprints
+from .test_console_page import PAGE, REPORTED, START, full, has_class, nodes, render, with_sprints
 
 TIER = "fast"
 
@@ -63,6 +63,16 @@ class PausedFoldTest(unittest.TestCase):
         self.assertIn("1 waiting, not on you, 5 paused", full(count), "the summary's number is the count line's paused part")
         (open_fold,) = paused_folds(reopened)
         self.assertTrue(open_fold["open"], "an open fold is still open after the frame is sent again")
+
+    def test_the_wide_page_hides_the_summary_only_where_the_browser_can_show_the_rows(self) -> None:
+        css = PAGE.read_text(encoding="utf-8")
+        guard = "@supports selector(::details-content) {"
+        self.assertEqual(css.count(guard), 1)
+        start = css.index(guard)
+        guarded = css[start:css.index("\n}\n", start)]
+        hide = ".paused-fold > summary { display: none; }"
+        self.assertEqual(css.count(hide), 1, "the summary is hidden by one rule")
+        self.assertIn(hide, guarded, "a browser without ::details-content keeps the summary, the only way to open the rows")
 
 
 if __name__ == "__main__":
