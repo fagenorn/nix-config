@@ -7,7 +7,9 @@ from __future__ import annotations
 
 TIER = "fast"
 
+import json
 import unittest
+from pathlib import Path
 
 from agent_tools.console import project_question
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
@@ -51,3 +53,112 @@ class ShownLinesTest(unittest.TestCase):
                 self.assertEqual(project_question.shown_text(project_question.withhold(text)[0]), expected)
                 self.assertEqual(project_question.released_text(text.split("\n")), f"before\n{NOTE}")
                 self.assertEqual(project_question.released_text(text.split("\n") + ["tail"]), expected)
+
+
+def _assistant(*blocks):
+    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}})
+
+
+def _tool(name, **tool_input):
+    return _assistant({"type": "tool_use", "id": "toolu_1", "name": name, "input": tool_input})
+
+
+def _delta(kind, **fields):
+    return json.dumps({"type": "stream_event", "event": {
+        "type": "content_block_delta", "index": 0, "delta": {"type": kind, **fields}}})
+
+
+def _text(text):
+    return _delta("text_delta", text=text)
+
+
+class ProgressFoldTest(unittest.TestCase):
+    def test_every_event_kind_gives_a_doing_line_from_the_closed_list_and_never_its_tool_path_or_command(self):
+        records = Path("/var/console/project-question-settings/0123456789abcdef.records.json")
+        route = ("devenv", "shell", "--", "prod-status", "--json")
+        routes = (project_question.Route("prod", route, "/srv/p01"),)
+        secret_path = "/srv/p01/secrets/plan.md"
+        events = [
+            ("init", json.dumps({"type": "system", "subtype": "init", "tools": ["Read", "Bash"]}),
+             "Getting ready to read", ()),
+            ("records file", _tool("Read", file_path=str(records), offset=0, limit=50),
+             "Reading the console's records", (str(records),)),
+            ("records grep", _tool("Grep", pattern="spend", path=str(records)),
+             "Reading the console's records", (str(records),)),
+            ("declared route", _tool("Bash", command=" ".join(route)), "Reading production", route),
+            ("git log", _tool("Bash", command="git log --oneline -5"), "Reading the releases", ("git log",)),
+            ("git tag", _tool("Bash", command="git tag -l"), "Reading the releases", ("git tag",)),
+            ("git describe", _tool("Bash", command="git describe --tags"), "Reading the releases", ("git describe",)),
+            ("gh release", _tool("Bash", command="gh release list --repo a/b"), "Reading the releases",
+             ("gh release", "a/b")),
+            ("gh issue", _tool("Bash", command="gh issue view 7 --repo a/b"), "Reading the tracker",
+             ("gh issue", "a/b")),
+            ("gh pr", _tool("Bash", command="gh pr list --repo a/b"), "Reading the tracker", ("gh pr", "a/b")),
+            ("other git", _tool("Bash", command="git diff HEAD~1 -- docs"), "Reading the project's history",
+             ("git diff", "HEAD~1")),
+            ("read", _tool("Read", file_path=secret_path), "Reading the project's files", (secret_path,)),
+            ("grep", _tool("Grep", pattern="ADR", path="/srv/p01/docs"), "Reading the project's files",
+             ("/srv/p01/docs",)),
+            ("glob", _tool("Glob", pattern="**/*.md"), "Reading the project's files", ("**/*.md",)),
+            ("other bash", _tool("Bash", command="ls /srv/p01"), "Reading the project", ("ls /srv",)),
+            ("unbalanced bash", _tool("Bash", command="echo 'open"), "Reading the project", ("echo",)),
+            ("other tool", _tool("Agent", prompt="dig"), "Reading the project", ("dig",)),
+            ("thinking", _delta("thinking_delta", thinking="hmm, the plan.md"), "Thinking it over", ("plan.md",)),
+            ("text", _text("An answer"), "Writing the answer", ()),
+            ("tool result", json.dumps({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "/srv/p01/secrets/x"}]}}),
+             None, ("/srv/p01/secrets/x",)),
+            ("result", json.dumps({"type": "result", "subtype": "success", "result": "An answer"}),
+             None, ()),
+            ("garbage", "this is not json {", None, ()),
+            ("garbage bytes", b"\xff\xfe", None, ()),
+            ("not an object", "[1, 2]", None, ()),
+            ("untyped object", json.dumps({"event": 1}), None, ()),
+        ]
+        progress = project_question.Progress(project_question.START_DOING, (), "")
+        self.assertEqual(progress.doing, "Getting ready to read")
+        for name, line, expected, forbidden in events:
+            with self.subTest(event=name):
+                before = progress
+                progress = project_question.progress_after(progress, line, routes, records)
+                self.assertIn(progress.doing, project_question.DOING_TEXTS)
+                self.assertEqual(progress.doing, before.doing if expected is None else expected)
+                for word in forbidden:
+                    self.assertNotIn(word, progress.doing)
+                for tool in ("Read", "Grep", "Glob", "Bash", "Agent", "git", "gh", "devenv"):
+                    self.assertNotIn(tool, progress.doing.split())
+        self.assertEqual(progress.lines, ())
+        self.assertEqual(progress.partial, "An answer")
+        self.assertEqual(project_question.START_DOING, project_question.DOING_TEXTS[0])
+        self.assertEqual(set(project_question.DOING_TEXTS), {
+            "Getting ready to read", "Reading the console's records", "Reading production",
+            "Reading the releases", "Reading the tracker", "Reading the project's history",
+            "Reading the project's files", "Thinking it over", "Writing the answer", "Reading the project"})
+
+        # An unreadable line changes nothing at all, text under way included.
+        self.assertEqual(project_question.progress_after(progress, "}{", routes, records), progress)
+
+    def test_text_deltas_build_complete_lines_in_order_and_a_tool_use_after_text_empties_them(self):
+        records = Path("/var/q.records.json")
+        progress = project_question.Progress(project_question.START_DOING, (), "")
+        for piece in ("First li", "ne\nSecond line\nTh", "ird"):
+            progress = project_question.progress_after(progress, _text(piece), (), records)
+        self.assertEqual(progress.lines, ("First line", "Second line"))
+        self.assertEqual(progress.partial, "Third")
+        self.assertEqual(progress.doing, "Writing the answer")
+        # The last complete line waits for its neighbour, so only the first is shown yet.
+        self.assertEqual(project_question.progress_text(progress), "First line")
+
+        progress = project_question.progress_after(progress, _text(" one\n"), (), records)
+        self.assertEqual(progress.lines, ("First line", "Second line", "Third one"))
+        self.assertEqual(progress.partial, "")
+        self.assertEqual(project_question.progress_text(progress), "First line\nSecond line")
+
+        progress = project_question.progress_after(progress, _tool("Glob", pattern="*"), (), records)
+        self.assertEqual((progress.lines, progress.partial), ((), ""))
+        self.assertEqual(progress.doing, "Reading the project's files")
+        self.assertEqual(project_question.progress_text(progress), "")
+
+        progress = project_question.progress_after(progress, _text("Final\nanswer\n"), (), records)
+        self.assertEqual(progress.lines, ("Final", "answer"))
+        self.assertEqual(project_question.progress_text(progress), "Final")

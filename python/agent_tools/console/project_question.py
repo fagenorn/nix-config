@@ -637,6 +637,112 @@ def released_text(lines: Sequence[str]) -> str:
     return _with_note(shown[:-1] if waiting else shown, noted)
 
 
+START_DOING = "Getting ready to read"
+RECORDS_DOING = "Reading the console's records"
+PRODUCTION_DOING = "Reading production"
+RELEASES_DOING = "Reading the releases"
+TRACKER_DOING = "Reading the tracker"
+HISTORY_DOING = "Reading the project's history"
+FILES_DOING = "Reading the project's files"
+THINKING_DOING = "Thinking it over"
+WRITING_DOING = "Writing the answer"
+FALLBACK_DOING = "Reading the project"
+DOING_TEXTS = (
+    START_DOING, RECORDS_DOING, PRODUCTION_DOING, RELEASES_DOING, TRACKER_DOING, HISTORY_DOING, FILES_DOING,
+    THINKING_DOING, WRITING_DOING, FALLBACK_DOING)
+_RELEASE_GIT = ("log", "tag", "describe")
+_TRACKER_GH = ("issue", "pr")
+
+
+@dataclass(frozen=True)
+class Progress:
+    """What a running question has shown so far: the doing-line, the complete answer lines and the line under way."""
+    doing: str = START_DOING
+    lines: tuple[str, ...] = ()
+    partial: str = ""
+
+
+def _bash_doing(command: object, routes: Sequence[Route]) -> str:
+    if not isinstance(command, str):
+        return FALLBACK_DOING
+    try:
+        words = tuple(shlex.split(command))
+    except ValueError:
+        words = ()
+    if any(words == route.argv or command == " ".join(route.argv) for route in routes):
+        return PRODUCTION_DOING
+    if len(words) >= 2 and words[0] == "git":
+        return RELEASES_DOING if words[1] in _RELEASE_GIT else HISTORY_DOING
+    if len(words) >= 2 and words[0] == "gh":
+        if words[1] == "release":
+            return RELEASES_DOING
+        if words[1] in _TRACKER_GH:
+            return TRACKER_DOING
+    return FALLBACK_DOING
+
+
+def _tool_doing(name: object, tool_input: object, routes: Sequence[Route], records: Path) -> str:
+    """The doing-line for one tool call, by its kind: never the tool's name, path or argv."""
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+    if name in READ_RULES:
+        target = tool_input.get("file_path") or tool_input.get("path")
+        if isinstance(target, str) and os.path.normpath(target) == os.path.normpath(records):
+            return RECORDS_DOING
+        return FILES_DOING
+    if name == "Bash":
+        return _bash_doing(tool_input.get("command"), routes)
+    return FALLBACK_DOING
+
+
+def _with_text(progress: Progress, text: str) -> Progress:
+    *whole, partial = (progress.partial + text).split("\n")
+    return Progress(WRITING_DOING, (*progress.lines, *whole), partial)
+
+
+def progress_after(progress: Progress, line: str | bytes, routes: Sequence[Route], records_path: Path) -> Progress:
+    """`progress` after one line of the client's stream-json output; a line it cannot read changes nothing.
+
+    A tool call sets the doing-line by its kind from `DOING_TEXTS` and drops the answer text written before it (only the
+    final turn is the answer); thinking and a text delta set their own members, and a text delta grows the lines. No tool
+    name, path or command is ever copied into the result (ADR-console-140).
+    """
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return progress
+    if not isinstance(event, dict):
+        return progress
+    if event.get("type") == "assistant":
+        message = event.get("message")
+        blocks = message.get("content") if isinstance(message, dict) else None
+        for block in blocks if isinstance(blocks, list) else ():
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                doing = _tool_doing(block.get("name"), block.get("input"), routes, records_path)
+                progress = Progress(doing)
+        return progress
+    inner = event.get("event") if event.get("type") == "stream_event" else None
+    if not isinstance(inner, dict):
+        return progress
+    kind = inner.get("type")
+    if kind == "content_block_start":
+        block = inner.get("content_block")
+        if isinstance(block, dict) and block.get("type") == "thinking":
+            return replace(progress, doing=THINKING_DOING)
+    elif kind == "content_block_delta":
+        delta = inner.get("delta")
+        if isinstance(delta, dict) and delta.get("type") == "thinking_delta":
+            return replace(progress, doing=THINKING_DOING)
+        if isinstance(delta, dict) and delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+            return _with_text(progress, delta["text"])
+    return progress
+
+
+def progress_text(progress: Progress) -> str:
+    """The answer text `progress` may show: `released_text` of its complete lines."""
+    return released_text(progress.lines)
+
+
 _JSON_STRING = re.compile(rb'"(?:[^"\\\x00-\x1f]|\\.)*"')
 
 
