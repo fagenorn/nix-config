@@ -5,7 +5,7 @@ heavy starts. This module is the pure part: it reads no file and starts no proce
 
 `charges(records, now)` is the charge of each job kind (`verify_history.job_kind`, the line's `kind`) over the 7 days before `now`,
 an epoch second, from the lines that carry a `tree_peak_bytes`, that a run's tree reached:
-- a kind with fewer than `MIN_RECORDS` such lines is `UNMEASURED_BYTES` (8 GiB), whatever they hold;
+- a kind with fewer than `MIN_RECORDS` such lines is `unmeasured_charge(kind)` (8 GiB, or 20 GiB for a suite check), whatever they hold;
 - else its nearest-rank p90 (`verify_history.nearest_rank_p90`), at least `MIN_CHARGE_BYTES` (0.5 GiB);
 - else its 7-day maximum when that is over twice the p90, so a heavy-tailed kind is charged for the run that reached it.
 
@@ -192,7 +192,7 @@ def charges(records: Iterable[Mapping], now: float) -> dict[str, int]:
     table = {}
     for kind, values in peaks.items():
         if len(values) < MIN_RECORDS:
-            table[kind] = UNMEASURED_BYTES
+            table[kind] = unmeasured_charge(kind)
             continue
         p90 = verify_history.nearest_rank_p90(values)
         table[kind] = max(MIN_CHARGE_BYTES, max(values) if max(values) > 2 * p90 else p90)
