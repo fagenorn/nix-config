@@ -27,6 +27,7 @@ from agent_tools.delivery import (
     engine_actions, engine_commands, engine_ledger, engine_resume, engine_session, engine_shell, engine_stop,
 )
 from agent_tools.delivery.engine_admission import Admission
+from agent_tools.verification import verified_tree
 from tests.guard_policy_world import install_platform_manifest_in_environ
 from tests.outline_runs import AT, RunTree
 from tests.test_engine_check import SHIPPED_OK, broken_copy, editing, run_check
@@ -890,7 +891,7 @@ class ChildSessionTest(unittest.TestCase):
         self.assertFalse((root / "sessions").exists())
         lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(lines), 3)
-        suffix = "\n" + engine_session.limits_line("reviewer") + standards_suffix(project)
+        suffix = "\n" + verified_tree.limits_line(engine_session.bounds("reviewer")) + standards_suffix(project)
         self.assertEqual(sorted(line["stdin"] for line in lines),
                          ["Review item approve.\n" + suffix, "Review item approve.\n" + suffix,
                           "Review item nope.\n" + suffix])

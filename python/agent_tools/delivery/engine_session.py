@@ -110,7 +110,7 @@ from agent_tools.delivery.engine_ledger import TOKEN_COUNTS
 from agent_tools.delivery.procedure_terms import PLACEHOLDER_RE, ROLES, TOOL_DENIED
 from agent_tools.hosts import build_slot
 from agent_tools.skill_lint import parse_frontmatter
-from agent_tools.verification.verified_tree import SLOT_WAIT_SECONDS
+from agent_tools.verification import verified_tree
 
 FORBIDDEN_WORDS: tuple[str, ...] = ("--agent", "--bare", "--setting-sources")
 SCOPED_RULE_RE = re.compile(r"\A(?P<tool>[^()\s]+)\([^()]*\)\Z")
@@ -264,17 +264,9 @@ def render_prompt(text: str, args: Sequence[tuple[str, object]]) -> str:
     return PLACEHOLDER_RE.sub(fill, text)
 
 
-def limits_line(role_name: str) -> str:
-    """The line telling a session of `role_name` the caps the launch ends it at, from `ROLE_BOUNDS` as it stands now."""
-    cap = bounds(role_name)
-    return (f"Limits: this session ends at {cap.wall_seconds / 60:g} minutes of wall time, {cap.turns} turns or "
-            f"{cap.spend_usd:g} USD of spend, whichever comes first; a test run waits up to {SLOT_WAIT_SECONDS} "
-            "seconds for a check slot before anything runs.")
-
-
 def step_prompt(template: str, args: Sequence[tuple[str, object]], role_name: str) -> str:
     """`render_prompt(template, args)`, a newline, then the role's limits line (a blank line after a template that ends in one)."""
-    return render_prompt(template, args) + "\n" + limits_line(role_name)
+    return render_prompt(template, args) + "\n" + verified_tree.limits_line(bounds(role_name))
 
 
 @dataclass(frozen=True)
