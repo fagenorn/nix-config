@@ -65,7 +65,7 @@ def part_finished() -> None:
 STEPS = StepCoverage(PROCEDURES, ("setup",))
 GONE = {"reply": {"status": "no-longer-applies", "start_head": "", "commit": "", "notes": "", "acceptance": [],
                   "sensitive": False, "ineligible": False, "tests": [],
-                  "obsolete_facts": "greet() already returns the greeting."}}
+                  "obsolete_facts": "fixture/greet.py already returns the greeting."}}
 SETUP_WALK = [("contract", "ok"), ("review", "clear"), ("preflight", "clear"), ("existing", "absent"),
               ("acquire", "acquired"), ("worktree", "made"), ("look", "unmarked")]
 

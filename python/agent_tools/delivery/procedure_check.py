@@ -42,7 +42,12 @@ is no usable reply, asked once more on the same session, then `no-reply`; `engin
 `refuse` (a non-empty object of outcome -> non-empty list of distinct paths, each one of the step's `in` paths: such an
 outcome is no usable reply while any listed value of the step's resolved arguments is set, not null and not "": it is
 handled as a blank `nonblank` member, asked once more on the same session, then `no-reply`, the problem
-`reply.<outcome_from> '<outcome>' is refused: <path> is set` kept in the launch record); `decide`: `grader`; `group`: `members`, a non-empty list of
+`reply.<outcome_from> '<outcome>' is refused: <path> is set` kept in the launch record) and optional `grounded` (a non-empty
+object of outcome -> an object of exactly `member`, `worktree` and `branch`: such an outcome is no usable reply unless the text of
+its reply `member` names a commit that is an ancestor of `origin/<branch>` or a file at its tip, read with git in `worktree`
+(`obsolete_facts.names_real`; a git failure names nothing); `worktree` and `branch` are paths among the step's `in`, `member` a
+required string property of its reply; it is checked after `nonblank` and handled like it, the problem
+`reply.<member> names neither a commit of origin/<branch> nor a file at its tip` kept in the launch record); `decide`: `grader`; `group`: `members`, a non-empty list of
 objects with exactly `step` and `pass` (distinct strings); `call`: `procedure`,
 optional `each` (one of the step's `in` paths), `parallel` (an integer >= 1,
 only with `each`), `sequential` (`true`, only with `each` and never with `parallel`: the call runs its items one at a time, in
@@ -66,8 +71,8 @@ no step), `missing_claim_lost` (a `keep_alive` and no stop `claim-lost`), `unkno
 `command` step, its `check` or `keep_alive` against `command_verdicts.json`: an id that is no key, or a `subcommand` on a `verdicts`-form
 declaration, is the first; a `null` declaration, or a `subcommands`-form declaration that lacks the named subcommand, is the
 second), `unknown_role` (not in `ROLES`), `missing_prompt`, `missing_reply` (no such file in the procedure directory, a file
-that resolves outside it, or for `missing_prompt` a prompt that is not UTF-8 text), `invalid_reply` (a step's `nonblank` or `refuse` names an outcome outside the
-enum of its reply, a `refuse` path outside the step's `in`, or a `nonblank` member that is not a required string property of it; or the reply schema is not
+that resolves outside it, or for `missing_prompt` a prompt that is not UTF-8 text), `invalid_reply` (a step's `nonblank`, `refuse` or `grounded` names an outcome outside the
+enum of its reply, a `refuse` path or a `grounded` worktree or branch outside the step's `in`, or a `nonblank` or `grounded` member that is not a required string property of it; or the reply schema is not
 a strict-JSON object with a `properties` object, a `required` list of strings that contains `outcome_from`, and an `enum` of
 distinct non-empty strings under `properties[outcome_from]` that names neither `exhausted` nor `no-reply`, both reserved), `unsupported_reply` (a reply schema that passes
 `invalid_reply` but uses a construct outside the subset `engine_reply` defines, named in the detail), `unknown_grader`
@@ -170,6 +175,7 @@ DEFECTS = ("unreadable_procedure", "undefined_field", "invalid_field",
            "unknown_outcome", "unbounded_cycle", "unproduced_input",
            "unknown_member", "unknown_placeholder", "each_not_a_list")
 REFUSED = "refused"
+GROUNDED_MEMBERS = {"member", "worktree", "branch"}
 START = "(start)"
 
 PATH_RE = re.compile(r"^([a-z][a-z0-9-]*)\.([a-z][a-z0-9_]*)$")
@@ -205,7 +211,7 @@ COMMON_REQUIRED = ("id", "stage", "kind", "holds")
 COMMON_OPTIONAL = ("in", "on", "max_visits", "mutates", "heavy")
 KIND_MEMBERS = {
     "command": (("command",), ("subcommand", "check", "wait")),
-    "agent": (("role", "prompt", "reply", "outcome_from"), ("worktree", "nonblank", "refuse")),
+    "agent": (("role", "prompt", "reply", "outcome_from"), ("worktree", "nonblank", "refuse", "grounded")),
     "decide": (("grader",), ()),
     "group": (("members",), ()),
     "call": (("procedure",), ("each", "parallel", "sequential", "returns")),
@@ -443,6 +449,8 @@ def _kind_members(item: dict, kind: str, label: str | None, found: _Findings) ->
             _nonblank_shape(item["nonblank"], label, found)
         if "refuse" in item:
             _refuse_shape(item["refuse"], label, found)
+        if "grounded" in item:
+            _grounded_shape(item["grounded"], label, found)
     elif kind == "decide":
         if "grader" in item and not _is_text(item["grader"]):
             invalid("grader must be a non-empty string.")
@@ -543,6 +551,31 @@ def _refuse_shape(rule: object, label: str | None, found: _Findings) -> None:
                                                     for o, m in rule.items())):
         found.add("invalid_field", "refuse must be a non-empty object of outcome -> non-empty list of distinct "
                   "paths.", label)
+
+
+def _grounded_shape(rule: object, label: str | None, found: _Findings) -> None:
+    """`grounded` is an object of outcome -> an object of exactly `member`, `worktree` and `branch`, each a non-empty string."""
+    if not (isinstance(rule, dict) and rule and all(
+            _is_text(o) and isinstance(r, dict) and set(r) == GROUNDED_MEMBERS and all(map(_is_text, r.values()))
+            for o, r in rule.items())):
+        found.add("invalid_field", "grounded must be a non-empty object of outcome -> an object of exactly "
+                  "member, worktree and branch, each a non-empty string.", label)
+
+
+def _grounded_reply(rule: object, reply: "_Reply", item: dict, label: str, found: _Findings) -> None:
+    """Each outcome of the rule is in the reply's outcome enum, its member a required string property and its worktree and
+    branch among the step's own `in`."""
+    ins = item.get("in") if isinstance(item.get("in"), list) else []
+    for outcome, parts in rule.items() if isinstance(rule, dict) else ():
+        if outcome not in reply.outcomes:
+            found.add("invalid_reply", f"grounded names the outcome {outcome!r}, outside the enum of {item['reply']}.", label)
+        if not isinstance(parts, dict):
+            continue
+        if parts.get("member") not in reply.strings:
+            found.add("invalid_reply", f"grounded names {parts.get('member')!r}, not a required string property of {item['reply']}.", label)
+        for key in ("worktree", "branch"):
+            if parts.get(key) not in ins:
+                found.add("invalid_reply", f"grounded names the {key} {parts.get(key)!r}, which is not one of the step's in.", label)
 
 
 def _refuse_reply(rule: object, reply: "_Reply", item: dict, label: str, found: _Findings) -> None:
@@ -747,6 +780,8 @@ def _agent_references(item: dict, directory: Path, replies: dict[str, _Reply | t
         _nonblank_reply(item["nonblank"], reply, item["reply"], label, found)
     if "refuse" in item:
         _refuse_reply(item["refuse"], reply, item, label, found)
+    if "grounded" in item:
+        _grounded_reply(item["grounded"], reply, item, label, found)
     return StepResolved(reply.outcomes, reply.properties, reply.required,
                         reply.lists, prompt=prompt)
 

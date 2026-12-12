@@ -104,6 +104,53 @@ class BlankEvidenceTest(unittest.TestCase):
                             for path in sorted((run / "sessions").glob("draft.1*.json"))]
                 self.assertEqual(problems, ["reply.status 'no-longer-applies' is refused: run.issue is set"] * 2)
 
+    def test_no_longer_applies_facts_naming_no_real_commit_or_file_are_asked_once_more_and_a_real_commit_posts_the_note(self):
+        grounded = {"no-longer-applies": {"member": "obsolete_facts", "worktree": "run.repo_root", "branch": "branch.branch"}}
+        for label, facts, launched, posts in (
+                ("made-up sha and missing path", "src/missing/nothing.py already has it; commit deadbee1234 did it.", 2, False),
+                ("a commit of origin", "COMMIT", 1, True), ("a file at the tip of origin", "FILE", 1, True)):
+            with self.subTest(label):
+                project = EngineProject(self)
+                project.env.pop("CLAUDE_ACCOUNT", None)
+                copy_roles(project, "implementer")
+                project.git("update-ref", "refs/remotes/origin/issue-7-topic", "HEAD")  # the branch `standin-branch` names
+                if facts == "COMMIT":
+                    facts = f"already landed by commit {project.git('rev-parse', '--short=10', 'HEAD').stdout.strip()}."
+                if facts == "FILE":
+                    facts = f"`{project.git('ls-files').stdout.split()[0]}:3` already has it."
+                gone = canned_result(structured_output={"status": "no-longer-applies", "obsolete_facts": facts})
+                log = install_stub(project, gone, resumed=gone)
+                first = agent_step("draft", "implementer", {"done-work": "done", "no-longer-applies": "gone-note"},
+                                   **{"in": ["run.issue", "run.repo_root", "branch.branch"],
+                                      "nonblank": {"no-longer-applies": ["obsolete_facts"]}, "grounded": grounded})
+                read = {"id": "branch", "stage": "setup", "kind": "command", "command": "standin-branch", "holds": "run",
+                        "on": {"ok": "draft", "failed": "needs-owner", "refused": "needs-owner"}}
+                procedures = project.procedures(
+                    [read, first, step("gone-note", "standin-record", "needs-owner")], inputs=("issue", "repo_root"),
+                    stops={"needs-owner": {"need": "owner-decision", "reenter": "branch"},
+                           "step-failed": {"need": "retry", "reenter": "branch"}})
+                for name, text in {"draft.md": "Draft issue {{run.issue}}.\n", "draft.reply.json": json.dumps(GONE_REPLY)}.items():
+                    (procedures / name).write_text(text, encoding="utf-8")
+                with project.inside():
+                    code, line = engine_shell.deliver(2524, procedures)
+                self.assertEqual(code, engine_shell.EXIT_STOP)
+                launches = [json.loads(text) for text in log.read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(len(launches), launched)
+                (run,) = project.runs()
+                events = project.events(run)
+                self.assertEqual("gone-note" in {e.get("step") for e in events}, posts)
+                if posts:
+                    self.assertEqual((line["end"], line["need"]), ("needs-owner", "owner-decision"))
+                    continue
+                self.assertEqual(line["end"], "step-failed")
+                self.assertEqual(after(launches[1]["argv"], "--resume"), after(launches[0]["argv"], "--session-id"))
+                (graded,) = [e for e in events if e["event"] == "outcome_graded" and e["step"] == "draft"]
+                self.assertEqual(graded["outcome"], "no-reply")
+                problems = [json.loads(path.read_text(encoding="utf-8"))["problem"]
+                            for path in sorted((run / "sessions").glob("draft.1*.json"))]
+                self.assertEqual(problems, ["reply.obsolete_facts names neither a commit of origin/issue-7-topic "
+                                            "nor a file at its tip"] * 2)
+
 
 ANSWERS = {("resolve-project", "resolve"): {"verdict": "ok", "capabilities": {}},
            ("issue-setup", "preflight"): {"verdict": "clear", "base": "0" * 40, "issue_text": "t",
@@ -230,6 +277,10 @@ class FirstAgentGoneTest(unittest.TestCase):
                 if item["kind"] == "agent" and "no-longer-applies" in item.get("on", {}):
                     with self.subTest(f"{name}.{item['id']}"):
                         self.assertEqual(item.get("nonblank"), {"no-longer-applies": ["obsolete_facts"]})
+                        (worktree, branch) = (("preflight.worktree_path", "preflight.integration_branch") if name == "direct"
+                                              else ("plan-preflight.worktree_path", "plan-preflight.integration_branch"))
+                        self.assertEqual(item.get("grounded"), {"no-longer-applies": {
+                            "member": "obsolete_facts", "worktree": worktree, "branch": branch}})
 
 
 if __name__ == "__main__":

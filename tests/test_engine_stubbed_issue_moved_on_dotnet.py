@@ -39,7 +39,7 @@ def tearDownModule() -> None:
 
 GONE = {"reply": {"status": "no-longer-applies", "start_head": "", "commit": "", "notes": "", "acceptance": [],
                   "sensitive": False, "ineligible": False, "tests": [],
-                  "obsolete_facts": "greet() already returns the greeting."}}
+                  "obsolete_facts": "fixture/greet.py already returns the greeting."}}
 OVER_THE_RULE = lane_cases.LaneTest.OVER_THE_RULE
 
 

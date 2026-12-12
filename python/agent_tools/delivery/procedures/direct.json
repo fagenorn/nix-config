@@ -33,6 +33,7 @@
     {"id": "implement", "stage": "building", "kind": "agent", "role": "implementer", "prompt": "direct-implement.md", "reply": "direct-implement.reply.json", "outcome_from": "status", "worktree": {"path": "preflight.worktree_path", "branch": "preflight.branch"}, "holds": "run", "mutates": true,
      "in": ["run.issue", "run.repo", "preflight.issue_text", "preflight.plan", "preflight.worktree_path", "preflight.branch", "preflight.integration_branch", "preflight.base", "preflight.fail_proof", "preflight.published"],
      "nonblank": {"no-longer-applies": ["obsolete_facts"]}, "refuse": {"no-longer-applies": ["preflight.published"]},
+     "grounded": {"no-longer-applies": {"member": "obsolete_facts", "worktree": "preflight.worktree_path", "branch": "preflight.integration_branch"}},
      "on": {"done": "prove", "blocked": "prove", "no-longer-applies": "gone-note", "no-reply": "task", "out-of-bounds": "task"}},
     {"id": "gone-note", "stage": "building", "kind": "command", "command": "issue-setup", "subcommand": "note", "holds": "run",
      "in": ["run.repo", "run.issue", "implement.obsolete_facts"],
