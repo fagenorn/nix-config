@@ -151,7 +151,8 @@ class OutlineRecordTest(unittest.TestCase):
 
         def together(digest, entries):
             child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
-            self.tree.result(child, "read", 1, {"verdict": "read", "digest": digest})
+            self.tree.result(child, "read", 1, {"verdict": "read", "digest": digest,
+                                                "slices": [{"n": n} for n in (1, 2, 3, 4)]})
             self.tree.result(child, "build-all", 1, {"status": "blocked", "notes": "", "slices": entries})
             self.tree.call(build, "build-together", 1, child, 0, 1)
 
@@ -161,6 +162,29 @@ class OutlineRecordTest(unittest.TestCase):
         incomplete = [entry(1, start_head=" "), entry(2, commit=""), entry(3, holds=None), entry(4, "partial")]
         together("E", incomplete)
         self.assertEqual(outline_record.built(self.root, "E"), {})
+
+    def test_a_one_builder_retry_changes_only_the_slices_it_was_given_and_counts_a_whole_number_n(self):
+        def entry(n, **members):
+            return {"n": n, "status": "done", "start_head": "s", "commit": f"c{n}", "holds": f"h{n}", "notes": "",
+                    **members}
+
+        build = self.tree.run("outline-build", STEPS, issue=7, inputs=INPUTS, parent=self.root.name)
+        self.tree.call(self.root, "build", 1, build, 0, 1)
+
+        def together(visit, assigned, entries):
+            child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs=INPUTS)
+            self.tree.result(child, "read", 1, {"verdict": "read", "digest": "D", "slices": [{"n": n} for n in assigned]})
+            self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
+            self.tree.call(build, "build-together", visit, child, 0, 1)
+
+        together(1, (1, 2, 3), [entry(1), entry(2, status="blocked"), entry(3, commit="")])
+        # the retry was given slices 2 and 3 only: its repeat of slice 1 and its duplicated slice 4 are not its to report
+        together(2, (2, 3), [entry(1, commit="again"), entry(2.0, commit="c2", holds="h2"), entry(3, commit="c3b"), entry(3, commit="c3c"),
+                             entry(4)])
+
+        done = outline_record.built(self.root, "D")
+        self.assertEqual(done, {1: entry(1), 2: entry(2)})
+        self.assertIs(type(done[2]["n"]), int)
 
     def test_render_writes_the_outline_template_exactly(self):
         outline = {**A, "questions": [],

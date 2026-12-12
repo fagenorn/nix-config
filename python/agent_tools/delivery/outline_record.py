@@ -17,7 +17,8 @@ function reads the worktree or derives a branch: the store is the only source.
   slice) or through a `LANE_PROCEDURE` child (root, build, lane, slice); a later `call` event wins.
   The build run may also call a `TOGETHER_PROCEDURE` child (the one-builder shape): from the latest `TOGETHER_BUILD`
   result of one whose `TOGETHER_READ` step was given the approved digest, each entry of its `slices` counts as the
-  build of slice `n` when its status is done and its start_head, commit and holds are non-blank (the test the
+  build of slice `n` when `n` (an integer, or a whole JSON number) is one the read assigned to the session and the
+  reply gives once, its status is done and its start_head, commit and holds are non-blank (the test the
   `slice-built` grader applies). The run need not have ended done; a blocked or incomplete entry is left out, so its
   slice stays unbuilt. A call event later than another's wins, as for slice runs.
 - `render` writes an outline as the text the design review reads and the forge comment carries. A slice's optional
@@ -172,15 +173,27 @@ def _blank(value: object) -> bool:
     return not isinstance(value, str) or not value.strip()
 
 
+def _slice_number(value: object) -> int | None:
+    """`value` as a slice number: an integer, or a whole number the reply validator also accepts (`2.0`)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value) if isinstance(value, int) or value.is_integer() else None
+
+
 def _together_built(child: Path, digest: str) -> dict[int, dict]:
-    """The done entries of the latest `TOGETHER_BUILD` result of a together run read under `digest`, by slice."""
+    """The done entries of the latest `TOGETHER_BUILD` result of a together run read under `digest`, by slice.
+
+    Only a slice the read assigned to the session counts, and a number the reply gives twice counts for neither."""
     read = latest(child, lambda step: step.get("id") == TOGETHER_READ)
     stored = latest(child, lambda step: step.get("id") == TOGETHER_BUILD)
     entries = stored.get("slices") if stored is not None else None
     if read is None or read.get("digest") != digest or not isinstance(entries, list):
         return {}
-    return {entry["n"]: entry for entry in entries
-            if isinstance(entry, dict) and isinstance(entry.get("n"), int) and entry.get("status") == "done"
+    assigned = {_slice_number(item.get("n")) for item in read.get("slices") or [] if isinstance(item, dict)}
+    numbered = [(_slice_number(entry.get("n")), entry) for entry in entries if isinstance(entry, dict)]
+    counts = [n for n, _ in numbered]
+    return {n: {**entry, "n": n} for n, entry in numbered
+            if n in assigned and counts.count(n) == 1 and entry.get("status") == "done"
             and not any(_blank(entry.get(member)) for member in ("start_head", "commit", "holds"))}
 
 
