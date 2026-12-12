@@ -93,6 +93,7 @@ PLATFORM_MODULES: Mapping[str, str] = MappingProxyType({
     "look-approval": "delivery.look_approval",
     "look-shoot": "delivery.look_shoot",
     "resolve-project": "project_contract.resolve_project",
+    "run-retire": "delivery.run_retire",
     "verified-tree": "verification.verified_tree",
     "verify-rounds": "delivery.verify_rounds",
 })
@@ -122,6 +123,7 @@ PLATFORM_WALL_SECONDS: Mapping[str, float] = MappingProxyType({
     "look-approval": 300,
     "look-shoot": 2400,  # two screenshot runs of look_shoot.RUN_SECONDS each, plus the checkouts
     "resolve-project": 300,
+    "run-retire": 120,
     "verified-tree": 14400,
     "verify-rounds": 300,
 })

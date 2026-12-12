@@ -361,6 +361,8 @@ class LedgerContractTest(unittest.TestCase):
                   for value in ({"by": "lead"}, {"by": "owner"}, {"by": "stranger"}, {}, {"by": "lead", "x": 1}, "lead", None)]
         lines += [{"event": "stop_reached", "at": at, **good["stop_reached"], "answerable": value}
                   for value in (False, True, "no", 0, None)]
+        lines += [{"event": "stop_reached", "at": at, **good["stop_reached"], "retired": value}
+                  for value in ("closed", "superseded", "abandoned", "bogus", "", None, 1)]
         entered = good["step_entered"]
         lines += [{"event": "step_entered", "at": at, **{**entered, **bad}} for bad in (
             {"step": "Bad"}, {"step": 1}, {"visit": 0}, {"visit": True}, {"visit": "1"}, {"stage": "elsewhere"},
