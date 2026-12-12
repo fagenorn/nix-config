@@ -1,5 +1,7 @@
 """The spend record (#2619): the SQLite store under the spend reader."""
 
+import contextlib
+import io
 import json
 import os
 import sqlite3
@@ -7,6 +9,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from agent_tools.console import spend, spend_record
 from agent_tools.console.spend import SESSION, Key, Tokens
@@ -369,6 +372,118 @@ class RecordResumeTest(unittest.TestCase):
         resumed_reverse = self.start(record=self.tmp / "reverse.sqlite3", ping_log=ping_log,
                                      projects=roots[::-1])
         self.assert_equal_totals(self.day_totals(resumed_reverse.snapshot()), forward)
+
+
+class RecordTrustTest(unittest.TestCase):
+    assert_equal_totals = RecordResumeTest.assert_equal_totals
+
+    DAMAGES = ("corrupt", "truncated", "missing", "new inode", "shrunk", "same size",
+               "journal on a new inode", "ping log on a new inode")
+
+    def seed(self, tmp):
+        """Three transcripts (one with a name, all with SHARED), a journal and a ping log."""
+        slug = tmp / "projects" / "-srv-p00"
+        run = slug / "s1" / "subagents" / "workflows" / "r1"
+        run.mkdir(parents=True)
+        self.files = [slug / f"s{k}.jsonl" for k in range(1, 4)]
+        for k, path in enumerate(self.files, 1):
+            lines = [assistant(f"M{k}-{n}", f"s{k}", 100 * k + n) for n in (1, 2, 3)]
+            name = [json.dumps({"type": "agent-name", "agentName": f"name{k}", "sessionId": f"s{k}",
+                                "cwd": f"/srv/s{k}"}).encode() + b"\n"] if k == 2 else []
+            path.write_bytes(b"".join(name + lines + [assistant("SHARED", "shared", 9 * k)]))
+        self.journal = run / "journal.jsonl"
+        self.journal.write_bytes(b"".join(
+            json.dumps({"type": "started", "agentId": agent, "label": label, "phase": phase}).encode() + b"\n"
+            for agent, label, phase in (("a1", "work", "implement"), ("a2", "kid", "\u25b8 sub"))))
+        self.pings = tmp / "pings.jsonl"
+        ping = {"event": "ping", "ts": f"{DAY}T11:00:00.000Z", "conversation": "c1",
+                "model": "claude-sonnet-4-6", "usage": {"input_tokens": 3}}
+        self.pings.write_bytes(json.dumps(ping).encode() + b"\n")
+        return tmp / "projects", tmp / "spend-record.sqlite3"
+
+    def replace_new_inode(self, path, content):
+        path.with_name("swap").write_bytes(content)
+        os.replace(path.with_name("swap"), path)
+
+    def rewrite_same_size(self, path, content):
+        before = os.stat(path)
+        self.assertEqual(len(content), before.st_size)
+        path.write_bytes(content)
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 5_000_000_000))
+
+    def damages(self):
+        second = self.files[1]
+        kept = assistant("M2-1", "s2", 201) + assistant("M2-9", "s2", 77) + assistant("SHARED", "shared", 18)
+        return {
+            "corrupt": lambda record: record.write_bytes(b"not a database " * 400),
+            "truncated": lambda record: record.write_bytes(record.read_bytes()[:3000]),
+            "missing": lambda record: [Path(f"{record}{suffix}").unlink(missing_ok=True)
+                                       for suffix in ("", "-wal", "-shm")],
+            "new inode": lambda record: self.replace_new_inode(second, kept),
+            "shrunk": lambda record: second.write_bytes(assistant("M2-1", "s2", 201)),
+            "same size": lambda record: self.rewrite_same_size(
+                second, second.read_bytes().replace(b'"input_tokens": 202', b'"input_tokens": 102')),
+            "journal on a new inode": lambda record: self.replace_new_inode(
+                self.journal, json.dumps({"type": "started", "agentId": "a1", "label": "other",
+                                          "phase": "plan"}).encode() + b"\n"),
+            "ping log on a new inode": lambda record: self.replace_new_inode(
+                self.pings, self.pings.read_bytes().replace(b'"input_tokens": 3', b'"input_tokens": 5')),
+        }
+
+    def test_a_damaged_record_or_a_replaced_row_is_read_again_with_cold_totals(self):
+        for name in self.DAMAGES:
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                projects, record = self.seed(Path(folder).resolve())
+                first = spend.SpendReader(record=record)
+                first.read([projects], DAY, self.pings)
+                first.close()
+                self.damages()[name](record)
+
+                second = spend.SpendReader(record=record)
+                self.addCleanup(second.close)
+                second.read([projects], DAY, self.pings)
+                cold = spend.SpendReader()
+                cold.read([projects], DAY, self.pings)
+                warm, expected = second.snapshot(), cold.snapshot()
+                self.assert_equal_totals(warm.totals, expected.totals)
+                # The repository of a session is found once per session ever, so it is not file-tagged.
+                for member in ("journals", "programs", "names", "engine", "starters"):
+                    self.assertEqual(getattr(warm, member), getattr(expected, member), member)
+                if name in ("new inode", "shrunk"):
+                    self.assertNotIn("name2", second.snapshot().names.values())
+
+    def test_a_failure_in_a_warm_read_rebuilds_it_and_an_unwritable_record_falls_back_to_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            projects, record = self.seed(Path(folder).resolve())
+            first = spend.SpendReader(record=record)
+            first.read([projects], DAY, self.pings)
+            first.close()
+            with open(self.files[0], "ab") as handle:
+                handle.write(assistant("NEW", "s1", 5))
+            warm = spend.SpendReader(record=record)
+            self.addCleanup(warm.close)
+            damaged = sqlite3.DatabaseError("database disk image is malformed")
+            with mock.patch.object(spend_record.SpendRecord, "lookup_parts", side_effect=damaged):
+                warm.read([projects], DAY, self.pings)
+            self.assertIs(warm.rebuilding, True)
+            self.assertFalse(record.exists())
+            warm.read([projects], DAY, self.pings)
+            cold = spend.SpendReader()
+            cold.read([projects], DAY, self.pings)
+            self.assertIs(warm.rebuilding, False)
+            self.assert_equal_totals(warm.snapshot().totals, cold.snapshot().totals)
+            self.assertTrue(record.exists())
+
+            blocker = Path(folder) / "blocker"
+            blocker.write_bytes(b"")
+            unwritable = spend.SpendReader(record=blocker / "spend-record.sqlite3")
+            self.addCleanup(unwritable.close)
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                unwritable.read([projects], DAY, self.pings)
+                unwritable.read([projects], DAY, self.pings)
+            self.assertEqual(stderr.getvalue().count("console: spend_record_unwritable"), 1)
+            self.assertIs(unwritable.rebuilding, False)
+            self.assert_equal_totals(unwritable.snapshot().totals, cold.snapshot().totals)
 
 
 if __name__ == "__main__":

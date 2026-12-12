@@ -105,12 +105,14 @@ class Part(NamedTuple):
     usage: tuple[int, int, int, int, int, int]
 
 
-def _discard(path: Path) -> None:
+def discard(path: Path) -> None:
+    """Delete a record file with its `-wal` and `-shm`."""
     for suffix in ("", "-wal", "-shm"):
         Path(f"{path}{suffix}").unlink(missing_ok=True)
 
 
-def _is_lock(error: sqlite3.Error) -> bool:
+def is_lock(error: Exception) -> bool:
+    """True when `error` is another process holding the record locked, which is not damage."""
     return getattr(error, "sqlite_errorcode", 0) & 0xFF in _BUSY_CODES
 
 
@@ -128,7 +130,7 @@ class SpendRecord:
         self._db = self._reopen(path) if path.exists() and path.stat().st_size else None
         self.fresh = self._db is None
         if self._db is None:
-            _discard(path)
+            discard(path)
             os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
             self._db = self._create(path)
         else:
@@ -168,7 +170,7 @@ class SpendRecord:
                     and db.execute("PRAGMA quick_check").fetchall() == [("ok",)]):
                 return db
         except sqlite3.DatabaseError as error:
-            if _is_lock(error):
+            if is_lock(error):
                 if db is not None:
                     db.close()
                 raise
@@ -297,6 +299,31 @@ class SpendRecord:
                  int(t.approximate)) for key, t in totals.items()]
         self._db.execute("DELETE FROM totals")
         self._db.executemany("INSERT INTO totals VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
+
+    def file_parts(self, path: str) -> list[Part]:
+        """The parts the file at `path` wrote (a scan of `parts`, as `delete_file` does)."""
+        row = self._db.execute("SELECT file_id FROM files WHERE path = ?", (path,)).fetchone()
+        if row is None:
+            return []
+        keys = self._keys
+        return [Part(r[0], r[1], r[2], r[3], keys[r[4]], r[5], tuple(r[6:])) for r in self._db.execute(
+            f"SELECT {_PART_COLUMNS} FROM parts WHERE file_id = ?", (row[0],))]
+
+    def file_pings(self, path: str) -> list[tuple[str, str, str, str | None, tuple[int, ...]]]:
+        """The (ts, conversation, day, model, usage) pings the file at `path` wrote."""
+        return [(r[0], r[1], r[2], r[3], tuple(r[4:])) for r in self._db.execute(
+            f"SELECT ts, conversation, day, model, {_USAGE} FROM pings WHERE file_id = "
+            "(SELECT file_id FROM files WHERE path = ?)", (path,))]
+
+    def uses_key(self, key: spend.Key) -> bool:
+        """True when some part is counted under `key` (a scan of `parts`)."""
+        key_id = self._key_ids.get(key)
+        return key_id is not None and self._db.execute(
+            "SELECT 1 FROM parts WHERE key_id = ? LIMIT 1", (key_id,)).fetchone() is not None
+
+    def has_ping_day(self, day: str) -> bool:
+        """True when some ping is dated `day`."""
+        return self._db.execute("SELECT 1 FROM pings WHERE day = ? LIMIT 1", (day,)).fetchone() is not None
 
     def delete_file(self, path: str) -> list[str]:
         """Delete the row of `path` with its parts, pings, names and labels; the message ids of the

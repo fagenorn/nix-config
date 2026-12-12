@@ -48,6 +48,14 @@ as a transcript has, so an unchanged ping log is not opened and its pings count 
 resumed from the record gives the snapshot of a cold read, but for a journal with no `started` record,
 whose empty run entry only a cold read creates.
 
+The record is not trusted blindly (#2619). A row whose file has another inode, is shorter than the row, or
+has the same size with a new mtime has its parts, pings, names and labels deleted; the totals of the messages
+and pings it held are counted again from the parts that remain, and the file is read from byte 0. A
+`sqlite3.DatabaseError` or `OSError` during a read (a lock held by another process aside) deletes the record
+file, resets the reader and sets `rebuilding`: the read publishes nothing, like `stopped`, and the next read is
+cold on a new record. A record that cannot be created falls back to `:memory:` for the life of the process
+with a `console: spend_record_unwritable` stderr line.
+
 The key: `Key(day, session, run, agent, source)`, `day` the UTC date of the message `timestamp`,
 `session` the line's `sessionId` (None when absent or empty). `totals` sums `Tokens` per key.
 
@@ -170,6 +178,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
@@ -414,12 +423,17 @@ class SpendReader:
         scandir: Callable[[Path], AbstractContextManager[Iterator[os.DirEntry]]] = os.scandir,
         record: Path | None = None,
     ):
-        self._lines = deliveries.JournalReader(opener) if opener else deliveries.JournalReader()
+        self._opener = opener
         self._repo_of = repo_of
         self._scandir = scandir
-        self._totals: dict[Key, Tokens] = {}
         self._record_path = record
         self._record: spend_record.SpendRecord | None = None
+        self._reset()
+
+    def _reset(self) -> None:
+        """Forget everything read: the state of a reader that has read nothing."""
+        self._lines = deliveries.JournalReader(self._opener) if self._opener else deliveries.JournalReader()
+        self._totals: dict[Key, Tokens] = {}
         self._rows: dict[str, spend_record.FileRow] = {}
         self._held: dict[str, list[spend_record.Part]] = {}
         self._seq = 0
@@ -437,6 +451,7 @@ class SpendReader:
         self._events_seen: dict[str, str] = {}
         self.roots_unreadable = False
         self.stopped = False
+        self.rebuilding = False
 
     def held_message_ids(self) -> int:
         """How many message ids the reader holds in memory: those of the last chunk it counted."""
@@ -444,16 +459,33 @@ class SpendReader:
 
     def _open_record(self) -> spend_record.SpendRecord:
         if self._record is None:
-            self._record = spend_record.SpendRecord(self._record_path, _record_stamp())
+            self._record = self._create_record()
             self._seq = self._record.max_seq()
             self._totals = self._record.load_totals()
             self._rows = self._record.files()
-            self._names = self._record.load_names()
             self._repos = self._record.load_repos()
-            self._journals, self._top_phases = self._record.load_labels()
-            self._programs = {run: run_program(top) for run, top in self._top_phases.items()}
+            self._load_derived()
             self._pings = self._record.load_pings()
         return self._record
+
+    def _create_record(self) -> spend_record.SpendRecord:
+        """The record at the path given, or `:memory:` for the life of the process when that path cannot
+        be written (a stderr line says so), so the record never makes spend go empty."""
+        try:
+            return spend_record.SpendRecord(self._record_path, _record_stamp())
+        except (OSError, sqlite3.OperationalError) as error:
+            if self._record_path is None or spend_record.is_lock(error):
+                raise
+            print(f"console: spend_record_unwritable {self._record_path}: {type(error).__name__}: {error}",
+                  file=sys.stderr)
+            self._record_path = None
+            return spend_record.SpendRecord(None, _record_stamp())
+
+    def _load_derived(self) -> None:
+        """Load the names, journal labels and top-level phases the record holds."""
+        self._names = self._record.load_names()
+        self._journals, self._top_phases = self._record.load_labels()
+        self._programs = {run: run_program(top) for run, top in self._top_phases.items()}
 
     def close(self) -> None:
         """Close the record; the reader opens it again at its next `read`."""
@@ -497,11 +529,31 @@ class SpendReader:
 
     def read(self, projects_dirs: Iterable[Path], since: str, ping_log: Path | None = None,
              engine_root: Path | None = None, stop: Callable[[], bool] | None = None) -> None:
-        self._open_record()
+        self.rebuilding = False
         try:
-            self._read(projects_dirs, since, ping_log, engine_root, stop)
-        finally:
-            self._commit()
+            self._open_record()
+            try:
+                self._read(projects_dirs, since, ping_log, engine_root, stop)
+            finally:
+                self._commit()
+        except (sqlite3.DatabaseError, OSError) as error:
+            if spend_record.is_lock(error):
+                raise  # another process holds the record: not damage, so nothing is deleted
+            self._rebuild()
+
+    def _rebuild(self) -> None:
+        """A failure in the record: delete the file, forget everything read, and report the read as
+        `rebuilding`, which publishes nothing (the next read starts cold on a new record)."""
+        record, self._record = self._record, None
+        if record is not None:
+            try:
+                record.close()
+            except sqlite3.Error:
+                pass
+        if self._record_path is not None:
+            spend_record.discard(Path(self._record_path))
+        self._reset()
+        self.rebuilding = True
 
     def _read(self, projects_dirs: Iterable[Path], since: str, ping_log: Path | None,
               engine_root: Path | None, stop: Callable[[], bool] | None) -> None:
@@ -626,10 +678,47 @@ class SpendReader:
         """True when the record's row says `path` has not changed, so it need not be opened. A file this
         reader has not read yet is resumed from its row's offset, the next read taking what grew."""
         row = self._rows.get(str(path))
+        if row is not None and _replaced(row, moved):
+            self._discard_file(path)
+            return False
         if row is None or self._lines.place(path) is not None:
             return False
         self._lines.resume(path, row.inode, row.offset)
         return (moved.st_ino, moved.st_size, moved.st_mtime_ns) == (row.inode, row.size, row.mtime_ns)
+
+    def _discard_file(self, path: Path) -> None:
+        """A file that is not the one its row describes (another inode, shorter, or the same size with a new
+        mtime): delete its row, parts, pings, names and labels, count the messages and pings it held from
+        what remains, and forget its cursor, so it is read from byte 0 as a cold read would."""
+        name, record = str(path), self._open_record()
+        ids = [part.id for part in record.file_parts(name)]
+        before = record.lookup_parts(ids)
+        pings = record.file_pings(name)
+        record.delete_file(name)
+        del self._rows[name]
+        self._lines.forget(path)
+        touched: set[Key] = set()
+        after = record.lookup_parts(ids)
+        for ident, parts in before.items():
+            self._recount(parts, after.get(ident, []))
+            touched.update(part.key for part in parts)
+        for ts, conversation, day, model, usage in pings:
+            key = Key(day, None, None, None, PING)
+            self._totals[key] = _difference(self._totals.get(key, Tokens()),
+                                            priced(model, _usage_object(usage)))
+            self._pings.pop((ts, conversation), None)
+            touched.add(key)
+        self._load_derived()
+        for key in touched:
+            tokens = self._totals.get(key)
+            if tokens is not None and not (tokens.input or tokens.cache_write or tokens.cache_read
+                                           or tokens.output) and not self._in_use(record, key):
+                del self._totals[key]
+
+    @staticmethod
+    def _in_use(record: spend_record.SpendRecord, key: Key) -> bool:
+        """True when the record still holds a message or ping counted under `key` (so a zero total stays)."""
+        return record.uses_key(key) if key.source != PING else record.has_ping_day(key.day)
 
     def _put_row(self, path: Path) -> int:
         """Write the row of `path` when its place moved since the last one; its `file_id`."""
@@ -846,9 +935,18 @@ class SpendReader:
         first, usage = _merged(before)
         self._totals[first.key] = _difference(self._totals.get(first.key, Tokens()),
                                               priced(first.model, _usage_object(usage)))
+        if not after:
+            return
         first, usage = _merged(after)
         self._totals[first.key] = self._totals.get(first.key, Tokens()) + priced(
             first.model, _usage_object(usage))
+
+
+def _replaced(row: spend_record.FileRow, moved: os.stat_result) -> bool:
+    """True when the file is not the one `row` describes: another inode, shorter than the row, or the same
+    size with another mtime."""
+    return (moved.st_ino != row.inode or moved.st_size < row.size
+            or (moved.st_size == row.size and moved.st_mtime_ns != row.mtime_ns))
 
 
 def _record_stamp() -> str:
