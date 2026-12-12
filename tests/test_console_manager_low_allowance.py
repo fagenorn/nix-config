@@ -161,14 +161,6 @@ class LowAllowanceTest(IdleCase):
                 self.assertEqual(self.stops, [])
                 self.assertEqual([c.profile for c in self.launches.calls], ["work"])
 
-    def test_a_reading_with_no_week_reset_is_warned_once(self):
-        svc, sid = self.started(home=0.40)
-        self.read(svc, 0.86, 0.40, reset=None)
-        for seconds in (10, 20, 30):
-            self.poll(svc, seconds)
-        (row,) = self.warnings()
-        self.assertEqual(row["sprint_id"], sid)
-
     def test_a_sign_in_email_learned_after_the_warning_sends_no_second_one(self):
         svc, sid = self.started(home=0.40)
         self.read(svc, 0.86, 0.40)
@@ -301,108 +293,21 @@ class LowAllowanceTest(IdleCase):
         self.assertEqual(len(self.warnings()), 1)
         self.assertEqual(self.relays(), [])
 
-    def test_a_warning_under_an_unknown_week_reset_does_not_silence_the_warning_of_a_known_one(self):
-        svc, sid = self.started(home=0.40)
-        self.read(svc, 0.86, 0.40, reset=None)
-        self.poll(svc, 10)
-        self.assertTrue(self.warnings()[0]["low_allowance"].endswith("@unknown"))
-        self.read(svc, 0.86, 0.40, reset=FAR + WEEK)
-        self.poll(svc, 20)
-        rows = self.warnings()
-        self.assertEqual(len(rows), 2)
-        self.assertTrue(rows[1]["low_allowance"].endswith("@" + datetime.fromtimestamp(FAR + WEEK, timezone.utc).isoformat()))
-
-    def test_an_account_with_no_week_reset_is_warned_once_per_drop_and_is_never_moved_early(self):
-        """14 percent with no reset time: one warning, however many polls and however long after it (no early move: the
-        account's reset time is unknown, so only its being out moves the manager); a reading above 15 percent and then
-        14 again is a second drop, a second warning, and again no early move."""
-        day = 86400
+    def test_a_manager_whose_own_reading_has_no_reset_time_is_neither_warned_nor_moved_nor_marked(self):
+        """14 percent left with no week reset time names no period: through polls past a report newer than any would-be
+        warning and past ten minutes, nothing is sent and nothing moves (the lead's answer of 12 Dec 2026)."""
         svc, sid = self.started(home=0.40, stopper=self.stopper)
         self.listed["s-1"] = self.observed(sid=sid)
         self.read(svc, 0.86, 0.40, reset=None)
-        for seconds in (10, 20, 30):
-            self.poll(svc, seconds)
-        self.assertEqual(len(self.warnings()), 1)
-        self.append(svc, [("sprint.read", "owner/p01", {  # the manager read W1, so no unread wake stops it
-            "sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
+        self.poll(svc, 10)
         self.report(svc, sid, 40)
-        for seconds in (50, 10 + 600, 2 * 600):
+        for seconds in (50, 10 + 600, 2 * 600, 86400):
             self.poll(svc, seconds)
+        self.assertEqual(self.warnings(), [])
+        self.assertEqual(self.relays(), [])
         self.assertEqual(self.stops, [])
         self.assertEqual([c.profile for c in self.launches.calls], ["work"])
-        self.read(svc, 0.0, 0.40, reset=None)
-        self.poll(svc, day)
-        self.read(svc, 0.86, 0.40, reset=None)
-        for seconds in (day + 10, day + 20, 2 * day):
-            self.poll(svc, seconds)
-        self.assertEqual(len(self.warnings()), 2)
-        self.append(svc, [("sprint.read", "owner/p01", {"sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
-        self.report(svc, sid, 2 * day + 10)
-        self.poll(svc, 2 * day + 700)
-        self.assertEqual(self.stops, [])
-        self.assertEqual([c.profile for c in self.launches.calls], ["work"])
-        self.assertEqual([r for r in self.rows("manager.held") if "low_allowance" in r], [])
-        self.assertEqual(svc._sprints[sid].low_cancelled, ())
-
-    def test_another_profile_reading_the_same_account_above_15_percent_does_not_end_the_manager_period_with_no_reset_time(self):
-        """work (the manager's) reads 14 percent of account acct-1 with no reset time while home reads acct-1 at 60 percent
-        left on every other poll: one warning, not one per poll."""
-        svc, sid = self.started(home=0.40)
-
-        def readings(home_utilization):
-            self.append(svc, [(capacity.READING, None, {"profile": "work", "account": "acct-1", **self.weekly(0.86, None)}),
-                              (capacity.READING, None, {"profile": "home", "account": "acct-1", **self.weekly(home_utilization, None)})])
-        for seconds in (10, 20, 30, 40, 50, 60):
-            readings(0.4 if seconds % 20 == 0 else 0.86)
-            self.poll(svc, seconds)
-        self.assertEqual(len(self.warnings()), 1)
-        self.assertEqual(len(self.relays()), 1)
-
-    def test_a_profile_signed_into_the_managers_account_reading_above_15_percent_on_alternate_polls_does_not_repeat_the_warning(self):
-        """work (the manager's) reads 14 percent with no reset time on every poll, and home, signed into the same account,
-        reads 60 percent on every other poll: the capacity view shows the account's newest reading, so its entry for work
-        alternates 14 and 60, but work's own reading never rises: exactly one warning over six polls and no early move."""
-        svc, sid = self.started(home=0.40, stopper=self.stopper)
-        self.listed["s-1"] = self.observed(sid=sid)
-        self.append(svc, [(signin.READING, None, {"profile": name, "state": "signed_in", "ends_at": None,
-                                                  "account": "acct-1", "account_seq": 0}) for name in ("work", "home")])
-        for number, seconds in enumerate((10, 20, 30, 40, 50, 60)):
-            rows = [(capacity.READING, None, {"profile": "work", "account": "acct-1", **self.weekly(0.86, None)})]
-            if number % 2:
-                rows.append((capacity.READING, None, {"profile": "home", "account": "acct-1", **self.weekly(0.4, None)}))
-            self.append(svc, rows)
-            self.poll(svc, seconds)
-        self.assertEqual(len(self.warnings()), 1)
-        self.assertEqual(self.stops, [])
-        self.assertEqual([r for r in self.rows("manager.held") if "low_ended" in r], [])
-
-    def test_a_reading_with_a_reset_time_after_one_without_is_its_own_warning_and_its_early_move_waits_for_it(self):
-        svc, sid = self.started(home=0.40, stopper=self.stopper)
-        self.listed["s-1"] = self.observed(sid=sid)
-        self.read(svc, 0.86, 0.40, reset=None)
-        self.poll(svc, 10)
-        self.append(svc, [("sprint.read", "owner/p01", {"sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
-        self.poll(svc, 10 + 600)
-        self.assertEqual(self.stops, [])
-        self.read(svc, 0.86, 0.40)
-        self.poll(svc, 800)
-        self.assertEqual(len(self.warnings()), 2)
-        self.assertEqual(self.stops, [])
-        self.append(svc, [("sprint.read", "owner/p01", {"sprint_id": sid, "through": svc._sprints[sid].messages[-1].message_id})])
-        self.poll(svc, 800 + 540)
-        self.assertEqual(self.stops, [])
-        self.poll(svc, 800 + 600)
-        self.assert_moved(svc)
-
-    def test_a_called_off_early_move_of_an_unknown_week_reset_is_forgotten_by_the_next_weeks_warning(self):
-        svc, sid = self.started(home=0.40)
-        key = "work@unknown"
-        self.append(svc, [("sprint.messaged", "owner/p01", {
-            "sprint_id": sid, "goal": GOAL, "text": "warning", "low_allowance": key}),
-            ("manager.held", "owner/p01", {"sprint_id": sid, "goal": GOAL, "low_allowance": key})])
-        self.assertEqual(svc._sprints[sid].low_cancelled, (key,))
-        self.append(svc, [("sprint.messaged", "owner/p01", {
-            "sprint_id": sid, "goal": GOAL, "text": "warning", "low_allowance": key})])
+        self.assertEqual([r for r in self.rows("manager.held") if "low_allowance" in r or "low_ended" in r], [])
         self.assertEqual(svc._sprints[sid].low_cancelled, ())
 
     def test_several_managers_on_one_low_account_are_each_warned_once_and_each_moves_to_the_account_with_most_room(self):

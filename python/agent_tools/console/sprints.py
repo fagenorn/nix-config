@@ -156,8 +156,7 @@ says so. A valid `manager.started` that is a takeover appends `Revival(at, TAKEO
 row carries a string `low_allowance`, the early move of issue 2488, which `revive.counted` leaves out of the 3 an hour) and a
 valid `manager.failed` that is a takeover appends `Revival(at, TAKEOVER, False, reason)` (`early` likewise); a
 `manager.waiting` appends none (a wait started nothing). A `manager.held` with a string `low_allowance` (issue 2488: the
-early move of that warning key was called off) adds the key to `SprintState.low_cancelled`; one without it changes nothing. A `manager.held` with a string `low_ended` (issue 2488: a reading above 15 percent ended the period of that
-warning key, which has no reset time) appends `(key, seq)` to `SprintState.low_ended`, so that `low_allowance.find` counts no warning of the key from before it, and drops the key from `low_cancelled`. Every valid `manager.started` also clears
+early move of that warning key was called off) adds the key to `SprintState.low_cancelled`; one without it changes nothing. Every valid `manager.started` also clears
 `stalled` and `stalled_at` and sets `manager_short_id` to `manager.launched_short_id` of its `short_id`,
 which no other row changes (`manager.is_manager_session` reads it). A `manager.stalled` with a string `reason` sets `stalled` to it and
 `stalled_at` to the row's `at`; while the sprint is stalled a valid `manager.failed` replaces
@@ -1160,7 +1159,6 @@ MESSAGE_LOOK_MOVED = "look-moved"
 MESSAGE_RUN_STOPPED = "run-stopped"
 ENGINE_STOP = "engine_stop"
 LOW_ALLOWANCE = "low_allowance"
-LOW_ENDED = "low_ended"
 LOOK_MOVED_OPEN = ("The owner chose to approve your look card (round {round}, question {index}) for head {head} "
                    "of pull request {pr}, but the pull request is now at {found}. Nothing was recorded and "
                    "the card is open again: replace it with pictures of {found}.")
@@ -1450,7 +1448,6 @@ class SprintState:
     manager_short_id: str | None = None
     holds: tuple[Hold, ...] = ()
     low_cancelled: tuple[str, ...] = ()  # the warning keys whose early move was called off (issue 2488)
-    low_ended: tuple[tuple[str, int], ...] = ()  # (warning key, seq of the row that ended its period): earlier warnings of it are no longer counted
 
     @property
     def state(self) -> str:
@@ -3541,10 +3538,7 @@ def _folded_manager(state: SprintState, event: Event) -> SprintState:
         if isinstance(reason, str):
             return replace(state, stalled=reason, stalled_at=event.at)
     elif event.kind == MANAGER_HELD:
-        key, ended = payload.get(LOW_ALLOWANCE), payload.get(LOW_ENDED)
-        if isinstance(ended, str):  # the period of that warning key ended: its warnings and called-off mark are of the past
-            return replace(state, low_ended=(*state.low_ended, (ended, event.seq)),
-                           low_cancelled=tuple(k for k in state.low_cancelled if k != ended))
+        key = payload.get(LOW_ALLOWANCE)
         if isinstance(key, str) and key not in state.low_cancelled:
             return replace(state, low_cancelled=(*state.low_cancelled, key))
     return state
