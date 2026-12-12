@@ -446,6 +446,22 @@ class DocsTreeTest(unittest.TestCase):
         self.assertEqual(len(parts), 2)
         self.assertLessEqual(len(data), 1973)
 
+    def test_delivery_records_042_and_051_cite_issue_2766_and_grow_no_larger_than_before_it(self):
+        directory = REPO_ROOT / "docs/areas/delivery/adr"
+        # byte counts and violation rules of the two records on origin/main before issue 2766: each is over the cap (B21), none breaks the form
+        before = {"042": 16854, "051": 13076}
+        cites, sizes, rules = {}, {}, {}
+        for number in before:
+            records = sorted(directory.glob(f"{number}-*.md"))
+            self.assertEqual(len(records), 1)
+            data = records[0].read_bytes()
+            cites[number] = re.search(r"\b2766\b", data.decode("utf-8")) is not None
+            sizes[number] = len(data)
+            rules[number] = [violation.rule for violation in record_violations(records[0].relative_to(REPO_ROOT).as_posix(), data)]
+        self.assertEqual(cites, {"042": True, "051": True})
+        self.assertEqual({number: size <= before[number] for number, size in sizes.items()}, {"042": True, "051": True})
+        self.assertEqual(rules, {"042": ["B21"], "051": ["B21"]})
+
     def test_system_002_003_and_005_name_007_as_superseding_them(self):
         directory = REPO_ROOT / "docs/areas/system/adr"
         names = (
