@@ -15,6 +15,7 @@ from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 from agent_tools.delivery import verify_history, verify_slot
+from agent_tools.hosts import build_slot
 from tests import test_verify_slot as base
 
 TIER = "fast"
@@ -101,6 +102,45 @@ class RepositoryPathTest(unittest.TestCase):
             revision = verify_slot.repository_revision(Path("/srv"))
         self.assertEqual(revision, ("a" * 40, "1" * 40, os.fsdecode(b"sub\xfe")))
         self.assertEqual(tree.call_args.args[0], Path(os.fsdecode(b"/srv/repo\xff")))
+
+
+GIB = 1 << 30
+FOOTPRINT_REPORT = {"unit": "byte", "bytes per unit": 1, "errors": [], "total footprint": 3 * GIB, "processes": []}
+# The command waits for the sampler's first reading to reach the slot file it holds, then prints the claim it finds there.
+READ_CLAIM = (
+    "import json, os, time\n"
+    "path = os.environ['AGENT_BUILD_SLOT'].rsplit(':', 1)[0]\n"
+    "deadline = time.monotonic() + 20\n"
+    "claim = {}\n"
+    "while time.monotonic() < deadline:\n"
+    "    claim = json.loads(open(path).read() or '{}')\n"
+    "    if claim.get('used') is not None:\n"
+    "        break\n"
+    "    time.sleep(0.05)\n"
+    "print(json.dumps(claim))\n")
+
+
+class PooledRunUseTest(base.SlotHarness, unittest.TestCase):
+    def test_a_pooled_run_publishes_its_tree_reading_into_the_claim_it_took(self):
+        self.declare(memory_budget_gib=30)
+        footprint = Path(self.home) / "footprint"
+        footprint.write_text(  # answers every read with one report, as `footprint -j <file>` would
+            '#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-j" ]; then dest="$2"; fi; shift; done\n'
+            f"printf '%s' '{json.dumps(FOOTPRINT_REPORT)}' > \"$dest\"\n")
+        footprint.chmod(0o755)
+        env = {**self.env(), "VERIFY_SLOT_FOOTPRINT": str(footprint), "VERIFY_SLOT_TREE_SECONDS": "0.05,0.2"}
+        env.pop(build_slot.HANDED_ENV, None)  # an engine's run carries it; this run must take its own slot
+        before = time.time()
+        completed = subprocess.run(
+            [sys.executable, "-m", "agent_tools.delivery.verify_slot", "run", "--", sys.executable, "-c", READ_CLAIM],
+            env=env, cwd=self.home, capture_output=True, text=True, timeout=60)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        claim = json.loads(completed.stdout)
+        self.assertEqual(claim["used"], 3 * GIB)  # the fixture footprint
+        self.assertGreaterEqual(claim["used_at"], before)
+        self.assertLess(time.time() - claim["used_at"], 60)
+        self.assertEqual(claim["charge"], build_slot.build_budget.UNMEASURED_BYTES)  # nothing else of the claim changed
+        self.assertGreaterEqual(claim["admitted_at"], before)
 
 
 class StalledFilterTest(base.SlotHarness, unittest.TestCase):
