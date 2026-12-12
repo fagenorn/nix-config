@@ -801,7 +801,7 @@ _CLEAR = "rgba(0, 0, 0, 0)"
 _NO_STATE_COLOURS = ("--peach", "--green", "--yellow", "--red")
 # The glass tokens (#2627): colours the tokens row compares, and the rest (a blur, a shadow, radii).
 _GLASS_COLOURS = {
-    "--glass-fill": "rgba(30, 32, 48, 0.82)", "--glass-edge": "rgba(202, 211, 245, 0.14)",
+    "--glass-fill": "rgba(30, 32, 48, 0.82)", "--glass-fill-bar": "rgba(30, 32, 48, 0.94)", "--glass-edge": "rgba(202, 211, 245, 0.14)",
     "--glass-edge-top": "rgba(202, 211, 245, 0.22)", "--field-peach": "rgba(245, 169, 127, 0.22)",
     "--field-violet": "rgba(198, 160, 246, 0.16)", "--field-teal": "rgba(139, 213, 202, 0.14)",
     "--field-blue": "rgba(138, 173, 244, 0.16)", "--field-green": "rgba(166, 218, 149, 0.08)",
@@ -1664,6 +1664,8 @@ def _glass_rows():
             _row(f"glass-{name}-edge", state, selector, "border-top-color", "equals", edge, _RGB),
             _row(f"glass-{name}-shadow", state, selector, "box-shadow", "not", "none", "none"),
             _row(f"glass-{name}-no-blur", state, selector, "backdrop-filter", "equals", "none", "blur(4px)")]
+    rows.append(_row("glass-top-fill", "live-several", ".top", "background-color", "equals",
+                     _GLASS_COLOURS["--glass-fill-bar"], _RGB))
     rows += [
         _row("glass-report-panel-fill", "sprint-fold-open", ".sprint-detail[open]", "background-color", "equals",
              PALETTE["--mantle"], _CLEAR),

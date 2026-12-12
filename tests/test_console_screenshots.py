@@ -1023,6 +1023,9 @@ GUEST_PAGE = "tests/test_console_guest_page.py"
 _GUEST_HIDE = (f"{GUEST_PAGE}::GuestPageTest::"
                "test_the_guest_bytes_hide_the_owner_header_before_the_script")
 MOVED += (moved(_GUEST_HIDE, ".top-in > [hidden]", "display", BOTH, "guest-top-hidden-display"), *(moved(*a) for a in shots.COMING_UP_MOVED))
+# The glass rows (#2627) read what the source-reading glass test (tests/test_console_page_glass.py) can only name: the computed fill, edge, shadow and blur of each surface.
+_GLASS = "tests/test_console_page_glass.py::GlassStyleTest::test_the_served_page_blurs_its_panels_only_where_supported_and_turns_solid_under_reduced_transparency"
+MOVED += tuple(moved(_GLASS, row.selector, row.prop, row.widths, row.name) for row in shots._glass_rows())
 STRIPPED: frozenset[str] = frozenset({
     f"{PAGE}::PageTest::test_runs_are_never_peach_or_red_and_never_stalled",
     f"{PAGE}::CapacityPageTest::test_every_account_out_reads_out_in_red_and_when_work_resumes",
@@ -4012,7 +4015,8 @@ class ScreenshotStyleTest(unittest.TestCase):
 
     def test_tokens_read_each_token_and_name_a_wrong_one(self) -> None:
         lists = shots.STYLE_LISTS["tokens"]["desk"]
-        values = {**lists["colours"], "--ui": "sans-serif", "--display": "serif"}
+        values = {**lists["colours"], "--ui": "sans-serif", "--display": "serif",
+                  **{name: "1px" for name in ("--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm", "--row-shadow")}}
         declared = lambda **extra: "<style>:root{" + "".join(
             f"{name}:{value};" for name, value in {**values, **extra}.items()) + "}</style>"
         row = style_row("r", selector=":root", prop="--*", want="tokens", value="desk")
@@ -4025,7 +4029,10 @@ class ScreenshotStyleTest(unittest.TestCase):
         spend = style_row("s", selector=":root", prop="--*", want="tokens", value="spend")
         self.assertEqual(self.styled(declared(), [spend]),
                          tuple(f"s: :root declares {n}" for n in sorted(
-                             ("--green", "--peach", "--red", "--yellow"))))
+                             ("--green", "--peach", "--red", "--yellow",
+                              "--glass-fill", "--glass-fill-bar", "--glass-edge", "--glass-edge-top",
+                              "--field-peach", "--field-violet", "--field-teal", "--field-blue", "--field-green",
+                              "--glass-blur", "--glass-shadow", "--glass-radius", "--glass-radius-sm", "--row-shadow"))))
 
     def test_distinct_names_two_marks_that_differ_only_in_colour(self) -> None:
         html = ("<style>i{display:block;width:9px;height:9px}"
