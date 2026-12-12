@@ -379,5 +379,14 @@ class LookShootTest(unittest.TestCase):
         self.assertEqual(look_shoot.before_ran(items), {})
 
 
+    def test_a_file_name_that_is_no_state_name_is_no_reported_page_state(self):
+        items = [{"kind": "before", "path": "/r/look/h/before/Settings Page-390.png"},
+                 {"kind": "before", "path": "/r/look/h/before/-390.png"},
+                 {"kind": "before", "path": "/r/look/h/before/desk-rows-390.png"},
+                 {"kind": "after", "path": "/r/look/h/after/desk-rows-390.png"},
+                 {"kind": "after", "path": "/r/look/h/after/new-state-390.png"}]
+        self.assertEqual(look_shoot.before_ran(items), {"before_ran": ["desk-rows"]})
+
+
 if __name__ == "__main__":
     unittest.main()

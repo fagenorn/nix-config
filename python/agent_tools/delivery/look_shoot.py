@@ -302,12 +302,12 @@ def before_ran(items: list[dict]) -> dict:
     """`{"before_ran": [state, ...]}` when an after picture's state has no before picture, else `{}` (issue 2707).
 
     A file named `<state>-<width>.png` is a picture of `<state>` (`desk-rows-390.png` is `desk-rows`); any other name is of no
-    state. A before run that took a picture of a state ran it, so the list names the states the stop can say the before run
-    ran; the shoot cannot tell whether it ran a state it took no picture of (an empty list: none of them).
+    state, and so is one whose prefix is no `STATE_NAME` (`Settings Page-390.png`). A before run that took a picture of a
+    state ran it, so the list names the states the stop can say the before run ran; the shoot cannot tell whether it ran a state it took no picture of (an empty list: none of them).
     """
     seen: dict[str, set[str]] = {"before": set(), "after": set()}
     for item in items:
-        if named := re.fullmatch(r"(.+)-[^-]+", Path(item["path"]).stem):
+        if (named := re.fullmatch(r"(.+)-[^-]+", Path(item["path"]).stem)) and STATE_NAME.fullmatch(named[1]):
             seen.setdefault(Path(item["path"]).parent.name, set()).add(named[1])
     return {"before_ran": sorted(seen["before"])} if seen["after"] - seen["before"] else {}
 
