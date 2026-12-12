@@ -9,18 +9,22 @@ import http.client
 import io
 import json
 import os
+import pathlib
 import re
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from unittest import mock
 
-from agent_tools.console import card_entries, engine_runs, guest, held_checks, peer, service, signin, spend, suite_time, view
+from agent_tools.console import card_entries, engine_runs, guest, held_checks, hours_keep, peer, service, signin, spend, suite_time, view
 from agent_tools.console.event_log import (
     PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, SHARING_COLLEAGUE, SHARING_TAILNET, EventLog)
 
 from . import console_test_support as support
+from . import test_console_engine_runs as engine_runs_test
 from .test_console_briefs import GOAL_TEXT
 from .test_console_sprints import HEADS_UP, PARTS
 from .test_console_writes import Case
@@ -1336,6 +1340,60 @@ class PassCountTest(Case):
         self.assertGreater(first, 0)
         self.assertGreater(second, first, "the copy of the in-place input grew")
         self.assertLess(second - first, sys.getsizeof(shared), "an object the live service still holds is not the held copy")
+
+
+class RebuildTest(Case):
+    """The hours summary kept over its past days starts empty with the service and is rebuilt from the record (#2750, ADR-console-137)."""
+
+    DAYS = 6
+    PAST = (  # a week of runs of the project, as the engine's ledger holds them: (issue, [(days ago, hour, event, members)])
+        (41, [(5, 10, "step_entered", dict(stage="building", step="build", visit=1)), (5, 11, "wait_started", dict(wait="checks", until=None)),
+              (5, 15, "wait_ended", dict(wait="checks")), (5, 16, "run_done", {})]),
+        (42, [(2, 9, "step_entered", dict(stage="building", step="build", visit=1)), (2, 12, "wait_started", dict(wait="checks", until=None)),
+              (1, 2, "wait_ended", dict(wait="checks")), (1, 3, "run_done", {})]),
+        (43, [(1, 20, "step_entered", dict(stage="building", step="build", visit=1)), (0, 8, "wait_started", dict(wait="checks", until=None))]),
+    )
+    NOW_AT = datetime.datetime(2026, 11, 21, 17, 0, tzinfo=datetime.timezone.utc)
+
+    def week_of_runs(self, root):
+        for number, (issue, events) in enumerate(self.PAST, 1):
+            name = f"{issue}-2026111{number}T100000Z-ab12"
+            run_dir = engine_runs_test.make_run(root, name, None, issue=issue, project=self.project, sequence=number, holder=None)
+            body = b"".join(engine_runs_test.line(
+                at=(self.NOW_AT.replace(hour=hour, minute=0) - datetime.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                event=kind, **rest) for days, hour, kind, rest in events)
+            (run_dir / "events.jsonl").write_bytes(body)
+
+    def test_a_fresh_service_over_an_existing_record_draws_the_hours_the_whole_way_draws(self):
+        items = support.entries(1)
+        self.project = items[0]["project_id"]
+        support.write_registry(self.registry, items)
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self.week_of_runs(root)
+        now = [self.NOW_AT.timestamp()]
+        seen = []
+
+        def whole_way():
+            """`derive_view`'s host_time with no keep over the inputs of the owner's last derive."""
+            return json.loads(json.dumps(view.derive_view(**seen[-1])["host_time"]))
+
+        with mock.patch.object(service, "derive_view", side_effect=lambda **kwargs: seen.append(kwargs) or view.derive_view(**kwargs)):
+            svc = self.start(clock=lambda: now[0], engine_runs_root=root, session_poll_seconds=3600)
+            self.assertIsInstance(svc._hours_keep, hours_keep.HoursKeep)
+            svc.poll_engine_runs()
+            first = support.published_view(svc)["host_time"]
+            placed = svc._hours_keep.placed.past
+            self.assertEqual(first, whole_way())
+            self.assertEqual(placed, len(self.PAST), "the first pass starts from an empty keep: it works every run of the week out")
+            self.assertTrue(any(row["buckets"]["working-checks"] for row in first["week"]["rows"]))
+            now[0] += 60
+            svc.poll_due()
+            second = support.published_view(svc)["host_time"]
+        self.assertEqual(len(seen), 2, "a second pass drew")
+        self.assertEqual(second, whole_way())
+        self.assertNotEqual(second, first, "the clock moved on: a stretch runs to now")
+        self.assertEqual(svc._hours_keep.placed.past, 0, "the second pass works no run out over the past window")
 
 
 def rebuilt_writes(svc):
