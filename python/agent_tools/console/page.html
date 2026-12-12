@@ -1053,10 +1053,18 @@ const CREDENTIAL_REFUSAL = "this looks like a password, token or key, so it was 
 // While the stream's first frame after a break is drawn, an accepted question that frame does not carry was deleted meanwhile.
 let settleBroken = false;
 // A credential refusal drops the refused paste from its draft: a draft that still is the paste goes, one the owner added to keeps what is not the paste, one the owner replaced stays.
+// A draft edited while the send was pending no longer holds the whole submission, and the console never says which part was the credential: every word of the submission that could be one (it holds a digit or a sign, or is 12 letters or more) is dropped from the draft, and the plain short words stay.
 function dropRefusedPaste(drafts, key, text) {
   const typed = drafts.get(key);
-  if (typed === undefined || !typed.value.includes(text)) return;
-  const rest = typed.value.replace(text, "").trim();
+  if (typed === undefined) return;
+  let rest;
+  if (typed.value.includes(text)) rest = typed.value.replace(text, "").trim();
+  else {
+    const sent = new Set(text.split(/\s+/).filter((word) => word !== ""));
+    const plain = (word) => /^\p{L}{1,11}[.,;:!?]?$/u.test(word);
+    rest = typed.value.split(/(\s+)/).filter((part) => !(sent.has(part) && !plain(part))).join("").trim();
+    if (rest === typed.value) return;
+  }
   if (!/[\p{L}\p{N}]/u.test(rest)) drafts.delete(key);
   else drafts.set(key, { value: rest, start: rest.length, end: rest.length });
 }
@@ -2972,15 +2980,19 @@ async function postQuestion(projectId, text, threadId = null) {
 }
 // The one project whose id, or name after the slash, the words hold as a whole word (case ignored); null with none or several.
 function chatProject(words, projects) {
-  const found = new Set();
+  const hits = [];
   for (const project of projects) {
     const id = project.project_id;
     for (const form of new Set([id, id.slice(id.indexOf("/") + 1)])) {
       if (form === "") continue;
       const escaped = form.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-      if (new RegExp("(?<![\\p{L}\\p{N}_])" + escaped + "(?![\\p{L}\\p{N}_])", "iu").test(words)) found.add(id);
+      for (const found of words.matchAll(new RegExp("(?<![\\p{L}\\p{N}_])" + escaped + "(?![\\p{L}\\p{N}_])", "giu"))) {
+        hits.push({ id, start: found.index, end: found.index + found[0].length, qualified: form === id });
+      }
     }
   }
+  // A short name inside a mention of a qualified id (alpha/web) is that mention's own part, so it names no other project.
+  const found = new Set(hits.filter((hit) => hit.qualified || !hits.some((other) => other.qualified && other.start <= hit.start && hit.end <= other.end)).map((hit) => hit.id));
   return found.size === 1 ? [...found][0] : null;
 }
 function chatWords() {
@@ -3158,6 +3170,7 @@ function closeChatThread() {
 }
 // Open wide: the thread in the reading panel of the main column, which keeps Delete.
 function openWide(projectId, thread) {
+  closeChatOverlay();  // a phone's full-page box would cover the reading panel it moves to
   reading = { project: projectId, thread: thread.id };
   redrawNotices();
   const heading = document.querySelector("h2.reading-question");
@@ -7808,7 +7821,7 @@ const GUEST_TOP = "The owner's console, shared with you";
 const STALE_LEAD = "The tracker could not be read for ";
 // The headline a desk with only deaf sprints reads (`DEAF_HEADLINE`, `DEAF_HEADLINE_MANY`); the sentence names the sprints, so it cannot be matched.
 const DEAF_HEADLINE = /^(A sprint's manager|\d+ sprints' managers) cannot hear the console$/;
-const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check"]);
+const GUEST_KEEPS = new Set(["pic-thumb", "sprint-check", "ask-open"]);
 const OWNER_PARTS = ["spend-link", "spend-note", "capacity", "accounts", "accounts-body", "account-add", "sharing-open",
   "sharing", "sharing-body", "host-alerts-open", "host-alerts", "host-alerts-body", "promoted", "digest", "unmanaged", "register"];
 const guestDoor = document.getElementById("console-door").content !== "owner";

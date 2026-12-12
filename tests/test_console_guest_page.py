@@ -397,7 +397,7 @@ OWNER_FRAME = {
 GUEST_STEPS = [START, {"frame": OWNER_FRAME}]
 KEYS = [{"focus": True}, {"clock": 10000}, {"blur": True}, {"key": "a"}, {"key": "g"}, {"clock": 40000}]
 CONTROLS = {"button", "input", "textarea", "select"}
-CHAT_CONTROLS = {"chat-project", "chat-text", "chat-send", "chat-close", "chat-ask"}  # the chat box (#2625, ADR-console-134)
+CHAT_CONTROLS = {"chat-project", "chat-text", "chat-send", "chat-close", "chat-ask", "ask-open"}  # the chat box (#2625, ADR-console-134)
 SECOND_PERSON = re.compile(r"\byour?\b", re.IGNORECASE)
 SENTENCES = [
     value.format_map(defaultdict(lambda: "Which store?"))
@@ -441,7 +441,7 @@ class GuestPageTest(unittest.TestCase):
         shown = [n for child in snap["page"]["children"] if child != snap["viewer"] for n in nodes(child)]
         in_goal = nodes(snap["goal"]) + nodes(snap["own_account"])
         roles = {role(n["cls"]) for n in shown if n["cls"]}
-        for banned in ("activation", "ask-open", "ask-box", "ask-text", "register-open", "sprint-acts", "sprint-more"):
+        for banned in ("activation", "ask-box", "ask-text", "register-open", "sprint-acts", "sprint-more"):
             self.assertNotIn(banned, roles)
         self.assertLessEqual(
             {role(n["cls"]) for n in shown if n["tag"] in CONTROLS and n["cls"] and n not in in_goal},
@@ -465,6 +465,11 @@ class GuestPageTest(unittest.TestCase):
         self.assertEqual(picker(GUEST, SCOPED), ["Choose a project", "owner/p01"])
         owner = picker(PAGE.read_bytes(), OWNER_FRAME)  # the view's own order
         self.assertEqual((owner[0], sorted(owner[1:])), ("Choose a project", ["owner/p00", "owner/p01"]))
+
+    def test_a_guests_row_ask_button_opens_the_chat_box_with_that_project_chosen(self) -> None:
+        snap = harness([START, {"frame": SCOPED}, {"click": "ask-open", "nth": 0}, {"snapshot": "page"}], GUEST)[-1]
+        (about,) = [n for n in nodes(snap["page"]) if n["cls"] and role(n["cls"]) == "chat-for"]
+        self.assertEqual(full(about), "Asking about owner/p01")
 
     def test_the_owner_page_draws_those_parts(self) -> None:
         snap = page_of(PAGE.read_bytes(), GUEST_STEPS)

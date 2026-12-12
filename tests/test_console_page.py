@@ -1576,6 +1576,20 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(self.found(added, "chat-text")[0]["value"], "and why is the build slow?")
         self.assertEqual(self.found(replaced, "chat-text")[0]["value"], "what is live?")
 
+    def test_a_credential_refusal_drops_the_credential_from_a_draft_whose_sentence_was_edited_while_it_pended(self) -> None:
+        secret = "h" + "f_" + "abcd12" * 5
+        paste = "my key is " + secret
+        (snap,) = render([
+            self.begin, {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+            {"type": {"class": "chat-text", "text": paste}}, {"hold": True}, {"click": "chat-send"},
+            {"type": {"class": "chat-text", "text": "the key is " + secret + " please"}},
+            {"release": {"status": 409, "text": project_question.CREDENTIAL + "\n"}},
+            {"snapshot": "page"}])
+        value = self.found(snap, "chat-text")[0]["value"]
+        self.assertNotIn(secret, value)
+        self.assertIn("please", value)
+        self.assertNotIn(secret, json.dumps(snap["page"]))
+
     def test_a_question_streamed_before_its_send_answers_is_shown_once(self) -> None:
         for name, edit in (("unchanged", []),
                            ("edited", [{"append": {"class": "chat-text", "text": " and staging"}}])):
@@ -1712,6 +1726,18 @@ class PageChatTest(unittest.TestCase):
         self.assertEqual(full(self.role(picked, "chat-for")), "Asking about owner/p01")
         self.assertIs(self.role(picked, "chat-send")["disabled"], False)
         self.assertEqual(full(self.role(switched, "chat-for")), "Asking about owner/p01")
+
+    def test_a_qualified_id_names_its_project_though_another_shares_its_short_name(self) -> None:
+        frame = {"frame": view([{**project(0, []), "project_id": "alpha/web"}, {**project(1, []), "project_id": "beta/web"}])}
+        qualified, short, other = render([
+            self.begin, frame,
+            {"type": {"class": "chat-text", "text": "what is new in alpha/web"}}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": "what is new in web"}}, {"snapshot": "page"},
+            {"type": {"class": "chat-text", "text": "compare alpha/web and beta/web"}}, {"snapshot": "page"}])
+        self.assertEqual(full(self.role(qualified, "chat-for")), "Asking about alpha/web")
+        self.assertIs(self.role(qualified, "chat-send")["disabled"], False)
+        self.assertEqual(full(self.role(short, "chat-for")), "Choose the project this is about")
+        self.assertEqual(full(self.role(other, "chat-for")), "Choose the project this is about")
 
     def test_send_posts_the_chosen_project_and_the_question_with_the_doors_headers(self) -> None:
         one = "what happened with the JarBird free trial credits"
@@ -2011,6 +2037,14 @@ class PageReadingTest(unittest.TestCase):
         self.assertEqual(full(heading), ASK_FIRST["question"])
         self.assertEqual(len(self.found(wide["reading"], "reading-delete")), 1)
         self.assertIs(closed["reading"]["hidden"], True)
+
+    def test_open_wide_closes_the_chat_overlay_before_it_focuses_the_reading_panel(self) -> None:
+        (snap,) = render([
+            self.begin, {"frame": view([asking(project(0, []), thread(ASK_FIRST))])},
+            {"click": "chat-ask"}, {"click": "chat-thread"}, {"click": "chat-wide"}, {"snapshot": "page"}])
+        (ask_bar,) = self.found(snap["page"], "chat-ask")
+        self.assertEqual(ask_bar["expanded"], "false")
+        self.assertEqual(role(snap["active"]), "reading-question")
 
     def test_an_opened_thread_shows_each_question_once_and_the_answer_before_the_call_out(self) -> None:
         (snap,) = render([*self.opened(thread(ASK_FIRST, ASK_CHOOSE)), {"snapshot": True}])
