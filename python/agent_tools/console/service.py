@@ -451,7 +451,8 @@ exception is `console: look_retry_failed <Type>: <message>` and 500 `look retry 
 
 Approving a look card (#1260, ADR-console-074). An answer that chooses the `look.approve` option of a question
 that carries a `look` and no `text` is recorded by the console on the issue itself, in this order (with `text` it is
-`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended). An answer that chooses the card's
+`sprints.Refused(answer.LOOK_WORDS_REFUSED)` with nothing read or appended; the card's `look.fix` without it is
+`sprints.Refused(answer.LOOK_FIX_WORDS)` with nothing read, reserved or appended). An answer that chooses the card's
 `look.fix` option (#2754) with `text` takes the same path: the `question.answered` row keeps the option and its
 `words`, the fold holds it, and `look_recorder` is called with `"fix"` and the words as two more positional
 arguments (an approval gets the same six as ever), so the `fix` marker carries the owner's words; an answer that
@@ -1099,7 +1100,8 @@ which `sprint ask` has already judged whole); with `uploading`, even empty, the 
 `(round_id, index)` is one of its questions, `ANSWERED_ALREADY` when it is answered, with a choice
 `NOT_AN_OPTION` unless it indexes an option, with text whatever `sprints.checked_message` refuses,
 and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`, and with the
-question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`;
+question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`, with its `look.fix` and no text
+`answer.LOOK_FIX_WORDS` (#2754, before the `needs_words` check);
 the answer is the option or the text exactly (the option when both are given), `chosen` the option
 or None, `differs` is `chosen` not being the recommendation. It appends exactly one
 `question.answered` row `{"sprint_id", "goal", "round", "index", "question", "answer", "chosen",
@@ -12563,6 +12565,8 @@ class ConsoleService(ActionPermit):
                 chosen = said = asked.options[choice]
                 if text is not None:
                     words = sprints.checked_message(text)
+                elif asked.look is not None and asked.look.fix is not None and chosen == asked.look.fix:
+                    raise sprints.Refused(answer.LOOK_FIX_WORDS)
                 elif chosen in asked.needs_words:
                     raise sprints.Refused(sprints.WORDS_NEEDED)
             else:

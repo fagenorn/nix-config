@@ -185,6 +185,8 @@ LOOK_NO_REPOSITORY = ("The console cannot tell this project's GitHub repository,
                       "recorded.")
 LOOK_WORDS_REFUSED = ("Nothing was sent: the approve option takes no words beside it. Clear the words "
                       "to approve as shown, or choose the fix or changes option to send them.")
+LOOK_FIX_WORDS = ("Nothing was sent: approving with one fix needs your words. Say what to fix, then "
+                  "send.")
 LOOK_ENDED_REASON = "head-moved"
 LOOK_SENDING = "this approval is already being recorded"
 LOOK_NOT_PENDING = "this approval is not waiting to be recorded"

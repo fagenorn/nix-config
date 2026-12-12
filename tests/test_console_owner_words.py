@@ -139,7 +139,7 @@ def sprint_page_words():
             + [summary]
             + [engine_runs.line_text(engine_state(s)) for s in procedure_check.STAGES]
             + [answer.LOOK_APPROVES.format(option="Approve this version", head="aaaaaaa", pr=12, issue=7),
-               answer.LOOK_RECORDING.format(head="aaaaaaa", issue=7),
+               answer.LOOK_RECORDING.format(head="aaaaaaa", issue=7), answer.LOOK_FIX_WORDS,
                answer.LOOK_MOVED.format(found="bbbbbbb", head="aaaaaaa")])
 
 

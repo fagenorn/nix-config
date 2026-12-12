@@ -749,6 +749,32 @@ class LookAnswerTest(QuestionRoutes):
         (comment,) = self.world.stored()
         self.assertEqual(comment["body"], self.marker_for(answered["seq"]))
 
+    def test_a_fix_without_words_is_refused_and_records_nothing(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix"},
+            needs_words=["Approve with one fix"]))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        self.store_comments()
+        self.pull()
+        self.assertEqual(
+            answer.LOOK_FIX_WORDS,
+            "Nothing was sent: approving with one fix needs your words. Say what to fix, then send.")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            status, _, body = self.reply(svc, self.answer_body(sid, round_id, 0, choice=1))
+        self.assertEqual((status, body), (409, answer.LOOK_FIX_WORDS.encode() + b"\n"))
+        self.assertEqual(gh_argvs(self.world), [])
+        self.assertEqual(self.world.stored(), [])
+        self.assertEqual(self.rows("question.answered"), [])
+        self.assertEqual(self.rows("look.recorded"), [])
+        self.assertEqual(self.entry(svc, sid)["look"]["state"], "open")
+        self.assertIn("round_answer_refused", buf.getvalue())
+
     def test_the_fix_option_with_the_owners_words_is_an_ordinary_answer(self):
         svc = self.open()
         sid, round_id = self.asked(svc)
