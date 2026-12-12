@@ -382,17 +382,23 @@ def parse_findings(raw: str) -> list[dict]:
 
 
 def unread_sections(raw: str) -> list[str]:
-    """The headings, in order, of the sections that hold text other than `None.` but no `- ` bullet finding."""
-    found = {finding["severity"] for finding in parse_findings(raw)}
-    texts: dict[str, bool] = {}
+    """The headings, in order, of the sections with text other than `None.` before their first `- ` bullet finding.
+
+    `parse_findings` reads only bullets: text before a section's first bullet is a finding it would drop, so a section
+    that also has a later bullet is refused too."""
+    bulleted: set[str] = set()
+    texts: set[str] = set()
     heading = None
     for line in raw.splitlines():
         named = next((name for name in HEADINGS if _is_heading(line.strip(), name)), None)
         if named:
             heading = named
-        elif heading and line.strip() and line.strip().rstrip(".").lower() != "none":
-            texts[heading] = True
-    return [name for name in HEADINGS if texts.get(name) and name.lower() not in found]
+        elif heading and line.strip():
+            if line.startswith(("- ", "* ")):
+                bulleted.add(heading)
+            elif heading not in bulleted and line.strip().rstrip(".").lower() != "none":
+                texts.add(heading)
+    return [name for name in HEADINGS if name in texts]
 
 
 def validate(done: subprocess.CompletedProcess) -> str:

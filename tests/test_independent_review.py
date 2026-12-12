@@ -473,6 +473,16 @@ class CalibrationTest(ReviewCase):
                 self.assertEqual(reply["findings"], [finding(STYLE, "style"), finding(FAULT, "fault")])
                 self.assertEqual(reply["held"], [])
 
+    def test_a_mixed_format_review_with_the_switch_on_never_passes_with_its_unread_fault_dropped(self):
+        mixed = {"stdout": payload("## Critical\nNone.\n## Important\n1. I1 src/a.py:3 drops the carry. class: fault\n"
+                                   f"- {STYLE}\n## Minor\nNone.\n"), "exit": 0}
+        self.arrange([mixed, mixed])
+
+        code, reply = self.run_review(*ON)
+
+        self.assertEqual((code, reply["verdict"]), (0, "unavailable"), reply)
+        self.assertEqual((reply["findings"], reply["held"]), ([], []))
+
     def test_an_unavailable_sliced_review_keeps_its_verdict_and_splits_the_findings_it_has(self):
         limit = {"when": "scoped to 1 of 21", "stdout": json.dumps({"status": 1, "error": "boom"}), "exit": 1}
         self.arrange([limit, answer([STYLE, FAULT])], files=[f"src/f{n:02d}.py" for n in range(1, 22)])
@@ -598,6 +608,21 @@ class UnreadSectionTest(unittest.TestCase):
         for raw in (CLEAN, "## Critical\nNone\n## Important\n- " + FINDING + "\n## Minor\nNone.\n"):
             with self.subTest(raw=raw):
                 self.assertEqual(independent_review.validate(self.done(raw)), raw)
+
+    def test_a_numbered_finding_before_the_first_bullet_is_a_schema_failure_not_a_dropped_fault(self):
+        raw = ("## Critical\nNone.\n## Important\n1. I1 src/a.py:3 drops the carry. class: fault\n"
+               "- I2 src/b.py:4 the name is vague. class: style\n## Minor\nNone.\n")
+
+        with self.assertRaises(independent_review.Failure) as caught:
+            independent_review.validate(self.done(raw))
+
+        self.assertEqual(caught.exception.kind, "schema")
+        self.assertEqual(independent_review.unread_sections(raw), ["Important"])
+
+    def test_a_numbered_finding_after_a_bullet_is_a_continuation_and_is_read(self):
+        raw = "## Critical\nNone.\n## Important\n- " + FINDING + "\n  more detail\nnext line\n## Minor\nNone.\n"
+
+        self.assertEqual(independent_review.unread_sections(raw), [])
 
     def test_the_sections_with_text_and_no_finding_are_named(self):
         raw = "## Critical\nNone.\n## Important\n1. I1 src/a.py:3 drops the carry.\n## Minor\nNone.\n"
