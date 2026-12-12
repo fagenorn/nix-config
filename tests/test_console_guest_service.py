@@ -453,6 +453,23 @@ class GuestQuestionTest(GuestCase):
             project_reach=lambda root: project_question.Reach((), None), **kwargs)
         return svc, asked
 
+    def test_a_guests_failed_question_names_no_account_where_the_owners_page_reads_the_reason(self):
+        svc, _ = self.question_service(project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": []}
+
+        def failing(ask, cancel):
+            raise RuntimeError("the account colleague-1 refused the sign-in")
+
+        svc._project_asker = failing
+        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "why?"})
+        self.assertEqual(status, 204)
+        _, _, guest_state = self.guest(svc, "GET", "/api/state")
+        self.assertIn(b'"state_text":"Could not answer"', guest_state)  # the thread is there, with its state and no reason
+        self.assertNotIn(b"colleague-1", guest_state)
+        self.assertNotIn(b"refused the sign-in", guest_state)
+        _, _, owner_state = self.owner(svc, "GET", "/api/state")
+        self.assertIn(b"refused the sign-in", owner_state)
+
     def test_a_guests_session_roots_hold_no_engine_run_directory_where_the_owners_do(self):
         svc, _ = self.question_service(project_question_dispatch=lambda job: job())
         svc._engine = types.SimpleNamespace(root=Path("/srv/engine-runs"))

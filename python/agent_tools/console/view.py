@@ -3030,18 +3030,21 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
     A follow-up and Dig deeper are refused on a thread another person started (`project_question.THREAD_NOT_YOURS`),
     so a colleague's thread on the owner's page has `follow_up` and its `deep_offer` false. A colleague's view holds
     only their own threads (`guest.own_questions`), so there every thread is theirs to continue. A thread carries its last
-    question's log `last_seq`, which orders threads of different projects asked within one millisecond.
+    question's log `last_seq`, which orders threads of different projects asked within one millisecond. On a
+    colleague's view a failed or timed-out question says only its state: the reason the console stored may name an
+    account (`project_question.PROFILE_GONE`), which stays the owner's (ADR-console-086, ADR-console-135).
     """
     deep_text = _deep_text(questions, spend)
-    lasts = {group[-1].question_id for group in project_question.threads(questions)
-             if not owner_view or group[0].by is None}
+    groups = project_question.threads(questions)
+    continuable = lambda group: not owner_view or group[0].by is None  # noqa: E731
+    lasts = {group[-1].question_id for group in groups if continuable(group)}
 
     def one(question: project_question.AskedQuestion) -> dict:
         reason = question.reason
         state_text = _ASK_STATE_TEXT[question.state]
         if question.state == project_question.WORKING and question.deep:
             state_text = ASK_DEEP_WORKING_TEXT
-        if question.state in (project_question.TIMED_OUT, project_question.FAILED) and reason:
+        if owner_view and question.state in (project_question.TIMED_OUT, project_question.FAILED) and reason:
             state_text = f"{state_text}: {reason}"
         parts = (project_question.answer_parts(question.answer)
                  if question.state == project_question.ANSWERED and question.answer is not None
@@ -3076,16 +3079,14 @@ def _question_threads(questions: Sequence[project_question.AskedQuestion],
             "deep_text": deep_text if offer else None,
         }
 
-    threads = project_question.threads(questions)
-    if not threads:
+    if not groups:
         return None
-    return {"label": QUESTIONS_LABEL, "count": len(threads),
+    return {"label": QUESTIONS_LABEL, "count": len(groups),
             "threads": [{"id": group[0].thread_id or group[0].question_id,
                          "questions": [one(q) for q in group],
                          "last_seq": group[-1].seq,
-                         "follow_up": (group[-1].state == project_question.ANSWERED
-                                      and (not owner_view or group[0].by is None))}
-                        for group in threads]}
+                         "follow_up": group[-1].state == project_question.ANSWERED and continuable(group)}
+                        for group in groups]}
 
 
 def _sentence(count: int, adopting: bool = False, working: int = 0) -> str:
