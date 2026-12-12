@@ -66,6 +66,9 @@ ordinary session is not started alone on a reading older than the memory its pre
 claim raises that claim in the slot file for its block and puts it back. When the history or the floor record cannot be read
 the admission is `build_budget.FALLBACK_COUNT` holders at a time (those of every file of the pool counted, a new one taking
 one of the first four files) under today's first-waiter rule; so it is when the declaration cannot be read as a start begins.
+A holder whose runner samples its process tree (`build-slot run`, `verify-slot run`, through `verify_tree.TreePeak`) rewrites the
+claim it took with `used`/`used_at` at each reading (`publish_use`: one try under `queue.lock`, skipped when that lock is busy);
+a use older than 60 s, or stamped ahead of now, is stale, and it is gone when the next taker writes its claim.
 A waiter that is refused says what blocks it (`_blocker`) in its waiting words, which show the effective budget and what cut it
 below the declared one; an engine heavy step or session says them on stderr."""
 
@@ -221,18 +224,23 @@ def fds() -> tuple[int, ...]:
 class Claim:
     """What a holder of a slot file is charged: its `kind`, its `charge` in bytes, the epoch second it was admitted and the
     arrival stamp of its ticket (`arrival_stamp`, None when it had none), which says whether it passed a waiter, and whether it
-    runs `alone`: nothing else is admitted while a claim says so."""
+    runs `alone`: nothing else is admitted while a claim says so. `used` is the holder's latest tree reading in bytes and `used_at` the
+    epoch second `publish_use` wrote it (None for a holder that samples nothing): a reader treats a use older than
+    `build_budget.FLOOR_STALE_SECONDS`, or stamped ahead of now, as stale."""
 
     kind: str | None
     charge: int
     admitted_at: float | None
     arrived: int | None = None
     alone: bool = False
+    used: int | None = None
+    used_at: float | None = None
 
 
 def _claim_bytes(claim: Claim) -> bytes:
     return json.dumps({"admitted_at": claim.admitted_at, "alone": claim.alone, "arrived": claim.arrived,
-                       "charge": claim.charge, "kind": claim.kind}, sort_keys=True).encode("utf-8")
+                       "charge": claim.charge, "kind": claim.kind, "used": claim.used, "used_at": claim.used_at},
+                      sort_keys=True).encode("utf-8")
 
 
 def _write(descriptor: int, data: bytes) -> None:
@@ -252,7 +260,11 @@ def _read_claim(descriptor: int) -> Claim:
         arrived = record.get("arrived")
         if isinstance(arrived, bool) or not isinstance(arrived, int):
             arrived = None
-        return Claim(kind if isinstance(kind, str) else None, charge, stamp, arrived, record.get("alone") is True)
+        used, used_at = record.get("used"), record.get("used_at")
+        if (isinstance(used, bool) or not isinstance(used, int) or used < 0
+                or isinstance(used_at, bool) or not isinstance(used_at, (int, float))):
+            used, used_at = None, None
+        return Claim(kind if isinstance(kind, str) else None, charge, stamp, arrived, record.get("alone") is True, used, used_at)
     except (OSError, ValueError, KeyError, TypeError):
         return Claim(None, build_budget.UNMEASURED_BYTES, None)
 
@@ -391,9 +403,20 @@ def _raise_claim(descriptor: int, charge: int, kind: str) -> Callable[[], None]:
     held = _read_claim(descriptor)
     if charge <= held.charge:
         return lambda: None
-    raised = _claim_bytes(Claim(held.kind or kind, charge, held.admitted_at, held.arrived, held.alone))
+    raised = _claim_bytes(dataclasses.replace(held, kind=held.kind or kind, charge=charge))
     _write(descriptor, raised)
     return lambda: _write(descriptor, original) if os.pread(descriptor, 4096, 0) == raised else None
+
+
+def publish_use(slot: Slot, used: int) -> None:
+    """Write `used` bytes, and now, as the use of the claim in `slot`'s file, keeping every other field of the claim.
+
+    One try under `queue.lock` that never waits: it is skipped when another process holds the lock, and the use already in the
+    claim then stays until the next reading (a reader counts a use older than `build_budget.FLOOR_STALE_SECONDS` at the charge).
+    A file that holds no claim (a count host's) is left alone. A file that cannot be written is skipped too."""
+    with contextlib.suppress(OSError), _queue(slot.path.parent) as locked:
+        if locked and os.pread(slot.descriptor, 1, 0):
+            _write(slot.descriptor, _claim_bytes(dataclasses.replace(_read_claim(slot.descriptor), used=used, used_at=time.time())))
 
 
 def _register(directory: Path) -> int | None:

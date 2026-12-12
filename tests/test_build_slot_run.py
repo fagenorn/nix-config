@@ -314,6 +314,44 @@ class BuildSlotRunTest(unittest.TestCase):
         self.assertEqual(wrapped.stdout.read().strip(), str(wrapped.pid))
         self.assertEqual(wrapped.wait(30), 0)
 
+    def test_a_run_that_takes_its_slot_publishes_its_tree_reading_into_its_claim(self) -> None:
+        # The command waits for the sampler's first reading to reach its own slot file, then prints the claim it holds.
+        read_claim = (
+            "import json, os, time\n"
+            "path = os.environ['AGENT_BUILD_SLOT'].rsplit(':', 1)[0]\n"
+            "deadline = time.monotonic() + {wait}\n"
+            "claim = {{}}\n"
+            "while time.monotonic() < deadline:\n"
+            "    claim = json.loads(open(path).read() or '{{}}')\n"
+            "    if claim.get('used') is not None:\n"
+            "        break\n"
+            "    time.sleep(0.05)\n"
+            "print(json.dumps(claim))\n")
+        results = {}
+        for name, marker, wait in (("sampled", None, 20), ("outer sampled", str(os.getpid()), 1)):
+            env = self.env(self.home(name.replace(" ", "-"), build_slots=1, memory_budget_gib=30))
+            if marker is not None:
+                env["AGENT_TREE_SAMPLED"] = marker  # an outer run's sampler reads this tree: this run starts none
+            before = time.time()
+            completed = subprocess.run(
+                [sys.executable, "-m", "agent_tools.hosts.build_slot_run", "run", "--", sys.executable, "-c",
+                 read_claim.format(wait=wait)],
+                env=env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            results[name] = (json.loads(completed.stdout), before)
+
+        claim, before = results["sampled"]
+        self.assertEqual(claim["used"], 3 * GIB)  # the fixture footprint
+        self.assertLess(time.time() - claim["used_at"], 60)
+        self.assertGreaterEqual(claim["used_at"], before)
+        self.assertEqual(claim["kind"], "(no repository) python3")  # nothing else of the claim changed
+        self.assertEqual(claim["charge"], build_slot.build_budget.UNMEASURED_BYTES)
+        self.assertGreaterEqual(claim["admitted_at"], before)
+        self.assertLessEqual(claim["admitted_at"], claim["used_at"])
+        unsampled, _ = results["outer sampled"]
+        self.assertIsNone(unsampled.get("used"))
+        self.assertIsNone(unsampled.get("used_at"))
+
     def test_a_run_that_gives_up_waiting_appends_its_wait_and_no_hold(self) -> None:
         ready = self.tmp / "ready"
         holder = subprocess.Popen([sys.executable, str(HOLDER), "1", str(ready)], env=self.env(self.home("holder")))

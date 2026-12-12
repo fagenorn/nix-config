@@ -26,6 +26,8 @@ History. A run that took a slot of its own appends one line to `history.jsonl` o
 (`verify_slot.slot_dir()`, `agent_tools.delivery.verify_history`), after it freed the slot: lane `build-slot`, the wait
 from before the hold to the slot taken, the hold to the slot freed, the exit code, the command cut to three words, its `kind` and `ci` (worked out from the whole argv and the running account) and the
 tree peak `verify_tree.TreePeak` read of the command's process tree (a null `place`, `head` and `tree`). A run that
+took its slot itself and samples also publishes each reading as the `used` of its claim (`build_slot.publish_use`, issue 2696), for the
+memory budget's never-fits judgement. A run that
 samples exports `AGENT_TREE_SAMPLED=<its pid>` to its command; one whose environment carries that variable naming a
 live pid starts no sampler, as an outer run's already reads its tree, and writes null peak keys and `tree_peak_outer`
 true (`verify_tree`; a dead pid is ignored). A wait that
@@ -74,7 +76,7 @@ def _leave_on_signal(signum: int, frame: object) -> None:
     raise SystemExit(128 + signum)
 
 
-def _start(argv: list[str], measured: bool) -> tuple[int, tuple[int | None, str | None], bool]:
+def _start(argv: list[str], measured: bool, slot: build_slot.Slot | None = None) -> tuple[int, tuple[int | None, str | None], bool]:
     """Run `argv` in the held slot and return its exit code, when `measured` its tree peak and the time it was read,
     and whether an outer sampler reads its tree.
 
@@ -91,7 +93,9 @@ def _start(argv: list[str], measured: bool) -> tuple[int, tuple[int | None, str 
         env = verify_tree.sampled_env(env, os.getpid())
     child = subprocess.Popen(argv, pass_fds=build_slot.fds(), env=env)
     first, interval = verify_tree.schedule()
-    sampler = verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval) if sampling else None
+    publish = None if slot is None or slot.inherited else (lambda used: build_slot.publish_use(slot, used))
+    sampler = (verify_tree.TreePeak(child.pid, verify_tree.footprint_path(), first, interval, on_reading=publish)
+               if sampling else None)
     if sampler is not None:
         sampler.start()
     try:
@@ -165,7 +169,7 @@ def run_command(argv: list[str], wait_limit: int | None) -> int:
             waiting = False
             took = slot is not None and not slot.inherited
             try:
-                code, peak, outer = _start(argv, took)
+                code, peak, outer = _start(argv, took, slot)
             except OSError as error:
                 _say(f"build-slot: cannot start {argv[0]}: {error}")
     except build_slot.NoBuildSlot:
