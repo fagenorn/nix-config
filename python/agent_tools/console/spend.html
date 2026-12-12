@@ -226,6 +226,14 @@ function trendList(days, last) {
   });
   return list;
 }
+// Today's question dollars against both limits, drawn for the aspect breakdown whatever the span holds: the budget resets at local midnight, not with the span's UTC day buckets.
+function budgetLine(dimension) {
+  const budget = dimension === "aspect" && state.view && state.view.spend ? state.view.spend.questions_budget : null;
+  if (!budget) return null;
+  return el("p", "tokens questions-budget", "Questions today: " + usd(budget.mine) + " of " +
+    usd(budget.mine_limit).replace("~", "") + " for you, " + usd(budget.all) + " of " +
+    usd(budget.all_limit).replace("~", "") + " for everyone.");
+}
 function breakdown(heading, dimension, days, titles) {
   const section = el("section", "breakdown");
   section.appendChild(el("h2", "", heading));
@@ -239,8 +247,10 @@ function breakdown(heading, dimension, days, titles) {
   }
   const rows = [...sums].map(([key, total]) => ({name: rowName(dimension, key, titles), total}));
   rows.sort((a, b) => (b.total.dollars - a.total.dollars) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const line = budgetLine(dimension);
   if (rows.length === 0) {
     section.appendChild(el("p", "empty", "Nothing in this span."));
+    if (line) section.appendChild(line);
     return section;
   }
   const list = el("ol", "rows");
@@ -253,11 +263,7 @@ function breakdown(heading, dimension, days, titles) {
     list.appendChild(item);
   }
   section.appendChild(list);
-  const budget = dimension === "aspect" && state.view && state.view.spend ? state.view.spend.questions_budget : null;
-  if (budget) {
-    const line = el("p", "tokens questions-budget", "Questions today: " + usd(budget.mine) + " of " +
-      usd(budget.mine_limit).replace("~", "") + " for you, " + usd(budget.all) + " of " +
-      usd(budget.all_limit).replace("~", "") + " for everyone.");
+  if (line) {
     const row = [...list.children].find((item) => item.firstChild.textContent === ASPECTS.questions);
     if (row) row.appendChild(line); else section.appendChild(line);
   }

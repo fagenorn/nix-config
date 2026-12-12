@@ -377,6 +377,18 @@ class SpendRenderTest(unittest.TestCase):
             [("p", "Nothing in this span.")])
         self.assertEqual(find(section, "li", "row"), [])
 
+    def test_the_questions_budget_is_drawn_when_the_selected_span_holds_no_aspect_rows(self) -> None:
+        fx = spend_view_fixture()
+        fx["spend"]["questions_budget"] = {"mine": 3.5, "mine_limit": 3, "all": 4.0, "all_limit": 10}
+        for day in fx["spend"]["days"]:
+            day["aspect"] = {}  # after UTC midnight today's bucket is empty while the local day's budget still runs
+        (snap,) = render_spend([{"frame": fx}, {"click": "Today"}, {"snapshot": True}])["snapshots"]
+        (section,) = [s for s in find(snap["breakdowns"], "section", "breakdown")
+                      if s["children"][0]["text"] == "By aspect"]
+        self.assertEqual([n["text"] for n in find(section, "p", "empty")], ["Nothing in this span."])
+        self.assertEqual([n["text"] for n in find(section, "p", "tokens questions-budget")],
+                         ["Questions today: ~$3.50 of $3.00 for you, ~$4.00 of $10.00 for everyone."])
+
     def test_every_dollar_figure_is_labelled_an_estimate(self) -> None:
         fx = spend_view_fixture()
         shots = render_spend([
