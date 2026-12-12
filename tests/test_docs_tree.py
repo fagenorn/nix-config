@@ -441,7 +441,8 @@ class DocsTreeTest(unittest.TestCase):
         parts = [part for part in text.split("\n\n") if part.strip()]
         self.assertEqual(len(records), 1)
         self.assertEqual(found, [])
-        self.assertIn("ADR-delivery-052", text)
+        cited = {int(number) for number in re.findall(r"ADR-delivery-(\d{3})", text)} - {41}
+        self.assertEqual(cited, {52})
         self.assertEqual(len(parts), 2)
         self.assertLessEqual(len(data), 1973)
 
