@@ -128,7 +128,8 @@ class EngineDeliveryContractTest(unittest.TestCase):
         """Issue 2707: a stop with no `before` item is a card `sprint ask` takes with its after picture alone."""
         look = self.text.partition("## A look before merge")[2].partition("\n## ")[0]
         step = _flat(look.partition("\n3. ")[2].partition("\n4. ")[0])
-        for needle in ("has no `before` item", "mark the `after` picture alone", "still attach the others unmarked"):
+        for needle in ("lists no picture under `before/`", "mark the `after` picture alone", "still attach the others unmarked",
+                       "mark the before and after pictures you took yourself", "a `picture` under `before/` included"):
             with self.subTest(needle=needle):
                 self.assertIn(needle, step)
         card = {"question": "Does the settings page look right?", "context": "",
