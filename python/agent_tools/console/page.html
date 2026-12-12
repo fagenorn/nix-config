@@ -223,6 +223,7 @@ summary { min-height: 24px; }
 .goal-act { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; }
 .goal-hint { font-size: .8125rem; color: var(--sub0); }
 .turn-count { margin: 12px 0 0; color: var(--sub0); }
+.lane-what { display: none; margin: 8px 0 0; font-size: .875rem; color: var(--sub0); } /* phone only (#2635) */
 .lane-top { margin-top: 12px; }
 .lane-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 0; padding: 0; font-size: .75rem; color: var(--sub0); }
 .lane-key { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
@@ -621,6 +622,8 @@ html:has(#viewer:not([hidden])) { overflow: hidden; }
   #digest { margin-top: 24px; }
   .side { margin-top: 24px; }
   .turn-count { margin-top: 8px; font-size: .875rem; }
+  .lane-what { display: block; }
+  .lane-what a { color: inherit; text-decoration: underline; display: inline-block; min-height: 24px; }
   .lane-tick:not(.lane-mark-first):not(.lane-mark-middle):not(.lane-mark-last) { display: none; }
   .sp-head .sp-lane { min-width: 0; }
   .pic-pair { flex-direction: column; align-items: stretch; }
@@ -1251,9 +1254,17 @@ function laneMarks(now) {
   return marks;
 }
 // The legend, the shared axis and the biggest-wait sentence, which sit above the rows.
+const LANE_LEGEND_ID = "lane-legend";
+// The phone's line above the first row (#2635): what a bar covers, and a link to the key a phone draws under the rows.
+function drawLaneWhat() {
+  const link = el("a", "", ownerWords("the colours are explained below"));
+  link.setAttribute("href", "#" + LANE_LEGEND_ID);
+  return phrase("p", "lane-what", ownerWords("Each bar is the last 24 hours; "), link, ".");
+}
 function drawLaneTop(time, now) {
   const top = el("div", "lane-top");
   const legend = el("ul", "lane-legend");
+  legend.id = LANE_LEGEND_ID;
   for (const entry of Array.isArray(time.legend) ? time.legend : []) {
     if (LANE_FAMILY[entry.bucket] === undefined) continue;
     const key = el("li", "lane-key");
@@ -6482,7 +6493,10 @@ function drawProjects(view) {
     running.sort((x, y) => (rank.has(x.sprint.sprint_id) ? rank.get(x.sprint.sprint_id) : rank.size) - (rank.has(y.sprint.sprint_id) ? rank.get(y.sprint.sprint_id) : rank.size));
     const countLine = view.turns ? turnCountText(view.turns.text, running) : "";
     if (countLine !== "") section.appendChild(phrase("p", "turn-count", countLine + (typeof view.turns.until === "string" ? " " : ""), typeof view.turns.until === "string" ? timeEl("weekday", view.turns.until, "until") : null));
-    if (laneFigures !== null) section.appendChild(drawLaneTop(laneFigures, Date.now()));
+    if (laneFigures !== null) {
+      section.appendChild(drawLaneWhat());
+      section.appendChild(drawLaneTop(laneFigures, Date.now()));
+    }
     const blocks = el("ul", "sprint-blocks");
     const position = new Map(running.map(({ sprint }, i) => [sprint.sprint_id, i]));
     const after = new Map();

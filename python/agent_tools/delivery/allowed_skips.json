@@ -1,5 +1,5 @@
 [
-  {"reason": "playwright is not installed", "where": "both", "count": 112, "host": "eleven-m5"},
+  {"reason": "playwright is not installed", "where": "both", "count": 113, "host": "eleven-m5"},
   {"reason": "AGENT_SKILLS_INSTALLED_HOME is unset; run *", "where": "online", "count": 3},
   {"reason": "the temporary volume is case-sensitive", "where": "both", "count": 2, "host": "eleven-m5"},
   {"reason": "the checkout's filesystem is case sensitive", "where": "both", "count": 1, "host": "eleven-m5"},
