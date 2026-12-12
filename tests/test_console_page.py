@@ -2106,6 +2106,14 @@ class PageReadingTest(unittest.TestCase):
         self.assertEqual(ask_bar["expanded"], "false")
         self.assertEqual(role(snap["active"]), "reading-question")
 
+    def test_make_it_a_goal_in_the_chat_closes_the_overlay_before_it_focuses_the_goal_box(self) -> None:
+        (snap,) = render([
+            self.begin, {"frame": GOAL_ASK_FRAME},
+            {"click": "chat-ask"}, {"click": "chat-thread"}, {"click": "ask-goal"}, {"snapshot": "page"}])
+        (ask_bar,) = self.found(snap["page"], "chat-ask")
+        self.assertEqual(ask_bar["expanded"], "false")  # the box no longer lies over the goal editor it moved focus to
+        self.assertEqual(role(snap["active"]), "goal-text")
+
     def test_an_opened_thread_shows_each_question_once_and_the_answer_before_the_call_out(self) -> None:
         (snap,) = render([*self.opened(thread(ASK_FIRST, ASK_CHOOSE)), {"snapshot": True}])
         reading = snap["reading"]

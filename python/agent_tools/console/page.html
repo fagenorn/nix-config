@@ -3457,7 +3457,10 @@ function askRow(projectId, question, first, last, thread) {
   if (question.deep_offer === true && last && thread.follow_up === true && followOutstanding(digKey, thread).length === 0) {
     row.appendChild(deepControl(projectId, question, thread, digKey));
   }
-  if (answered) row.appendChild(actionButton("ask-goal btn-quiet", "Make it a goal", () => goalFromAnswer(projectId, question)));
+  if (answered) row.appendChild(actionButton("ask-goal btn-quiet", "Make it a goal", () => {
+    closeChatOverlay();  // the box may lie over the goal editor the focus moves to
+    goalFromAnswer(projectId, question);
+  }));
   if (typeof question.back_text === "string") row.appendChild(askCallout(projectId, question, last, thread));
   return row;
 }
