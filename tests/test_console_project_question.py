@@ -461,6 +461,29 @@ class HookConfinementTest(unittest.TestCase):
                 self.assertEqual(
                     hook.decide(self.command(text), DECLARED, None, self.c), self.allowed)
 
+    def test_a_git_patch_read_in_a_tree_holding_a_secret_file_is_denied_though_no_word_names_it(self):
+        root = self.root
+        patches = ("git diff", "git show HEAD", "git log -p", "git log -L1,2:flake.nix", "git diff -- .", "git diff HEAD sub/..")
+        quiet = ("git diff --stat", "git show --name-only HEAD", "git log --oneline", "git status", "git diff -- flake.nix",
+                 "git diff -- sub", "just build")
+        for text in (*patches, *quiet):
+            with self.subTest(clean=text):
+                self.assertEqual(hook.decide(self.command(text), DECLARED, None, self.c)[0], "allow")
+        (root / ".env").write_text("KEY=secret\n")
+        for text in patches[:5]:
+            with self.subTest(env=text):
+                self.assertEqual(hook.decide(self.command(text), DECLARED, None, self.c),
+                                 ("deny", hook.ENV_IN_SEARCH))
+        for text in quiet:
+            with self.subTest(env_quiet=text):
+                self.assertEqual(hook.decide(self.command(text), DECLARED, None, self.c)[0], "allow")
+        (root / ".env").unlink()
+        (root / "sub" / "secrets").mkdir()
+        (root / "sub" / "secrets" / "secrets.yaml").write_text("k: v\n")
+        self.assertEqual(hook.decide(self.command("git show HEAD"), DECLARED, None, self.c),
+                         ("deny", hook.SECRET_IN_SEARCH))
+        self.assertEqual(hook.decide(self.command("git diff -- flake.nix"), DECLARED, None, self.c)[0], "allow")
+
     def test_a_file_named_as_an_attached_option_value_is_denied(self):
         for text in (
             "git blame --contents=" + str(self.P / "page-token") + " flake.nix",
@@ -2948,6 +2971,33 @@ class QuestionServiceTest(QuestionCase):
         for path in self.store.parent.glob(self.store.name + "*"):
             self.assertNotIn(token.encode(), path.read_bytes())
             self.assertNotIn(email.encode(), path.read_bytes())
+
+    def test_the_files_the_session_left_are_masked_to_the_same_size_where_the_answer_holds_a_credential_or_an_email(self):
+        token = FAKE_CREDENTIALS["github"]
+        email = "someone@example.org"
+        projects = self.store.parent.parent / "accounts" / "profiles" / "work" / "projects" / "-srv-p01"
+        (projects / SESSION_ID / "tool-results").mkdir(parents=True)
+        usage = {"type": "assistant", "message": {"id": "m1", "usage": {"input_tokens": 7}, "content": [
+            {"type": "text", "text": f"Answer: ok\nthe key is {token} here\nmail {email}\nbye \u00e9"}]}}
+        transcript, other = projects / f"{SESSION_ID}.jsonl", projects / "another.jsonl"
+        lines = [json.dumps(usage, ensure_ascii=False), json.dumps({"n": 1})]
+        transcript.write_text("\n".join(lines) + "\n")
+        other.write_text(lines[0] + "\n")
+        result = projects / SESSION_ID / "tool-results" / "out.txt"
+        result.write_text(f"first\n{token}\nlast\n")
+        before = (transcript.stat().st_size, result.stat().st_size)
+        svc = self.start(session_dirs=[projects.parent.parent / "sessions"])
+        svc.ask_project_question(WHY, "why?")
+        self.assertEqual((transcript.stat().st_size, result.stat().st_size), before)
+        for path in (transcript, result):
+            self.assertNotIn(token, path.read_text())
+            self.assertNotIn(email, path.read_text())
+        kept = [json.loads(line) for line in transcript.read_text().splitlines()]
+        self.assertEqual(kept[0]["message"]["usage"], {"input_tokens": 7})
+        self.assertEqual(kept[0]["message"]["content"][0]["text"].split("\n")[0], "Answer: ok")
+        self.assertEqual(kept[1], {"n": 1})
+        self.assertEqual(result.read_text().splitlines()[0::2], ["first", "last"])
+        self.assertIn(token, other.read_text())  # another session's file is not this question's
 
     def test_a_failure_reason_holding_a_credential_or_an_email_is_withheld_before_it_is_logged_or_stored(self):
         token = FAKE_CREDENTIALS["github"]

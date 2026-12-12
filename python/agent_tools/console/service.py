@@ -7499,6 +7499,7 @@ class ConsoleService(ActionPermit):
                                         outcome = project_question.Outcome(
                                             project_question.FAILED,
                                             reason=f"{type(error).__name__}: {error}")
+                                    self._scrub_session(session_id)
                         except _ProfileRemoving as error:
                             outcome = project_question.Outcome(
                                 project_question.FAILED, reason=str(error))
@@ -7514,6 +7515,13 @@ class ConsoleService(ActionPermit):
             self._record_project_answer(question_id, project_id, outcome)
             if deep or self._spend_read_at is not None:
                 self._spend_step(wait=False)  # the session's own spend shows now, not at the next poll; skipped while a read runs (ADR-console-128)
+
+    def _scrub_session(self, session_id: str) -> None:
+        """Mask what the answer's withholding drops in the files the finished session left (`project_question.scrub_session_files`)."""
+        try:
+            project_question.scrub_session_files(self._projects_dirs(), session_id)
+        except Exception as error:  # never raised on: the answer is still recorded, and what could not be scrubbed stays named here
+            print(f"console: project_question_scrub_failed {session_id} {type(error).__name__}: {error}", file=sys.stderr)
 
     def _question_roots(self, guest_login: str | None = None) -> tuple[str, ...]:
         """The paths a question session may read: the checkout of each project it may ask about and, for the owner

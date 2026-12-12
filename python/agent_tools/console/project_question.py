@@ -213,7 +213,7 @@ from agent_tools.console.event_log import (
     PROJECT_QUESTION_ANSWERED, PROJECT_QUESTION_ASKED, PROJECT_QUESTION_DELETED,
     PROJECT_QUESTION_KEYED, Event)
 from agent_tools.console.project_question_hook import (
-    GH_READ_GROUPS, GH_READ_VERBS, GIT_READS, PLAIN_WORD, REPO_SLUG, TOKEN_FILES)
+    GH_READ_GROUPS, GH_READ_VERBS, GIT_READS, PLAIN_WORD, REPO_SLUG, SESSION_NAME, TOKEN_FILES)
 from agent_tools.project_contract import resolve_project
 from agent_tools.system import siblings
 
@@ -510,6 +510,65 @@ def withhold(text: str) -> tuple[str, int]:
     if count:
         kept.append(WITHHELD_TEXT)
     return "\n".join(kept), count
+
+_JSON_STRING = re.compile(rb'"(?:[^"\\\x00-\x1f]|\\.)*"')
+
+
+def _masked(text: str) -> str:
+    """`text` with each line that holds a credential shape or an email address made of `*`, same length."""
+    return "\n".join("*" * len(line) if credential_shaped(line) or _EMAIL.search(line) else line
+                     for line in text.split("\n"))
+
+
+def _scrubbed_json_line(line: bytes) -> bytes:
+    """One transcript line with every string value that holds such a line masked, padded to the same byte length."""
+    def one(found: re.Match) -> bytes:
+        try:
+            value = json.loads(found.group(0))
+        except ValueError:
+            return found.group(0)
+        masked = _masked(value)
+        if masked == value:
+            return found.group(0)
+        return json.dumps(masked, ensure_ascii=False).encode()
+
+    scrubbed = _JSON_STRING.sub(one, line)
+    return scrubbed + b" " * (len(line) - len(scrubbed)) if len(scrubbed) <= len(line) else line
+
+
+def _scrub_file(path: Path, *, jsonl: bool) -> None:
+    data = path.read_bytes()
+    if jsonl:
+        out = b"\n".join(_scrubbed_json_line(line) for line in data.split(b"\n"))
+    else:
+        out = _masked(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
+    if out != data and len(out) == len(data):
+        temporary = path.with_name(path.name + ".scrub")
+        temporary.write_bytes(out)
+        os.replace(temporary, path)
+
+
+def scrub_session_files(projects_dirs: Iterable[Path], session_id: str) -> None:
+    """Mask, in place, each line of a finished session's own files that holds a credential shape or an email address (#2625).
+
+    The client wrote its answer and every tool result to `<projects>/<slug>/<session_id>.jsonl` and under
+    `<session_id>/tool-results/`, which the spend read keeps reading, so the text `withhold` drops from the stored answer would
+    stay on disk there. A value is masked to `*` of the same length, and a changed file keeps its byte size (the spend
+    reader's cursor is a byte offset) and stays one JSON value per line. A file that cannot be rewritten is left, and the
+    others are still scrubbed.
+    """
+    if not SESSION_NAME.fullmatch(session_id):
+        return
+    for projects in projects_dirs:
+        found = [(path, True) for path in projects.glob(f"*/{session_id}.jsonl")]
+        found += [(path, False) for path in projects.glob(f"*/{session_id}/tool-results/*")]
+        for path, jsonl in found:
+            if path.is_file() and not path.is_symlink():
+                try:
+                    _scrub_file(path, jsonl=jsonl)
+                except (OSError, ValueError):
+                    continue
+
 
 HEADINGS: tuple[tuple[str, str], ...] = (
     ("answer", "Answer"), ("read", "Read"), ("ran", "Ran"),

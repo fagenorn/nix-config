@@ -123,7 +123,10 @@ the private directory's `TOKEN_FILES`, `/run/secrets` and `/run/secrets.d`; the 
 is the one exception (`_own_results`, as for the records check). It holds even inside a root. A `Grep` or
 `Glob` search whose walk meets a file named `.env` or `.env.<anything>`, a template (`.env.example`, `.env.sample`,
 `.env.template`, `.env.dist`) apart (`_tree_reaches`, `env_files`), is `PATH_DENIED` too; a `Bash` word target is checked by the path rule alone and its directory walks do not
-look for `.env`, so `git log .` still works. That walk's refusal is `ENV_IN_SEARCH`, which says to search a narrower path
+look for `.env`, so `git log .` still works; but a git read that prints patches (`_prints_patch`: `diff`, `show`, and `log` with `-p`, `-L`
+or the like, unless only names are asked for) prints files its words do not name, so the tree it prints from (`_patch_reaches`: its
+existing directory words, else the working directory) is walked for `.env` and the secret store like a search, and one of them is
+`ENV_IN_SEARCH` or `SECRET_IN_SEARCH`. That walk's refusal is `ENV_IN_SEARCH`, which says to search a narrower path
 (a search filter is not trusted to keep the file out), where the other denied paths are `PATH_DENIED`.
 
 The roots (#1274, ADR-console-101 D1, every session since #2625). With roots, after the checks above, a path is
@@ -184,6 +187,10 @@ GH_READ_VERBS: tuple[str, ...] = ("list", "view")
 GH_VIEW_VALUE_FLAGS: tuple[str, ...] = (
     "--json", "--jq", "-q", "--template", "-t", "--job", "-j", "--attempt", "-a")
 GIT_DENIED_PREFIXES: tuple[str, ...] = ("--ou", "--ext")
+GIT_PATCH_FLAGS: tuple[str, ...] = ("-p", "-u", "-c", "-m", "--patch", "--cc", "--diff", "--full-diff", "--dd", "--textconv")
+GIT_NAMES_ONLY: tuple[str, ...] = (
+    "--stat", "--name-only", "--name-status", "--numstat", "--shortstat", "--summary", "--raw", "-s",
+    "--no-patch", "--quiet", "--check")
 TAG_VALUE_OPTIONS: tuple[str, ...] = ("--sort", "--format")
 TAG_LIST_OPTIONS: tuple[str, ...] = (
     "-l", "--list", "-n", "--sort", "--format", "--contains", "--no-contains", "--merged",
@@ -807,6 +814,42 @@ def _command_outside(command: str, base: str, c: Confinement) -> bool:
                for target in _word_targets(word))
 
 
+def _prints_patch(words: Sequence[str]) -> bool:
+    """Whether the admitted git read `words` can print the changes of files its words do not name: `diff` and `show`, and `log`
+    with a patch or line-log option, unless a names-only option is the only kind of output asked for."""
+    if len(words) < 2 or words[0].rsplit("/", 1)[-1] != "git":
+        return False
+    options = [word for word in words[2:] if word.startswith("-")]
+    asked = any(word == flag or word.startswith(flag + "=") or (len(flag) == 2 and word.startswith(flag))
+                or word.startswith("-L") for word in options for flag in GIT_PATCH_FLAGS)
+    if words[1] == "log":
+        return asked
+    if words[1] not in ("diff", "show"):
+        return False
+    names = any(word.split("=", 1)[0] in GIT_NAMES_ONLY for word in options)
+    return asked or not names
+
+
+def _patch_reaches(words: Sequence[str], base: str, c: Confinement) -> str | None:
+    """The deny sentence when the patch a git read prints could carry a `.env` or the secret store, else None.
+
+    The paths the command names are not all it prints: `git diff` and `git show HEAD` print every changed file of the
+    checkout. So the tree it prints from is searched as a `Grep` is (`_tree_reaches` with `env_files`): the existing
+    directories among its words, else the working directory. A name that is an existing file limits it to that file,
+    which the path rule has judged already.
+    """
+    scopes = []
+    for word in words[2:]:
+        if not word.startswith("-") and os.path.exists(_resolve(word, base)):
+            scopes.append(_resolve(word, base))
+    for scope in scopes or [_resolve(".", base)]:
+        if os.path.isdir(scope):
+            found = _tree_reaches(scope, c, env_files=True)
+            if found:
+                return found
+    return None
+
+
 def _confined_command(command: str, base: str, c: Confinement) -> str | None:
     """The deny sentence of an admitted command whose words reach the console's state, else None.
 
@@ -823,6 +866,11 @@ def _confined_command(command: str, base: str, c: Confinement) -> str | None:
                 found = _tree_reaches(_resolve(target, base), c)
                 if found:
                     return found
+    words = [word for word in command.split(" ") if word]
+    if _prints_patch(words):
+        found = _patch_reaches(words, base, c)
+        if found:
+            return found
     if _command_outside(command, base, c):
         return _outside_root(c)
     return None
