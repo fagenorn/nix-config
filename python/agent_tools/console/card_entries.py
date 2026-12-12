@@ -97,13 +97,17 @@ def no_room_parts(title: str, until: str | None) -> dict:
 
 def look_entry(question: Question) -> dict | None:
     """The look member of a question's entry: its `state` and `line` (the recording line follows the answer chosen:
-    approval, approval with one fix or request for changes, #2754) and the option indexes, `fix_index` and
+    approval, approval with one fix or request for changes, #2754; an open card's `line` also names what its fix and
+    changes options record, by the option text, so a label cannot hide it) and the option indexes, `fix_index` and
     `changes_index` only when the look names those options."""
     look = question.look
     if look is None:
         return None
     state, line = "open", owner_answer.LOOK_APPROVES.format(
         option=cut(look.approve, MAX_OPTION_CHARS), head=look.head[:7], pr=look.pr, issue=look.issue)
+    for option, applies in ((look.fix, owner_answer.LOOK_FIX_APPLIES), (look.changes, owner_answer.LOOK_CHANGES_APPLIES)):
+        if option is not None:
+            line += " " + applies.format(option=cut(option, MAX_OPTION_CHARS), head=look.head[:7])
     if question.look_state == "moved":
         state = "moved"
         line = (owner_answer.LOOK_MOVED.format(found=(question.look_found or "")[:7], head=look.head[:7])

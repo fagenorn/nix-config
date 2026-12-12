@@ -532,7 +532,7 @@ card of the same project, issue, pull request and the head the look repeats, fou
 with one line counting those matched pictures (`card_entries.shown_pictures`, `unchanged_line`, `context_text`); a marked
 picture that is not matched is listed like any other. `recommended_index` is the recommendation's index among the
 logged options, so it names the right option even when two cut options read the same; the owner's
-answer is still an option index into the full logged options. `needs_words_index` lists, ascending,
+answer is still an option index into the full logged options. `needs_words_index` (a look's `changes` option never in it, #2754) lists, ascending,
 the indices among the logged options of the options the manager marked `needs_words` (`[]` when
 none): the page refuses such an option until the owner has written words with it.
 
@@ -869,7 +869,7 @@ transcript's last peer message being one the client held and did not deliver), `
 sprint, `NOW_PERMISSION_TEXT`; a manager that failed to start, `NOW_FAILED_START_TEXT` (`state` stays `drafting`); no brief while its first manager waits for an account with room (a recorded `manager.waiting`), `manager.account_out_text` of the wait (`its account has no allowance left until`, or `, reset time unknown`; `now_until` is its `until`, and the turn is paused until it); no brief or
 one the owner asked to change, `NOW_DRAFTING_TEXT`; a brief waiting on the owner, `NOW_BRIEF_TEXT`; an open question,
 `NOW_QUESTION_TEXT` with the first one's text; a waiting item (`waiting` above 0) while an answered look card's approval failed
-to post (#1260), `NOW_LOOK_RETRY_TEXT`, or is being recorded, `NOW_LOOK_RECORDING_TEXT` (`NOW_LOOK_RECORDING_FIX_TEXT` or `NOW_LOOK_RECORDING_CHANGES_TEXT` for a fix or changes answer, #2754, by `sprints.look_recording_text` of the first pending look); any other waiting item,
+to post (#1260), `NOW_LOOK_RETRY_TEXT` (`NOW_LOOK_RETRY_FIX_TEXT` or `NOW_LOOK_RETRY_CHANGES_TEXT` for a fix or changes answer, #2754, by `sprints.look_retry_text`), or is being recorded, `NOW_LOOK_RECORDING_TEXT` (`NOW_LOOK_RECORDING_FIX_TEXT` or `NOW_LOOK_RECORDING_CHANGES_TEXT` for a fix or changes answer, #2754, by `sprints.look_recording_text` of the first pending look); any other waiting item,
 `NOW_DECISION_TEXT` (for those three card waits, a stated wait still ahead with its `wait_reason`, #2401, stands in their sentence, `NOW_WAIT_TEXT`
 with `now_until` and `now_reason`, after the moving sentence and before `NOW_IDLE_TEXT`, and the rule is `RULE_CARD_WAIT`, whose turn is `paused` and whose label counts the sprint's open cards ("1 card open", quiet; the wait is the manager's, not the reader's); below the stated wait and above `NOW_IDLE_TEXT`, work finished since the sprint's oldest open owner card opened, `Report.finished_at` later than that card's age, a question's `first_asked` else its `at` (an answered look card not yet posted counts) or a record's `waiting_since`, compared as instants, stands in the same sentences as the just-finished clause, `deliveries.work_parts`' second part, the rule still `owner`); a stall, `NOW_STALLED_TEXT`; no progress, `NOW_NO_PROGRESS_TEXT`; a quota wait, `manager.account_out_text` (`now_until` its reset); with a run
 that reads `moving` (`SprintEngine.moving_issues`, #2303), the moving sentence (`deliveries.moving_sentence`, "Building 3 issues:
@@ -1203,7 +1203,6 @@ from agent_tools.console.sprints import (
     NOW_DEAF_TEXT,
     NOW_DECISION_TEXT,
     NOW_DRAFTING_TEXT,
-    NOW_LOOK_RETRY_TEXT,
     NOW_FAILED_START_TEXT,
     NOW_LOCK_POSITION_TEXT,
     NOW_LOCK_TEXT,
@@ -1272,6 +1271,7 @@ from agent_tools.console.sprints import (
     goal_title,
     is_look,
     look_recording_text,
+    look_retry_text,
     manager_status,
     merge_refused,
     message_state,
@@ -2284,8 +2284,8 @@ def sprint_reading(state: SprintState, quota: Wait | None, listed: Collection[st
     if waiting > 0:
         # An approval the console holds is the owner's Retry on the page (#1260), never an answer on the tracker.
         looks = pending_looks(state)
-        if any(question.look_state == LOOK_FAILED for question in looks):
-            return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_LOOK_RETRY_TEXT)
+        if failed := [question for question in looks if question.look_state == LOOK_FAILED]:
+            return card_rule, standing or (NOW_IDLE_TEXT if idle else look_retry_text(failed[0]))
         if looks:
             return card_rule, standing or (NOW_IDLE_TEXT if idle else look_recording_text(looks[0]))
         return card_rule, standing or (NOW_IDLE_TEXT if idle else NOW_DECISION_TEXT)
@@ -3322,7 +3322,9 @@ def _question_entry(sprint: SprintState, question: Question, approved: card_entr
                                                               MAX_OPTION_CHARS),
                            "recommended_index": question.options.index(question.recommended),
                            "needs_words_index": [i for i, option in enumerate(question.options)
-                                                 if option in question.needs_words]}],
+                                                 if option in question.needs_words
+                                                 and not (question.look is not None
+                                                          and option == question.look.changes)]}],
             "pictures": _picture_entries(card_entries.shown_pictures(question, matched)),
             "look": card_entries.look_entry(question),
             "items": [], "answers": [], "answered": answered,

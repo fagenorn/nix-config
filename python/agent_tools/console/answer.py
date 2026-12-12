@@ -173,6 +173,9 @@ LOOK_MOVED = ("Nothing was recorded: the proposed change is now at {found}, not 
 LOOK_CLOSED = "Nothing was recorded: the proposed change is {state}."
 LOOK_APPROVES = ("Choosing \"{option}\" records your approval of version {head}, proposed change #{pr}, on "
                  "task #{issue}.")
+LOOK_FIX_APPLIES = ("Choosing \"{option}\" records your approval of version {head} with one fix, the fix being "
+                    "your words.")
+LOOK_CHANGES_APPLIES = "Choosing \"{option}\" records your request for changes to version {head}."
 ACTION_APPROVES = ("Choosing \"{option}\" lets the manager run exactly this command once, within 60 "
                    "minutes of your answer:")
 LOOK_RECORDING = "Recording your approval of {head}."
@@ -189,6 +192,8 @@ LOOK_WORDS_REFUSED = ("Nothing was sent: the approve option takes no words besid
                       "to approve as shown, or choose the fix or changes option to send them.")
 LOOK_FIX_WORDS = ("Nothing was sent: approving with one fix needs your words. Say what to fix, then "
                   "send.")
+LOOK_WORDS_UNPOSTABLE = ("Nothing was sent: GitHub cannot carry these words, they hold a null character. Take it "
+                         "out, then send.")
 LOOK_ENDED_REASON = "head-moved"
 LOOK_SENDING = "this approval is already being recorded"
 LOOK_NOT_PENDING = "this approval is not waiting to be recorded"

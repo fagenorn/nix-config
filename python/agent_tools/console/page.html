@@ -185,6 +185,7 @@ summary { min-height: 24px; }
 .opt .ot { font-size: 1.0625rem; line-height: 1.4; font-weight: 500; overflow-wrap: anywhere; }
 .seg { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 .abox .opts li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--sub0); }
+.abox .opts li .opt-notice { flex: 1 1 100%; margin: 0; font-size: .875rem; color: var(--sub1); }
 .opt .rec, .abox .opts li .rec { font-size: .75rem; font-weight: 600; color: var(--sub1); border: 1px solid var(--s2); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
 .offline { max-width: 720px; margin: 0 auto 24px; padding: 10px 14px; background: var(--mantle); border: 1px solid var(--yellow); border-radius: 12px; color: var(--yellow); font-size: 1rem; font-weight: 600; line-height: 1.4; text-wrap: balance; }
 .offline[hidden] { display: none; }
@@ -5260,11 +5261,13 @@ function choose(state, qi, oi) {
   state.phase = "choosing";
   state.reason = "";
   state.notice = "";
+  state.noticeIndex = undefined;
 }
 function begin(item, state, pending) {
   state.phase = "waiting";
   state.reason = "";
   state.notice = "";
+  state.noticeIndex = undefined;
   state.pending = pending;
   state.timer = setTimeout(() => fireAnswer(itemId(item)), UNDO_MS);
   return true;
@@ -5291,7 +5294,11 @@ function startQuestion(item, state) {
   const refusal = picked && (typed ? (lookOf(item) || {}).approve_index === pick && LOOK_WORDS_NOTICE
     : (lookOf(item) || {}).fix_index === pick ? LOOK_FIX_WORDS_NOTICE
     : needsWords(item.questions[0], pick) && WORDS_NEEDED_NOTICE);
-  if (refusal) { state.notice = refusal; return true; }
+  if (refusal) {
+    state.notice = refusal;
+    state.noticeIndex = refusal === LOOK_FIX_WORDS_NOTICE ? pick : undefined;
+    return true;
+  }
   state.headline = item.headline;
   const answer = {};
   if (picked) answer.choice = pick;
@@ -5742,7 +5749,7 @@ function statusLine(act, state, item) {
         act.appendChild(state.againButton = actionButton("try-again answer-again btn-quiet", "Try again", () => { if (sendAgain(item, state)) redraw(); }));
       }
     }
-    if (state.notice) act.appendChild(el("span", "", state.notice));
+    if (state.notice && state.noticeIndex === undefined) act.appendChild(el("span", "", state.notice));
     return false;
   }
   return true;
@@ -6013,6 +6020,7 @@ function answerBox(item, state, lead, keyless = guestDoor) {
       });
       const row = el("li");
       row.appendChild(button);
+      if (qi === 0 && state.notice && state.noticeIndex === oi) row.appendChild(el("p", "opt-notice", state.notice));
       list.appendChild(row);
     });
     box.appendChild(list);

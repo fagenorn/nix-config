@@ -5944,7 +5944,10 @@ class PageLookTest(unittest.TestCase):
             {"clock": 10000}, {"snapshot": True}, {"frame": frame([card])},
             {"click": "opt", "nth": 2}, {"click": "send"}, {"clock": 15000}, {"snapshot": True}])
         self.assertEqual(round_posts(refused), [])
-        self.assertIn(console_answer.LOOK_FIX_WORDS, full(refused["inbox"]))
+        self.assertEqual(full(refused["inbox"]).count(console_answer.LOOK_FIX_WORDS), 1)
+        rows = [n for n in nodes(refused["inbox"]) if n["tag"] == "li"
+                and any(has_class(c, "opt") for c in nodes(n))]
+        self.assertEqual([console_answer.LOOK_FIX_WORDS in full(row) for row in rows], [False, True, False])
         self.assertNotIn(WAIT_TEXT, full(refused["inbox"]))
         self.assertEqual([posted(p) for p in round_posts(said)],
                          [{**body, "choice": 1, "text": "make the heading bold"}])

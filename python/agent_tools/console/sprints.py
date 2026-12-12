@@ -975,6 +975,8 @@ NOW_BRIEF_TEXT = "waiting for your approval of the brief"
 NOW_QUESTION_TEXT = "waiting for your answer: {question}"
 NOW_DECISION_TEXT = "waiting for your decision on the tracker"
 NOW_LOOK_RETRY_TEXT = "waiting for you to press Retry on your approval"
+NOW_LOOK_RETRY_FIX_TEXT = "waiting for you to press Retry on your approval with one fix"
+NOW_LOOK_RETRY_CHANGES_TEXT = "waiting for you to press Retry on your request for changes"
 NOW_LOOK_RECORDING_TEXT = "recording your approval"
 NOW_LOOK_RECORDING_FIX_TEXT = "recording your approval with one fix"
 NOW_LOOK_RECORDING_CHANGES_TEXT = "recording your request for changes"
@@ -2551,6 +2553,17 @@ def look_recording_text(question: Question) -> str:
     if look is not None and look.changes is not None and question.chosen == look.changes:
         return NOW_LOOK_RECORDING_CHANGES_TEXT
     return NOW_LOOK_RECORDING_TEXT
+
+
+def look_retry_text(question: Question) -> str:
+    """The now-line of an answered look card whose post failed (#2754): Retry on its approval, its approval with one
+    fix, or its request for changes, by the option chosen."""
+    look = question.look
+    if look is not None and look.fix is not None and question.chosen == look.fix:
+        return NOW_LOOK_RETRY_FIX_TEXT
+    if look is not None and look.changes is not None and question.chosen == look.changes:
+        return NOW_LOOK_RETRY_CHANGES_TEXT
+    return NOW_LOOK_RETRY_TEXT
 
 
 def unreachable(state: SprintState) -> bool:

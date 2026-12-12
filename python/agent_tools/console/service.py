@@ -1101,7 +1101,7 @@ which `sprint ask` has already judged whole); with `uploading`, even empty, the 
 `NOT_AN_OPTION` unless it indexes an option, with text whatever `sprints.checked_message` refuses,
 and with a choice whose option is in the question's `needs_words` and no text `WORDS_NEEDED`, and with the
 question's `look.approve` and a text `answer.LOOK_WORDS_REFUSED`, with its `look.fix` and no text
-`answer.LOOK_FIX_WORDS` (#2754, before the `needs_words` check);
+`answer.LOOK_FIX_WORDS` (#2754, before the `needs_words` check; its `look.changes` is never held to `needs_words`), with its fix or changes and text holding a null character `answer.LOOK_WORDS_UNPOSTABLE` (nothing appended: `gh` cannot carry it);
 the answer is the option or the text exactly (the option when both are given), `chosen` the option
 or None, `differs` is `chosen` not being the recommendation. It appends exactly one
 `question.answered` row `{"sprint_id", "goal", "round", "index", "question", "answer", "chosen",
@@ -12567,13 +12567,16 @@ class ConsoleService(ActionPermit):
                     words = sprints.checked_message(text)
                 elif asked.look is not None and asked.look.fix is not None and chosen == asked.look.fix:
                     raise sprints.Refused(answer.LOOK_FIX_WORDS)
-                elif chosen in asked.needs_words:
+                elif chosen in asked.needs_words and not (asked.look is not None and chosen == asked.look.changes):
                     raise sprints.Refused(sprints.WORDS_NEEDED)
             else:
                 chosen, said = None, sprints.checked_message(text)
             look, extra = asked.look, ({} if words is None else {"words": words})
             if look is not None and chosen == look.approve and words is not None:
                 raise sprints.Refused(answer.LOOK_WORDS_REFUSED)
+            if (look is not None and words is not None and "\0" in words and chosen is not None
+                    and chosen in (look.fix, look.changes)):
+                raise sprints.Refused(answer.LOOK_WORDS_UNPOSTABLE)
             plain = look is None or not (chosen == look.approve
                                          or (chosen is not None and chosen == look.fix and words is not None)
                                          or (chosen is not None and chosen == look.changes))

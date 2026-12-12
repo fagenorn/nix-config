@@ -98,6 +98,8 @@ class EngineDeliveryContractTest(unittest.TestCase):
         for needle in ("`fix`", "`changes`", "the exact text of the option"):
             with self.subTest(card=needle):
                 self.assertIn(needle, card)
+        self.assertIn("the only one in `needs_words`", card)
+        self.assertNotIn("the last two in `needs_words`", card)
         give = _flat(look.partition("\n4. ")[2].partition("\n\n")[0])
         for needle in ("`fix` or `changes`", "records it itself", "never post it again", "only for a card without them"):
             with self.subTest(give=needle):

@@ -203,11 +203,14 @@ class LookAnswerTest(QuestionRoutes):
         words = "  redo the header  "
         for member, said in (({"choice": 2, "text": words}, words), ({"choice": 2}, None)):
             with self.subTest(words=said):
+                # The card as the manager contract has it sent: the fix option alone needs words.
                 card = with_pictures(svc, sid, self.secret(sid), dict(
-                    LOOK_Q, look={**LOOK_Q["look"], "changes": "Ask for changes"}))
+                    LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix", "changes": "Ask for changes"},
+                    needs_words=["Approve with one fix"]))
                 status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
                 self.assertEqual(status, 200, body)
                 round_id = json.loads(body)["round"]
+                self.assertEqual(self.entry(svc, sid)["questions"][0]["needs_words_index"], [1])
                 before = len(self.world.stored())
                 self.assertEqual(self.reply(svc, self.answer_body(sid, round_id, 0, **member))[0], 204)
                 answered = self.rows("question.answered")[-1]
@@ -446,6 +449,9 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual(entry["look"]["fix_index"], 1)
         self.assertNotIn("changes_index", entry["look"])
         self.assertEqual(self.answers(svc, sid), [])
+        svc.refresh()
+        self.assertEqual(self.now_text(svc, sid), sprints.NOW_LOOK_RETRY_FIX_TEXT)
+        self.assertEqual(sprints.NOW_LOOK_RETRY_FIX_TEXT, "waiting for you to press Retry on your approval with one fix")
         self.store_comments()
         self.assertEqual(self.retry(svc, sid, round_id)[0], 204)
         (comment,) = self.world.stored()
@@ -456,6 +462,29 @@ class LookAnswerTest(QuestionRoutes):
         (message,) = [m for m in self.answers(svc, sid) if m["kind"] == "answer"]
         self.assertEqual((message["id"], message["words"]), (seq, words))
         self.assertEqual(len(self.world.stored()), 1)
+
+    def test_a_failed_changes_post_is_not_called_an_approval(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "changes": "Ask for changes"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        svc.send_report(sid, self.secret(sid), {**CHECKED, "phase": "done"})
+        self.store_comments(fail_once=("post",) * (len(answer.RETRY_DELAYS) + 1))
+        self.pull()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.reply(svc, self.answer_body(sid, round_id, 0, choice=2))[0], 204)
+        svc.refresh()
+        self.assertEqual(self.entry(svc, sid)["look"]["state"], "failed")
+        self.assertEqual(self.now_text(svc, sid), sprints.NOW_LOOK_RETRY_CHANGES_TEXT)
+        self.assertEqual(sprints.NOW_LOOK_RETRY_CHANGES_TEXT,
+                         "waiting for you to press Retry on your request for changes")
+
+    def now_text(self, svc, sid):
+        return next(s for e in view_of(svc)["entries"] for s in e["sprints"] if s["sprint_id"] == sid)["now_text"]
 
     def test_a_retry_after_a_lost_reply_posts_no_second_marker(self):
         svc = self.open()
@@ -727,6 +756,23 @@ class LookAnswerTest(QuestionRoutes):
              "line": 'Choosing "Ask for changes" records your approval of version aaaaaaa, '
                      'proposed change #12, on task #7.'})
 
+    def test_an_open_look_card_names_what_its_fix_and_changes_options_record_whatever_their_labels(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        # Misleading labels: the fix option reads "Ask for changes", the changes option "Approve with one fix".
+        question = {**with_pictures(svc, sid, self.secret(sid)),
+                    "look": {**LOOK_Q["look"], "fix": "Ask for changes", "changes": "Approve with one fix"}}
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [question]})
+        self.assertEqual(status, 200, body)
+        look = self.entry(svc, sid)["look"]
+        self.assertEqual(
+            look["line"],
+            'Choosing "Approve this version" records your approval of version aaaaaaa, proposed change #12, '
+            'on task #7. Choosing "Ask for changes" records your approval of version aaaaaaa with one fix, '
+            'the fix being your words. Choosing "Approve with one fix" records your request for changes to '
+            'version aaaaaaa.')
+        self.assertEqual((look["fix_index"], look["changes_index"]), (2, 1))
+
     def test_an_open_look_card_is_consequential_without_the_mark(self):
         svc = self.open()
         sid = self.approved(svc)
@@ -831,6 +877,26 @@ class LookAnswerTest(QuestionRoutes):
         self.assertEqual(self.rows("look.recorded"), [])
         self.assertEqual(self.entry(svc, sid)["look"]["state"], "open")
         self.assertIn("round_answer_refused", buf.getvalue())
+
+    def test_words_gh_cannot_carry_are_refused_before_anything_is_recorded(self):
+        svc = self.open()
+        sid = self.approved(svc)
+        self.confirmed(svc, sid, json.loads(self.inbox(svc, sid)[2])["messages"])
+        card = with_pictures(svc, sid, self.secret(sid), dict(
+            LOOK_Q, look={**LOOK_Q["look"], "fix": "Approve with one fix", "changes": "Ask for changes"}))
+        status, _, body = self.ask(svc, sid, self.secret(sid), {"questions": [card]})
+        self.assertEqual(status, 200, body)
+        round_id = json.loads(body)["round"]
+        self.store_comments()
+        self.pull()
+        for choice in (1, 2):
+            with self.subTest(choice=choice), contextlib.redirect_stderr(io.StringIO()):
+                status, _, body = self.reply(svc, self.answer_body(
+                    sid, round_id, 0, choice=choice, text="make the heading\x00bold"))
+                self.assertEqual((status, body), (409, answer.LOOK_WORDS_UNPOSTABLE.encode() + b"\n"))
+                self.assertEqual(gh_argvs(self.world), [])
+                self.assertEqual(self.rows("question.answered"), [])
+                self.assertEqual(self.entry(svc, sid)["look"]["state"], "open")
 
     def test_the_fix_option_with_the_owners_words_is_an_ordinary_answer(self):
         svc = self.open()
