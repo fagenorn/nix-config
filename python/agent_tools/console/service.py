@@ -7338,7 +7338,8 @@ class ConsoleService(ActionPermit):
         (#2625, ADR-console-135), so a refused question appends nothing and starts no session. A follow-up continues
         only a thread its own asker started (`THREAD_NOT_YOURS`): the owner's session never answers on a guest's thread. A guest's question is
         refused first by `guest.write_refusal` (a project not on their list is `guest.NOT_YOUR_PROJECT_TEXT`), takes
-        the profile of `_session_choice` with their login as `starter` (their own account first, ADR-console-087), and
+        the profile of `_session_choice` with their login as `starter` (their own account with room first, ahead of the owner's pin,
+        ADR-console-087 and -135; with none, the pin or the pool's best), and
         its session's roots are their listed projects' checkouts (`_question_roots`) and its records file is the
         guest's (`question_records.project_records(guest=True)`).
         """
@@ -7383,7 +7384,7 @@ class ConsoleService(ActionPermit):
             if limited is not None:
                 raise project_question.Refused(limited)
             profile = self._session_choice(
-                self._read_profiles(), starter=None if by is None else by.login)
+                self._read_profiles(), starter=None if by is None else by.login, own_first=by is not None)
             if profile is None:
                 raise project_question.Refused(project_question.NO_PROFILE)
             root = self._states[project_id].root
@@ -12617,18 +12618,19 @@ class ConsoleService(ActionPermit):
                                       pinned=self._pinned if pinned is _FOLDED else pinned,
                                       owners=self._owners_now())
 
-    def _choice_over(self, view: dict, starter: str | None = None) -> str | None:
-        """Under the ingest lock: the profile a new session should use, over `view`; a `starter`'s own account first."""
-        return manager.session_profile(view, self._use.last, starter, self._waiting_logins())
+    def _choice_over(self, view: dict, starter: str | None = None, own_first: bool = False) -> str | None:
+        """Under the ingest lock: the profile a new session should use, over `view`; a `starter`'s own account first
+        (ahead of the pin too with `own_first`)."""
+        return manager.session_profile(view, self._use.last, starter, self._waiting_logins(), own_first)
 
     def _session_choice(self, profiles: frozenset[str], excluded: frozenset[str] | None = None,
-                        pinned: object = _FOLDED, starter: str | None = None) -> str | None:
+                        pinned: object = _FOLDED, starter: str | None = None, own_first: bool = False) -> str | None:
         """Under the ingest lock: the profile a new session should use, over `profiles`.
 
         `excluded` and `pinned` are as in `_session_view`; `starter` is the guest asking, whose own account is
-        chosen first (ADR-console-087).
+        chosen first (ADR-console-087), ahead of the pin with `own_first`.
         """
-        return self._choice_over(self._session_view(profiles, excluded, pinned), starter)
+        return self._choice_over(self._session_view(profiles, excluded, pinned), starter, own_first)
 
     def set_exclusion(self, profile: str, excluded: bool) -> list[Event]:
         """Exclude `profile` from the console's choice, or put it back; `exclusion.Refused` when it cannot.

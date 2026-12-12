@@ -796,6 +796,20 @@ class SessionProfileTest(unittest.TestCase):
                 self.assertEqual(manager.session_profile(capacity, {}), "b")
         self.assertEqual(manager.choose_profile(table[0], {}), "b")
 
+    def test_a_starters_own_account_with_room_beats_the_pin_only_when_asked_to_and_the_pin_serves_one_with_none(self):
+        pinned = ("pin", "ok", 90, 90, None, False, True, "owner-login")
+        own = ("own", "ok", 10, 10, None, False, False, "ana")
+        table = [
+            (cap(pinned, own), "ana", True, "own"),
+            (cap(pinned, own), "ana", False, "pin"),  # the shared choice keeps the pin first
+            (cap(pinned, own), None, True, "pin"),
+            (cap(pinned, ("own", "out", 0, 0, None, False, False, "ana")), "ana", True, "pin"),  # their account has no room
+            (cap(pinned, ("own", "ok", 10, 10, None, True, False, "ana")), "ana", True, "pin"),  # excluded
+        ]
+        for capacity, starter, own_first, expected in table:
+            with self.subTest(starter=starter, own_first=own_first, profiles=capacity["profiles"]):
+                self.assertEqual(manager.session_profile(capacity, {}, starter, own_first=own_first), expected)
+
     def test_a_pinned_profile_without_room_falls_back(self):
         unknown = (None, None)
         table = [

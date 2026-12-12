@@ -351,6 +351,30 @@ class GuestQuestionTest(GuestCase):
                 self.assertEqual(status, 400)
                 self.assertEqual((rows(), asked), (before, []))
 
+    def test_a_guests_question_runs_on_their_own_account_even_when_the_owner_pinned_another(self):
+        self.seed()
+        self.append([
+            account_add.added("colleague-1", by=COLLEAGUE),
+            signed_in_row("colleague-1", "c1-zq@corp-zq.invalid"),
+            signed_in_row("work-zq5", "work-zq5@corp-zq.invalid"),
+            *reading_rows("colleague-1", 0.6, 0.5, 3 * 86400, 7200),
+            *reading_rows("work-zq5", 0.9, 0.9, 3 * 86400, 7200)])
+        asked = []
+        profiles = [self.root / "accounts/profiles" / name for name in ("colleague-1", "work-zq5")]
+        for path in profiles:
+            path.mkdir(parents=True)
+        svc = self.start(
+            profile_dirs=profiles, project_asker=lambda ask, cancel: asked.append(ask), clock=lambda: READ_AT,
+            project_reach=lambda root: project_question.Reach((), None),
+            project_question_dispatch=lambda job: job())
+        svc._spend_view = {"approximate": False, "days": [
+            {"day": "2026-01-01", "session": {}, "project": {}, "project_items": {}}]}
+        svc.set_pin("work-zq5", True)  # the owner's own account, with the most room
+        svc.ask_project_question("owner/p01", "the owner asks?")
+        status, _ = self.post(svc, "/api/project-question", {"project_id": "owner/p01", "question": "the guest asks?"})
+        self.assertEqual(status, 204)
+        self.assertEqual([ask.profile for ask in asked], ["work-zq5", "colleague-1"])
+
     def test_a_guest_asks_only_about_listed_projects_and_the_records_hold_no_spend_or_account_name(self):
         self.seed()
         self.append([
