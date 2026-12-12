@@ -336,6 +336,28 @@ class ClaimFailureTest(BranchWorldCase):
         self.assertIn("could not be ended", said["reason"])
         self.assertEqual((run / "events.jsonl").read_bytes(), before)
 
+    def test_a_timeout_taking_the_mark_back_keeps_the_cause_and_names_the_mark(self):
+        run = self.seed(2607)
+        self.stand_in("#!/bin/sh\necho '{\"verdict\":\"failed\"}'\n")
+        before = (run / "events.jsonl").read_bytes()
+        real = run_retire._git
+
+        def git(root, *words):
+            if "--unset" in words:
+                raise subprocess.TimeoutExpired(["git"], run_retire.GIT_SECONDS)
+            return real(root, *words)
+
+        with mock.patch.object(run_retire, "_git", git):
+            code, out = self.call(run_retire.main, "retire", "2607", "--reason", "closed")
+
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        said = json.loads(out)
+        self.assertEqual(said["verdict"], "error")
+        self.assertIn("could not be ended", said["reason"])
+        self.assertIn(f"git could not take the mark of {BRANCH} back", said["reason"])
+        self.assertIn("timed out", said["reason"])
+        self.assertEqual((run / "events.jsonl").read_bytes(), before)
 
     def test_a_mark_that_git_cannot_write_is_reported_and_the_run_is_left_unchanged(self):
         run = self.seed(2607)

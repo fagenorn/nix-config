@@ -198,7 +198,7 @@ def build_parser() -> argparse.ArgumentParser:
     deliver_parser.add_argument("--batch", type=Path)  # internal: the batch directory whose slots the run shares
     batch_parser = commands.add_parser(
         "batch", help="run several issues as child deliver runs that share the host's agent slots")
-    batch_parser.add_argument("issues", nargs="*")  # converted after the parse, so an unknown option is named first
+    batch_parser.add_argument("issues", nargs="*")
     batch_parser.add_argument("--needs-file", type=Path, help="a JSON list of {issue, text}: what only a person can supply")
     return parser
 
