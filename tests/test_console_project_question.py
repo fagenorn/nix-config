@@ -3981,6 +3981,27 @@ class QuestionLimitServiceTest(QuestionCase):
         restarted.ask_project_question(WHY, "after the read?")
         self.assertEqual(len(self.asked), calls + 1)
 
+    def test_a_question_the_console_failed_before_any_session_started_holds_no_one_after_a_restart(self):
+        zone = timezone.utc
+        asked = datetime.fromtimestamp(T0, zone)
+        born = asked + timedelta(minutes=2)
+
+        def question(state, reason):
+            return project_question.AskedQuestion(
+                "q1", "why?", asked.isoformat(), 1, state=state, reason=reason, session_id=SESSION_ID)
+        held = (("failed", "boom"), ("working", None), ("failed", project_question.STOPPED_TEXT))
+        for state, reason in held:
+            with self.subTest(state=state, reason=reason):
+                self.assertEqual(question_limits.unjudged_refusal(
+                    [question(state, reason)], None, born, zone, born), question_limits.UNREAD_TEXT)
+        never = (project_question.PROFILE_GONE.format(profile="work"), account_remove.removing("work"),
+                 project_question.CHECKOUT_MOVED, project_question.CONTRACT_UNREADABLE.format(detail="x"),
+                 project_question.RECORDS_FAILED.format(detail="x"))
+        for reason in never:
+            with self.subTest(reason=reason):
+                self.assertIsNone(question_limits.unjudged_refusal(
+                    [question("failed", reason)], None, born, zone, born))
+
     def test_a_read_whose_transcript_roots_were_all_unreadable_leaves_the_view_unfresh(self):
         now = [T0 + 3600]
         svc = self.start(**_clocks(now))

@@ -34,7 +34,7 @@ from collections.abc import Iterable
 from collections.abc import Mapping
 from datetime import datetime, time, timedelta, tzinfo
 
-from agent_tools.console import project_question
+from agent_tools.console import account_remove, project_question
 
 HOUR = timedelta(hours=1)
 HOUR_QUESTIONS = 20
@@ -122,12 +122,24 @@ def budget_refusal(questions: Iterable[project_question.AskedQuestion], spend_vi
     return None
 
 
+def _never_started(question: project_question.AskedQuestion) -> bool:
+    """Whether the console failed the question before any session started, so it has no dollars to wait for."""
+    reason = question.reason or ""
+    return question.state == project_question.FAILED and (
+        reason == project_question.CHECKOUT_MOVED
+        or reason.startswith(project_question.CONTRACT_UNREADABLE.partition("{")[0])
+        or reason.startswith(project_question.RECORDS_FAILED.partition("{")[0])
+        or (reason.startswith("the account ") and reason.endswith(" was removed before the session started"))
+        or reason.endswith(account_remove.removing("")))
+
+
 def unjudged_refusal(questions: Iterable[project_question.AskedQuestion], spend_view: Mapping | None,
                      now: datetime, zone: tzinfo | None, born_at: datetime) -> str | None:
     """`UNREAD_TEXT` when no spend view exists and a session of today's questions began before this process did, else None.
 
     Such a session's dollars are unknown until a first read lands, so a person already over budget could start another
-    session in that window; with no earlier question today there is nothing to be over.
+    session in that window; with no earlier question today there is nothing to be over. A question the console failed
+    before it started a session (`_never_started`) cost nothing and holds no one.
     """
     if spend_view is not None:
         return None
@@ -135,7 +147,8 @@ def unjudged_refusal(questions: Iterable[project_question.AskedQuestion], spend_
     for question in questions:
         moment = _asked(question)
         if (moment is not None and question.session_id is not None
-                and moment < born_at and moment.astimezone(zone).date() == today):
+                and moment < born_at and moment.astimezone(zone).date() == today
+                and not _never_started(question)):
             return UNREAD_TEXT
     return None
 
