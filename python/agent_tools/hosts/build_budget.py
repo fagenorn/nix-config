@@ -60,9 +60,11 @@ ordinary rule admits others beside it. While holders remain, jobs behind it pass
 of its `waited`; after that nothing starts and the line drains until the holders have ended and it starts. It never stalls the line
 and is never starved.
 
-`inputs(declaration, directory, now)` reads what the decision needs: the slot history in `directory` and the floor record that
-`verify_memory` names, the one the watcher enforces. It answers None for a host that states no `memory_budget_gib` (both counts
-stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
+`inputs(declaration, directory, clock)` reads what the decision needs: the slot history in `directory` and the floor record that
+`verify_memory` names, the one the watcher enforces. `clock` is a callable answering the epoch second (`time.time` by default),
+and `now` is taken from it after both reads, the history first and then the floor record's fields: a record the watcher rewrites
+while the history is read is stamped no later than that `now`, so a slow read cannot make a fresh record look future-stamped. It
+answers None for a host that states no `memory_budget_gib` (both counts stay as declared), else an `Admission`. When either input is absent, unreadable, malformed or stale (its `available_at` more than
 `FLOOR_STALE_SECONDS` old, or ahead of `now`, as `verify_slot.memory_wait` reads it), the `Admission` is a count: `FALLBACK_COUNT` (four)
 holders at once, never unlimited and never by memory, and never while a holder runs alone: a held alone claim admits nothing on
 this count either. The `Admission` records the failed input's name in `unread`, for the waiting words. It writes one stderr line naming the input that failed, once per process
@@ -72,12 +74,13 @@ this count either. The `Admission` records the failed input's name in `unread`, 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
 from pathlib import Path
 import sys
+import time
 from typing import NamedTuple
 
 from agent_tools import canonical
@@ -323,7 +326,8 @@ def _read_history(directory: Path) -> list[dict]:
     return records
 
 
-def _read_floor(record: Path, now: float) -> FloorReading:
+def _read_floor_fields(record: Path) -> tuple[int, int, float]:
+    """The floor record's available bytes, floor and the epoch second it was read; its stamp is judged by `_judge_floor`."""
     try:
         value = json.loads(record.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -341,7 +345,12 @@ def _read_floor(record: Path, now: float) -> FloorReading:
         raise Unread("floor record", "malformed") from None
     if read_at.tzinfo is None or read_at.utcoffset() is None:
         raise Unread("floor record", "malformed")
-    sampled = read_at.timestamp()
+    return available, floor, read_at.timestamp()
+
+
+def _judge_floor(fields: tuple[int, int, float], now: float) -> FloorReading:
+    """The reading of the floor record's `fields` judged against `now`, taken after the record was read."""
+    available, floor, sampled = fields
     if sampled > now:
         raise Unread("floor record", "stamped in the future")
     if now - sampled > FLOOR_STALE_SECONDS:
@@ -358,8 +367,9 @@ def fallback(name: str, why: str) -> Admission:
     return Admission(None, unread=name)
 
 
-def inputs(declaration: dict, directory: Path, now: float) -> Admission | None:
-    """The admission for this host at `now`, from the history in `directory` (see the module docstring)."""
+def inputs(declaration: dict, directory: Path, clock: Callable[[], float] = time.time) -> Admission | None:
+    """The admission for this host, from the history in `directory`, at the `clock` second taken after both reads
+    (see the module docstring)."""
     declared = host_admission.memory_budget_gib(declaration)
     if declared is None:
         return None
@@ -368,7 +378,9 @@ def inputs(declaration: dict, directory: Path, now: float) -> Admission | None:
         member = host_admission.verify_memory(declaration, None)
         if member is None:
             raise Unread("floor record", "not declared")
-        floor = _read_floor(member[0], now)
+        fields = _read_floor_fields(member[0])
+        now = clock()
+        floor = _judge_floor(fields, now)
     except Unread as unread:
         return fallback(unread.name, unread.why)
     return Admission(effective_budget(declared, records, now), charges(records, now), floor)

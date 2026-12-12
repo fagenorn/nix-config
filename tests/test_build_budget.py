@@ -292,6 +292,7 @@ class FallbackTest(unittest.TestCase):
             "verify_memory": {"floor_record": str(self.floor), "default_run_gib": 2, "repository_run_gib": {}}})
         self.write_history()
         self.write_floor()
+        self.clock = lambda: NOW.timestamp()  # a fixed clock; a test that moves time replaces it
 
     def write_history(self) -> None:
         for step in range(6):
@@ -307,16 +308,34 @@ class FallbackTest(unittest.TestCase):
         """Three decisions of one process over `held` holders and `line` small waiters: the first's answer, what was said."""
         said = io.StringIO()
         with contextlib.redirect_stderr(said), mock.patch.object(build_budget, "_fallback_said", False):
-            answers = [build_budget.inputs(self.declaration, self.history.parent, NOW.timestamp())
+            answers = [build_budget.inputs(self.declaration, self.history.parent, self.clock)
                        .next_start([GIB // 10] * held, [GIB // 10] * line, []) for _ in range(3)]
         self.assertEqual(len(set(answers)), 1)
         return answers[0], said.getvalue()
+
+    def test_a_floor_record_rewritten_while_the_history_is_read_is_fresh_and_admits_by_memory(self) -> None:
+        now = [NOW.timestamp()]
+        self.clock = lambda: now[0]
+        read = verify_history.read
+
+        def read_slowly(path: Path) -> tuple[list[dict], int]:
+            result = read(path)
+            now[0] += 10  # the read takes 10 s, and the watcher rewrites the record at the new time
+            self.write_floor(available_at=datetime.fromtimestamp(now[0], timezone.utc).isoformat())
+            return result
+
+        with mock.patch.object(verify_history, "read", read_slowly):
+            admission = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+            self.assertIsNone(admission.unread)
+            self.assertIsNotNone(admission.budget)
+            self.assertEqual(admission.floor.available_at, now[0])
+            self.assertEqual(self.decide(11, 1), (0, ""))  # by memory: the twelfth job starts, where the count of four waits
 
     def test_a_held_alone_claim_admits_nothing_when_the_floor_reading_is_stale_or_unreadable(self) -> None:
         self.floor.unlink()  # the count fallback decides: with no alone claim a small job waits behind 1 holder and starts
         said = io.StringIO()
         with contextlib.redirect_stderr(said), mock.patch.object(build_budget, "_fallback_said", False):
-            admission = build_budget.inputs(self.declaration, self.history.parent, NOW.timestamp())
+            admission = build_budget.inputs(self.declaration, self.history.parent, self.clock)
         self.assertIsNone(admission.floor)
         self.assertEqual(admission.next_start([20 * GIB], [GIB // 10]), 0)
         self.assertIsNone(admission.next_start([20 * GIB], [GIB // 10], alone=True))  # a holder runs alone: nothing starts
@@ -327,7 +346,7 @@ class FallbackTest(unittest.TestCase):
         self.assertEqual(self.decide(12, 1), (None, ""))
 
         no_budget = {key: value for key, value in self.declaration.items() if key != "memory_budget_gib"}
-        self.assertIsNone(build_budget.inputs(no_budget, self.directory, NOW.timestamp()))
+        self.assertIsNone(build_budget.inputs(no_budget, self.directory, self.clock))
         self.assertEqual(build_budget.FLOOR_STALE_SECONDS, verify_slot.MEMORY_STALE_SECONDS)  # the watcher's bound
         self.assertEqual(host_admission.memory_budget_gib(no_budget), None)
         self.assertEqual(host_admission.memory_budget_gib(self.declaration), 30)

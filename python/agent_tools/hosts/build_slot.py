@@ -462,7 +462,7 @@ def budget_admission() -> build_budget.Admission | None:
         declaration = host_admission.load_optional_declaration()
     except host_admission.DeclarationError as error:  # the caller holds a count it read: four at a time, never the pool's twelve
         return build_budget.fallback("host declaration", f"unreadable ({error})")
-    return None if declaration is None else build_budget.inputs(declaration, verify_slot.slot_dir(), time.time())
+    return None if declaration is None else build_budget.inputs(declaration, verify_slot.slot_dir(), time.time)
 
 
 def budget_gib() -> float | None:
