@@ -19,6 +19,7 @@ from agent_tools.console import event_log
 from .test_console_register_service import PID_B, git, reconcile_repository
 
 _RECONCILE_TEMPLATES: dict[str, Path] = {}
+COPY_PASSES = 4
 
 
 def forget_reconcile_templates(root: Path) -> None:
@@ -51,42 +52,32 @@ def without_git_transients(root: Path, *, is_git_dir: bool = False):
     return ignore
 
 
-def copy_unless_gone(source: str, destination: str):
-    """`shutil.copy2`, except that a source that no longer exists is skipped, and nothing of it is left at
-    `destination`: git rewrites some files (`objects/info/packs`, a pack index) while a template is copied.
-
-    The skip rests on the error itself (it names the source), not on a later look at the path, which git may
-    have written again by then. Any other failure still fails the copy.
-    """
-    try:
-        return shutil.copy2(source, destination)
-    except FileNotFoundError as gone:
-        if gone.filename is None or os.fspath(gone.filename) != os.fspath(source):
-            raise
-        Path(destination).unlink(missing_ok=True)  # copy2 may have written the contents before the metadata step failed
-        return destination
+def copy_by_name(source, destination):
+    "`shutil.copy2` of a path, never of the directory entry `copytree` passes to `copy2` itself."
+    return shutil.copy2(os.fspath(source), destination)
 
 
 def copy_template(source: Path, destination: Path, ignore) -> None:
-    """`shutil.copytree` of a template, symlinks kept, except that an entry that no longer exists is skipped.
+    """`shutil.copytree` of a template, symlinks kept, except that an entry that no longer exists is not a failure.
 
-    `copytree` reads a symlink's target itself, so `copy_unless_gone` never sees a link that goes after the
-    directory was listed. `copytree` finishes the copy and reports each failed entry, so the entries whose
-    error is "the source named in it does not exist" are dropped (with anything written for them) and any
-    other failure still fails the copy.
+    Git rewrites some files while a template is copied (`objects/info/packs`, a pack and its index on a repack),
+    and a symlink that goes mid-copy is read by `copytree` itself. `copytree` finishes the copy and reports each
+    failed entry; when every one of them is "the source named in it does not exist", the copy is discarded and
+    made again from nothing, because an entry that went may have been replaced by one the first listing did not
+    name (a repack writes a new pack and index, then deletes the old ones). A pass that reports no such entry is
+    the copy; a template that keeps changing through `COPY_PASSES` passes fails it, and so does any other failure.
     """
-    try:
-        shutil.copytree(source, destination, symlinks=True, copy_function=copy_unless_gone, ignore=ignore)
-    except shutil.Error as failed:
-        remaining = []
-        for from_path, to_path, why in failed.args[0]:
-            if why == str(FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), from_path)):
-                if os.path.lexists(to_path) and not os.path.isdir(to_path):
-                    Path(to_path).unlink()
-            else:
-                remaining.append((from_path, to_path, why))
-        if remaining:
-            raise shutil.Error(remaining) from None
+    for _ in range(COPY_PASSES):
+        try:
+            shutil.copytree(source, destination, symlinks=True, copy_function=copy_by_name, ignore=ignore)
+            return
+        except shutil.Error as failed:
+            gone = [(from_path, to_path, why) for from_path, to_path, why in failed.args[0]
+                    if why == str(FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), from_path))]
+            if len(gone) != len(failed.args[0]):
+                raise
+            shutil.rmtree(destination)
+    raise RuntimeError(f"the template {source} kept changing through {COPY_PASSES} copies")
 
 
 def reconciled(parent: Path, *, contract: bool = False) -> Path:
