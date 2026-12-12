@@ -127,6 +127,13 @@ file that cannot be made leaves the variable unset. An unbounded child's environ
 removed. At the bound the run reads the file before it signals the group and prints `SHORT_DOING_LINE` after
 `SHORT_BOUND_LINE`: the last member and the lock still waited on or the build still running, or that nothing was
 recorded. `--report` then carries the same fold as `"doing"` (`member`, `lock` and `build`, each a string or null).
+The run also writes the fold to its history line, in `at_bound` (issue 2716): `seconds` (the bound), `member`, `lock`
+and `build`, and `last_output`, the last non-empty line the command wrote to stdout or stderr, cut to 200 characters,
+null when it wrote none. To know it, a bounded child's stdout and stderr that are not terminals go through pipes that
+`agent_tools.delivery.output_tail` relays, byte for byte, to this process's own stdout and stderr in daemon threads; a
+stream that is a terminal is inherited as before and gives no line. The group is reaped and the relays joined (a short
+timeout) before the line is made, and a run that ends within its bound joins them too, so it loses no output. A run
+that passes has no `at_bound`.
 The file is removed when the run ends; a run killed by SIGKILL leaves it, and since its name carries the pid and the
 start time no later run reads it.
 
@@ -169,6 +176,7 @@ A short run that had a declared prepare (see Prepare) that ended 0 also carries 
 prepare began (as `started`), and `prepare_seconds`, its run time to one decimal, timed on the monotonic clock around
 `_prepare`, on a run that passed and on one ended at its bound alike; a run with no prepare has neither key, nor does a
 line of an older generation, and a prepare that failed or was signalled records no line at all.
+A short run ended at its bound also carries `at_bound` (see Doing log); a run that passed, and an older line, has none.
 A setup or usage error records nothing.
 A failed append prints `HISTORY_FAILED_LINE` once and leaves the exit code alone. `--report PATH`
 writes the run's history entry, the same JSON object as its `history.jsonl` line, to PATH, plus
@@ -256,7 +264,7 @@ import subprocess
 import sys
 import time
 
-from agent_tools.delivery import bound_doing, host_admission, verify_history, verify_queue, verify_tree
+from agent_tools.delivery import bound_doing, host_admission, output_tail, verify_history, verify_queue, verify_tree
 from agent_tools.hosts import build_slot
 from agent_tools.project_contract.derived_values import normalize_remote_url
 from agent_tools.verification import verified_tree
@@ -415,6 +423,8 @@ class _Run:
         self.bound_ended: int | None = None  # the bound a short command reached and was ended at
         self.doing_path: str | None = None  # the bounded child's doing log, removed when the run ends
         self.doing: dict[str, str | None] | None = None  # its fold, read at the bound before the group is signalled
+        self.relay: output_tail.Relay | None = None  # relays the bounded child's non-terminal output, keeping its last line
+        self.at_bound: dict | None = None  # what the run knew at the bound, written to its history line
 
     def handle(self, signum: int, _frame: object) -> None:
         self.received = signum
@@ -847,6 +857,10 @@ def _end_group(child: subprocess.Popen, bound: int, run: _Run) -> int:
     except OSError:  # a caller that closed its stderr still gets the group ended and its slot held
         os.dup2(os.open(os.devnull, os.O_WRONLY), 2)  # the unwritten text must not fail the exit flush
     _reap_group(child)
+    if run.relay is not None:
+        run.relay.join()
+    run.at_bound = {"seconds": bound, **run.doing,
+                    "last_output": run.relay.last_output() if run.relay is not None else None}
     return BOUND_EXIT
 
 
@@ -940,13 +954,17 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
             env = verify_tree.sampled_env(env, os.getpid())  # a run inside the command starts no sampler of its own
         if bound is None:
             child = subprocess.Popen(argv, pass_fds=slots, env=env)
-        elif interactive:
-            # Its own group, made the terminal's foreground before it runs, so a read of stdin does not stop it.
-            child = subprocess.Popen(
-                argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()), pass_fds=slots,
-                env=env)
         else:
-            child = subprocess.Popen(argv, process_group=0, pass_fds=slots, env=env)
+            run.relay = output_tail.Relay()  # a stream that is not a terminal goes through it to the caller's own
+            out, err = run.relay.streams()
+            if interactive:
+                # Its own group, made the terminal's foreground before it runs, so a read of stdin does not stop it.
+                child = subprocess.Popen(
+                    argv, process_group=0, preexec_fn=lambda: _foreground(os.getpgrp()), pass_fds=slots,
+                    env=env, stdout=out, stderr=err)
+            else:
+                child = subprocess.Popen(argv, process_group=0, pass_fds=slots, env=env, stdout=out, stderr=err)
+            run.relay.start(child)
     except OSError as error:
         _say(f"verify-slot: cannot start {argv[0]}: {error}")
         return CANNOT_START_EXIT
@@ -967,6 +985,8 @@ def _run_child(argv: list[str], run: _Run, bound: int | None = None, directory: 
             # interrupt goes to the child's foreground group alone, so the wrapper never learns of it.
             _reap_group(child)
     finally:
+        if run.relay is not None:
+            run.relay.join()  # a command that ended loses none of its output
         if sampler is not None:
             run.tree = sampler.stop()
         if interactive:
@@ -1114,6 +1134,7 @@ def run_command(argv: list[str], wait_limit: int | None, live: bool = False,
                                          head=head, tree=tree, directory=subdirectory,
                                          account=account,
                                          prepare_started=prepare_started, prepare_seconds=prepare_seconds,
+                                         at_bound=run.at_bound,
                                          selection={name: os.environ[name] for name in
                                                     (verified_tree.BASE_ENV, verified_tree.MEMBERS_ENV,
                                                      *verified_tree.SELECTION_ENVIRONMENT)

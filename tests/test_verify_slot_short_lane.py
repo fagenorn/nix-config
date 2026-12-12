@@ -468,6 +468,8 @@ if mode == "lock":
         fcntl.flock(handle, fcntl.LOCK_EX)
 else:
     bound_doing.note("build", "fixture#build", "running")
+    for line in ("first line", "last words before the stall"):
+        print(line, file=sys.stderr, flush=True)
     time.sleep(60)
 """
 
@@ -480,6 +482,7 @@ class DoingTest(SlotHarness, unittest.TestCase):
         self.assertEqual(code, verify_slot.BOUND_EXIT, err)
         lines = err.splitlines()
         (bound,) = [at for at, line in enumerate(lines) if "ran past its 1s bound" in line]
+        self.before = lines[:bound]
         return lines[bound + 1:], json.loads(report.read_text())
 
     def test_a_command_ended_at_its_bound_names_its_member_and_the_lock_it_waited_on_or_the_build_it_ran(self):
@@ -501,8 +504,18 @@ class DoingTest(SlotHarness, unittest.TestCase):
         self.assertIn("fixture-member", after[0])
         self.assertIn("fixture#build", after[0])
         self.assertEqual(report["doing"], {"member": "fixture-member", "lock": None, "build": "fixture#build"})
+        self.assertEqual(self.before[-2:], ["first line", "last words before the stall"],
+                         "the caller's stderr lacks the child's lines before the bound line")
         self.assertEqual(list(self.slots.glob("*doing*")), [])
         killed_waits, killed_builds = self.history()
+        self.assertEqual({key: value for key, value in killed_builds.get("at_bound", {}).items() if key != "seconds"},
+                         {"member": "fixture-member", "lock": None, "build": "fixture#build",
+                          "last_output": "last words before the stall"}, "the builds line lacks its at_bound")
+        self.assertEqual(killed_builds["at_bound"]["seconds"], 1)
+        self.assertEqual({key: value for key, value in killed_waits.get("at_bound", {}).items() if key != "seconds"},
+                         {"member": "fixture-member", "lock": str(lock), "build": None, "last_output": None},
+                         "the waits line lacks its at_bound")
+        self.assertEqual(report["at_bound"], killed_builds["at_bound"])
         self.assertTrue((self.marks / "built").exists())
         self.assertIn("prepare_seconds", killed_builds, "the killed run's history line lacks its prepare")
         self.assertIsInstance(killed_builds["prepare_seconds"], float)

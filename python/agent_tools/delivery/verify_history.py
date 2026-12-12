@@ -3,7 +3,7 @@
 `verify-slot run` appends one line to `history.jsonl` in the slot directory for every run that got
 past setup: a run that held a slot, one that hit `--wait-limit` and one signalled while it waited.
 A line is `json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)` plus a
-newline, UTF-8, with these keys (the two optional `prepare_` keys below are the only others):
+newline, UTF-8, with these keys (the optional `prepare_` and `at_bound` keys below are the only others):
 
     {"ci":false,"command":"just test","command_digest":"<64 hex>","ended_micros":1763925872423456,"exit":0,"head":"<40 hex>","held_seconds":412.3,
      "kind":"owner/repo just test","lane":"long","owner":"...","place":2,"repository":"owner/repo","started":"2026-11-23T19:24:20Z",
@@ -55,6 +55,12 @@ The line has two more keys when, and only when, the run had a declared prepare t
 the UTC instant the prepare began (RFC 3339, in whole seconds, as `started`), and `prepare_seconds`, its run time rounded to
 one decimal. The list above is not exactly the line's keys: a run with no prepare writes neither, and both are absent in
 older lines. A reader ignores them.
+
+The line has one more key when, and only when, the run was a short command ended at its bound (issue 2716): `at_bound`,
+an object with `seconds` (the bound), `member`, `lock` and `build` (the doing log's fold, each a string or null, as
+`agent_tools.delivery.bound_doing.doing`) and `last_output`, the last non-empty line the command wrote to stdout or
+stderr, cut to 200 characters, or null when it wrote none or its output went to a terminal
+(`agent_tools.delivery.output_tail`). A run that passed, and a line of an older generation, has no `at_bound`.
 
 The file is created with mode 0666, so every account of the host appends to it; it is opened
 without following a symlink or blocking, and a path that is not a regular file with a single link
@@ -211,7 +217,8 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
           tree_peak_at: str | None = None, tree_peak_outer: bool = False, head: str | None = None,
           tree: str | None = None, directory: str | None = None,
           selection: Mapping[str, str] | None = None, account: str | None = None,
-          prepare_started: datetime | None = None, prepare_seconds: float | None = None) -> dict:
+          prepare_started: datetime | None = None, prepare_seconds: float | None = None,
+          at_bound: Mapping[str, object] | None = None) -> dict:
     """The record of one run, with its argv cut to `COMMAND_WORDS` words and its owner kept whole.
 
     `kind` is worked out from the whole argv and `ci` from `account`, the account the run ran under.
@@ -220,7 +227,8 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
     the digest, so a narrowed run and a full run of one argv are not the same work.
 
     `prepare_started` and `prepare_seconds` are the start and the run time of the prepare the run ran; both keys are
-    written only when both are given."""
+    written only when both are given. `at_bound` is the object of a run ended at its bound; the key is written only
+    when it is given."""
     redacted = [_redacted(word) for word in argv]
     identity = {"argv": redacted, "directory": directory or "", **({"selection": dict(selection)} if selection else {})}
     started_micros = (started - EPOCH) // timedelta(microseconds=1)
@@ -229,6 +237,7 @@ def entry(repository: str | None, argv: Sequence[str], started: datetime, waited
                 if prepare_started is not None and prepare_seconds is not None else {})
     return {
         **prepared,
+        **({"at_bound": dict(at_bound)} if at_bound is not None else {}),
         "ci": is_ci_account(account),
         "kind": job_kind(repository, redacted),
         "command": " ".join(" ".join(redacted).split()[:COMMAND_WORDS]),
