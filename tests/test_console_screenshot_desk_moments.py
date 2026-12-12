@@ -20,6 +20,7 @@ from agent_tools.console import pictures
 from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures
 from . import console_screenshots as shots
 from . import console_screenshot_desk_moments as moments
+from . import console_screenshot_not_up_to_date as not_up_to_date
 from .console_browser import chromium_or_skip
 
 TIER = "fast"
@@ -31,6 +32,7 @@ PHONE_RUN = ('-m tests.console_screenshots --out "$dir" --states desk-rows,desk-
 LANES_RUN = '-m tests.console_screenshots --out "$dir" --states desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery --widths 1440,390 || code=$?'
 ACTIVATION_RUN = '-m tests.console_screenshots --out "$dir" --states activation-cards-open,activation-cards --widths 1440,390 || code=$?'
 STEP_RUN = '-m tests.console_screenshots --out "$dir" --states manager-in-step,manager-step-read --widths 1440,390 || code=$?'
+UP_TO_DATE_RUN = '-m tests.console_screenshot_not_up_to_date --out "$dir" || code=$?'
 FIT_RUN = ('CONSOLE_REQUIRE_CHROMIUM=1 PLAYWRIGHT_BROWSERS_PATH="$browsers" PYTHONPATH="{{agent_tools_path}}" '
            '"$py/bin/python3" -m unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes '
            'tests.test_console_issue_link_touch || code=$?')
@@ -71,6 +73,29 @@ class DeskMomentsCommandTest(unittest.TestCase):
         self.assertLess(text.index(ACTIVATION_RUN), text.index(STEP_RUN))
         self.assertLess(text.index(STEP_RUN), text.index(FIT_RUN))
 
+    def test_the_recipe_shoots_the_desk_not_up_to_date_and_back_at_1440_and_390(self):
+        block = recipe_block()
+        text = "\n".join(block)
+        self.assertIn(UP_TO_DATE_RUN, text)
+        self.assertLess(text.index(STATES_RUN), text.index(UP_TO_DATE_RUN))
+        self.assertLess(text.index(UP_TO_DATE_RUN), text.index(FIT_RUN))
+        lines = JUSTFILE.read_text().splitlines()
+        doc = lines[next(n for n, line in enumerate(lines) if line.startswith('console-screenshots out=""')) - 1]
+        self.assertIn("not up to date", doc)
+        self.assertEqual(not_up_to_date.WIDTHS, (1440, 390))
+        self.assertEqual(self.run_recipe(uptodate=6)[0], 6, "a miss of this command fails the recipe")
+        self.assertIn("tests.console_screenshot_not_up_to_date", self.run_recipe()[1])
+        shown = {"offline": {"hidden": False, "text": "Not up to date since 09:50. Trying again."}, "scroll_width": 390}
+        gone = {"offline": {"hidden": True, "text": "Not up to date since 09:50. Trying again."}, "scroll_width": 390}
+        misses = not_up_to_date.shot_misses
+        self.assertEqual(misses("a", shown, True, 390, 1000), [])
+        self.assertEqual(misses("b", gone, False, 390, 1000), [])
+        self.assertEqual(misses("a", gone, True, 390, 1000), ["a: the line says nothing while the view is not up to date"])
+        self.assertEqual(misses("b", shown, False, 390, 1000), ["b: the line still shows after the fresh view"])
+        self.assertEqual(misses("a", {**shown, "scroll_width": 420}, True, 390, 1000), ["a: scrolls sideways (420 > 390)"])
+        over = pictures.MAX_BYTES + 1
+        self.assertEqual(misses("a", shown, True, 390, over), [f"a: {over} bytes, over the {pictures.MAX_BYTES} a picture may be"])
+
     def test_the_recipe_shoots_the_desk_lanes_at_1440_and_390_for_the_look_card(self):
         self.assertIn(LANES_RUN, "\n".join(recipe_block()))
 
@@ -91,6 +116,7 @@ class DeskMomentsCommandTest(unittest.TestCase):
             stub = root / "bin" / "python3"
             stub.write_text('#!/bin/sh\ncase "$2" in tests.console_screenshots) echo "$2${5:+ $6 $8}" >> "$CALLS"; exit "$STATES_CODE";;\n'
                             'tests.console_screenshot_desk_moments) echo "$2" >> "$CALLS"; exit "$MOMENTS_CODE";;\n'
+                            'tests.console_screenshot_not_up_to_date) echo "$2" >> "$CALLS"; exit "$UPTODATE_CODE";;\n'
                             'unittest) echo "$2 $3 $4 chromium_required=${CONSOLE_REQUIRE_CHROMIUM:-}" >> "$CALLS";'
                             ' exit "$ROWS_CODE";; esac\nexit 99\n')
             stub.chmod(0o755)
@@ -99,6 +125,7 @@ class DeskMomentsCommandTest(unittest.TestCase):
             done = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env={
                 "PATH": os.environ["PATH"], "HOME": tmp, "CALLS": str(root / "calls"),
                 "STATES_CODE": str(codes.get("states", 0)), "MOMENTS_CODE": str(codes.get("moments", 0)),
+                "UPTODATE_CODE": str(codes.get("uptodate", 0)),
                 "ROWS_CODE": str(codes.get("rows", 0))})
             calls = (root / "calls").read_text().splitlines()
         return done.returncode, calls
@@ -108,6 +135,7 @@ class DeskMomentsCommandTest(unittest.TestCase):
                "tests.console_screenshots desk-rows,desk-row-open,stopped-runs 390", "tests.console_screenshots desk-lanes,desk-busy-idle,desk-lane-pauses,desk-paused-delivery 1440,390",
                "tests.console_screenshots activation-cards-open,activation-cards 1440,390",
                "tests.console_screenshots manager-in-step,manager-step-read 1440,390",
+               "tests.console_screenshot_not_up_to_date",
                "unittest tests.test_console_screenshots_desk_rows tests.test_console_screenshots_desk_lanes chromium_required=1"]
         self.assertEqual(self.run_recipe(), (0, ran))
         self.assertEqual(self.run_recipe(states=3), (3, ran), "the states failing still lets the moments be drawn")
