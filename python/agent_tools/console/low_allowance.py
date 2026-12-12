@@ -46,9 +46,8 @@ def warning_keys(entry: Mapping | None, account_id: str | None) -> tuple[str, ..
 
 
 def find(sprint: SprintState, keys: tuple[str, ...]) -> Message | None:
-    """The sprint's newest warning message carrying one of `keys`, else None."""
-    live = [message for message in sprint.messages if message.low_allowance in keys]
-    return live[-1] if live else None
+    """The sprint's warning message carrying one of `keys`, else None."""
+    return next((message for message in sprint.messages if message.low_allowance in keys), None)
 
 
 def move_due(sprint: SprintState, keys: tuple[str, ...], now: float) -> str | None:
