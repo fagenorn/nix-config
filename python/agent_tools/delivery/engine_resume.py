@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent_tools.claims import forge_markers
-from agent_tools.delivery import engine_core, engine_ledger, engine_session, engine_stop, procedure_terms
+from agent_tools.delivery import engine_core, engine_ledger, engine_session, engine_stop, procedure_terms, step_problems
 
 DONE = "done"
 RENEWED = re.compile(r" renewed=[0-9]+")
@@ -177,12 +177,14 @@ def pending_visits(action: engine_core.Action) -> tuple[tuple[str, int], ...]:
     return ()
 
 
-def adopt_staged(run_dir: Path, ledger: list[dict], action: engine_core.Action) -> list[dict]:
+def adopt_staged(run_dir: Path, ledger: list[dict], action: engine_core.Action,
+                 environ: Mapping[str, str] | None = None) -> list[dict]:
     """Record, as staged, the `result_stored` of each pending visit whose result file and staged event a killed
     engine left with no such event; the ledger as replayed afterwards, or `ledger` when nothing was recorded.
 
     A visit the walk does not have pending (a rewound visit's orphan) and a result file with no staged event are
-    left alone. The result document is never read: the outcome, head and use are the staged ones."""
+    left alone. The result document is never read: the outcome, head and use are the staged ones. Given `environ`, it then
+    posts the `problems` a stop or a kill after a store left unposted (`step_problems.recover`, #2489)."""
     appended = False
     for name, visit in pending_visits(action):
         if any(e["event"] == "result_stored" and (e["step"], e["visit"]) == (name, visit) for e in ledger):
@@ -193,7 +195,9 @@ def adopt_staged(run_dir: Path, ledger: list[dict], action: engine_core.Action) 
         if staged is not None:
             engine_ledger.append_event(run_dir, staged)
             appended = True
-    return engine_ledger.replay(run_dir / "events.jsonl") if appended else ledger
+    ledger = engine_ledger.replay(run_dir / "events.jsonl") if appended else ledger
+    step_problems.recover(run_dir, ledger, environ or {})
+    return ledger
 
 
 def pending_reentry(action: engine_core.Action, ledger: list[dict]) -> engine_core.Reentry | None:

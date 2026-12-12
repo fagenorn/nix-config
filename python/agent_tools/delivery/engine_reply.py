@@ -68,6 +68,12 @@ def cites_rules(reply: object) -> bool:
         isinstance(f, dict) and isinstance(f.get("rule"), str) and f["rule"] != "" for f in findings)
 
 
+def blanked(schema: Mapping, reply: Mapping, known: Collection[str]) -> Mapping:
+    """`reply` with the unknown rule ids blanked, only when the schema admits the blank; else `reply` itself."""
+    candidate = without_unknown_rules(reply, known)
+    return candidate if reply_problem(schema, candidate) is None else reply
+
+
 def without_unknown_rules(reply: Mapping, known: Collection[str]) -> dict:
     """A copy of `reply` whose findings' `rule` strings outside `known` are blank; `reply` is not mutated."""
     findings = reply.get("findings")

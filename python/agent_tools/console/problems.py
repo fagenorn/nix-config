@@ -40,7 +40,7 @@ from dataclasses import dataclass, field, replace
 from agent_tools.canonical import reject_duplicate_keys, reject_nonfinite_literal
 from agent_tools.console import sprints
 from agent_tools.console.event_log import PROBLEM_CLOSED, PROBLEM_REPORTED, Event
-from agent_tools.system.problem_entry import KINDS, MAX_EVIDENCE, MAX_WHAT, checked
+from agent_tools.system.problem_entry import checked
 
 HOST_KINDS = frozenset({"environment", "credential"})  # the kinds every sprint on the host sees
 MAX_KEY = 200

@@ -40,13 +40,7 @@ from before `session_starting` to the end of its last launch, waiting with `wait
 `session_starting` is on disk before the process is spawned, and a session that ends normally is graded only by the
 `outcome_from` member of its structured reply, so neither the prose nor the exit code selects an outcome. A stored
 reply's finding whose `rule` names no id of the platform or project standards layer is stored with `rule` blank when the
-step's schema admits the blank, and the outcome is unchanged. Every shipped reply schema carries an optional `problems` member
-(a list of `{kind, what, evidence}` of the problems the step met around its work, #2489), stored with the rest of the reply;
-right after a fresh `store` of a reply with no schema problem, `step_problems.post` runs `sprint problem` once per entry
-when the environment holds `CONSOLE_SPRINT_ID` and `CONSOLE_SPRINT_SECRET`, and `step_problems.recover` posts, when a run continues, what an earlier stop or kill left unposted (each post carries a
-key of the run, visit and entry index, which the console counts once); a refused or failed post is one stderr line, never a
-`Fault`, and an entry the console would refuse (a multi-line `what`, evidence past 2000 characters) breaks the schema. That member is not the verify round's `round.problems`.
-A reading with no usable reply (none, or one that breaks
+step's schema admits the blank, and the outcome is unchanged. A reading with no usable reply (none, or one that breaks
 the schema, the step's `nonblank` rule or its `refuse` rule, so a blank or a refused answer is never an outcome) is a miss when `engine_session.is_miss` accepts its stdout: the same session is then resumed once
 (`session_resuming`, `--resume <session>`, `REASK_PROMPT`) and a second miss grades `no-reply` with `{}` stored, its
 measurements the sums of both launches (in a continued visit a miss is `no-reply` at once, see "Continuing"). Any other
@@ -669,8 +663,7 @@ def _continue_at(run_dir: Path, table: CommandTable, inputs: dict, answer: str |
     members = {member["step"] for name in computed for member in steps[name]["members"]}
     ledger = engine_ledger.replay(run_dir / "events.jsonl")
     ledger = engine_resume.adopt_staged(
-        run_dir, ledger, engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed)).action)
-    step_problems.recover(run_dir, ledger, os.environ)  # a stop or a kill after a store left its reports unposted
+        run_dir, ledger, engine_core.replay(procedure, inputs, core_events(run_dir, ledger, computed)).action, os.environ)
     since = next((i + 1 for i in range(len(ledger) - 1, -1, -1) if ledger[i]["event"] == "procedure_reentered"), 0)
     # the visits before a re-entry were made under another copy of the procedure: none is graded again
     for entry in [e for e in ledger[since:] if e["event"] == "step_entered" and e["step"] not in computed]:
@@ -1437,16 +1430,13 @@ def _visit_session(run_dir: Path, root: str, step: dict, action: engine_core.Sta
                     + (f": {reason}" if reason else ""))
     problem = engine_reply.reply_problem(schema, reply, "reply", step.get("nonblank"), step["outcome_from"], step.get("refuse"), args)
     if problem is None and engine_reply.cites_rules(reply):
-        blanked = engine_reply.without_unknown_rules(reply, rule_reader.known_ids(
+        reply = engine_reply.blanked(schema, reply, rule_reader.known_ids(
             agent_platform.standards_dir(), Path(root) / rule_reader.PROJECT_STANDARDS))
-        if engine_reply.reply_problem(schema, blanked) is None:  # only a schema that admits the blank
-            reply = blanked
     outcome = reply.get(step["outcome_from"])
     store(reply, outcome if problem is None and isinstance(outcome, str) else None)
-    if problem is None:  # only a fresh store posts: an adopted result is stored by `engine_resume`, never here
-        step_problems.post(run_dir, name, visit, reply.get("problems"), os.environ)
     if problem is not None:
         raise Fault(f"step {name} gave a reply that breaks its schema or rule: {problem}")
+    step_problems.post(run_dir, name, visit, reply.get("problems"), os.environ)  # a fresh store only; `adopt_staged` posts the rest
     if not isinstance(outcome, str):
         raise Fault(f"step {name} has no mapping for the outcome {outcome}")
     _graded(run_dir, step, visit, outcome, member=member)
