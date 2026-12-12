@@ -26,6 +26,8 @@ from tests.engine_stubbed_scenario import LOOK_BODY, Scenario, committing
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import REAL_GIT
 
+# what `look-approval keep` reports of an issue with no `look states:` line: it names no state, so a shoot gives `none`
+PICTURELESS = {"states": ""}
 ASKED = [("look-answered", "unanswered"), ("renew", "renewed"), ("looked", "open"), ("reread", "needed"), ("rekeep", "needed"), ("reasked", "unanswered")]
 FIXED = committing("fixture/greet_fr.py", "GREETING = 'Bonjour'\n", tests=["checks/check_greet.py"])
 PASSING = {"verdict": "pass", "findings": []}

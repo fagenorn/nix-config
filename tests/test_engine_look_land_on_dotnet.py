@@ -29,7 +29,8 @@ from unittest import mock
 from agent_tools.delivery import landing, look_marker
 from agent_tools.delivery.engine_core import Done, RunCommand, Stop
 from agent_tools.system import forge_api
-from tests.engine_look_support import ASKED, HOLDER, PLACED, WORKTREE, Replayed, edges_of, ended, step_argv
+from tests.engine_look_support import (ASKED, HOLDER, PICTURELESS, PLACED, WORKTREE, Replayed, edges_of, ended,
+                                       step_argv)
 from tests.engine_plan_fixtures import PLAN_TASK
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
@@ -197,7 +198,7 @@ class LookLandTest(LedgerMaker, Replayed):
         answering = self.walk("look", *asked)
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", H2))
-        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed"),
+        needed = [*asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed", PICTURELESS),
                   ("shoot", "none")]
         result = self.walk("look", *needed)
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
@@ -210,7 +211,7 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(self.sessions("look", *needed), [])
 
         asking = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": None, "words": None}),
-                  ("rekeep", "needed")]
+                  ("rekeep", "needed", PICTURELESS)]
 
         self.assertEqual(self.walk("look", *asking).action.step, "standing")  # the conflict read, before the stop
         asking.append(("standing", "clear"))
@@ -270,11 +271,11 @@ class LookLandTest(LedgerMaker, Replayed):
         self.assertEqual(self.sessions("look", *approved), [])
 
     def test_a_changes_answer_for_the_head_that_moved_in_land_is_fixed_at_the_first_continue(self):
-        fixing = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": "changes", "words": WORDS}), ("rekeep", "needed"), FIXED,
+        fixing = [("renew", "renewed"), LOOKED, ("reread", "needed", {"answer": "changes", "words": WORDS}), ("rekeep", "needed", PICTURELESS), FIXED,
                   ("owner-fixed", "committed"),
                   ("owner-review", "pass", {"verdict": "pass", "findings": []}),
                   ("prepare", "ready", WORKTREE), *read_at(H3)]
-        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("keep", "needed"),
+        asked = [*fixing, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H3}), ("keep", "needed", PICTURELESS),
                   ("shoot", "none")]
 
         result = self.walk("look", *asked)

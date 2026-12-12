@@ -22,8 +22,8 @@ import unittest
 
 from agent_tools.delivery import engine_core
 from agent_tools.delivery.engine_core import Done, RunCall, Stop
-from tests.engine_look_support import (DELIVERED, FIRST_READ, HEAD, HOLDER, LOOK, PLACED, WORKTREE, Replayed, edges_of,
-                                       ended, events_of)
+from tests.engine_look_support import (DELIVERED, FIRST_READ, HEAD, HOLDER, LOOK, PICTURELESS, PLACED, WORKTREE,
+    Replayed, edges_of, ended, events_of)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 
@@ -69,7 +69,7 @@ class LookMovesTest(Replayed):
 
         self.assertEqual((answering.action.step, dict(answering.action.args)["expect.head"]), ("answer", HEAD))
         result = self.walk("look", *asked, ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}),
-                           ("keep", "needed"), ("shoot", "none"))
+                           ("keep", "needed", PICTURELESS), ("shoot", "none"))
         self.assertEqual(result.action, Stop("awaiting-look", "owner-look", "look-answered"))
         self.assertEqual({step for step, _ in edges_of(result)},
                          {"look-answered", "renew", "looked", "prepare", "expect", "push", "pushed", "find-pull", "create", "opened",
@@ -81,7 +81,7 @@ class LookMovesTest(Replayed):
 
     def test_a_first_look_whose_pictures_are_shot_is_rematched_and_asked_again_at_awaiting_look(self):
         first = [*FIRST_READ[:6], ("find-pull", "absent"), ("create", "ok"), ("opened", "open", {"pr": PR}), *GREEN,
-                 ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}), ("keep", "needed")]
+                 ("answer", "needed", {"verdict": "needed", "pr": PR, "head": HEAD}), ("keep", "needed", PICTURELESS)]
         shot = {"look": {"head": HEAD, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
 
         shooting = self.walk("look", *first)
@@ -96,13 +96,13 @@ class LookMovesTest(Replayed):
     def test_a_changes_answer_after_verify_rounds_fixed_a_failure_verifies_the_look_fix_afresh(self):
         looked = ("looked", "open", {**PLACED, "pr": PR, "head": HEAD})
         fixing = [("renew", "renewed"), looked, ("reread", "needed", {"answer": "changes", "words": WORDS}),
-                  ("rekeep", "needed"), FIXED,
+                  ("rekeep", "needed", PICTURELESS), FIXED,
                   ("owner-fixed", "committed"), ("owner-review", "pass", {"verdict": "pass", "findings": []}),
                   ("prepare", "unverified"), ("reverify", "done", ended("done")),
                   ("prepare", "ready", WORKTREE), ("expect", "clean", {"head": H2}), ("push", "ok"),
                   ("pushed", "pushed"), ("find-pull", "open", {"pr": PR}), ("refresh", "unchanged"),
                   ("opened", "open", {"pr": PR}), *GREEN,
-                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed"), ("shoot", "none")]
+                  ("answer", "needed", {"verdict": "needed", "pr": PR, "head": H2}), ("keep", "needed", PICTURELESS), ("shoot", "none")]
 
         result = self.walk("look", *fixing)
 
@@ -122,7 +122,7 @@ class LookMovesTest(Replayed):
         looked = ("looked", "open", {**PLACED, "pr": PR, "head": H2})
         shot = {"look": {"head": H2, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
         rematch = [("renew", "renewed"), looked, ("reread", "needed", {"answer": None, "words": None}),
-                   ("rekeep", "needed"), ("standing", "clear"), ("reshoot", "shot", shot),
+                   ("rekeep", "needed", PICTURELESS), ("standing", "clear"), ("reshoot", "shot", shot),
                    ("rematched", "carried", {"verdict": "carried", **shot}), ("kept", "clear")]
 
         walked = self.walk("look", *rematch)

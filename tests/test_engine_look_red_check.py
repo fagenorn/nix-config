@@ -20,7 +20,7 @@ import unittest
 
 from agent_tools.delivery.engine_core import Stop
 from agent_tools.delivery.landing import CUT_FIX_NOTES
-from tests.engine_look_support import (FIRST_READ, HEAD, PLACED, WORKTREE, Replayed, edges_of, ended)
+from tests.engine_look_support import (FIRST_READ, HEAD, PICTURELESS, PLACED, WORKTREE, Replayed, edges_of, ended)
 from tests.engine_procedure_copies import PROCEDURES
 from tests.engine_step_coverage import StepCoverage
 
@@ -48,7 +48,7 @@ REPUBLISHED = [("prepare", "unverified"), ("reverify", "done", ended("done")), (
                ("expect", "clean", {"head": FIXED_HEAD}), *PUBLISHED]
 GREEN = [("gate", "green"), ("required", "green"), ("probe", "clean")]
 SHOT = ("shoot", "none")
-KEEP = ("keep", "needed")
+KEEP = ("keep", "needed", PICTURELESS)
 ASKED_AT_FIX = ("answer", "needed", {"verdict": "needed", "pr": PR, "head": FIXED_HEAD})
 # the first publication of a look run that opens its pull request
 OPENING = [("renew", "renewed"), ("looked", "first", PLACED), ("prepare", "ready", WORKTREE),
