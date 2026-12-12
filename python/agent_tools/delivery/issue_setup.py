@@ -1168,7 +1168,9 @@ def outline_together(args: argparse.Namespace) -> dict:
 
 
 def _contains(path: str, commit: str) -> bool:
-    """Whether `commit` is an ancestor of HEAD in `path`."""
+    """Whether `commit` is an ancestor of HEAD in `path`; a commit that names no commit object is not."""
+    if commit.startswith("-") or _git(path, "rev-parse", "-q", "--verify", f"{commit}^{{commit}}", check=False).returncode:
+        return False
     done = _git(path, "merge-base", "--is-ancestor", commit, "HEAD", check=False)
     if done.returncode > 1:
         raise Failure("git_failed", done.stderr.strip())
@@ -1239,6 +1241,8 @@ def outline_built(args: argparse.Namespace) -> dict:
     record = outline_record.approved(run)
     numbers = [s["n"] for s in record["outline"]["slices"]]
     done = outline_record.built(run, record["digest"])
+    if engine_trials.recorded(run).get("one-builder"):  # a reply names its own commit: it must be on the issue branch
+        done = {n: result for n, result in done.items() if _contains(record["worktree_path"], result["commit"])}
     missing = [n for n in numbers if n not in done]
     if not numbers or missing:
         raise Failure("slice_unbuilt", f"no built slice {missing or 'in an outline with no slice'}")

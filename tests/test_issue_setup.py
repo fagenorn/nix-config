@@ -848,6 +848,8 @@ OUTLINE_STEPS = [
 ]
 SLICE_STEPS = [{"id": "slice", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"},
                {"id": "build", "kind": "command", "command": "issue-setup", "subcommand": "outline-slice"}]
+TOGETHER_STEPS = [{"id": "read", "kind": "command", "command": "issue-setup", "subcommand": "outline-together"},
+                  {"id": "build-all", "kind": "agent", "role": "implementer", "reply": "outline-together.reply.json"}]
 OUTLINE_SLICES = [{"n": 1, "change": "first", "files": ["a.py"], "test": "t1", "assertion": "a1", "carries": ""},
                   {"n": 2, "change": "second", "files": ["b.py"], "test": "t2", "assertion": "a2", "carries": "a cache",
                    "depends": [1]}]  # one lane: the slices build in the issue worktree
@@ -1171,6 +1173,53 @@ class OutlineCommandsTest(unittest.TestCase):
         git(self.worktree, "merge", "--no-ff", "--quiet", "-m", "merge", built["commit"])
         self.assertEqual(self.command("outline-together", *self.holder_issue(), "--repo-root", str(self.root)),
                          (0, {"verdict": "built"}))
+
+    def together_build(self, entries, trials=None):
+        """A root run (recording `trials`) holding the approved outline and one `outline-together` child whose read
+        assigned both slices and whose `build-all` reply gave `entries`: the run's holder."""
+        holder = self.root_run_recording(trials or {"one-builder": True})
+        root = self.tree.root / holder.partition("/")[2]
+        build = self.tree.run("outline-build", OUTLINE_STEPS, issue=7, inputs={"issue": 7}, parent=root.name)
+        self.tree.call(root, "build", 1, build, 0, 1)
+        child = self.tree.run("outline-together", TOGETHER_STEPS, issue=7, parent=build.name, inputs={"issue": 7})
+        self.tree.result(child, "read", 1, {"verdict": "read", "digest": "d", "slices": [{"n": 1}, {"n": 2}]})
+        self.tree.result(child, "build-all", 1, {"status": "done", "notes": "", "slices": entries})
+        self.tree.done(child)
+        self.tree.call(build, "build-together", 1, child, 0, 1)
+        return holder
+
+    def together_entry(self, n, commit):
+        return {"n": n, "status": "done", "start_head": "s", "commit": commit, "holds": commit, "notes": f"n{n}",
+                "acceptance": [{"id": "AC1", "text": "one", "kind": "code", "result": "r"}] if n == 1 else [],
+                "sensitive": False, "ineligible": False, "tests": []}
+
+    def test_outline_built_of_a_one_builder_run_refuses_a_slice_whose_commit_is_not_on_the_issue_branch(self):
+        git = self.world.git
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        elsewhere = self.world.tmp / "elsewhere"
+        git(self.root, "worktree", "add", "--no-track", "-b", "elsewhere", str(elsewhere), "origin/main")
+        (elsewhere / "else.txt").write_text("else\n", encoding="utf-8")
+        git(elsewhere, "add", "else.txt")
+        git(elsewhere, "commit", "--quiet", "-m", "else")
+        foreign = git(elsewhere, "rev-parse", "HEAD").strip()  # a commit of another branch, not of the issue's
+
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, foreign)])
+        code, report = self.command("outline-built", *self.holder_issue(holder))
+
+        self.assertEqual((code, report["error"]), (1, "slice_unbuilt"), report)
+        self.assertIn("2", report["detail"])
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, head)])
+        code, report = self.command("outline-built", *self.holder_issue(holder))
+        self.assertEqual((code, report["verdict"], report["commit"]), (0, "built", head), report)
+
+    def test_outline_together_reads_a_slice_again_whose_recorded_commit_names_no_object(self):
+        git = self.world.git
+        head = git(self.worktree, "rev-parse", "HEAD").strip()
+        holder = self.together_build([self.together_entry(1, head), self.together_entry(2, "f" * 40)])
+
+        code, report = self.command("outline-together", *self.holder_issue(holder), "--repo-root", str(self.root))
+
+        self.assertEqual((code, report["verdict"], [s["n"] for s in report["slices"]]), (0, "read", [2]), report)
 
     def push_main_file(self, name, text):
         """One new commit on origin's main that writes `name`, pushed from another clone."""
