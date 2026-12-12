@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import issue_branch, stacked_branch
+from agent_tools.delivery import blocker_reading, issue_branch, stacked_branch
 from agent_tools.verification import verified_tree
 
 from .outline_runs import RunTree
@@ -75,8 +75,8 @@ class StackedBranchTest(unittest.TestCase):
     def built(self) -> stacked_branch.Stack | None:
         return stacked_branch.built(self.tree.root, BLOCKER, PROJECT, self.repo)
 
-    def state(self, stack: stacked_branch.Stack) -> stacked_branch.Reading:
-        return stacked_branch.blocker_state(stack, self.repo, "main")
+    def state(self, stack: stacked_branch.Stack) -> blocker_reading.Reading:
+        return blocker_reading.blocker_state(stack, self.repo, "main")
 
     def test_a_blocker_reads_built_only_after_its_verification_passed_then_live_landed_or_dropped_by_its_branch(self):
         self.assertIsNone(self.built(), "no run of the blocker yet")
@@ -166,18 +166,18 @@ class StackedBranchTest(unittest.TestCase):
         dependent = self.scratch / "wt-43"
         git(self.repo, "worktree", "add", "-b", "issue-43-dependent", str(dependent), verified)
         self.commit(dependent, "own.txt", "the dependent's own work")
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), verified)
+        self.assertEqual(blocker_reading.own_base(stack, self.repo, "main"), verified)
 
         later = self.commit(self.worktree, "later.txt", "a later blocker commit")
         git(dependent, "merge", "--no-ff", "-m", "sync", later)
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), later,
+        self.assertEqual(blocker_reading.own_base(stack, self.repo, "main"), later,
                          "the blocker commit the run took in is not the run's own work")
         self.assertEqual(git(dependent, "diff", "--name-only", f"{later}...HEAD"), "own.txt")
 
         git(self.repo, "push", "origin", f"{later}:refs/heads/main")
         landed = self.state(stack)
         self.assertEqual((landed.state, landed.tip), ("landed", later))
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), later)
+        self.assertEqual(blocker_reading.own_base(stack, self.repo, "main"), later)
 
     def test_a_run_measures_its_own_work_from_the_blocker_tip_though_the_blocker_moved_past_what_the_run_holds(self):
         run = self.blocker_run()
@@ -191,16 +191,16 @@ class StackedBranchTest(unittest.TestCase):
         git(dependent, "merge", "--no-ff", "-m", "sync", taken)
 
         newest = self.commit(self.worktree, "blocker3.txt", "the blocker moves again, past what the run holds")
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), newest)
+        self.assertEqual(blocker_reading.own_base(stack, self.repo, "main"), newest)
         self.assertEqual(git(dependent, "diff", "--name-only", f"{newest}...HEAD"), "dependent.txt")
 
         git(self.repo, "push", "origin", f"{newest}:refs/heads/main")  # the blocker lands
         git(self.repo, "fetch", "origin")
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), newest)
+        self.assertEqual(blocker_reading.own_base(stack, self.repo, "main"), newest)
 
         git(self.repo, "update-ref", f"refs/heads/{BRANCH}", self.base)  # a reset blocker is dropped: the recorded head
         git(self.repo, "update-ref", "-d", "refs/remotes/origin/main")
-        self.assertEqual(stacked_branch.own_base(stack, self.repo, "main"), stack.head)
+        self.assertEqual(blocker_reading.own_base(stack, self.repo, "main"), stack.head)
 
     def lose_the_first_fetch_of_the_blocker_branch(self, lost):
         # the blocker run's own `git fetch origin` moves the tracking ref first, right after the blocker pushed a new tip
@@ -224,7 +224,7 @@ class StackedBranchTest(unittest.TestCase):
             return real(root, *args)
 
         # the binding in stacked_branch, not time.sleep itself: subprocess waits on that function too
-        with mock.patch.object(stacked_branch, "_git", racing), mock.patch.object(stacked_branch, "time") as clock:
+        with mock.patch.object(stacked_branch, "_git", racing), mock.patch.object(blocker_reading, "time") as clock:
             reading = self.state(stack)
         self.assertEqual((reading.state, reading.tip), ("live", tip))
         self.assertEqual(len(fetches), 2)
