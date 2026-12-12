@@ -5,6 +5,7 @@ of `environment`, `tool`, `task` or `credential`. It is stored with the step's r
 the verify round's `round.problems` (the failed checks `{{round.problems}}` reads): a prompt that wants this list writes
 `{{<step>.problems}}` of an agent step's reply.
 
+`prompt_line(schema)` tells the agent those limits in its prompt, since the schema subset cannot state them.
 `entry_problem(problems, where)` is the console's own check (`system.problem_entry.checked`) applied to each entry, so a
 reply whose `what` spans two lines or runs past 200 characters, or whose evidence runs past 2000, is a reply that
 breaks its schema: `engine_reply.reply_problem` returns it, and the session is asked again once like any other miss,
@@ -38,6 +39,19 @@ from agent_tools.system.siblings import sibling_argv
 SPRINT_ENV = "CONSOLE_SPRINT_ID"
 SECRET_ENV = "CONSOLE_SPRINT_SECRET"
 TIMEOUT_SECONDS = 30
+PROMPT_LINE = (
+    "Problems: when something outside the task blocked you, the reply's optional `problems` list reports each as "
+    f"{{kind, what, evidence}}: kind is one of {', '.join(problem_entry.KINDS)}; what is one line of at most "
+    f"{problem_entry.MAX_WHAT} characters with no control character; evidence is at most {problem_entry.MAX_EVIDENCE} "
+    "characters. An entry that breaks these limits makes the whole reply break its schema.")
+
+
+def prompt_line(schema: Mapping) -> str:
+    """The prompt's `Problems:` line for an agent step whose reply schema has a `problems` member, else `""`.
+
+    The reply schema subset has no length or line keyword, so the limits `entry_problem` enforces reach the agent here."""
+    properties = schema.get("properties")
+    return PROMPT_LINE if isinstance(properties, Mapping) and "problems" in properties else ""
 
 
 def entry_problem(problems: object, where: str = "reply") -> str | None:

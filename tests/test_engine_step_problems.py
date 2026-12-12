@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from agent_tools.delivery import engine_shell, step_problems
+from agent_tools.delivery import engine_session, engine_shell, step_problems
 
 from tests.test_engine_deliver_on_dotnet import EngineProject
 from tests.test_engine_session import (
@@ -131,6 +131,15 @@ class StepProblemsTest(unittest.TestCase):
             schema = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(schema["properties"].get("problems"), PROBLEMS_MEMBER, path.name)
             self.assertNotIn("problems", schema["required"], path.name)
+
+    def test_the_prompt_states_the_limits_the_schema_cannot_before_the_first_reply(self):
+        _, _, _, run = self.visit(PLAN_REPLY)
+        (line,) = [text for text in (run / "sessions/draft.1.prompt.md").read_text(encoding="utf-8").splitlines()
+                   if text.startswith("Problems:")]
+        for words in ("environment, tool, task, credential", "one line of at most 200 characters", "at most 2000 characters"):
+            self.assertIn(words, line)
+        bare = {"type": "object", "properties": {"status": {"type": "string"}}, "additionalProperties": False}
+        self.assertNotIn("Problems:", engine_session.step_prompt("Do it.\n", [], "implementer", bare))
 
     def test_an_entry_the_console_would_refuse_breaks_the_schema_and_is_never_stored_as_a_reply(self):
         for entry in ({"kind": "tool", "what": "line one\nline two", "evidence": "x"},
