@@ -69,6 +69,15 @@ class HoursKeepTest(unittest.TestCase):
         later = summary(NOW + 20 * 60_000, events=late)
         self.assertEqual(summary(NOW + 20 * 60_000, events=late, keep=keep), later, "twenty minutes later on the same day")
 
+    def test_a_second_pass_over_an_unchanged_record_works_out_no_run_of_the_week(self):
+        keep = hours_keep.HoursKeep()
+        summary(keep=keep)
+        # five runs place over the past window at first; run 12 ended three days ago, so only the other four reach today
+        self.assertEqual((keep.placed.past, keep.placed.today), (5, 4))
+        minute_on = NOW + 60_000
+        self.assertEqual(summary(minute_on, keep=keep), summary(minute_on), "a minute later on the same UTC day")
+        self.assertEqual((keep.placed.past, keep.placed.today), (0, 4), "no run is worked out over the past window")
+
     def test_the_kept_way_gives_the_whole_ways_summary_at_exactly_utc_midnight_and_the_next_day(self):
         keep = hours_keep.HoursKeep()
         for name, when in (("midnight", int(MIDNIGHT.timestamp() * 1000)), ("a minute on", int(MIDNIGHT.timestamp() * 1000) + 60_000),

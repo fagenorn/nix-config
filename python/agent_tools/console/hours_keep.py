@@ -6,7 +6,8 @@ A run's past `TaskTime` is kept per (row, run), by the value of that run's own i
 owning sprint's holds and the owner records it reads), so a live run's new event today places only that run again. A row's past lane
 is kept by what its runs' past parts gave, in claim order (their segments and spans), and by its activity and colleague intervals
 clipped at midnight: it holds the lane's stretches (`open` cleared at the join) and the tasks' spans clipped at midnight, so the lane
-is kept when a run's past segments come out unchanged. It stores no minutes: `join` puts the past and today stretches together at midnight the way
+is kept when a run's past segments come out unchanged. A run whose kept past span ends before midnight places nothing for today (the
+empty `TaskTime` the whole way gives), and the keep counts each pass's `place_task` calls (`placed`). It stores no minutes: `join` puts the past and today stretches together at midnight the way
 `sprint_time._stretches` joins adjacent equal buckets, so the minutes come out of the same lists the whole way builds.
 
 It learns by comparing values, never by dates: an entry is reused only when this pass's inputs compare equal and the window
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import dataclasses
 import threading
 from collections.abc import Hashable, Iterator, Sequence
 from datetime import datetime
@@ -44,6 +46,14 @@ class Past(NamedTuple):
     spans: tuple[Span, ...]
 
 
+@dataclasses.dataclass
+class Placed:
+    """How many runs a pass placed with `place_task`: over the past window and over today's."""
+
+    past: int = 0
+    today: int = 0
+
+
 class _Entry(NamedTuple):
     inputs: Any
     past: Any  # a `Past` for a row, a `sprint_time.TaskTime` for a run
@@ -58,6 +68,7 @@ class HoursKeep:
         self._window: Window | None = None
         self._entries: dict[Hashable, _Entry] = {}
         self._runs: dict[Hashable, _Entry] = {}
+        self.placed = Placed()  # the last pass's count, reset at each pass
 
     @contextlib.contextmanager
     def session(self, window: Window) -> Iterator[Session]:
@@ -65,6 +76,7 @@ class HoursKeep:
         with self._lock:
             same = window == self._window
             session = Session(self._entries if same else {}, self._runs if same else {})
+            self.placed = session.placed
             yield session
             self._window, self._entries, self._runs = window, session.used, session.used_runs
 
@@ -76,14 +88,21 @@ class Session:
         self._entries, self._runs = entries, runs
         self.used: dict[Hashable, _Entry] = {}
         self.used_runs: dict[Hashable, _Entry] = {}
+        self.placed = Placed()
 
     def run(self, key: Hashable, inputs: Any, work: Callable[[], sprint_time.TaskTime]) -> sprint_time.TaskTime:
         """The past `TaskTime` of the run at `key` (its row and run) for `inputs`: the kept one when its inputs are equal, else `work()`'s."""
         entry = self._runs.get(key)
         if entry is None or entry.inputs != inputs:
+            self.placed.past += 1
             entry = _Entry(inputs, work())
         self.used_runs[key] = entry
         return entry.past
+
+    def today(self, work: Callable[[], sprint_time.TaskTime]) -> sprint_time.TaskTime:
+        """A run's `TaskTime` over today's part, which `work()` places and the pass counts."""
+        self.placed.today += 1
+        return work()
 
     def row(self, row: Hashable, inputs: Any, work: Callable[[], Past]) -> Past:
         """The past part of `row` for `inputs`: the kept one when its inputs are equal, else `work()`'s."""

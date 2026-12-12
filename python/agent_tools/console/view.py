@@ -2698,6 +2698,11 @@ def _run_inputs(run: engine_runs_module.RunState, records: Sequence[InboxRecord]
             run.run in closed, holds, _owned_records(run, records, lines))
 
 
+def _ended_before(window: tuple[datetime, datetime]) -> sprint_time.TaskTime:
+    """What `place_task` gives over `window` for a task that ended before it: no segment, its whole window unplaced, no span."""
+    return sprint_time.TaskTime([], dict.fromkeys(sprint_time.BUCKETS, 0.0), (window[1] - window[0]).total_seconds() / 60, [])
+
+
 def _kept_spans(keep: hours_keep.HoursKeep,
                 owners: Sequence[tuple[SprintState | None, list[engine_runs_module.RunState]]], records: Sequence[InboxRecord],
                 events: Mapping[str, Sequence[Mapping]], roots: Mapping[str, Sequence[Mapping]], closed: Collection[str],
@@ -2717,14 +2722,18 @@ def _kept_spans(keep: hours_keep.HoursKeep,
                 continue
             holds, feeds = _row_feeds(sprint, mine, records)
             active, waited = _row_intervals(sprint, activity, colleague, end)
-            today = [_run_task(run, named, holds, events, today_window, roots, lines, closed) for run, named, lines in feeds]
-            today_lane = sprint_time.sprint_lane(today, active, today_window, waited)
             past_active, past_waited = _clipped(active, past_window), _clipped(waited, past_window)
 
             row = None if sprint is None else (sprint.project_id, sprint.sprint_id)
             tasks = [session.run((row, run.run), _run_inputs(run, named, lines, holds, events, roots, closed),
                                  lambda run=run, named=named, lines=lines: _run_task(run, named, holds, events, past_window, roots, lines, closed))
                      for run, named, lines in feeds]
+            # a run whose past span ends before midnight ended then: its today part is the empty one `place_task` gives
+            today = [_ended_before(today_window) if task.span is not None and task.span[1] < midnight
+                     else session.today(lambda run=run, named=named, lines=lines:
+                                        _run_task(run, named, holds, events, today_window, roots, lines, closed))
+                     for task, (run, named, lines) in zip(tasks, feeds)]
+            today_lane = sprint_time.sprint_lane(today, active, today_window, waited)
 
             def past_part() -> hours_keep.Past:
                 return hours_keep.Past(tuple(sprint_time.sprint_lane(tasks, past_active, past_window, past_waited)),
