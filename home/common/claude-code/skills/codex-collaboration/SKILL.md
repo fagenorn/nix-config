@@ -30,7 +30,7 @@ Build the packet from the operation document. Before invoking, classify the sele
 - the remaining tokens are exactly `--reviewer <op>` plus an optional `--fresh`, in any order;
 - `<op>` equals the running operation (`plan-review` or `diff-review`).
 
-Any other flag or positional token (this skill owns model, effort, cwd and output, and a positional would displace the stdin packet), and any other argv, bare `["codex"]` included, is a **binding shape error**: a configuration error with no Codex call and no retry. It stops the operation the way `blocked` does, without a repair ID, with one error naming the operation, the `review_id`, the authored argv, the expected form `codex-companion task [--fresh] --reviewer <op>`, and the first failing cause in this order: an executable other than `codex-companion` (bare `codex` included), a subcommand other than `task`, a missing or mismatched `--reviewer`, an unsupported companion token.
+Any other flag or positional token, and any other argv, bare `["codex"]` included, is a **binding shape error**: a configuration error with no Codex call and no retry. It stops the operation the way `blocked` does, without a repair ID, with one error naming the operation, the `review_id`, the authored argv, the expected form `codex-companion task [--fresh] --reviewer <op>`, and the first failing cause in this order: an executable other than `codex-companion` (bare `codex` included), a subcommand other than `task`, a missing or mismatched `--reviewer`, an unsupported companion token.
 
 **Invocation.** Keep the command's base argv, cwd and declared env (unset only declared env names), append the exact tail, and send the whole packet on stdin, with no positional argument, in the foreground, keeping its packet, stdout and stderr in its own `mktemp -d` directory, never at a fixed shared path:
 
@@ -42,7 +42,7 @@ bindings.commands[review_id].argv \
 
 **Validation.** Require exit 0 and stdout that parses as exactly one JSON object with `status` `0`, empty `touchedFiles`, `runtime.model` `gpt-6.2-astra`, `runtime.reasoningEffort` `high` and a non-empty `rawOutput` string; then validate the operation's headings. Only that success establishes reviewer identity `Codex`.
 
-On the `available` route a daemon, slot or capacity rejection, a failed run, a malformed or mismatched payload, or an operation-schema failure gets one fresh retry of the same packet. A second failure returns `available: false` with the failure class and verbatim message (a failed run's payload `error`, else stderr), unless `## Fallback reviewer` applies. A Codex call under `unsupported` is a routing error.
+On the `available` route a daemon, slot or capacity rejection, a failed run, a malformed or mismatched payload, or an operation-schema failure gets one fresh retry of the same packet. A second failure returns `available: false` with the failure class and verbatim message (a failed run's payload `error`, else stderr), unless `## Fallback reviewer` applies.
 
 ## Fallback reviewer
 
