@@ -452,6 +452,9 @@ class GuestPageTest(unittest.TestCase):
                 self.assertTrue((n["href"] or "").startswith("https:"), n)
             # the chat box's fixed Ask button is the one primary control a guest has (#2625, ADR-console-135)
             self.assertFalse(has_class(n, "needs") or (has_class(n, "btn-primary") and not has_class(n, "chat-ask")), n)
+        primary = [n for n in shown if has_class(n, "btn-primary")]
+        self.assertEqual([role(n["cls"]) for n in primary], ["chat-ask"])
+        self.assertLessEqual({"chat-project", "chat-text", "chat-send", "chat-close"}, roles)
         text = full(snap["page"])
         for words in ("needs you", "waiting on you"):
             self.assertNotIn(words, text)
