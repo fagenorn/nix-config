@@ -38,7 +38,7 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
    `<run-dir>/look/<head>/` whole and never merges with it.
 5. It prints `{"verdict": "shot", "look": {"head", "pictures": [{"kind", "path", "id"}]}}`, each path
    absolute and each `id` (issue 2707) the sha256 of that picture's bytes, the id the console gives the file once uploaded, which
-   the console reads a look card's pictures against (`shot_pictures`(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
+   the console reads a look card's pictures against (`shot_pictures`(run_dir, head)` lists a folder `shoot` left the same way, for `look-approval rematch`, with the ids `shoot` recorded in the folder's `ids.json`, never a hash of the files again: a file replaced since is refused as `Replaced`). A run that cannot give a picture prints `{"verdict": "failed", "look": {"head",
    "reason"}}` and no `pictures`, and leaves `look/<head>/` as it was. A run fails when the
    command exits non-zero or times out, the after run wrote no `.png` (or neither run did: "the before run wrote no PNG"), wrote a `.png` the console would refuse
    (`console.pictures.checked_png`) or over `MAX_BYTES`, left no readable `output`, or the runs wrote more than `MAX_PICTURES` pictures in all, or `output` holds
@@ -48,6 +48,7 @@ prints one JSON object on one stdout line with a `verdict`. Exit 0 for `shot`, `
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -70,10 +71,15 @@ GIT_SECONDS = 120
 KEPT_ENV = ("PATH", "HOME", "LANG", "TMPDIR")
 HEAD = re.compile(r"[0-9a-f]{40}")
 STATES_ENV = "LOOK_STATES"
+IDS_FILE = "ids.json"  # the shoot's own record, beside `before/` and `after/`: run -> name -> id of the bytes it copied
 
 
 class ShootFailed(Exception):
     """A run that gave no picture; its message is the reason a look card shows."""
+
+
+class Replaced(Exception):
+    """A picture of a shoot's folder no longer has the id the shoot recorded for it (issue 2707)."""
 
 
 class ShootError(Exception):
@@ -209,18 +215,19 @@ def shoot(repo_root: str, integration_branch: str, head: str, run_dir: str, stat
     total = sum(len(found) for found in read.values())
     if total > MAX_PICTURES:
         raise too_many(total)
+    ids = {run: {name: hashlib.sha256(data).hexdigest() for name, data in found} for run, found in read.items()}
     try:
         for run, found in read.items():
             (staging / run).mkdir(parents=True)
             for name, data in found:
                 (staging / run / name).write_bytes(data)
+        (staging / IDS_FILE).write_text(json.dumps(ids), encoding="utf-8")
         shutil.rmtree(final, ignore_errors=True)
         staging.rename(final)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
-    items = listed(final, {run: [name for name, _data in found] for run, found in read.items()},
-                   {run: {name: hashlib.sha256(data).hexdigest() for name, data in found} for run, found in read.items()})
+    items = listed(final, {run: [name for name, _data in found] for run, found in read.items()}, ids)
     return {"verdict": "shot", "look": {"head": head, "pictures": items}}
 
 
@@ -247,7 +254,10 @@ def shot_pictures(run_dir: str, head: str) -> list[dict]:
     """The pictures `shoot` left in `<run-dir>/look/<head>/`, listed as `shoot` prints them; none when it left no folder.
 
     A run's pictures are its regular `*.png` files sorted by name. A folder that lacks `after` pictures, or
-    a `before` folder, names none; an empty `before` folder is an after-only look.
+    a `before` folder, names none; an empty `before` folder is an after-only look. Each `id` is the one `shoot` recorded in
+    `ids.json` when it copied the bytes (issue 2707), never a hash of the file as it is now: a file that no longer hashes to
+    its recorded id (or a name the record lacks) raises `Replaced`. A folder with no record (one an older `shoot` left)
+    takes the hash of each file.
     """
     final = Path(os.path.abspath(run_dir)) / "look" / head
     names: dict[str, list[str]] = {}
@@ -259,7 +269,26 @@ def shot_pictures(run_dir: str, head: str) -> list[dict]:
         except OSError:
             return []
         names[run] = [path.name for path in found]
+    recorded = _recorded_ids(final)
+    if recorded is not None:
+        for run in ids:
+            if ids[run] != recorded.get(run):
+                raise Replaced(f"a picture of {final} is not the one the shoot copied")
+            ids[run] = recorded[run]
     return listed(final, names, ids) if names["after"] else []
+
+
+def _recorded_ids(final: Path) -> dict | None:
+    """The `ids.json` `shoot` wrote into `final`, or None when there is none; `Replaced` when it cannot be read."""
+    try:
+        recorded = json.loads((final / IDS_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        raise Replaced(f"{final / IDS_FILE} cannot be read") from None
+    if not (isinstance(recorded, dict) and all(isinstance(recorded.get(run), dict) for run in ("before", "after"))):
+        raise Replaced(f"{final / IDS_FILE} is not the shoot's record")
+    return recorded
 
 
 def before_ran(items: list[dict]) -> dict:

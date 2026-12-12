@@ -183,7 +183,7 @@ Every call prints one JSON object on one stdout line with `command` (`look-appro
    which leads to awaiting-look: it asks the owner.
 11. `rematch` is the look procedure's step after a shoot (issue 2546). `--run-dir` is the run's directory, where
    `look-shoot` keeps `<run-dir>/look/<head>/`; its pictures are read through `look_shoot.shot_pictures(run_dir, head)`, and
-   none, or one empty or unreadable, is a usage error before any `gh` call. Output keys, in order: those of `carry`
+   none, one empty or unreadable, or one that no longer hashes to the id `shoot` recorded (issue 2707), is a usage error before any `gh` call. Output keys, in order: those of `carry`
    (`command`, `action`, `repo`, `issue`, `pr`, `head`, `verdict`, `from`, `reason`, `rule`, `pictures`, `comment_id`;
    `pictures` the digest of the shot pictures, each with its role: `before` and `after` by kind, a `picture` with none),
    then `look` for `asked` and `needed`. `verdict`, decided in this order: `unmarked` (exit 0), `approved` (an exact
@@ -631,7 +631,10 @@ def rematch_result(repo: str, issue: int, pr: int, head: str, run_dir: str) -> d
     Returns the object `rematch` prints. The pictures are the `look_shoot.shot_pictures(run_dir, head)` listing;
     none, or one that cannot be read, is a `UsageError` before any `gh` call. A forge failure is a `forge_api.ForgeError`.
     """
-    shot = look_shoot.shot_pictures(run_dir, head)
+    try:
+        shot = look_shoot.shot_pictures(run_dir, head)
+    except look_shoot.Replaced as error:
+        raise UsageError(f"a shot picture is not the one the shoot took: {error}") from None
     if not shot:
         raise UsageError(f"{run_dir!r} holds no shot pictures of {head}")
     try:
@@ -694,11 +697,11 @@ def _repeat(candidate: lm.Candidate, shot: list[dict], data: list[bytes], change
     Marks `unchanged` each picture of `shot` whose bytes equal the same kind and position in the approved
     head's shot folder, when that folder's digest is the approval's; otherwise none is marked and `why` says so.
     """
-    approved = look_shoot.shot_pictures(run_dir, candidate.head)
     try:
+        approved = look_shoot.shot_pictures(run_dir, candidate.head)
         before = _shot_bytes(approved)
-    except OSError:
-        before = []
+    except (look_shoot.Replaced, OSError):
+        approved, before = [], []
     kept = bool(approved) and bool(before) and all(before) and _shot_digest(approved, before) == candidate.pictures
     why = (f"{changed} changed and the pictures re-shot at the new head differ" if changed
            else "the pictures re-shot at the new head differ")

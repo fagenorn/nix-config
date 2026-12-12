@@ -1116,6 +1116,25 @@ class CarryVerbTest(unittest.TestCase):
             code, out = run("rematch", *POST, "--run-dir", str(self.tmp / "none"))
             self.assertEqual((code, out["error"]), (2, "usage"))
 
+    def test_rematch_takes_the_ids_the_shoot_recorded_and_refuses_a_picture_replaced_since(self):
+        """Issue 2707: the stop's ids are the shoot's, so a file swapped between the shoot and the rematch is refused."""
+        self.shot(HEAD)
+        folder = self.tmp / "run" / "look" / HEAD
+        recorded = {"before": {"a.png": hashlib.sha256(b"before").hexdigest()},
+                    "after": {"a.png": hashlib.sha256(b"after").hexdigest(), "z.png": hashlib.sha256(b"extra").hexdigest()}}
+        (folder / "ids.json").write_text(json.dumps(recorded), encoding="utf-8")
+        self.seed([], self.screenshots_merge())
+        code, out = self.rematch()
+        self.assertEqual((code, out["verdict"], {str(Path(item["path"]).relative_to(folder)): item["id"]
+                                                 for item in out["look"]["pictures"]}),
+                         (0, "asked", {"before/a.png": recorded["before"]["a.png"], "after/a.png": recorded["after"]["a.png"],
+                                       "after/z.png": recorded["after"]["z.png"]}))
+        (folder / "after" / "z.png").write_bytes(b"swapped after the shoot")
+        self.world = ForgeWorld(self)
+        self.seed([], self.screenshots_merge())
+        code, out = self.rematch()
+        self.assertEqual((code, out["error"]), (2, "usage"))
+
     def test_rematch_says_which_states_the_before_run_took_a_picture_of_and_names_none_it_cannot_tell(self):
         """Issue 2707: a stop names the states the before run is known to have run; an after-only stop names none."""
         folder = self.tmp / "run" / "look" / HEAD

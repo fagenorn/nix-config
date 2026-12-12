@@ -72,6 +72,23 @@ class LookCardAgainstShootTest(unittest.TestCase):
         self.assertEqual(lines, [(NEW_STATE, "after"), ("what to look at", None)])
         self.assertNotIn("new", NEW_STATE)  # the recipe writes nothing for a state it does not know: that is no proof of a new page
 
+    def test_an_after_only_card_that_leaves_out_another_picture_of_the_after_run_is_refused(self):
+        stop = self.shoot(after=["settings-1280.png", "settings-390.png"])
+        after = next(item["path"] for item in stop if item["kind"] == "after")
+        with self.assertRaises(look_card.Refused) as caught:
+            self.checked(self.card((after, "after")))
+        self.assertIn("leave out none the shoot took", str(caught.exception))
+
+    def test_the_new_state_sentence_on_a_picture_but_the_after_one_is_refused(self):
+        stop = self.shoot(after=["settings-1280.png", "settings-390.png"])
+        after, detail = (item["path"] for item in stop if item["kind"] in ("after", "picture"))
+        for sentence in ("This page state is new at this head.", NEW_STATE, " this PAGE state is new at this head. "):
+            card = self.card((after, "after"), (detail, None))
+            card["questions"][0]["pictures"][1]["line"] = sentence
+            with self.subTest(sentence), self.assertRaises(look_card.Refused) as caught:
+                self.checked(card)
+            self.assertIn("question 1 picture 2 carries the sentence that says the state is new", str(caught.exception))
+
     def test_a_card_that_leaves_out_a_before_picture_the_shoot_made_is_refused(self):
         stop = self.shoot(before=["settings-1280.png"], after=["settings-1280.png"])
         after = next(item["path"] for item in stop if item["kind"] == "after")

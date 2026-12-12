@@ -15,6 +15,8 @@ directory is a shoot: the recorded stop is.
 - the stop holds no picture of the before run (a `before` item, or a `picture` under `before/` when the runs shared no
   file name), else the card is refused naming it: it leaves out a before the shoot made, and the new-state line would
   be false;
+- the card holds every `after` and `picture` item of the stop (it leaves out none the shoot took), and no picture but the
+  `after` one carries the new-state sentence, which only the shoot gives;
 - only then does the shoot, not the manager, give that picture `NEW_STATE_LINE` as its line. The line says what the shoot
   saw, that it took no picture of the state at main, never that the state is new: the recipe writes nothing for a state it
   does not know, so an existing page could be told as new.
@@ -22,7 +24,7 @@ directory is a shoot: the recorded stop is.
 The console repeats the check on every ask (`shoot_refusal`, from `service._checked_ask`), whoever sent the card, comparing
 picture ids (the sha256 of a picture's bytes, as the console stores it) instead of paths: a card posted straight to the
 console with a hand-made `after` picture is refused as `sprint ask` refuses it. The shoot records each picture's id on the
-stop (`look.pictures[].id`, taken from the bytes it copied) and the console reads those recorded ids, never the files as they
+stop (`look.pictures[].id`, hashed from the bytes it copied, kept in the folder's `ids.json`, and read from there by `rematch`, which refuses a file replaced since) and the console reads those recorded ids, never the files as they
 are now, so a file overwritten after the shoot is no picture of the stop; a stop with no recorded id (an older ledger) lists
 no picture. The console also sets the shoot's `NEW_STATE_LINE` on the `after` picture of a card it takes, whatever sentence
 the sender put there (`with_shoot_line`), as `sprint ask` does (ADR-console-137).
@@ -44,6 +46,9 @@ REFUSED = "sprint: refused before sending:"
 NEW_STATE_LINE = "No picture was taken of this page state at main, so the shoot cannot tell whether main ran it."
 LEAVES_OUT = ("question {n} leaves out the before picture the shoot made ({before}): attach it marked "
               '"pair": "before"')
+ONLY_THE_AFTER_SAYS_IT = ('question {n} picture {m} carries the sentence that says the state is new: only the shoot gives it, '
+                          'and only to the after picture')
+NEW_STATE_SENTENCES = (NEW_STATE_LINE, "This page state is new at this head.")  # the server's, and the one a sender once typed
 LONE_AFTER = sprints.LOOK_PAIR  # the one refusal of a look card that lacks its before and is no shoot's after-only card
 
 
@@ -129,9 +134,20 @@ def refusal(n: int, question: dict, after: dict, run_dirs: Callable[[int], list[
     before = next((Path(item["path"]).name for item in shot or [] if Path(item["path"]).parent.name == "before"), None)
     if before is not None:
         return LEAVES_OUT.format(n=n, before=before)
-    if shot is None or {of_item(item) for item in shot if item["kind"] == "after"} != {of_member(after)}:
+    members = [m for m in question["pictures"] if isinstance(m, dict)]
+    held = {of_item(item) for item in shot or [] if item["kind"] in ("after", "picture")}
+    if (shot is None or {of_item(item) for item in shot if item["kind"] == "after"} != {of_member(after)}
+            or not held <= {of_member(m) for m in members}):  # the card leaves out a picture of the after run
         return LONE_AFTER.format(n=n)
+    for m, member in enumerate(question["pictures"], 1):
+        if member is not after and isinstance(member, dict) and _says_new(member.get("line")):
+            return ONLY_THE_AFTER_SAYS_IT.format(n=n, m=m)
     return None
+
+
+def _says_new(line: object) -> bool:
+    """Whether `line` is, up to case and spacing, one of the sentences that says a page state is new."""
+    return isinstance(line, str) and " ".join(line.lower().split()) in {" ".join(t.lower().split()) for t in NEW_STATE_SENTENCES}
 
 
 def shoot_refusal(n: int, question: dict, run_dirs: Callable[[int], list[Path]] | None = None) -> str | None:

@@ -279,6 +279,9 @@ class LookShootTest(unittest.TestCase):
             self.assertEqual(list((shot / "before").iterdir()), [])
             self.assertEqual(look_shoot.shot_pictures(str(run_dir), head), expected)
             self.assertEqual(look_shoot.before_ran(expected), {"before_ran": []})  # no picture at main: it cannot be told
+            (shot / "after" / "new-x.png").write_bytes(b"swapped after the shoot")  # issue 2707: the ids stay the shoot's
+            with self.assertRaises(look_shoot.Replaced):
+                look_shoot.shot_pictures(str(run_dir), head)
         head, result = self.failure("pass\n")
         self.assertEqual(result, {"verdict": "failed", "look": {"head": head, "reason": "the before run wrote no PNG"}})
 
