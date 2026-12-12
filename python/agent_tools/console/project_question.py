@@ -515,8 +515,11 @@ _JSON_STRING = re.compile(rb'"(?:[^"\\\x00-\x1f]|\\.)*"')
 
 
 def _masked(text: str) -> str:
-    """`text` with each line that holds a credential shape or an email address made of `*`, same length."""
-    return "\n".join("*" * len(line) if credential_shaped(line) or _EMAIL.search(line) else line
+    """`text` with each line that holds a credential shape or an email address made of `*`, one for each byte it takes in UTF-8.
+
+    A letter of two bytes becomes two `*`, so a file's byte size, the spend reader's cursor, does not change.
+    """
+    return "\n".join("*" * len(line.encode("utf-8", "surrogateescape")) if credential_shaped(line) or _EMAIL.search(line) else line
                      for line in text.split("\n"))
 
 

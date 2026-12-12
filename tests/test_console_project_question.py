@@ -3018,7 +3018,7 @@ class QuestionServiceTest(QuestionCase):
         transcript.write_text("\n".join(lines) + "\n")
         other.write_text(lines[0] + "\n")
         result = projects / SESSION_ID / "tool-results" / "out.txt"
-        result.write_text(f"first\n{token}\nlast\n")
+        result.write_text(f"first\ncaf\u00e9 {token}\nlast\n", encoding="utf-8")  # a multi-byte letter on the line: its mask keeps the file's byte size
         before = (transcript.stat().st_size, result.stat().st_size)
         svc = self.start(session_dirs=[projects.parent.parent / "sessions"])
         svc.ask_project_question(WHY, "why?")
@@ -3030,7 +3030,7 @@ class QuestionServiceTest(QuestionCase):
         self.assertEqual(kept[0]["message"]["usage"], {"input_tokens": 7})
         self.assertEqual(kept[0]["message"]["content"][0]["text"].split("\n")[0], "Answer: ok")
         self.assertEqual(kept[1], {"n": 1})
-        self.assertEqual(result.read_text().splitlines()[0::2], ["first", "last"])
+        self.assertEqual(result.read_text(encoding="utf-8").splitlines()[0::2], ["first", "last"])
         self.assertIn(token, other.read_text())  # another session's file is not this question's
 
     def test_a_failure_reason_holding_a_credential_or_an_email_is_withheld_before_it_is_logged_or_stored(self):
