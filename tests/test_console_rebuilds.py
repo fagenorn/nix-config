@@ -1015,6 +1015,32 @@ class PassCountTest(Case):
         self.assertEqual(len(lines), 1)
         self.assertRegex(lines[0], r" first=3\.00/2 second=1\.50/1 ")
 
+    def test_the_hourly_plan_line_counts_passes_that_drew_ended_at_the_first_key_and_at_the_signature(self):
+        support.write_registry(self.registry, support.entries(2))
+        now = [self.START]
+        svc = self.start(clock=lambda: now[0], session_poll_seconds=3600, verify_signature=False)
+        svc.open_reader()
+        for _ in range(2):
+            for step in IDLE_STEPS:
+                getattr(svc, step)()
+        svc._passes_skipped = svc._passes_run = 0
+        svc._pass_reasons.clear()
+        svc._plan_hour = service.request_timing.PlanTally()  # what the set-up passes charged is not the hour under test
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            svc._publish(cause="poll_sessions")  # nothing changed: ends at the signature
+            with svc._ingest:
+                svc._account_numbers = {**svc._account_numbers, "work": 7}
+            svc._publish(cause="poll_sessions")  # the signature differs, the first key is the last one's: ends there
+            svc._publish(cause="due")  # forced: goes straight to the second key and draws
+            now[0] = self.START + self.HOUR
+            svc.poll_pass_counts()
+        lines = [line for line in err.getvalue().splitlines() if line.startswith("console: p")]
+        self.assertEqual([line.split(" ")[1] for line in lines], ["passes", "passes_cpu", "plan_cpu"])
+        self.assertRegex(lines[0], r"^console: passes \S+ skipped 2 run 1 ")
+        self.assertRegex(lines[2], r" drew=1 first_key=1 signature=1 ")
+
     def test_the_hourly_parts_line_splits_the_seconds_outside_passes_by_named_part(self):
         support.write_registry(self.registry, support.entries(2))
         now, thread, process = [self.START], [0.0], [0.0]

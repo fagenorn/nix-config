@@ -115,7 +115,8 @@ A third line follows at the same moment (#2778), `console: plan_cpu <hour> gathe
 (it starts `console: plan_cpu`, so a filter on `console: passes` still sees two lines): `_plan`, given a `key`, reads `thread_cpu_clock` directly
 (beside `cpu_meter`, so the second line is unchanged) and a per-pass `request_timing.PlanTally`, opened by `_planning` under `_ingest`, takes the
 seconds from entry to just before `_input_key` as `gather` and the `_input_key` call as `pack`; `_planning` commits it with the plan figure through
-`_add_cpu` into an hourly tally that `poll_pass_counts` takes and clears under `_pass_counts_lock`. In memory only, lost on restart.
+`_add_cpu` into an hourly tally that `poll_pass_counts` takes and clears under `_pass_counts_lock`. `_run_pass` also notes each pass's ending in it:
+`signature`, `first_key` or `drew`. In memory only, lost on restart.
 One more line is written once per start, at two minutes or at close: `agent_tools.console.start_cost` (#2728).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
@@ -6339,6 +6340,7 @@ class ConsoleService(ActionPermit):
                             with self._planned("copy"):
                                 self._last_signature = self._repin_quiet(signature)  # the next reading is compared with this one (#2701)
                         self._count_skipped()
+                        self._pass_tally.end("signature")  # ended at the unchanged signature (#2778)
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
@@ -6352,11 +6354,13 @@ class ConsoleService(ActionPermit):
                         with self._planned("copy"):
                             self._last_signature = self._pin_signature(signature)
                         self._count_skipped()
+                        self._pass_tally.end("first_key")  # ended at the same key (#2778)
                         with self._published:
                             self._drawn = covered
                             self._published.notify_all()
                         self._resolve_writes(covered)
                         return
+                self._pass_tally.end("drew")  # went on to the second key: forced, no last rebuild, or a changed key (#2778)
                 reason = self._pass_reason(signature)
                 started = time.monotonic()
                 with self._planned("plan"):
@@ -6417,7 +6421,7 @@ class ConsoleService(ActionPermit):
 
         Yields a one-item list the block adds to the processor seconds of a derive it ran under the lock, which are drawing
         and writing out, not planning, and are left out of the plan. It opens the pass's `PlanTally` (`_pass_tally`, under `_ingest`,
-        which `_plan` fills when given a `key`) and commits it with the plan figure, in one `_add_cpu` step (#2778)."""
+        which `_plan` fills when given a `key` and `_run_pass` ends with the pass's ending: `signature`, `first_key` or `drew`) and commits it with the plan figure, in one `_add_cpu` step (#2778)."""
         derived_cpu = [0.0]
         tally = self._pass_tally = request_timing.PlanTally()
         began = self.thread_cpu_clock()
@@ -6528,6 +6532,8 @@ class ConsoleService(ActionPermit):
         A third line follows (#2778), `console: plan_cpu <hour> gather=<s> pack=<s> first=<s>/<n> second=<s>/<n> drew=<n> first_key=<n> signature=<n> meter <s> timings <n>`
         (`request_timing.plan_cpu_line`): the hour's `PlanTally`, taken and cleared in the same block. `gather` and `pack` are the processor
         seconds of `_plan`'s two halves, read directly beside `cpu_meter` so the second line is unchanged.
+        `drew`, `first_key` and `signature` count the passes by ending: one that reached the second key (a forced pass and one with no
+        last rebuild go straight there), one that ended at the same first key, and one that ended at the unchanged signature.
         """
         hour = int(self._real_clock() // 3600)
         with self._pass_counts_lock:
