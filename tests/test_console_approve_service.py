@@ -1667,8 +1667,8 @@ class PlanApproveCloseTest(ApproveCase):
 
     def test_an_apply_that_ends_while_close_writes_its_start_line_pushes_nothing(self):
         gate = threading.Event()
-        self.addCleanup(gate.set)
         self.ready(apply_result=APPLIED, apply_block=gate)
+        self.addCleanup(gate.set)  # after ready(): cleanups run in reverse, so the gate opens before the service closes
         self.assertEqual(self.approve_plan()[0], 204)
         write = self.svc._start.write
         alive_in_write = []
