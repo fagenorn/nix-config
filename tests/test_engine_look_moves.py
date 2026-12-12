@@ -122,9 +122,12 @@ class LookMovesTest(Replayed):
         looked = ("looked", "open", {**PLACED, "pr": PR, "head": H2})
         shot = {"look": {"head": H2, "pictures": [{"kind": "before", "path": "/run/look/b.png"}]}}
         rematch = [("renew", "renewed"), looked, ("reread", "needed", {"answer": None, "words": None}),
-                   ("rekeep", "needed", PICTURELESS), ("standing", "clear"), ("reshoot", "shot", shot),
-                   ("rematched", "carried", {"verdict": "carried", **shot}), ("kept", "clear")]
+                   ("rekeep", "needed", {"states": "stopped-runs,desk-rows"}), ("standing", "clear"),
+                   ("reshoot", "shot", shot), ("rematched", "carried", {"verdict": "carried", **shot}), ("kept", "clear")]
 
+        reshooting = self.walk("look", *rematch[:5])
+        self.assertEqual((reshooting.action.step, dict(reshooting.action.args)["rekeep.states"]),
+                         ("reshoot", "stopped-runs,desk-rows"))
         walked = self.walk("look", *rematch)
 
         self.assertEqual(walked.action, Done())

@@ -20,7 +20,7 @@ from unittest import mock
 
 from agent_tools.console import pictures, sprints
 from agent_tools.delivery import look_marker, look_shoot
-from tests.engine_fixture import PNG_SOURCE
+from tests.engine_fixture import PNG_SOURCE, SCREENSHOTS
 
 TIER = "integration"
 
@@ -219,17 +219,8 @@ class LookShootTest(unittest.TestCase):
             self.assertNotIn(str(leftover), registered)
 
     def test_both_runs_receive_the_look_states_their_entry_does_not_declare(self):
-        stub = PNG_SOURCE + (
-            "import os\n"
-            "from pathlib import Path\n"
-            "out = Path('shots')\n"
-            "out.mkdir(exist_ok=True)\n"
-            "value = os.environ['LOOK_STATES']\n"
-            "for name in value.split(','):\n"
-            "    (out / f'{name}-w.png').write_bytes(png(value.encode()))\n"
-        )
         with tempfile.TemporaryDirectory() as tmp:
-            root, head = self.repository(tmp, {"stub.py": stub})
+            root, head = self.repository(tmp, {"stub.py": SCREENSHOTS["states"]})
             run_dir = Path(tmp).resolve() / "run"
             resolved = snapshot(root, {"command": "shoot", "output": "shots"})
             self.assertEqual(resolved["bindings"]["commands"]["shoot"]["env"], [])

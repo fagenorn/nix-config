@@ -93,7 +93,7 @@ Write each criterion as `- [ ] [code|evidence|human] <observable outcome> — me
 
 - `code`: a test, build or CI job rerun at the head.
 - `evidence`: what only a deploy, an activation or time shows, per the template.
-- `human`: who judges, where, and why no agent can. A changed look has the templated `before merge:` line, whose `look states:` line names the one or two page states of the project's screenshot command that it changes; a look without it shoots no pictures and asks the owner after every sync.
+- `human`: who judges, where, and why no agent can. A changed look has the templated `before merge:` line, whose `look states:` line names the one or two page states of the project's screenshot command that it changes; a look without it shoots no pictures and is approved as before.
 
 Prefer `code`, then `evidence`; hold after merge only for production, money, a customer or a number with a threshold (`~/.agents/standards/acceptance-planning.md` R10). The `measured:` clause is the only place the body names a test, file or command.
 

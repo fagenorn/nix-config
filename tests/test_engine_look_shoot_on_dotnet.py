@@ -72,7 +72,7 @@ class LookShootTest(LookRun):
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "failed")
 
     def test_a_project_with_no_screenshot_command_keeps_the_look_stop_it_had(self):
-        run = self.stubbed(body=LOOK_BODY)
+        run = self.stubbed(body=LOOK_STATES_BODY)
         line, event, root, _ = self.stop(run, self.procedures(run))
         self.assertNotIn("look", event)
         self.assertEqual(set(line), {"detail", "end", "need", "run"})
@@ -86,22 +86,6 @@ class LookShootTest(LookRun):
         self.assertEqual(set(line), {"detail", "end", "need", "run"})
         self.assertFalse((root / "look").exists())
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "none")
-
-    def test_a_look_with_a_states_line_gives_both_runs_its_states(self):
-        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="states")
-        line, event, root, head = self.stop(run, self.procedures(run))
-        shot = root.resolve() / "look" / head
-        names = ("desk-rows-w.png", "stopped-runs-w.png")
-        look = {"head": head, "pictures": [{"kind": "before", "path": str(shot / "before" / names[0])},
-                                           {"kind": "after", "path": str(shot / "after" / names[0])},
-                                           {"kind": "picture", "path": str(shot / "before" / names[1])},
-                                           {"kind": "picture", "path": str(shot / "after" / names[1])}]}
-        self.assertEqual((event["look"], line["look"]), (look, look))
-        for run_name in ("before", "after"):
-            self.assertEqual(sorted(path.name for path in (shot / run_name).iterdir()), list(names))
-            for path in (shot / run_name).iterdir():
-                self.assertIn(b"note\0stopped-runs,desk-rows", path.read_bytes())
-        self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "shot")
 
     def test_a_picture_already_in_output_is_not_among_the_stop_items(self):
         run = self.stubbed(body=LOOK_STATES_BODY, screenshot="one")
