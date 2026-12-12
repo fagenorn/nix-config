@@ -3,6 +3,8 @@ import re
 import unittest
 from pathlib import Path
 
+from .accounts_sandbox import setUpModule, tearDownModule  # noqa: F401 -- module fixtures (#1027)
+
 TIER = "fast"
 
 PAGE = Path(__file__).resolve().parents[1] / "python/agent_tools/console/page.html"
