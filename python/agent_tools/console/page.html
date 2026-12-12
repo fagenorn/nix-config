@@ -254,7 +254,7 @@ summary { min-height: 24px; }
 .sprint-blocks, .paused-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
 .paused-fold { margin-top: 12px; }
 .paused-fold > summary { cursor: pointer; padding: 4px 0; font-size: .875rem; color: var(--ov2); }
-@supports selector(::details-content) { /* a browser without it keeps the fold's summary at every width, so the rows stay reachable (ADR-console-133) */
+@supports selector(::details-content) { /* a browser without it keeps the fold's summary at every width, so the rows stay reachable (ADR-console-134) */
   @media (min-width: 481px) { /* the fold is phone-only: above it the summary is gone and the rows are drawn plainly */
     .paused-fold > summary { display: none; }
     .paused-fold::details-content { content-visibility: visible; display: block; }

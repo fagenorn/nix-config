@@ -53,7 +53,7 @@ at 1440 and 390 px with the row closed, as its icon is on the row's head.
 
 `desk-many-rows` (#2635) is thirteen running sprints in `owner/web`, the seed for any change to the Work list: one with an open question card (it waits on
 the owner), seven moving (a report minutes old, a building issue each) and five whose report states a pause (`PAUSED_ROWS`), which the phone page folds into one
-"5 paused" line (ADR-console-133). `desk-many-rows-open` is the same rows with that fold tapped (`PAUSED_FOLD_SUMMARY`) at 390 px before the picture. A base
+"5 paused" line (ADR-console-134). `desk-many-rows-open` is the same rows with that fold tapped (`PAUSED_FOLD_SUMMARY`) at 390 px before the picture. A base
 console draws the same thirteen rows with no fold: the before picture. One run (`MANY_ROWS_RUNS`, issue 102, a moving row) gives the view its `time`, so the lanes and the phone's lane line are drawn. Every row is one a base console also understands.
 
 `FIT_READING` is the page's layout reading the fit test takes at each width.
@@ -272,7 +272,7 @@ def row_open_misses(reading: dict) -> tuple[str, ...]:
 
 
 def open_paused_fold(page) -> None:
-    """Tap the phone's paused fold when its summary is drawn, so the paused rows' summaries can be tapped; a wide page draws no summary (ADR-console-133)."""
+    """Tap the phone's paused fold when its summary is drawn, so the paused rows' summaries can be tapped; a wide page draws no summary (ADR-console-134)."""
     summary = page.locator(PAUSED_FOLD_SUMMARY)
     if summary.count() > 0 and summary.first.is_visible():
         summary.first.click()

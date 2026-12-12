@@ -1,6 +1,6 @@
 """The Work list's phone-width shape, laid out in a real Chromium (#2635).
 
-The paused fold applies at phone width only (480 px and under, ADR-console-133): above it the page draws every paused row plainly,
+The paused fold applies at phone width only (480 px and under, ADR-console-134): above it the page draws every paused row plainly,
 as before. `READ` is the browser reading: the turn-count line's "<n> paused", the fold's summary text and whether it is displayed, and
 how many of the five paused rows the owner can see.
 The line on the Work heading's row (`span.lane-what`, 480 px and under) says what a bar is and links to the lane key. It is one short
