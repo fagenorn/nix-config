@@ -1671,6 +1671,21 @@ class PageAskTest(unittest.TestCase):
         self.assertEqual(self.found(snap, "ask"), [])
         self.assertEqual(len(self.read(snap, "ask")), 1)
 
+    def test_on_a_phone_the_answer_opens_in_the_box_that_covers_the_page_and_the_next_send_follows_it_up(self) -> None:
+        carried = {"frame": view([asking(project(0, []), thread(dict(ASK_ANSWERED, id="q1", question=self.question)))])}
+        steps = [{"start": {"focused": False, "clock": NOW_MS, "phone": True}},
+                 {"frame": view([asking(project(0, []))])}, {"click": "ask-open"},
+                 {"type": {"class": "chat-text", "text": self.question}}, {"click": "chat-send"},
+                 carried, {"snapshot": "page"},
+                 {"type": {"class": "chat-text", "text": "and staging?"}}, {"click": "chat-send"},
+                 {"snapshot": "page"}]
+        shown, followed = render(steps)
+        self.assertIs(shown["reading"]["hidden"], True)
+        (row,) = self.found(shown, "ask")
+        self.assertEqual(len(self.found(shown, "chat-new")), 1)
+        bodies = [json.loads(post["body"]) for post in followed["posts"]]
+        self.assertEqual(bodies[-1], {"project_id": "owner/p00", "question": "and staging?", "thread_id": "q1"})
+
     def test_a_question_accepted_after_a_stream_break_keeps_working_until_its_row_comes(self) -> None:
         (snap,) = render([
             self.begin, {"frame": view([asking(project(0, []))])}, {"stream_break": True},

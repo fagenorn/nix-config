@@ -2967,10 +2967,14 @@ function askReconcile(projectId, entry) {
     if (sent.list.includes(submission)) sent.base.add(taken.get(submission));
     if (submission.revealed === true) continue;
     submission.revealed = true;
-    // The view now carries the question: its fold is drawn open and its thread opens in the reading panel, once (D8).
+    // The view now carries the question: its fold is drawn open and its thread opens once in the chat box when that is open and empty, else in the reading panel (D8).
     askReveal.add("questions:" + projectId);
     const carried = askThreads(entry).find((thread) => thread.questions.some((question) => question.id === taken.get(submission)));
-    if (carried !== undefined) readingReveal = { project: projectId, thread: carried.id };
+    if (carried === undefined) continue;
+    // With the phone's full-page chat box open over the reading panel and its draft empty or still the submission, the answer opens in the box, where the next Send continues it; else in the reading panel.
+    const chat = document.getElementById("chat");
+    if (chat !== null && chatOverlaid() && chat.dataset.open !== undefined && chatOpen === null && [submission.text, ""].includes(chatWords().trim() === "" ? "" : chatWords())) chatOpen = { project: projectId, thread: carried.id };
+    else readingReveal = { project: projectId, thread: carried.id };
   }
   sent.list = sent.list.filter((submission) => !taken.has(submission));
 }

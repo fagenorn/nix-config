@@ -101,6 +101,7 @@
 // refuses focus inside an inert subtree. The harness still performs no native activation and no
 // native focus move: a key never clicks the focused button and Tab never moves focus by itself;
 // both are checked in a browser.
+// A start with {phone: true} gives window a matchMedia that matches the page's `(max-width: 479.98px)` query only.
 // window has scrollY (default 0) and scrollTo(x, y), which sets scrollY to y; a {scroll: y}
 // step sets scrollY as the owner scrolling would, and a snapshot adds scroll_y.
 // {paste: {cls, files}} fires the input "paste" listeners of the first attached element with that class with
@@ -364,6 +365,7 @@ const state = {
 if (steps.length > 0 && "start" in steps[0]) {
   state.focused = steps[0].start.focused;
   state.clock = steps[0].start.clock;
+  state.phone = steps[0].start.phone === true;
   steps.shift();
 }
 
@@ -383,6 +385,7 @@ function fire(target, name, extra) {
   for (const fn of listeners[target][name] || []) fn(Object.assign({ type: name }, extra));
 }
 const window = { addEventListener: listen("window"), scrollY: 0, scrollTo(x, y) { this.scrollY = y; } };
+if (state.phone) window.matchMedia = (query) => ({ matches: /max-width: 479/.test(query) });
 const posts = [];
 const replies = [];
 const held = [];
