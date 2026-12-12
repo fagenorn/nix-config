@@ -111,6 +111,7 @@ charged by each write (`_write_stream`), so its seconds land in the hour they we
 inline in any of these is an `inside` frame, so it is counted in no part here; `rest` is the process seconds less `inside` less the named parts, so a
 thread that charges nothing (the accept loops, garbage collection, the guest admission before a stream) is in it.
 The first line is unchanged and nothing is written per pass. The meter's state is in memory, so a restart starts it empty.
+One more line is written once per start, at two minutes or at close: `agent_tools.console.start_cost` (#2728).
 The counts live in memory, so a restart starts a new count and the first line after a start covers a partial hour. A due pass, like any, runs only while a pass is
 claimed, that is while a reader is connected or a call asked for one. Every wait for the drawn page is bounded and says when its bound passes
 (`console: view_wait_expired <seconds>` on stderr): a state read waits for the pass it asked for at most `state_wait` (`STATE_WAIT_SECONDS`,
@@ -2252,7 +2253,7 @@ from urllib.parse import parse_qsl
 
 from agent_tools.console import (
     action_permit, card_entries, project_question, account_add, account_remove, activation, card_parts, checkout_remote, clock_due, activation_run, answer, approve, capacity, contract_draft, deliveries, digest, engine_runs, exclusion, held_checks, idle, inbox,
-    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, suite_time, transcript_digest, write_guard)
+    folder_trust, cpu_parts, guest, manager, movement, nudge, peer, permission, permit, pin, plan_questions, presence, probe, question_records, prompt_card, register, release_card, request_timing, revive, pictures, sessions, signin, signin_run, spend, sprints, start_cost, suite_time, transcript_digest, write_guard)
 from agent_tools.console import activity as worked_activity  # `ConsoleService` takes an `activity` reader: the module needs another name
 from agent_tools.hosts import host_alerts_panel
 from agent_tools.system import github_remote
@@ -5268,6 +5269,8 @@ class ConsoleService(ActionPermit):
                  request_clock: Callable[[], float] = time.monotonic,
                  thread_cpu_clock: Callable[[], float] = time.thread_time,
                  process_cpu_clock: Callable[[], float] = time.process_time,
+                 started: float | None = None,
+                 memory_reader: Callable[[], int | None] | None = start_cost.memory_reader_for(sys.platform),
                  look_reader: Callable[[str, int], tuple[str, str | None]] = answer.look_head,
                  look_recorder: Callable[[str, int, int, str, str, Sequence[tuple[str | None, str]]], int] = answer.record_look,
                  look_ender: Callable[[str, int, int], None] = answer.end_look,
@@ -5322,6 +5325,7 @@ class ConsoleService(ActionPermit):
                      sys.platform),
                  engine_runs_root: Path | None = None,
                  host_alerts: host_alerts_panel.Panel | None = None, host_name: str | None = None):
+        boot = process_cpu_clock()  # the processor seconds the interpreter, the imports and the arguments took before construction (#2728)
         if guest_socket is not None and not Path(guest_socket).is_absolute():
             raise GuestSocketError(str(guest_socket), OSError(
                 errno.EINVAL, "the guest socket path is not absolute"))
@@ -5639,6 +5643,7 @@ class ConsoleService(ActionPermit):
         self._state_read_cpu = 0.0  # the hour's processor seconds of the handler threads answering state reads (#2712)
         self._process_cpu_base = process_cpu_clock()  # the process clock when the hour's counts began (#2712)
         self.cpu_meter = cpu_parts.Meter(thread_cpu_clock)  # the hour's seconds by named part; `poll_pass_counts` takes and clears it (#2723)
+        self._start = start_cost.Start(started, monotonic, memory_reader, thread_cpu_clock, boot)
         self._passes_hour = int(clock() // 3600)  # the UTC hour (whole hours since the epoch) the counts began in
         self._rebuild_tally: dict[str, list] = {}  # cause -> [rebuild count, seconds]; in memory, lost on restart (#2473)
         # Keeps a sweep from deleting a picture an attach is storing; taken after `_ingest`, never before it.
@@ -5667,6 +5672,7 @@ class ConsoleService(ActionPermit):
         self._guest_thread: threading.Thread | None = None
         self._server = ConsoleServer(port, self)
         try:
+            self._start.begin(self._stop, self.process_cpu_clock, self.cpu_meter.first)  # before the replay and the first polls, so a slow start is sampled at two minutes (#2728)
             if self._guest_socket_path is not None:
                 try:
                     self._guest_server = GuestServer(self._guest_socket_path, self)
@@ -5682,59 +5688,64 @@ class ConsoleService(ActionPermit):
                     if guest_token_path is None else guest_token_path)
                 self._guest_page = GUEST_PAGE.replace(
                     write_guard.TOKEN_SLOT, self._guest_token.encode("ascii"))
-            self.log = EventLog(store, clock=log_clock)
-            self.log.retain()
-            events = self.log.events()
-            self._sweep_pictures(events)
-            self._states = project_states(events)
-            self._rerun_record = permit.rerun_record(events)
-            self._sessions = sessions.session_states(events)
-            self._use = manager.profile_use(events)
-            self._spend_profiles = spend.session_profiles(events)
-            self._spend_questions = spend.question_sessions(events)
-            self._inbox = inbox_records(events)
-            self._inbox_past = inbox_past(events, {})
-            self._health = read_states(events)
-            self._capacity = capacity.capacity_state(events)
-            self._signins = signin.signin_state(events)
-            self._excluded = exclusion.excluded_profiles(events)
-            self._pinned = pin.pinned_profile(events)
-            self._signin_ends = signin_run.ended_state(events)
-            self._accounts_added = account_add.added_state(events)
-            self._account_owners = account_add.owners_state(events)
-            self._account_identities = account_add.identities_state(events)
-            self._trust_failures = folder_trust.failures(events)
-            self._registration_fold = register.fold(events)
-            self._adoptions = approve.adoptions(events)
-            self._registration = register.shown(self._registration_fold, self._adoptions)
-            self._release_cards = release_card.cards(events)
-            self._prompts = prompt_card.prompts(events)
-            self._deferred = approve.deferrals(events)
-            self._pin_launches = pin.pin_launches(events)
-            self._derive_digest(events)
-            self._deliveries = deliveries.delivery_states(events)
-            self._engine_ended = engine_runs.ended_runs(events)
-            self._run_ended = revive.run_endings(events)
-            self._moved = idle.last_moved(events)
-            self._worked = self._pruned_activity(worked_activity.fold(events))
-            self._sprints = sprints.sprint_states(events)
-            self._withdrawn = sprints.withdrawn_ids(events)
-            self._owner_notices = sprints.owner_notices(events)
-            self._reads = _Reads(self._sprints, self._owner_notices)
-            self._project_questions = project_question.asked_questions(events)
-            self._question_keys = project_question.question_keys(events)
-            self._activation_run = activation_run.fold(events)
-            self._pending = sprints.pending_stops(events)
-            self._access = guest.access_list(events)
-            self._settle_stops()
-            self._publish()
-            self._signature = register.signature(self.registry)
-            self.refresh()
-            self.poll_sessions()
-            self.poll_deliveries()
-            self.poll_engine_runs()
+            with self.cpu_meter.part("start", "store"):  # the start line's steps are parts of the `start` group (#2728)
+                self.log = EventLog(store, clock=log_clock)
+                self.log.retain()
+                events = self.log.events()
+            with self.cpu_meter.part("start", "fold"):
+                self._sweep_pictures(events)
+                self._states = project_states(events)
+                self._rerun_record = permit.rerun_record(events)
+                self._sessions = sessions.session_states(events)
+                self._use = manager.profile_use(events)
+                self._spend_profiles = spend.session_profiles(events)
+                self._spend_questions = spend.question_sessions(events)
+                self._inbox = inbox_records(events)
+                self._inbox_past = inbox_past(events, {})
+                self._health = read_states(events)
+                self._capacity = capacity.capacity_state(events)
+                self._signins = signin.signin_state(events)
+                self._excluded = exclusion.excluded_profiles(events)
+                self._pinned = pin.pinned_profile(events)
+                self._signin_ends = signin_run.ended_state(events)
+                self._accounts_added = account_add.added_state(events)
+                self._account_owners = account_add.owners_state(events)
+                self._account_identities = account_add.identities_state(events)
+                self._trust_failures = folder_trust.failures(events)
+                self._registration_fold = register.fold(events)
+                self._adoptions = approve.adoptions(events)
+                self._registration = register.shown(self._registration_fold, self._adoptions)
+                self._release_cards = release_card.cards(events)
+                self._prompts = prompt_card.prompts(events)
+                self._deferred = approve.deferrals(events)
+                self._pin_launches = pin.pin_launches(events)
+                self._derive_digest(events)
+                self._deliveries = deliveries.delivery_states(events)
+                self._engine_ended = engine_runs.ended_runs(events)
+                self._run_ended = revive.run_endings(events)
+                self._moved = idle.last_moved(events)
+                self._worked = self._pruned_activity(worked_activity.fold(events))
+                self._sprints = sprints.sprint_states(events)
+                self._withdrawn = sprints.withdrawn_ids(events)
+                self._owner_notices = sprints.owner_notices(events)
+                self._reads = _Reads(self._sprints, self._owner_notices)
+                self._project_questions = project_question.asked_questions(events)
+                self._question_keys = project_question.question_keys(events)
+                self._activation_run = activation_run.fold(events)
+                self._pending = sprints.pending_stops(events)
+                self._access = guest.access_list(events)
+                self._settle_stops()
+                self._publish()
+            with self.cpu_meter.part("start", "first_polls"):
+                self._signature = register.signature(self.registry)
+                self.refresh()
+                self.poll_sessions()
+                self.poll_deliveries()
+                self.poll_engine_runs()
             self._build_first_view()
+            self._start.first_view_built()  # what the passes added so far is the first view's; later ones are `passes`
         except BaseException:
+            self._stop.set()  # the start line's thread ends with a construction that failed
             if self.log is not None:
                 self.log.close()
             self._server.server_close()
@@ -6328,6 +6339,7 @@ class ConsoleService(ActionPermit):
             if parts is not None:
                 self.cpu_meter.commit(parts)
             self._cpu_inside += inside
+            self._start.add_pass(inside)  # the start line's `first_view` and `passes` (#2728)
             self._cpu_plan += plan
             self._cpu_draw += draw
             self._cpu_write += write
@@ -6339,6 +6351,7 @@ class ConsoleService(ActionPermit):
             self._state_reads += 1
             self._state_reads_at_bound += at_bound
             self._state_read_cpu += seconds
+        self._start.mark("state_read")  # outside the lock: it may read the process's memory (#2728)
 
     def _count_skipped(self) -> None:
         """Count one pass for the hourly line as skipped: drawn with no derive."""
@@ -6624,6 +6637,7 @@ class ConsoleService(ActionPermit):
         """Publish the derived views under `_published`, mark the writes up to `covered` drawn and remember the plan's key."""
         view, views, seen_pictures = derived
         with self._published:
+            before_version = self._version
             if not guests:
                 if view != self._view:
                     self._version += 1
@@ -6645,6 +6659,8 @@ class ConsoleService(ActionPermit):
             self._track_evidence_card(plan.evidence_key)
             self._drawn = covered
             self._published.notify_all()
+        if self._version != before_version:
+            self._start.mark("view")  # the first bump of the version, outside `_published` (#2728)
         self._resolve_writes(covered)
         self._last_rebuild = (hashlib.sha256(plan.key).digest(), plan.at) if plan.key is not None else None
         self._last_signature = signature if plan.key is not None else None
@@ -13176,7 +13192,7 @@ class ConsoleService(ActionPermit):
         today = datetime.fromtimestamp(self._clock(), timezone.utc).date()
         since = (today - timedelta(days=spend.WINDOW_DAYS - 1)).isoformat()
         self._spend.read(projects_dirs, since, self._ping_log(), engine_root=None if self._engine is None else self._engine.root,
-                         stop=self._stop.is_set)
+                         stop=self._spend_stop)
         if self._spend.stopped or self._spend.rebuilding:
             return  # a stopped read publishes nothing, nor does one that found its record damaged: the next read is cold (#2619)
         if self._spend.roots_unreadable and self._spend_view is None:
@@ -13196,7 +13212,14 @@ class ConsoleService(ActionPermit):
                 project_of=lambda repo: project_for(repo, self._states),
                 profiles=self._spend_profiles, questions=self._spend_questions)
             self._spend_state = "read"
+            readable = self._monotonic()  # the spend mark's moment; its memory is read after the lock is let go (#2728)
             self._publish(cause="poll_spend")
+        self._start.mark("spend", at=readable)
+
+    def _spend_stop(self) -> bool:
+        """The spend read's stop check, before each file: it first charges the scan's seconds so far to its part, so a scan open at the start line's sample is in it (#2728)."""
+        self.cpu_meter.checkpoint()
+        return self._stop.is_set()
 
     def _spend_step(self, *, wait: bool = True) -> None:
         """One spend read under the spend lock; with `wait` false it is skipped when a read already holds the lock."""
@@ -14269,6 +14292,7 @@ class ConsoleService(ActionPermit):
         if self._closed:
             return
         self._closed = True
+        self._start.write("closed", self.process_cpu_clock, self.cpu_meter.first)  # first, if the start thread has not written it
         self._stop.set()
         with self._published:
             self._closing = True
@@ -14292,6 +14316,7 @@ class ConsoleService(ActionPermit):
         ):
             if thread is not None:
                 thread.join()
+        self._start.join()
         if self._signin_runs is not None:
             self._signin_runs.close()
         with self._ingest:
