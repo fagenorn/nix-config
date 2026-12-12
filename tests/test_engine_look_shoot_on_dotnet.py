@@ -15,7 +15,7 @@ from tests.engine_fixture import AdoptedFixtures
 from tests.engine_look_support import LookRun
 from tests.engine_procedure_copies import PROCEDURES, marked_on_the_direct_lane
 from tests.engine_step_coverage import StepCoverage
-from tests.engine_stubbed_scenario import LOOK_BODY, Scenario
+from tests.engine_stubbed_scenario import LOOK_BODY, LOOK_STATES_BODY, Scenario
 from tests.engine_stubbed_world import StubbedRun
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
@@ -52,7 +52,7 @@ class LookShootTest(LookRun):
         return line, event, root, run.origin_tip(run.branch)
 
     def test_a_declared_screenshot_command_puts_its_pictures_on_the_look_stop(self):
-        run = self.stubbed(body=LOOK_BODY, screenshot="two")
+        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="two")
         line, event, root, head = self.stop(run, self.procedures(run))
         shot = root.resolve() / "look" / head
         look = {"head": head, "pictures": [{"kind": "before", "path": str(shot / "before" / "a.png")},
@@ -64,7 +64,7 @@ class LookShootTest(LookRun):
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "shot")
 
     def test_a_failing_screenshot_command_puts_its_reason_on_the_stop_and_no_pictures(self):
-        run = self.stubbed(body=LOOK_BODY, screenshot="fail")
+        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="fail")
         line, event, root, head = self.stop(run, self.procedures(run))
         look = {"head": head, "reason": "the before run exited 3: browser missing"}
         self.assertEqual((event["look"], line["look"]), (look, look))
@@ -79,8 +79,32 @@ class LookShootTest(LookRun):
         self.assertFalse((root / "look").exists())
         self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "none")
 
+    def test_a_look_with_no_states_line_runs_no_screenshot_command(self):
+        run = self.stubbed(body=LOOK_BODY, screenshot="states")
+        line, event, root, _ = self.stop(run, self.procedures(run))
+        self.assertNotIn("look", event)
+        self.assertEqual(set(line), {"detail", "end", "need", "run"})
+        self.assertFalse((root / "look").exists())
+        self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "none")
+
+    def test_a_look_with_a_states_line_gives_both_runs_its_states(self):
+        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="states")
+        line, event, root, head = self.stop(run, self.procedures(run))
+        shot = root.resolve() / "look" / head
+        names = ("desk-rows-w.png", "stopped-runs-w.png")
+        look = {"head": head, "pictures": [{"kind": "before", "path": str(shot / "before" / names[0])},
+                                           {"kind": "after", "path": str(shot / "after" / names[0])},
+                                           {"kind": "picture", "path": str(shot / "before" / names[1])},
+                                           {"kind": "picture", "path": str(shot / "after" / names[1])}]}
+        self.assertEqual((event["look"], line["look"]), (look, look))
+        for run_name in ("before", "after"):
+            self.assertEqual(sorted(path.name for path in (shot / run_name).iterdir()), list(names))
+            for path in (shot / run_name).iterdir():
+                self.assertIn(b"note\0desk-rows,stopped-runs", path.read_bytes())
+        self.assertEqual(self.stored(self.newest(run), "shoot")["verdict"], "shot")
+
     def test_a_picture_already_in_output_is_not_among_the_stop_items(self):
-        run = self.stubbed(body=LOOK_BODY, screenshot="one")
+        run = self.stubbed(body=LOOK_STATES_BODY, screenshot="one")
         procedures = self.procedures(run)
         _, _, root, head = self.stop(run, procedures)
         # what a killed shoot left: a registered-looking checkout holding an older picture in `output`, and an

@@ -113,11 +113,12 @@ class LookShapeTest(unittest.TestCase):
         look = procedure("look")
         steps = steps_of("look")
         self.assertIn("root_dir", look["inputs"])
-        for name, branch, head, matched in (("shoot", "prepare", "expect", "rematch"), ("reshoot", "looked", "looked", "rematched")):
+        for name, branch, head, matched, kept in (("shoot", "prepare", "expect", "rematch", "keep"),
+                                                  ("reshoot", "looked", "looked", "rematched", "rekeep")):
             with self.subTest(step=name):
                 self.assertEqual((steps[name]["command"], steps[name]["subcommand"]), ("look-shoot", "shoot"))
                 self.assertEqual(steps[name]["in"], ["run.repo_root", f"{branch}.integration_branch",
-                                                     f"{head}.head", "run.root_dir"])
+                                                     f"{head}.head", "run.root_dir", f"{kept}.states"])
                 self.assertEqual(steps[name]["on"],
                                  {"shot": matched, "failed": "awaiting-look", "none": "awaiting-look",
                                   "error": "look", "refused": "look", "exhausted": "look"})

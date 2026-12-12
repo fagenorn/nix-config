@@ -65,6 +65,10 @@ _WRITE = (PNG_SOURCE + "from pathlib import Path\nout = Path('shots')\nout.mkdir
 SCREENSHOTS = {
     "two": _WRITE.format(names="('a.png', 'b.png')"),
     "one": _WRITE.format(names="('new.png',)"),
+    # writes `<state>-w.png` for each name in LOOK_STATES (issue 2707), the variable's value as the picture's note
+    "states": (PNG_SOURCE + "import os\nfrom pathlib import Path\nout = Path('shots')\nout.mkdir(exist_ok=True)\n"
+               "value = os.environ['LOOK_STATES']\n"
+               "for name in value.split(','):\n    (out / f'{name}-w.png').write_bytes(png(value.encode()))\n"),
     "fail": "import sys\nsys.stderr.write('browser missing\\n')\nsys.exit(3)\n",
 }
 SCREENSHOT_OUTPUT = "shots"
