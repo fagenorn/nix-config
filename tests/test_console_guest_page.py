@@ -466,9 +466,10 @@ class GuestPageTest(unittest.TestCase):
             (select,) = [n for n in nodes(snap["page"]) if n["cls"] and role(n["cls"]) == "chat-project"]
             return [full(n) for n in nodes(select) if n["tag"] == "option"]
 
-        self.assertEqual(picker(GUEST, SCOPED), ["Choose a project", "owner/p01"])
+        # All projects (#2626, ADR-console-137) follows the placeholder in both pickers; the projects after it are the listed ones
+        self.assertEqual(picker(GUEST, SCOPED), ["Choose a project", "All projects", "owner/p01"])
         owner = picker(PAGE.read_bytes(), OWNER_FRAME)  # the view's own order
-        self.assertEqual((owner[0], sorted(owner[1:])), ("Choose a project", ["owner/p00", "owner/p01"]))
+        self.assertEqual((owner[:2], sorted(owner[2:])), (["Choose a project", "All projects"], ["owner/p00", "owner/p01"]))
 
     def test_open_wide_gives_a_guest_the_thread_with_no_delete_where_the_owner_has_it(self) -> None:
         asked = {**SCOPED, "entries": [
