@@ -495,6 +495,8 @@ summary { min-height: 24px; }
 .ask > * + * { margin-top: 6px; }
 .ask-question { color: var(--lav); white-space: pre-line; overflow-wrap: anywhere; }
 .ask-age { margin-left: 8px; color: var(--ov2); white-space: nowrap; }
+.ask-doing { height: 1.5em; line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--sub0); }
+.ask-stopped { color: var(--sub0); }
 .ask-answer { min-width: 0; max-width: 46rem; font-size: 1.0625rem; line-height: 1.6; color: var(--text); overflow-wrap: anywhere; }
 .ask-answer p { white-space: pre-line; }
 .ask-answer > * + * { margin-top: 10px; }
@@ -3466,6 +3468,14 @@ function askRow(projectId, question, first, last, thread) {
   if (!first) row.appendChild(phrase("p", "ask-question", question.question, timeEl("ago", question.asked_at, "ask-age")));
   if (question.state !== "answered") {
     row.appendChild(el("p", "ask-state", question.state_text));
+    // A working question's doing-line (one fixed line, so the rows below it hold still as it changes), the answer lines its session has written so far, and for a stopped one the plain sentence that it stopped.
+    if (typeof question.doing_text === "string") row.appendChild(el("p", "ask-doing", question.doing_text));
+    if (typeof question.shown_answer === "string" && question.shown_answer !== "") {
+      const shown = el("div", "ask-answer");
+      for (const block of answerBlocks(question.shown_answer)) shown.appendChild(block);
+      row.appendChild(shown);
+    }
+    if (typeof question.stopped_text === "string") row.appendChild(el("p", "ask-stopped", question.stopped_text));
     if (typeof question.spend_text === "string") row.appendChild(el("p", "ask-spend", question.spend_text));
     return row;
   }
