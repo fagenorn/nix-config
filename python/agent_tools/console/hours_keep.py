@@ -1,0 +1,117 @@
+"""The hours summary's kept past days (#2750, ADR-console-137).
+
+`view.host_time` places each row's week over six days ago to now and today over midnight to now. A row's past part, six days ago to
+UTC midnight, changes only when the record behind it does, so a pass that finds the same inputs reuses it. The keep holds, per row,
+the value of everything the row read and what the past part gave: the lane's stretches (`open` cleared at the join) and the tasks'
+spans clipped at midnight. It stores no minutes: `join` puts the past and today stretches together at midnight the way
+`sprint_time._stretches` joins adjacent equal buckets, so the minutes come out of the same lists the whole way builds.
+
+It learns by comparing values, never by dates: an entry is reused only when this pass's inputs compare equal and the window
+(week start, midnight) is the same, so a late event, a run another sprint claimed, a stated hold, an answered check or a dead engine
+each changes a compared input. A new window drops every entry; a pass keeps only the entries it used; and they are swapped in when
+the pass ends without raising, so a failed pass leaves the keep as it was. One lock serialises a pass. It is in memory only:
+nothing reads or writes a file, and it starts empty.
+
+    keep = HoursKeep()
+    with keeping(keep):
+        host_time(...)        # works each row's past part out once, then reuses it while its inputs compare equal
+
+With no keep active `host_time` works the whole week out. The keep is a `ContextVar`, as `clock_due.collecting` is, so it is no
+argument of `derive_view` and no part of the plan's key.
+"""
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import threading
+from collections.abc import Hashable, Iterator, Sequence
+from datetime import datetime
+from typing import Any, Callable, NamedTuple
+
+from agent_tools.console import sprint_time
+
+Window = tuple[datetime, datetime]
+Span = tuple[datetime, datetime]
+
+
+class Past(NamedTuple):
+    """What a row's past part gave: its lane's stretches over (week start, midnight) and its tasks' spans clipped there."""
+
+    stretches: tuple[sprint_time.Stretch, ...]
+    spans: tuple[Span, ...]
+
+
+class _Entry(NamedTuple):
+    inputs: Any
+    past: Past
+
+
+class HoursKeep:
+    """The past parts of the rows, by row, each with the inputs it was worked out from. In memory, one lock."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._window: Window | None = None
+        self._entries: dict[Hashable, _Entry] = {}
+
+    @contextlib.contextmanager
+    def session(self, window: Window) -> Iterator[Session]:
+        """One pass over `window`: the keep is held for the whole pass and takes the pass's entries only when it ends without raising."""
+        with self._lock:
+            session = Session(self._entries if window == self._window else {})
+            yield session
+            self._window, self._entries = window, session.used
+
+
+class Session:
+    """One pass's view of the keep: `row` reuses an entry whose inputs compare equal, else works it out."""
+
+    def __init__(self, entries: dict[Hashable, _Entry]) -> None:
+        self._entries = entries
+        self.used: dict[Hashable, _Entry] = {}
+
+    def row(self, row: Hashable, inputs: Any, work: Callable[[], Past]) -> Past:
+        """The past part of `row` for `inputs`: the kept one when its inputs are equal, else `work()`'s."""
+        entry = self._entries.get(row)
+        if entry is None or entry.inputs != inputs:
+            entry = _Entry(inputs, work())
+        self.used[row] = entry
+        return entry.past
+
+
+_active: contextvars.ContextVar[HoursKeep | None] = contextvars.ContextVar("hours_keep", default=None)
+
+
+@contextlib.contextmanager
+def keeping(keep: HoursKeep) -> Iterator[HoursKeep]:
+    """Make `host_time` keep the past of its rows in `keep` inside the block."""
+    token = _active.set(keep)
+    try:
+        yield keep
+    finally:
+        _active.reset(token)
+
+
+def active() -> HoursKeep | None:
+    """The keep `host_time` uses now, None with none."""
+    return _active.get()
+
+
+def _later(first: datetime | None, second: datetime | None) -> datetime | None:
+    return second if first is None else first if second is None else max(first, second)
+
+
+def join(past: Sequence[sprint_time.Stretch], today: Sequence[sprint_time.Stretch], midnight: datetime,
+         end: datetime) -> list[sprint_time.Stretch]:
+    """The week's lane from the past lane (over week start to `midnight`) and today's (over `midnight` to `end`): the past's
+    last stretch loses its `open` and joins today's first when they meet with one bucket, taking the later deadline.
+    With `end` at `midnight` today's lane is empty and the past one's open stretch stays open."""
+    if end <= midnight:
+        return list(past)
+    found = [stretch._replace(open=False) for stretch in past]
+    for stretch in today:
+        if found and found[-1].end == stretch.start and found[-1].bucket == stretch.bucket:
+            found[-1] = found[-1]._replace(end=stretch.end, until=_later(found[-1].until, stretch.until), open=stretch.open)
+        else:
+            found.append(stretch)
+    return found
