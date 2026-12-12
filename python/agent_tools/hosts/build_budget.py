@@ -71,6 +71,14 @@ answers None for a host that states no `memory_budget_gib` (both counts stay as 
 holders at once, never unlimited and never by memory, and never while a holder runs alone: a held alone claim admits nothing on
 this count either. The `Admission` records the failed input's name in `unread`, for the waiting words. It writes one stderr line naming the input that failed, once per process
 (`_fallback_said`, which lives as long as the process), however many decisions follow.
+
+The decision's cost is bounded by reuse. `_history_cache`, which lives as long as the process and is never written to disk, holds per
+history path its charge table and its 7-day `ci_held_peak`, keyed by the file's `os.stat` (device, inode, size, `st_mtime_ns`) taken
+before the read. A decision whose stat equals the cached one skips `verify_history.read` and `charges`; one whose stat differs (a
+line appended, or the file replaced) reads again, computes at its `now` and stores. Only a successful read is stored, so an absent,
+unreadable or malformed history fails every decision as it does without the cache. The effective budget is the declared figure
+less the cached peak (never under `MIN_CHARGE_BYTES`), so a change of declaration needs no recompute. A reused table keeps the
+7-day window of the `now` it was computed at until the next append.
 """
 
 from __future__ import annotations
@@ -101,6 +109,7 @@ FLOOR_STALE_SECONDS = 60  # the same bound as `verify_slot.MEMORY_STALE_SECONDS`
 FLOOR_AHEAD_SECONDS = 5  # a stamp this far ahead of `now` is a small clock step, read as fresh
 FALLBACK_LINE = "build-budget: the {name} is {why}; admitting {count} at a time until it can be read"
 _fallback_said = False
+_history_cache: dict[Path, tuple[tuple[int, int, int, int], dict[str, int], int]] = {}
 
 
 class FloorReading(NamedTuple):
@@ -209,9 +218,13 @@ def ci_held_peak(records: Iterable[Mapping], start: float, end: float) -> int:
     return most
 
 
+def _budget(declared_gib: float, held_peak: int) -> int:
+    return max(MIN_CHARGE_BYTES, round(declared_gib * GIB) - held_peak)
+
+
 def effective_budget(declared_gib: float, records: Iterable[Mapping], now: float) -> int:
     """The declared budget in bytes less the most memory `ci: true` lines held at once over the 7 days before `now`."""
-    return max(MIN_CHARGE_BYTES, round(declared_gib * GIB) - ci_held_peak(records, now - WINDOW_SECONDS, now))
+    return _budget(declared_gib, ci_held_peak(records, now - WINDOW_SECONDS, now))
 
 
 def most_free(held: Sequence[int], floor: FloorReading, freeing: Sequence[int] | None = None) -> int:
@@ -329,6 +342,15 @@ def _read_history(directory: Path) -> list[dict]:
     return records
 
 
+def _history_key(path: Path) -> tuple[int, int, int, int] | None:
+    """The history file's identity and version, or None when it cannot be stat-ed (the read then says why)."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
 def _read_floor_fields(record: Path) -> tuple[int, int, float]:
     """The floor record's available bytes, floor and the epoch second it was read; its stamp is judged by `_judge_floor`."""
     try:
@@ -377,8 +399,11 @@ def inputs(declaration: dict, directory: Path, clock: Callable[[], float] = time
     declared = host_admission.memory_budget_gib(declaration)
     if declared is None:
         return None
+    path = verify_history.history_path(directory)
+    key = _history_key(path)  # taken before the read: a line appended during it can only cost one more read later
+    cached = _history_cache.get(path)
     try:
-        records = _read_history(directory)
+        records = None if cached is not None and cached[0] == key else _read_history(directory)
         member = host_admission.verify_memory(declaration, None)
         if member is None:
             raise Unread("floor record", "not declared")
@@ -387,4 +412,8 @@ def inputs(declaration: dict, directory: Path, clock: Callable[[], float] = time
         floor = _judge_floor(fields, now)
     except Unread as unread:
         return fallback(unread.name, unread.why)
-    return Admission(effective_budget(declared, records, now), charges(records, now), floor)
+    if records is not None:  # a miss: computed at the post-floor `now`, stored only for a history that was read
+        cached = (key, charges(records, now), ci_held_peak(records, now - WINDOW_SECONDS, now))
+        if key is not None:
+            _history_cache[path] = cached
+    return Admission(_budget(declared, cached[2]), cached[1], floor)

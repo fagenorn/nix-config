@@ -293,6 +293,9 @@ class FallbackTest(unittest.TestCase):
         self.write_history()
         self.write_floor()
         self.clock = lambda: NOW.timestamp()  # a fixed clock; a test that moves time replaces it
+        patched = mock.patch.object(build_budget, "_history_cache", {})  # the process-lived cache, fresh for each test
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def write_history(self) -> None:
         for step in range(6):
@@ -352,6 +355,28 @@ class FallbackTest(unittest.TestCase):
                 self.assertIsNone(answer)  # the count of four waits
                 self.assertEqual(len(said.splitlines()), 1, said)
                 self.assertIn("stamped in the future", said)
+
+    def test_a_second_decision_on_an_unchanged_history_does_not_parse_it_again(self) -> None:
+        reads = mock.Mock(wraps=verify_history.read)
+        with mock.patch.object(verify_history, "read", reads):
+            first = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+            second = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+            self.assertEqual(reads.call_count, 1)
+            self.assertEqual((second.budget, second.table), (first.budget, first.table))
+
+            line = record(["just", "lint"], 3.0, ago(minutes=1))
+            verify_history.append(self.history, {**line, "tree_peak_at": line["started"]})  # its size and mtime change
+            third = build_budget.inputs(self.declaration, self.history.parent, self.clock)
+            self.assertEqual(reads.call_count, 2)
+            kind = verify_history.job_kind(REPOSITORY, ["just", "lint"])
+            self.assertNotIn(kind, first.table)
+            self.assertEqual(third.table[kind], 8 * GIB)  # one run: unmeasured, charged 8 GiB
+
+            self.history.write_text("not json\n")  # garbled: the next decision falls back, as it does without a cache
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
+                self.history.unlink()
+                self.assertEqual(build_budget.inputs(self.declaration, self.history.parent, self.clock).unread, "slot history")
 
     def test_a_held_alone_claim_admits_nothing_when_the_floor_reading_is_stale_or_unreadable(self) -> None:
         self.floor.unlink()  # the count fallback decides: with no alone claim a small job waits behind 1 holder and starts
