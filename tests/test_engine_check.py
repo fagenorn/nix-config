@@ -27,6 +27,7 @@ from agent_tools.delivery import engine, engine_core, engine_reply, engine_shell
 from agent_tools.delivery.engine_commands import LIFECYCLE_ARGV
 from agent_tools.delivery.procedure_terms import CommandDeclaration, load_commands
 from tests.engine_round_fixtures import ROUND_INPUTS, ROUND_REPLIES
+from tests.engine_shipped_procedures import SHIPPED_PROCEDURES
 from tests.engine_walks import exhaustive_edges, reply_schemas, step_outcomes, walk_edges
 from tests.engine_stubbed_world import VALIDATOR_UNIMPORTABLE_ENGINE
 from tests.guard_policy_world import install_platform_manifest_in_environ
@@ -69,7 +70,7 @@ class VerdictText(str):
         return Verdict(json.loads(self)) == other
 
 
-SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": ["close-out", "default", "deliver", "direct", "land", "land-answer", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "outline-together", "publish", "restack", "setup", "toy", "toy-child", "verify"], "verdict": "ok"})
+SHIPPED_DOCUMENT = Verdict({"breaches": [], "procedures": SHIPPED_PROCEDURES, "verdict": "ok"})
 REPEAT_SCOPE_DOCUMENT = Verdict({"breaches": [], "refusals": [{"defect": "duplicate_step", "detail": "the step id 'scope' is used more than once.", "procedure": "toy", "step": "scope"}], "verdict": "refused"})
 SHIPPED_OK = VerdictText(compact(SHIPPED_DOCUMENT))
 REPEAT_SCOPE_REFUSED = VerdictText(compact(REPEAT_SCOPE_DOCUMENT))

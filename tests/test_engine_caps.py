@@ -29,6 +29,7 @@ from unittest import mock
 from agent_tools.delivery import engine, engine_graders, engine_shell, procedure_check, size_caps
 from agent_tools.delivery.size_caps import Breach
 from agent_tools.delivery.engine_graders import GRADERS, Grader
+from tests.engine_shipped_procedures import SHIPPED_PROCEDURES
 from tests.guard_policy_world import install_platform_manifest_in_environ
 
 setUpModule = install_platform_manifest_in_environ
@@ -414,7 +415,7 @@ class ShippedTreeTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         document = json.loads(result.stdout)
         self.assertEqual(document["verdict"], "ok")
-        self.assertEqual(document["procedures"], ["close-out", "default", "deliver", "direct", "land", "land-answer", "land-attempt", "look", "outline", "outline-build", "outline-lane", "outline-slice", "outline-together", "publish", "restack", "setup", "toy", "toy-child", "verify"])
+        self.assertEqual(document["procedures"], SHIPPED_PROCEDURES)
         self.assertIsInstance(document["breaches"], list)
 
     def test_the_shipped_engine_package_is_within_its_caps(self):
