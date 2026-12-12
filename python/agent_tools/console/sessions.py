@@ -529,6 +529,23 @@ def session_states(
     return result
 
 
+def gone_ids(events: Iterable[Event], known: frozenset[str] = frozenset()) -> frozenset[str]:
+    """The sessions the registry poll confirmed gone (`session.gone`) and no hook or reading has brought back (#2490).
+
+    The fold drops a gone session, so this is how a wait on one still reads gone; a later `session.hook` or `session.seen`
+    of the same id (a resumed session) removes it."""
+    result = set(known)
+    for event in events:
+        payload = event.payload
+        if not isinstance(payload, dict) or not isinstance(payload.get("session_id"), str):
+            continue
+        if event.kind == GONE:
+            result.add(payload["session_id"])
+        elif event.kind in (HOOK, SEEN):
+            result.discard(payload["session_id"])
+    return frozenset(result)
+
+
 def poll_changes(
     states: Mapping[str, SessionState],
     observations: Mapping[str, Observation],
