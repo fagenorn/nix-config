@@ -270,6 +270,9 @@ class PublishWaitTest(ApproveCase):
         self.assertEqual(covered, [True])
 
 
+BRANCHES_LIKE_GIT_TEMPORARIES = ("tmp_release", "objects/tmp_release")
+
+
 class ReconciledCopyTest(ApproveCase):
     def test_a_reconciled_copy_is_the_reconcile_build_with_its_own_origin(self):
         with mock.patch.object(case_support, "reconcile_repository", wraps=reconcile_repository) as spy:
@@ -333,28 +336,68 @@ class ReconciledCopyTest(ApproveCase):
         reconciled(self.parent / "warm", contract=True)
         objects = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects"
         listed = os.scandir
+        copystat = shutil.copystat
         # a lock, a temporary pack, and an ordinary name (git rewrites objects/info/packs on a repack)
-        for name in ("maintenance.lock", "tmp_pack_x1y2z3", "info/packs"):
-            with self.subTest(name=name):
+        # (the filter skips a lock and a temporary pack before any copy, so only the ordinary name can go later)
+        for number, (name, when) in enumerate([("maintenance.lock", "before the copy"),
+                                               ("tmp_pack_x1y2z3", "before the copy"),
+                                               ("info/packs", "before the copy"),
+                                               ("info/packs", "after its contents were written")]):
+            with self.subTest(name=name, when=when):
                 going = objects / name
                 going.write_text("")
                 self.addCleanup(lambda going=going: going.unlink(missing_ok=True))
 
-                def scandir_then_remove(path=".", going=going):
+                def scandir_then_remove(path=".", going=going, when=when):
                     found = listed(path)
                     if Path(path) != going.parent:
                         return found
                     with found as entries:
                         names = list(entries)
-                    going.unlink(missing_ok=True)  # gone after the directory was listed, before anything is copied
+                    if when == "before the copy":
+                        going.unlink(missing_ok=True)  # gone after the directory was listed, before anything is copied
                     return contextlib.nullcontext(names)
 
-                with mock.patch.object(os, "scandir", scandir_then_remove):
-                    root = reconciled(self.parent / ("racing-" + going.name), contract=True)
+                def copystat_after_removal(source, destination, going=going, when=when, **options):
+                    if when != "before the copy" and Path(source) == going:
+                        going.unlink(missing_ok=True)  # gone once its contents were copied, before its metadata
+                    return copystat(source, destination, **options)
+
+                with mock.patch.object(os, "scandir", scandir_then_remove), \
+                        mock.patch.object(shutil, "copystat", copystat_after_removal):
+                    root = reconciled(self.parent / f"racing-{number}", contract=True)
                 self.assertFalse(going.exists())
-                copied = self.parent / ("racing-" + going.name) / "origin.git"
+                copied = self.parent / f"racing-{number}" / "origin.git"
                 self.assertEqual(sorted(p.name for p in copied.rglob("*") if p.name == going.name), [])
                 git(root, "diff-index", "--quiet", "HEAD", "--")
+
+    def test_a_template_file_that_goes_and_is_written_again_still_does_not_fail_the_copy(self):
+        reconciled(self.parent / "warm", contract=True)
+        packs = case_support._RECONCILE_TEMPLATES["root"] / "contract" / "origin.git" / "objects" / "info" / "packs"
+        listed = os.scandir
+        copy2 = shutil.copy2
+
+        def scandir_then_remove(path=".", *arguments):
+            found = listed(path, *arguments)
+            if Path(path) != packs.parent:
+                return found
+            with found as entries:
+                names = list(entries)
+            packs.unlink(missing_ok=True)  # gone after the directory was listed
+            return contextlib.nullcontext(names)
+
+        def copy_then_rewritten(source, destination, **options):
+            try:
+                return copy2(source, destination, **options)
+            finally:
+                if Path(source) == packs:
+                    packs.write_text("")  # git writes the file again before the failure is looked at
+
+        packs.write_text("")
+        self.addCleanup(lambda: packs.unlink(missing_ok=True))
+        with mock.patch.object(os, "scandir", scandir_then_remove), mock.patch.object(shutil, "copy2", copy_then_rewritten):
+            root = reconciled(self.parent / "rewritten", contract=True)
+        git(root, "diff-index", "--quiet", "HEAD", "--")
 
     def test_a_template_file_that_exists_but_cannot_be_copied_still_fails_the_copy(self):
         reconciled(self.parent / "warm", contract=True)
@@ -371,8 +414,9 @@ class ReconciledCopyTest(ApproveCase):
     def test_a_template_copy_keeps_a_ref_whose_name_starts_like_a_git_temporary_file(self):
         def build(parent, *, contract=False):
             root = reconcile_repository(parent, contract=contract)
-            git(root, "branch", "tmp_release")
-            git(root, "push", "-q", "origin", "tmp_release")
+            for branch in BRANCHES_LIKE_GIT_TEMPORARIES:
+                git(root, "branch", branch)
+                git(root, "push", "-q", "origin", branch)
             return root
 
         with mock.patch.dict(case_support._RECONCILE_TEMPLATES, clear=True), \
@@ -380,8 +424,9 @@ class ReconciledCopyTest(ApproveCase):
             root = reconciled(self.parent / "branched")
         for repository in (root, self.parent / "branched" / "origin.git"):
             git_dir = repository / ".git" if (repository / ".git").is_dir() else repository
-            self.assertTrue((git_dir / "refs" / "heads" / "tmp_release").is_file(), git_dir)
-            git(repository, "rev-parse", "--verify", "refs/heads/tmp_release")
+            for branch in BRANCHES_LIKE_GIT_TEMPORARIES:
+                self.assertTrue((git_dir / "refs" / "heads" / branch).is_file(), (git_dir, branch))
+                git(repository, "rev-parse", "--verify", "refs/heads/" + branch)
 
     def test_a_reconciled_copy_without_a_contract_has_no_contract_file(self):
         root = reconciled(self.parent / "c")

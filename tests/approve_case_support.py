@@ -29,12 +29,12 @@ def forget_reconcile_templates(root: Path) -> None:
 
 def without_git_transients(root: Path, *, is_git_dir: bool = False):
     """A `copytree` ignore that skips git's transient files inside a `.git` directory (or anywhere when
-    `root` is one): `*.lock` anywhere, and `tmp_*` only under `objects/`, where git writes its temporary
-    packs and objects.
+    `root` is one): `*.lock` anywhere, and `tmp_*` only directly under the repository's
+    `objects/`, where git writes its temporary packs and objects.
 
     A lock or a temporary pack or object is never repository content, and one that goes mid-copy would
     fail it. A working-tree `*.lock` (a tracked `flake.lock`) is content and is kept, and so is a ref
-    named `tmp_*` (`refs/heads/tmp_release`).
+    named `tmp_*` (`refs/heads/tmp_release`, `refs/heads/objects/tmp_release`).
     """
     def ignore(source: str, names: list[str]) -> list[str]:
         parts = Path(source).relative_to(root).parts
@@ -43,7 +43,7 @@ def without_git_transients(root: Path, *, is_git_dir: bool = False):
                 return []
             parts = parts[parts.index(".git") + 1:]
         skipped = [name for name in names if name.endswith(".lock")]
-        if "objects" in parts:
+        if parts[:1] == ("objects",):
             skipped += [name for name in names if name.startswith("tmp_")]
         return skipped
 
@@ -51,13 +51,18 @@ def without_git_transients(root: Path, *, is_git_dir: bool = False):
 
 
 def copy_unless_gone(source: str, destination: str):
-    """`shutil.copy2`, except that a source that no longer exists is skipped: git rewrites some files
-    (`objects/info/packs`, a pack index) while a template is copied. Any other failure still fails the copy."""
+    """`shutil.copy2`, except that a source that no longer exists is skipped, and nothing of it is left at
+    `destination`: git rewrites some files (`objects/info/packs`, a pack index) while a template is copied.
+
+    The skip rests on the error itself (it names the source), not on a later look at the path, which git may
+    have written again by then. Any other failure still fails the copy.
+    """
     try:
         return shutil.copy2(source, destination)
-    except FileNotFoundError:
-        if os.path.lexists(source):
+    except FileNotFoundError as gone:
+        if gone.filename is None or os.fspath(gone.filename) != os.fspath(source):
             raise
+        Path(destination).unlink(missing_ok=True)  # copy2 may have written the contents before the metadata step failed
         return destination
 
 
